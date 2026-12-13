@@ -306,6 +306,12 @@ test("a refresh discards the schedule draft for a recreated database", async ({ 
   await page.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click())
   await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)).toBeGreaterThan(1)
   await expect(dialog).toHaveCount(0)
+  // A new database identity remounts DatabaseDetail at Overview. Open the
+  // new instance's panel before checking the in-flight history response.
+  await expect(page.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+  const backups = page.getByRole("tab", { name: "Backups" })
+  await expect(backups).toHaveAttribute("aria-selected", "false")
+  await backups.click()
   await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
   await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0)

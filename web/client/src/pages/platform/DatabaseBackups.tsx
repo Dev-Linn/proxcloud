@@ -14,6 +14,7 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
 import { backupEdit, backupLocation, backupPolicy, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { isCompletedBackup, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
   { value: "0 2 * * 0", label: "Weekly (Sunday 02:00)" },
@@ -159,10 +160,11 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                     <span className="flex items-center gap-3">
                       <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
                       <StatusBadge status={b.phase} />
-                      <Button size="sm" variant="outline" disabled={!canRestore || pending || b.phase?.toLowerCase() !== "completed"}
+                      <Button size="sm" variant="outline" disabled={!canRestore || pending || !isCompletedBackup(resource.data?.database?.engine, b.phase) ||
+                        (resource.data?.database?.engine === "mysql" && !b.name?.startsWith(`${resource.externalId}-`))}
                         onClick={() => {
-                          const q = new URLSearchParams({ restore: resource.externalId ?? resource.id, backup: b.name })
-                          navigate(`/p/${pid}/databases?${q.toString()}`)
+                          const q = new URLSearchParams({ restore: resource.externalId ?? "", backup: b.name })
+                          navigate(`/p/${pid}/databases?${q}`, { state: { restoreIdentity: restoreIdentity(resource) } })
                         }}>
                         Restore
                       </Button>

@@ -27,11 +27,12 @@ export function useProjectId(): string {
 
 // Locations (one per attached cloud service × region) — the cloud-call scope
 // (x-service-id / x-region-id headers) comes from here.
-export function useLocations(pid: string) {
+export function useLocations(pid: string, options?: { retryOnMount?: boolean }) {
   return useQuery({
     queryKey: ["locations", pid],
     queryFn: () => apiFetch<Location[]>(`/project/${pid}/resource-types`),
     enabled: !!pid,
+    ...options,
   })
 }
 
