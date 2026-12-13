@@ -214,7 +214,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	if err := s.api.ApplyApplication(ctx, app); err != nil {
 		return nil, fmt.Errorf("dbaas: apply application: %w", err)
 	}
-	return databaseData(app, nil), nil
+	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
 
 // DeleteDatabase removes the database: Application delete only (the resources-finalizer

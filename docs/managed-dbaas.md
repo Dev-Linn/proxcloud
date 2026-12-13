@@ -263,6 +263,12 @@ on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupCo
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
 store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
 
+Operator-configured stores do not advertise a managed policy. For a future platform-managed
+PostgreSQL store, the console expects `databaseBackupPolicy` on the service and `backup.policy`
+on the database to agree. An `unavailable` policy makes the settings read-only and excludes
+that database from the restore picker. These fields describe configuration, not a completed
+backup. No current provider opts in, and setting a field in the provider JSON cannot enable it.
+
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive
 without a base backup underneath it restores nothing. ProxCloud writes a per-database Secret

@@ -17,7 +17,20 @@ var ErrBackupConflict = errors.New("database or backup settings changed; refresh
 const (
 	backupPolicyAnnotation = "proxcloud.io/backup-policy"
 	platformBackupPolicy   = "platform-postgresql-v1"
+	backupUnavailable      = "unavailable"
 )
+
+// BackupPolicy is the client contract for this location, not authorization or
+// a claim that a backup exists. Legacy locations have no policy field.
+func (c Config) BackupPolicy() string {
+	if !c.Backup.PlatformManaged {
+		return ""
+	}
+	if c.Validate() != nil {
+		return backupUnavailable
+	}
+	return platformBackupPolicy
+}
 
 // platformBackupBlock rechecks the database on the exact GET used for the
 // write. The backup Secret already exists from CREATE. Schedule changes must

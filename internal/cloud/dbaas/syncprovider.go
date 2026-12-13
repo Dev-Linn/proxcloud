@@ -77,7 +77,9 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		if EffectiveReadEndpoint(engine, values["instances"], dig(values, "network", "readEndpoint")) {
 			readerHost = s.readHost(ctx, ns, id, engine, host)
 		}
-		data := databaseDataWithHost(app, host, readerHost)
+		data := databaseData(app, &databaseSource{
+			svc: s, projectID: p.projectID, dbID: id, live: true, host: host, readHost: readerHost,
+		})
 		// A database that is not ready says why when the reason is one nobody can see from outside: a pod of it that
 		// the scheduler cannot place (no database node has the CPU or memory left). Without it the row read
 		// PROGRESSING for as long as the room was missing.
@@ -131,14 +133,26 @@ func unschedulable(pods []map[string]any, prefix string) string {
 		"It starts by itself when room is free; a smaller size, or deleting a database that is not needed, frees it."
 }
 
-// databaseData maps an Application → the cached `data` payload (no endpoint enrichment — the
-// create path's initial row). bson-round-trip-stable by construction: strings, bools and JSON
-// numbers only, timestamps as the RFC3339 strings Kubernetes already serializes.
-func databaseData(app map[string]any, _ []map[string]any) map[string]any {
-	return databaseDataWithHost(app, "", "")
+// databaseSource binds a fresh projection to its caller's provider and project,
+// never to a cached row. Only a live list has API-server identity and LB reads.
+type databaseSource struct {
+	svc             *Service
+	projectID, dbID string
+	live            bool
+	host, readHost  string
 }
 
 func databaseDataWithHost(app map[string]any, host, readHost string) map[string]any {
+	return databaseData(app, &databaseSource{host: host, readHost: readHost})
+}
+
+// databaseData maps an Application to the cached `data` payload. Without a
+// provider context an annotation alone can never establish a managed policy.
+func databaseData(app map[string]any, source *databaseSource) map[string]any {
+	if source == nil {
+		source = &databaseSource{}
+	}
+	host, readHost := source.host, source.readHost
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 
 	status := "PENDING"
@@ -237,14 +251,20 @@ func databaseDataWithHost(app map[string]any, host, readHost string) map[string]
 	if cidrs, ok := dig(values, "network", "allowedCidrs").([]any); ok && len(cidrs) > 0 {
 		d["allowed_cidrs"] = cidrs
 	}
-	// Backup posture. The console builds the restore-source list from `backup.enabled`, so
-	// without this projection no database is ever offered as a recovery source, and the
-	// schedule/retention summary would always render the defaults.
-	//
-	// Object-store wiring is the operator's, so `enabled` tracks the values block the chart got —
-	// which is what "this database archives to the object store" means — and schedule/retention
-	// carry the customer's posture on top.
-	if b, ok := values["backup"].(map[string]any); ok {
+	if block := source.backupData(app, values); block != nil {
+		d["backup"] = block
+	}
+	return map[string]any{"database": d}
+}
+
+func (src *databaseSource) backupData(app, values map[string]any) map[string]any {
+	b, hasBlock := values["backup"].(map[string]any)
+	annotations, _ := dig(app, "metadata", "annotations").(map[string]any)
+	_, marked := annotations[backupPolicyAnnotation] // even a null or unknown marker is not legacy
+	if !marked && (src.svc == nil || !src.svc.cfg.Backup.PlatformManaged) {
+		if !hasBlock {
+			return nil
+		}
 		block := map[string]any{"enabled": b["enabled"] == true}
 		if sched := digStr(b, "schedule"); sched != "" {
 			block["schedule"] = sched
@@ -252,9 +272,42 @@ func databaseDataWithHost(app map[string]any, host, readHost string) map[string]
 		if days := intAt(b, "retentionDays"); days > 0 {
 			block["retentionDays"] = days
 		}
-		d["backup"] = block
+		return block
 	}
-	return map[string]any{"database": d}
+
+	// Both the restore picker and dbaasSourceForRestore check enabled. Preserve
+	// a valid window for display, but never offer an ambiguous restore source.
+	block := map[string]any{"policy": backupUnavailable, "enabled": false}
+	if days, err := PlatformRetentionDays(b["retentionDays"]); err == nil {
+		block["retentionDays"] = days
+	}
+	s := src.svc
+	if s == nil || s.cfg.BackupPolicy() != platformBackupPolicy || !managedBy(app) ||
+		dig(app, "metadata", "deletionTimestamp") != nil || digStr(app, "metadata", "name") != src.dbID ||
+		digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace || s.serviceID == "" ||
+		digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+		return block
+	}
+	if src.live {
+		uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
+		if strings.TrimSpace(uid) == "" || strings.TrimSpace(rv) == "" || rv == "0" {
+			return block
+		}
+	}
+	if _, err := s.platformBackupBlock(app, src.projectID, src.dbID); err != nil {
+		return block
+	}
+	if raw, present := b["schedule"]; present {
+		schedule, ok := raw.(string)
+		if !ok || ValidatePlatformSchedule(schedule) != nil {
+			return block
+		}
+		if schedule != "" {
+			block["schedule"] = schedule
+		}
+	}
+	block["policy"], block["enabled"] = platformBackupPolicy, true
+	return block
 }
 
 // accessNames flattens a values access list (databases/users) to the display shape the client

@@ -706,9 +706,7 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		if len(dcfg.StorageClasses) > 0 {
 			dto["databaseStorageClasses"] = dcfg.StorageClasses
 		}
-		// Whether the LOCATION can back anything up. The client hides the whole backup surface
-		// when it cannot — a toggle that writes nowhere is worse than no toggle.
-		dto["databaseBackupConfigured"] = dcfg.Backup.Enabled()
+		projectDatabaseBackup(dto, dcfg)
 		// The tunable catalog per engine — the client renders the form from this rather than
 		// carrying its own copy that would drift from the server's allowlist.
 		paramCatalog := map[string]any{}
@@ -745,6 +743,15 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		}
 	}
 	return dto
+}
+
+// The location's store switch is distinct from the optional, typed policy.
+// Never copy provider configuration or infer management from the store.
+func projectDatabaseBackup(dto map[string]any, cfg dbaas.Config) {
+	dto["databaseBackupConfigured"] = cfg.Backup.Enabled()
+	if policy := cfg.BackupPolicy(); policy != "" {
+		dto["databaseBackupPolicy"] = policy
+	}
 }
 
 func orEmptyMap(v any) any {
