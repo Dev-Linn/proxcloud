@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/robfig/cron/v3"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
@@ -184,6 +186,13 @@ func (c Config) Validate() error {
 	if c.EgressFence && c.Backup.Enabled() {
 		return fmt.Errorf("dbaas provider: config.database.egressFence does not allow the object store of config.database.backup yet")
 	}
+	if c.Backup.PlatformManaged {
+		// Only a dedicated PostgreSQL provider can opt in. Do not send the
+		// internal store to any other engine on a mixed provider.
+		if !c.Backup.Enabled() || len(c.Engines) != 1 || len(c.Engines[EnginePostgreSQL].Versions) == 0 {
+			return fmt.Errorf("dbaas provider: platform backups require a configured store and a PostgreSQL-only catalog")
+		}
+	}
 	return nil
 }
 
@@ -309,6 +318,9 @@ func LimitText(field string, minV, maxV int) string {
 // NOT here: they live in the provider secret and are written to a Secret on the DB cluster,
 // because every operator takes them as a SecretKeySelector and values must stay readable.
 type BackupConfig struct {
+	// PlatformManaged is reserved for the platform's own PostgreSQL backup
+	// store. Neither a customer request nor an existing provider enables it.
+	PlatformManaged bool `json:"-"`
 	// Endpoint is the S3 endpoint. Stored WITH a scheme (https://s3.example.com, or a plain
 	// http:// lab endpoint) — the
 	// engines disagree about the shape, so normalising is the chart's job (mariadb wants
@@ -401,7 +413,9 @@ type BackupSpec struct {
 	Enabled bool
 	// Schedule is a 5-field cron, "" = on-demand only.
 	Schedule string
-	// RetentionDays bounds how long backups are kept. 0 = keep forever.
+	// RetentionDays bounds how long backups are kept. On legacy stores 0 means
+	// unlimited. For platform-managed stores 0 denotes an omitted value only;
+	// the HTTP adapter rejects an explicit zero.
 	RetentionDays int
 }
 
@@ -422,9 +436,43 @@ type BackupSpec struct {
 // second in the window. A base that is a few days old costs replay time, not data. Customers who
 // want a shorter replay can move the schedule to daily; the cost is theirs to choose.
 const (
-	DefaultBackupSchedule      = "0 2 * * 0" // Sunday 02:00
-	DefaultBackupRetentionDays = 30
+	DefaultBackupSchedule        = "0 2 * * 0" // Sunday 02:00
+	DefaultBackupRetentionDays   = 30
+	platformDefaultRetentionDays = 7
+	platformMaxRetentionDays     = 30
 )
+
+func (b BackupConfig) defaultRetentionDays(engine string) int {
+	if b.PlatformManaged && engine == EnginePostgreSQL {
+		return platformDefaultRetentionDays
+	}
+	return DefaultBackupRetentionDays
+}
+
+// PlatformRetentionDays parses an explicitly supplied retention. In particular,
+// zero must not silently become unlimited retention or a request for the default.
+func PlatformRetentionDays(raw any) (int, error) {
+	days, ok := positiveWholeNumber(raw)
+	if !ok || days > platformMaxRetentionDays {
+		return 0, fmt.Errorf("backup: %s", LimitText("retentionDays", 1, platformMaxRetentionDays))
+	}
+	return days, nil
+}
+
+// ValidatePlatformSchedule also checks field ranges. The empty string
+// removes only the schedule, not WAL archiving or the recovery window.
+func ValidatePlatformSchedule(schedule string) error {
+	if schedule == "" {
+		return nil
+	}
+	if len(schedule) > 256 || !cronRE.MatchString(schedule) {
+		return fmt.Errorf("backup: expected a 5-field schedule, or an empty string for on-demand only")
+	}
+	if _, err := cron.ParseStandard(schedule); err != nil {
+		return fmt.Errorf("backup: expected a valid 5-field schedule, or an empty string for on-demand only")
+	}
+	return nil
+}
 
 // Validate rejects a backup posture the operators would refuse (or, worse, silently misread).
 func (b BackupSpec) Validate() error {
@@ -456,7 +504,7 @@ func ValidateReadEndpoint(engine string, instances any, enabled bool) error {
 	if !ReadEndpointEngines[engine] {
 		return fmt.Errorf("engine %s has no separate read endpoint", engine)
 	}
-	if n, ok := readEndpointInstances(instances); !ok || n < 2 {
+	if n, ok := positiveWholeNumber(instances); !ok || n < 2 {
 		return fmt.Errorf("a read-only endpoint needs more than one instance")
 	}
 	return nil
@@ -471,7 +519,7 @@ func EffectiveReadEndpoint(engine string, instances, enabled any) bool {
 
 // JSON Application values use float64; generated values use int. Do not truncate
 // fractional counts or coerce strings, booleans, non-finite values or overflows.
-func readEndpointInstances(value any) (int, bool) {
+func positiveWholeNumber(value any) (int, bool) {
 	maxInt := int(^uint(0) >> 1)
 	switch n := value.(type) {
 	case int:

@@ -879,6 +879,40 @@ func (h *Handler) cloudBulkAction(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"result": result})
 }
 
+type cloudActionRequest struct {
+	Action string         `json:"action"`
+	Type   string         `json:"type"`
+	Data   map[string]any `json:"data"`
+}
+
+// Only database SET_BACKUP needs the original JSON number. A float64 round
+// trip can turn a fraction just over the retention limit into exactly 30.
+// Leave all other actions on the ordinary decoder (in particular parameters
+// and sizes, whose adapters consume float64 values).
+func decodeCloudAction(r io.Reader, resourceType string, req *cloudActionRequest) error {
+	if resourceType != cloud.TypeDatabaseCluster {
+		return json.NewDecoder(r).Decode(req)
+	}
+	// Decode the entire envelope normally first. This preserves the existing
+	// behavior on repeated data objects and rejects overflow even in nested
+	// values. Re-read only when we need the exact numeric token.
+	var body bytes.Buffer
+	if err := json.NewDecoder(io.TeeReader(r, &body)).Decode(req); err != nil {
+		return err
+	}
+	if _, numeric := req.Data["retentionDays"].(float64); req.Action != "SET_BACKUP" || !numeric {
+		return nil
+	}
+	var exact cloudActionRequest
+	dec := json.NewDecoder(&body)
+	dec.UseNumber()
+	if err := dec.Decode(&exact); err != nil {
+		return err
+	}
+	req.Data["retentionDays"] = exact.Data["retentionDays"]
+	return nil
+}
+
 // cloudAction handles POST /cloud/{resourceId}/action with
 // {action, data}. The FE passes the cloudResource CACHE doc id (not the externalId), so the
 // resource is resolved by FindByID and must be owned by the project. Provider-specific actions
@@ -921,12 +955,8 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		svcID = cr.ServiceID
 	}
 	externalID := cr.ExternalID
-	var req struct {
-		Action string         `json:"action"`
-		Type   string         `json:"type"`
-		Data   map[string]any `json:"data"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req cloudActionRequest
+	if err := decodeCloudAction(r.Body, cr.Type, &req); err != nil {
 		h.fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}

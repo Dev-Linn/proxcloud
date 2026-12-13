@@ -718,17 +718,18 @@ func (s *Service) SetParameters(ctx context.Context, dbID, engine string, params
 	})
 }
 
-// SetBackup turns object-store backups on or off for one database and sets its schedule and
-// retention. The credential Secret is written BEFORE the values flip and removed AFTER it — the
-// same ordering discipline as the BYO certificate, and for the same reason: an operator that
-// reconciles a backup CR pointing at a Secret which does not exist yet wedges, and one still
-// draining a disabled schedule must not lose its credential mid-run.
+// SetBackup changes the schedule and retention without unwiring the store.
+// Platform-managed changes edit an existing PostgreSQL policy only. They
+// never re-apply credentials, migrate providers or enable a missing store.
 func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec BackupSpec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
 	if !s.cfg.Backup.Enabled() {
 		return fmt.Errorf("dbaas: this location has no backup object store configured")
+	}
+	if s.cfg.Backup.PlatformManaged {
+		return s.setPlatformBackup(ctx, projectID, dbID, spec)
 	}
 	// The object store stays wired either way. Unwiring it would remove the barman sidecar and
 	// ROLL the whole cluster, and it would end continuous archiving — so "no schedule" means
@@ -778,6 +779,9 @@ func StampBackupRun(values map[string]any, stamp string) bool {
 // no imperative API against the DB cluster — it is the same declarative path as everything else
 // and it survives a proxcloud restart mid-flight.
 func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
+	if s.cfg.Backup.PlatformManaged {
+		return ErrBackupConflict // requires a project-scoped live check
+	}
 	return s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
 		block, _ := values["backup"].(map[string]any)
 		if block == nil || block["enabled"] != true {
@@ -930,18 +934,34 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	if err != nil {
 		return err
 	}
+	if s.cfg.Backup.PlatformManaged && (app == nil || !managedBy(app) || dig(app, "metadata", "deletionTimestamp") != nil) {
+		return ErrBackupConflict
+	}
 	if app == nil {
 		return fmt.Errorf("dbaas: database %s not found", dbID)
 	}
 	if !managedBy(app) {
 		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to modify", dbID)
 	}
-	if err := mutate(app); err != nil {
-		return err
-	}
 	meta := map[string]any{
 		"name":      dbID,
 		"namespace": s.cfg.ArgoNamespace,
+	}
+	// An unrelated update (autoscale, version pin, etc.) must not put a
+	// stale backup policy or on-demand stamp back. Keep the full SSA shape
+	// and require the same object and revision for all of this provider's
+	// post-create edits. Never replay a callback with external effects.
+	if s.cfg.Backup.PlatformManaged {
+		uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
+		if strings.TrimSpace(uid) == "" || strings.TrimSpace(rv) == "" || rv == "0" || s.serviceID == "" ||
+			digStr(app, "metadata", "name") != dbID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
+			digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+			return ErrBackupConflict
+		}
+		meta["uid"], meta["resourceVersion"] = uid, rv
+	}
+	if err := mutate(app); err != nil {
+		return err
 	}
 	for _, k := range []string{"labels", "annotations", "finalizers"} {
 		if v := dig(app, "metadata", k); v != nil {
@@ -954,7 +974,12 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		"metadata":   meta,
 		"spec":       app["spec"],
 	}
-	return s.api.ApplyApplication(ctx, patch)
+	err = s.api.ApplyApplication(ctx, patch)
+	var apiErr *kamajik8s.APIError
+	if s.cfg.Backup.PlatformManaged && errors.As(err, &apiErr) && apiErr.Status == 409 {
+		return ErrBackupConflict
+	}
+	return err
 }
 
 // PatchDatabaseValues mutates the Application's helm values in place (RESIZE, SCALE_REPLICAS…):

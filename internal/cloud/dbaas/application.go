@@ -15,6 +15,10 @@ func BuildApplication(cfg Config, spec DatabaseSpec, serviceID, chartVersion str
 	if project == "" {
 		project = "proxcloud-dbaas"
 	}
+	annotations := map[string]any{AnnotationDisplayName: spec.DisplayName}
+	if cfg.Backup.PlatformManaged && spec.Engine == EnginePostgreSQL && cfg.Backup.Enabled() {
+		annotations[backupPolicyAnnotation] = platformBackupPolicy
+	}
 	return map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",
@@ -26,10 +30,8 @@ func BuildApplication(cfg Config, spec DatabaseSpec, serviceID, chartVersion str
 				LabelService:   serviceID,
 				LabelManagedBy: ManagedByValue,
 			},
-			"annotations": map[string]any{
-				AnnotationDisplayName: spec.DisplayName,
-			},
-			"finalizers": []any{"resources-finalizer.argocd.argoproj.io"},
+			"annotations": annotations,
+			"finalizers":  []any{"resources-finalizer.argocd.argoproj.io"},
 		},
 		"spec": map[string]any{
 			"project": project,

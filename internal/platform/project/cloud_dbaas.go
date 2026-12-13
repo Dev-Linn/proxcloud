@@ -13,6 +13,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -216,7 +218,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	// GetApplication per action — cheap, and it removes the stale-cache class of bug entirely.
 	engine, err := h.dbaasLiveEngine(r.Context(), ds, cr.ExternalID)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, backupActionError(err))
 		return true
 	}
 	known, gated := dbaas.Capabilities[engine]
@@ -639,11 +641,39 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	case "SET_BACKUP":
 		// Enabled/schedule/retention only — the object store itself is operator config, never a
 		// customer choice, so nothing here names a bucket.
-		spec := dbaas.BackupSpec{
-			Schedule:      strings.TrimSpace(strAny(data["schedule"])),
-			RetentionDays: intAny(data["retentionDays"]),
+		spec := dbaas.BackupSpec{Schedule: strings.TrimSpace(strAny(data["schedule"]))}
+		if cfg.Backup.PlatformManaged {
+			if raw, ok := data["schedule"].(string); !ok || (raw != "" && spec.Schedule == "") {
+				h.fail(w, httpx.BadRequest("schedule must be a string; use an empty string for on-demand only"))
+				return true
+			}
+			if err := dbaas.ValidatePlatformSchedule(spec.Schedule); err != nil {
+				h.fail(w, httpx.BadRequest(err.Error()))
+				return true
+			}
+			if raw, present := data["retentionDays"]; present {
+				days, err := dbaas.PlatformRetentionDays(raw)
+				if err != nil {
+					h.fail(w, httpx.BadRequest(err.Error()))
+					return true
+				}
+				spec.RetentionDays = days
+			}
+		} else {
+			// Preserve the operator-store contract, including zero and numbers
+			// such as 30.0 that the ordinary JSON decoder returned as float64.
+			raw := data["retentionDays"]
+			if n, ok := raw.(json.Number); ok {
+				var err error
+				raw, err = n.Float64()
+				if err != nil {
+					h.fail(w, httpx.BadRequest("invalid request body"))
+					return true
+				}
+			}
+			spec.RetentionDays = intAny(raw)
 		}
-		if raw, has := data["enabled"]; has && raw != nil {
+		if raw, has := data["enabled"]; has && (cfg.Backup.PlatformManaged || raw != nil) {
 			b, ok := raw.(bool)
 			if !ok {
 				h.fail(w, httpx.BadRequest("enabled must be true or false"))
@@ -656,7 +686,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		if err := ds.SetBackup(r.Context(), proj.ID, cr.ExternalID, spec); err != nil {
-			h.fail(w, err)
+			h.fail(w, backupActionError(err))
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
@@ -665,8 +695,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	case "CREATE_BACKUP":
 		// Declarative "back up now": stamp a timestamp the chart turns into one extra run. Same
 		// path as every other change, so it survives a restart mid-flight.
-		if err := ds.TriggerBackup(r.Context(), cr.ExternalID, dbaasBackupStamp()); err != nil {
-			h.fail(w, err)
+		if err := ds.TriggerProjectBackup(r.Context(), proj.ID, cr.ExternalID, dbaasBackupStamp()); err != nil {
+			h.fail(w, backupActionError(err))
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "BACKING_UP"})
@@ -791,6 +821,13 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 	}
 	return false
+}
+
+func backupActionError(err error) error {
+	if errors.Is(err, dbaas.ErrBackupConflict) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, dbaas.ErrBackupConflict.Error())
+	}
+	return err
 }
 
 // dbaasLiveEngine reads the database's engine off the live Application values.
