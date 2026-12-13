@@ -56,9 +56,11 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 
 ### VM templates
 
-Packages (source constant):
+Packages (the built-in lines of the OS families compiled into the portal, `internal/templateupdates/family.go`):
 `proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13,debian-13-desktop,cachyos,cachyos-desktop}` and
-`proxcloud-vm-ubuntu-2604-k8s`. `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
+`proxcloud-vm-ubuntu-2604-k8s`. A family (`ubuntu`, `debian`, `cachyos`) owns its slug grammar, the os-release the
+smoke test expects, the login user, whether a Kubernetes node image exists (Ubuntu server slugs only), the
+provenance URL hosts and the template's hardware caps (8 vCPU, 16 GiB; a built-in line gets 2 vCPU and 2048 MiB). `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
 version in the tag) that upstream still calls experimental; their provenance URL must be a CachyOS Server Edition
 release download (`https://github.com/CachyOS/Server-Edition/releases/download/…`).
 For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`

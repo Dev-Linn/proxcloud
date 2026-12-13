@@ -524,19 +524,14 @@ func (x *SmokeExecutor) finishCleanup(ctx context.Context, f Fence, jobID string
 	return x.checkpoint(ctx, f, r, SmokeFinished, func(n *SmokeReceipt) { n.CleanedAt, n.Cleaned = &now, true })
 }
 
-// expectedOS maps an artifact OS slug to the guest's os-release ID, VERSION_ID and BUILD_ID. An edition suffix is not
-// part of the version: debian-13-desktop is Debian 13. A versioned OS has no BUILD_ID to check (""). CachyOS is a
-// rolling release with no VERSION_ID: the guest must report none, and its os-release must say BUILD_ID=rolling.
+// expectedOS maps an artifact OS slug to the guest's os-release ID, VERSION_ID and BUILD_ID, as its family derives them
+// (family.go). An edition suffix is not part of the version: debian-13-desktop is Debian 13. A versioned OS has no
+// BUILD_ID to check (""). CachyOS is a rolling release with no VERSION_ID: the guest must report none, and its
+// os-release must say BUILD_ID=rolling. A slug of no family expects nothing ("", "", "").
 func expectedOS(slug string) (id, version, build string) {
-	switch {
-	case strings.HasPrefix(slug, "debian-"):
-		version, _, _ = strings.Cut(strings.TrimPrefix(slug, "debian-"), "-")
-		return "debian", version, ""
-	case strings.HasPrefix(slug, "ubuntu-") && len(slug) == len("ubuntu-2404"):
-		v := strings.TrimPrefix(slug, "ubuntu-")
-		return "ubuntu", v[:2] + "." + v[2:], ""
-	case slug == "cachyos", slug == "cachyos-desktop":
-		return "cachyos", "", "rolling"
+	if f := familyOf(slug); f != nil {
+		r := f.release(slug)
+		return r.ID, r.VersionID, r.BuildID
 	}
 	return "", "", ""
 }

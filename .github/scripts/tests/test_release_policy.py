@@ -210,12 +210,19 @@ class LineRepository(unittest.TestCase):
             bom.parent.mkdir(parents=True, exist_ok=True)
             text = (ROOT / policy.BOM).read_text(encoding="utf-8")  # the real BOM with another release line
             bom.write_text(re.sub(r"(?m)^release:\s*\S+", "release: " + release, text, count=1), encoding="utf-8")
+            self.portal(release.split("-")[0] + "-dev")  # the next patch with -dev, as the branch carries it
         else:
             with open(self.root / name, "a", encoding="utf-8") as handle:
                 handle.write("line\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "--quiet", "-m", release or name)
         return git(self.root, "rev-parse", "HEAD")
+
+    def portal(self, version):
+        """templateupdates.PortalVersion in the work tree, uncommitted."""
+        path = self.root / policy.PORTAL_VERSION
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('package templateupdates\n\nconst PortalVersion = "%s"\n' % version, encoding="utf-8")
 
     def switch(self, branch, start=None):
         git(self.root, "switch", "--quiet", *(("-c", branch, start) if start else (branch,)))
@@ -280,6 +287,26 @@ class TagOnItsLineTests(LineRepository):
         self.assertIn("is release 0.14.1-dev", policy.check_line("v0.14.1", self.root))
         with self.assertRaises(ValueError):
             policy.check_line("release/v0.14", self.root)
+
+    def test_a_tag_whose_core_is_not_the_portal_versions_is_refused(self):
+        self.switch("release/v0.15", "main")
+        self.commit("0.15.2-rc.1")
+        for version, ok in (("0.15.3-dev", False), ("0.15.1-dev", False), ("0.15.2-dev", True), ("v0.15.2-rc.2+lab", True),
+                            ("0.15.2", True), ("0.15.20-dev", False), ("0.15.2-dev\nconst PortalVersion = \"0.15.2\"", False)):
+            with self.subTest(version=version):
+                self.portal(version)
+                git(self.root, "commit", "--quiet", "--allow-empty", "-am", "portal " + version)
+                self.publish()
+                why = policy.check_line("v0.15.2-rc.1", self.root)
+                if ok:
+                    self.assertIsNone(why)
+                else:
+                    self.assertIn("and the tag v0.15.2-rc.1 needs 0.15.2", why)
+        (self.root / policy.PORTAL_VERSION).unlink()
+        git(self.root, "commit", "--quiet", "-am", "no portal version")
+        self.publish()
+        self.assertIn("has the core None", policy.check_line("v0.15.2-rc.1", self.root))
+        self.assertEqual(policy.portal_core(ROOT), ROOT.joinpath(policy.PORTAL_VERSION).read_text().split('"')[1].split("-")[0])
 
     def test_main_refuses_and_fails_closed(self):
         for result, error, code in ((None, None, 0), ("not on its line", None, 1), (None, OSError("git"), 1)):

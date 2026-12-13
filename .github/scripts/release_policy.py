@@ -9,7 +9,8 @@ A release is tagged on its release line: vX.Y.Z and vX.Y.Z-rc.N on the branch re
 
   release_policy.py          the outputs tag, version and flags for GITHUB_REF_NAME
   release_policy.py line     exit 1 unless the checked-out commit is on origin/release/vX.Y of the tag
-                             GITHUB_REF_NAME, the BOM's `release:` is the tag's version, and no release branch of
+                             GITHUB_REF_NAME, the BOM's `release:` is the tag's version, the X.Y.Z core of
+                             templateupdates.PortalVersion is the tag's X.Y.Z, and no release branch of
                              an older minor holds a commit the checked-out commit lacks (`older` below). Needs the
                              full history and origin's branches (fetch-depth: 0).
   release_policy.py older    exit 1 while a branch origin/release/vA.B of a minor older than GITHUB_REF_NAME (a
@@ -45,10 +46,12 @@ import bom_verify  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BOM = "deploy/platform/platform-bom.yaml"
+PORTAL_VERSION = "internal/templateupdates/version.go"
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _TAG = re.compile(rf"v{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-rc\.{_NUMBER})?")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _LINE = re.compile(rf"release/v({_NUMBER})\.({_NUMBER})")
+_PORTAL = re.compile(rf'(?m)^const PortalVersion = "v?({_NUMBER}\.{_NUMBER}\.{_NUMBER})(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"$')
 
 
 def release_policy(tag):
@@ -82,7 +85,19 @@ def check_line(tag, root=ROOT):
     release = bom_verify.parse_bom((Path(root) / BOM).read_text(encoding="utf-8"))[0]
     if release != tag[1:]:
         return "the BOM of the tagged commit is release %s, and the tag %s needs %s" % (release, tag, tag[1:])
+    core, version = portal_core(root), tag[1:].split("-")[0]
+    if core != version:
+        return ("the tagged commit's PortalVersion (%s) has the core %s, and the tag %s needs %s: the pull request "
+                "after the previous tag sets it to %s-dev" % (PORTAL_VERSION, core, tag, version, version))
     return check_older(tag, root)
+
+
+def portal_core(root=ROOT):
+    """The X.Y.Z core of templateupdates.PortalVersion in `root` (pre-release and build ignored), None when the file
+    or exactly one such constant is missing."""
+    path = Path(root) / PORTAL_VERSION
+    found = _PORTAL.findall(path.read_text(encoding="utf-8")) if path.is_file() else []
+    return found[0] if len(found) == 1 else None
 
 
 def lines_ahead(root=ROOT, older_than=None):

@@ -1125,8 +1125,12 @@ Not verified:
 From `v0.14` on, every app tag of a minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on its release
 branch `release/vX.Y`, and `main` holds the next minor at `X.(Y+1).0-dev`. The release branch is the
 only source of app tags: `release_policy.py line` (the first step of the tag gate in `docker.yml` and
-`helm.yml`) refuses a `v*` tag whose commit is not on `origin/release/vX.Y` of its version, or whose
-BOM `release:` is not the tag's version, and nothing is built or published. The tags `v0.14.0` and
+`helm.yml`) refuses a `v*` tag whose commit is not on `origin/release/vX.Y` of its version, whose
+BOM `release:` is not the tag's version, or whose `templateupdates.PortalVersion`
+(`internal/templateupdates/version.go`) has another `X.Y.Z` core than the tag, and nothing is built or
+published. `PortalVersion` is what a VM catalog entry's `min_portal` is compared with; it is always the
+next patch of its branch with `-dev` (`main`: `X.(Y+1).0-dev`), so a candidate and every build between
+tags carry the core of the release they become. The tags `v0.14.0` and
 older were cut from `main`; the sections below that say "cut from `main`" are their record. The
 contributors' side (where a fix goes, who merges into a release branch): [CONTRIBUTING.md](../CONTRIBUTING.md#release-branches).
 The steps below are the release chain: the owner runs them or names who does.
@@ -1147,7 +1151,7 @@ been made from `main`.)
    `git push origin <commit>:refs/heads/release/vX.Y`. Its first push runs build and scan every image
    (`dev-<short-sha>`) and run every test.
 3. **`main` moves on.** In the same hour, one small pull request into `main` sets its BOM to
-   `X.(Y+1).0-dev` (the release line and the regenerated goldens). Until `main` has a commit of its
+   `X.(Y+1).0-dev` (the release line and the regenerated goldens) and `PortalVersion` to `X.(Y+1).0-dev`. Until `main` has a commit of its
    own, `forward_merge.sh` stops ("main has no commit of its own since the cut").
 4. **The release pull request of `vX.Y.0-rc.1`** is the first pull request into the new branch; then
    [before every tag](#before-every-tag-candidate-final-or-patch).
@@ -1203,8 +1207,10 @@ is cut. A patch without a candidate goes straight to its release pull request.
    the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
    Release before telling anyone to install. A tag is never moved or deleted.
 8. **After the tag**, one pull request into the branch keeps the tag's BOM under `previous/` and sets
-   the next `-dev` ([Previous BOMs](#previous-boms)); then a forward merge brings the tag, its notes
-   and that change to `main`.
+   the next `-dev` ([Previous BOMs](#previous-boms)), in the BOM and in `PortalVersion`
+   (`X.Y.(Z+1)-dev`; after a candidate `vX.Y.Z-rc.N` it stays `X.Y.Z-dev`); then a forward merge brings
+   the tag, its notes and that change to `main`, which keeps its own `PortalVersion` (`forward_merge.sh`
+   does not resolve that line yet: take `main`'s value by hand).
 
 ### The forward merge in short
 

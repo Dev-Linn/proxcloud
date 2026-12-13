@@ -672,8 +672,12 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 	if err := x.guard(ctx, f); err != nil {
 		return err
 	}
+	vcpu, mem := templateVCPU, templateMemoryMiB
+	if fam := familyOf(p.OS); fam != nil { // always: the payload's tag names a family
+		vcpu, mem = fam.templateHardware(0, 0)
+	}
 	cfg := map[string]string{
-		"ostype": "l26", "cores": "2", "memory": "2048", "cpu": "host", "agent": "1",
+		"ostype": "l26", "cores": strconv.Itoa(vcpu), "memory": strconv.Itoa(mem), "cpu": "host", "agent": "1",
 		"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "boot": "order=scsi0",
 		"tags":           pve.TagManaged + ";" + OwnerTag(jobID),
 		"scsi0":          fmt.Sprintf("%s:0,discard=on,import-from=%s", p.DiskStorage, upload),
