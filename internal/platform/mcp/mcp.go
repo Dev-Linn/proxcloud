@@ -322,10 +322,11 @@ type param struct {
 	typ      string // "string" | "integer" | "boolean" | "object" | "array"
 	desc     string
 	required bool
-	// in: "path" | "query" | "body" | "rawbody". "body" params are wrapped into one JSON
-	// object keyed by param name; a "rawbody" param is sent VERBATIM as the whole request
-	// body (for endpoints that decode a bare array or a passthrough document). A tool uses
-	// either named body params or a single rawbody param, never both.
+	// in: "path" | "query" | "body" | "data" | "rawbody". "body" params are wrapped into one JSON
+	// object keyed by param name; "data" params go inside that object's data field.
+	// A "rawbody" param is sent VERBATIM as the whole request body (for endpoints that
+	// decode a bare array or a passthrough document). A tool uses either named body
+	// and/or data params or a single rawbody param, never both.
 	in string
 	// fixed, when set, is always sent as this param's value and the param is left out of the
 	// input schema: an action tool cannot be talked into another action than its name says.
@@ -351,6 +352,8 @@ type toolDef struct {
 	// the library does not check arguments against the schema). Without it such an argument is dropped, so a tool
 	// whose API refuses what is not offered would deploy as if nothing had been asked.
 	strict bool
+	// validate checks tool-specific input constraints before dispatch.
+	validate func(toolDef, map[string]any) error
 }
 
 func (h *Handler) register(srv *sdk.Server, d toolDef) {
@@ -449,6 +452,12 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 		}
 	}
 
+	if d.validate != nil {
+		if err := d.validate(d, args); err != nil {
+			return 0, nil, err
+		}
+	}
+
 	path := d.path
 	q := url.Values{}
 	body := map[string]any{}
@@ -482,6 +491,13 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 				}
 				body[p.nulls] = nil
 			}
+		case "data":
+			data, _ := body["data"].(map[string]any)
+			if data == nil {
+				data = map[string]any{}
+				body["data"] = data
+			}
+			data[p.name] = v
 		case "rawbody":
 			rawBody, hasRaw = v, true
 		}

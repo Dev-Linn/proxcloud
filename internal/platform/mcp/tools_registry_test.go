@@ -2,9 +2,10 @@ package mcp
 
 import "testing"
 
-// TestToolRegistryIntegrity guards the declarative tool rows: unique names, complete
-// method/path, resolvable path params, and the rawbody contract (a single rawbody param,
-// never mixed with named body params).
+// TestToolRegistryIntegrity guards the declarative tool rows: unique names, unique params,
+// complete method/path, resolvable path params, and the body contract. "body" params are
+// siblings of the request document's fields; "data" params are nested inside its data object;
+// "rawbody" is the whole document, so a single rawbody param never mixes with either group.
 func TestToolRegistryIntegrity(t *testing.T) {
 	for _, set := range []struct {
 		name string
@@ -19,24 +20,68 @@ func TestToolRegistryIntegrity(t *testing.T) {
 				t.Fatalf("%s: duplicate tool name %q", set.name, d.name)
 			}
 			seen[d.name] = true
-			raw, body := 0, 0
+			raw, body, data := 0, 0, 0
+			declared := map[string]string{}
 			for _, p := range d.params {
 				if p.fixed == nil && (p.typ == "" || p.desc == "") {
 					t.Fatalf("%s/%s: param %q needs a type and a description", set.name, d.name, p.name)
 				}
+				if where, dup := declared[p.name]; dup {
+					t.Fatalf("%s/%s: param %q declared twice (in %q and %q)", set.name, d.name, p.name, where, p.in)
+				}
+				declared[p.name] = p.in
 				switch p.in {
 				case "path", "query":
 				case "body":
 					body++
+				case "data":
+					data++
 				case "rawbody":
 					raw++
 				default:
 					t.Fatalf("%s/%s: param %q has invalid in=%q", set.name, d.name, p.name, p.in)
 				}
 			}
-			if raw > 1 || (raw == 1 && body > 0) {
-				t.Fatalf("%s/%s: rawbody must be single and unmixed (raw=%d body=%d)", set.name, d.name, raw, body)
+			if raw > 1 || (raw == 1 && body+data > 0) {
+				t.Fatalf("%s/%s: rawbody must be single and unmixed (raw=%d body=%d data=%d)", set.name, d.name, raw, body, data)
 			}
+			if data > 0 && declared["data"] == "body" {
+				t.Fatalf("%s/%s: nested fields cannot share the body with a data parameter", set.name, d.name)
+			}
+		}
+	}
+}
+
+// A "data" param is a nested body field, so its name must not collide with a sibling body
+// field's, and the bucket write tools use the group for the one field the API reads there.
+func TestToolRegistryDataGroup(t *testing.T) {
+	var create, del *toolDef
+	for i := range clientTools {
+		switch clientTools[i].name {
+		case "create_bucket":
+			create = &clientTools[i]
+		case "delete_bucket":
+			del = &clientTools[i]
+		}
+	}
+	if create == nil || del == nil {
+		t.Fatal("missing bucket write tools")
+	}
+	found := false
+	for _, p := range create.params {
+		if p.name == "bucketName" {
+			found = true
+			if p.in != "data" {
+				t.Fatalf("create_bucket: bucketName in %q, want the data group", p.in)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("create_bucket takes no bucketName")
+	}
+	for _, p := range del.params {
+		if p.in == "data" {
+			t.Fatalf("delete_bucket takes data field %q", p.name)
 		}
 	}
 }

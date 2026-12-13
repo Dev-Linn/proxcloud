@@ -90,6 +90,7 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | Account and projects | `get_current_user`, `list_projects`, `get_project`, `list_project_services`, `list_organizations`, `list_org_members`, `invite_user_to_project` |
 | Billing | `get_project_billing`, `get_project_cost`, `list_billing_profiles`, `list_bills` |
 | Resources | `list_servers`, `list_volumes`, `list_networks`, `list_floating_ips`, `list_security_groups`, `list_images`, `list_load_balancers`, `get_cloud_resource` |
+| Object storage | `list_buckets`, `create_bucket`, `delete_bucket` (empty buckets only; no objects or access keys) |
 | Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop), `delete_server` (keeps its data volumes unless `deleteVolumes`) |
 | Volumes | `create_volume` (on a server, or standalone), `detach_volume`, `attach_volume` (a detached volume, back to its server or to another), `delete_volume` (a detached volume) |
 | Backups and snapshots | `list_backups`, `create_backup` (server or database), `restore_server_backup`, `delete_server_backup`, `list_server_snapshots`, `create_server_snapshot`, `rollback_server_snapshot`, `delete_server_snapshot` |
@@ -99,6 +100,10 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Author
 | DNS | `list_dns_zones`, `create_dns_ownership_challenge`, `get_dns_ownership`, `verify_dns_ownership`, `cancel_dns_ownership`, `create_dns_zone`, `list_dns_records`, `set_dns_record`, `delete_dns_record`, `delete_dns_zone` |
 | Sandboxes | `list_sandboxes`, `list_sandbox_templates`, `create_sandbox`, `exec_in_sandbox`, `get_sandbox_logs`, `get_sandbox_access`, `set_sandbox_timeout`, `delete_sandbox` |
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`, `function_action` (suspend, resume), `get_function_logs` |
+
+`list_buckets` takes the project `id` from `list_projects`. It returns up to 50 cached bucket resources across the project's attached stores. For the next page pass `paging.nextMarker` as `after` with the same `id`; stop when the marker is absent. Use `get_cloud_resource` with the bucket resource's `id` for a best-effort refresh. The list does not query the provider live or return objects or S3 keys.
+
+Both bucket writes require `project:cloud_resource:manage`. Confirm the project and bucket with the user first. For `create_bucket`, supply the project `id`, `bucketName` and the attached object store's `id` from `list_project_services` as `serviceId`. For `delete_bucket`, supply the project `id` and the bucket's `id` from `list_buckets` as `resourceId`, not its name or `externalId`. Deletion is irreversible. A non-empty bucket is refused; there is no force or empty option.
 
 `list_project_services` is where the create tools get their inputs: the service id that `create_kubernetes_cluster` and `create_database` must name, and each service's catalog (Kubernetes: versions and, only when the provider sets them, image variants and the flavors a node group may use; databases: engines; sandboxes: templates and limits).
 

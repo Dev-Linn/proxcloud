@@ -242,8 +242,48 @@ var clientComputeTools = []toolDef{
 		"Server resource id.")),
 }
 
-// Managed services: Kubernetes clusters, databases, DNS zones.
+// Managed services: S3 buckets, Kubernetes clusters, databases, DNS zones.
 var clientManagedTools = []toolDef{
+	{
+		name:   "list_buckets",
+		desc:   "List the project's cached S3 buckets across attached stores (up to 50 per page). For another page, pass paging.nextMarker as after. This does not list objects, read their contents or retrieve access keys.",
+		method: "POST",
+		path:   "/api/v1/project/{id}/resource",
+		strict: true,
+		params: []param{
+			projectID,
+			{name: "type", in: "query", fixed: "BUCKET"},
+			{name: "limit", in: "query", fixed: 50},
+			{name: "after", typ: "string", desc: "Cursor from paging.nextMarker of the preceding page for the same project. Omit for the first page.", in: "query"},
+		},
+	},
+	{
+		name:     "create_bucket",
+		desc:     "Create an empty S3 bucket on an explicitly selected object-storage service attached to the project. Ask the user to confirm the project, store and bucket name before creating. Returns the created bucket resource. Requires project cloud-manage.",
+		method:   "POST",
+		path:     "/api/v1/project/{id}/cloud",
+		strict:   true,
+		validate: validateBucketWrite,
+		params: []param{
+			projectID,
+			serviceIDParam("object-storage"),
+			{name: "type", in: "body", fixed: "BUCKET"},
+			{name: "bucketName", typ: "string", desc: "S3 bucket name: 3–63 lowercase letters, digits, dots and hyphens; start and end with a letter or digit, with no adjacent dots or IP address. S3 bucket names are globally unique.", in: "data", required: true},
+		},
+	},
+	{
+		name:     "delete_bucket",
+		desc:     "Irreversibly delete one empty S3 bucket. Ask the user to confirm the exact bucket and project before deleting. Use the bucket's resource id from list_buckets, not its name or externalId. A non-bucket id or a non-empty bucket is refused; this tool never empties a bucket. Requires project cloud-manage.",
+		method:   "DELETE",
+		path:     "/api/v1/project/{id}/cloud/{resourceId}",
+		strict:   true,
+		validate: validateBucketWrite,
+		params: []param{
+			projectID,
+			resourceID("Bucket resource id (the id from list_buckets)."),
+			{name: "type", in: "query", fixed: "BUCKET"},
+		},
+	},
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),
 	{
 		name:   "create_kubernetes_cluster",
