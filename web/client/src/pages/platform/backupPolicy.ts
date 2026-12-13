@@ -1,0 +1,57 @@
+import type { CloudResource, Location, ProjectService } from "@/lib/types"
+import type { CloudScope } from "@/lib/api"
+
+// A policy version describes the wire contract, not whether a backup finished.
+// Both projections must agree. A seven-day operator setting is not a signal.
+const platform = "platform-postgresql-v1"
+export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string }
+export type BackupEdit = { enabled: true; schedule: string; retentionDays?: number }
+
+// Old rows can omit the service or region. Do not guess when more than
+// one location fits, or when the service is no longer attached.
+export function backupLocation(resource: CloudResource, locations: Location[]): CloudScope | undefined {
+  const matches = locations.filter((l) => l.provider === "dbaas" && l.serviceId && l.region &&
+    Array.isArray(l.resourceTypes) && l.resourceTypes.includes("DATABASE_CLUSTER") &&
+    (!resource.serviceId || l.serviceId === resource.serviceId) && (!resource.region || l.region === resource.region))
+  if (matches.length !== 1) return undefined
+  const { serviceId, region } = matches[0]
+  return serviceId && region ? { serviceId, region } : undefined
+}
+
+export function backupPolicy(resource: CloudResource, service: ProjectService | undefined, pid: string): BackupPolicy | null {
+  const db = resource.data?.database
+  const block = db?.backup
+  if (service?.databaseBackupConfigured !== true || service.status === "DISABLED" || resource.type !== "DATABASE_CLUSTER" ||
+    (service.provider !== undefined && service.provider !== "dbaas") ||
+    (resource.projectId && resource.projectId !== pid) || (resource.serviceId && resource.serviceId !== service.id) ||
+    !["postgresql", "mysql", "mariadb", "ferretdb"].includes(db?.engine)) return null
+
+  const managed = service.databaseBackupPolicy !== undefined || block?.policy !== undefined
+  const versions = service.databaseEngines?.postgresql?.versions
+  if (managed && (service.databaseBackupPolicy !== platform || block?.policy !== platform ||
+    db.engine !== "postgresql" || block.enabled !== true || !resource.serviceId || !resource.region ||
+    !Array.isArray(versions) || typeof db.version !== "string" || !db.version || !versions.includes(db.version) ||
+    resource.projectId !== pid || !resource.externalId || resource.externalId !== db.id)) return null
+
+  // A store added to a legacy location can be configured for the first time.
+  // An ALREADY enabled external store with no positive retention is unlimited.
+  if (block === undefined) return { managed: false, enabled: false, days: 30, schedule: "" }
+  if (typeof block?.enabled !== "boolean" || (block.schedule !== undefined && typeof block.schedule !== "string")) return null
+  if (block.schedule && !block.schedule.trim()) return null
+  const days = block.retentionDays === undefined && !managed ? (block.enabled ? 0 : 30) : block.retentionDays
+  if (!Number.isInteger(days) || days < (managed ? 1 : 0) || days > (managed ? 30 : 3650)) return null
+  return { managed, enabled: block.enabled, days, schedule: block.schedule ?? "" }
+}
+
+export function backupEdit(policy: BackupPolicy, scheduled: boolean, cron: string, input: string): BackupEdit | null {
+  // Never submit a hidden edit after the schedule is switched off. On the
+  // operator path the old API treats omission as zero, so send the actual
+  // window. On the managed path omit an unchanged window for a live read.
+  const value = scheduled ? input : String(policy.days)
+  const days = Number(value)
+  if (!/^\d{1,4}$/.test(value) || days < (policy.managed ? 1 : 0) || days > (policy.managed ? 30 : 3650)) return null
+  return {
+    enabled: true, schedule: scheduled ? cron : "",
+    ...(!policy.managed || days !== policy.days ? { retentionDays: days } : {}),
+  }
+}

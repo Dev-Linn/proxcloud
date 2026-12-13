@@ -1,0 +1,406 @@
+import { expect, test, type Page } from "@playwright/test"
+
+const base = "/p/prj-aurora/databases"
+const managed = "platform-postgresql-v1"
+const weekly = "0 2 * * 0"
+const scope = { serviceId: "second-database-service", region: "RegionTwo" }
+
+type Fixture = {
+  servicePolicy?: unknown
+  backup?: { enabled: boolean; schedule?: string; retentionDays?: unknown; policy?: unknown }
+  engine?: string
+  configured?: boolean
+  refuse?: number
+  change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
+    | "no-type" | "revoked-type" | "wrong-provider" | "bad-catalog" | "missing-project" | "malformed-history"
+    | "legacy-region" | "ambiguous" | "duplicate-service" | "hold-list" | "recreated" | "lost-created" | "refresh-recreated"
+}
+
+type Trace = {
+  writes: unknown[]
+  release?: () => void
+  completed?: boolean
+  lists: number
+  reads: number
+}
+
+async function navigate(page: Page, path: string) {
+  await page.evaluate((url) => {
+    history.pushState({}, "", url)
+    dispatchEvent(new PopStateEvent("popstate"))
+  }, path)
+}
+
+async function open(page: Page, fixture: Fixture) {
+  // Start on another project so neither service nor resource is already cached.
+  await page.goto("/p/prj-staging/databases")
+  await expect(page.getByRole("heading", { name: "Databases", exact: true }).first()).toBeVisible()
+  await page.evaluate(async ({ fixture, scope }) => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const { setMockHandler, ApiError } = await import(/* @vite-ignore */ apiPath)
+    const { dispatch } = await import(/* @vite-ignore */ routerPath)
+    const trace: Trace = { writes: [], lists: 0, reads: 0 }
+    ;(window as unknown as { dbTest: Trace }).dbTest = trace
+    const project = "/project/prj-aurora"
+    const service = {
+      id: scope.serviceId, type: "CLOUD", provider: fixture.change === "wrong-provider" ? "other" : "dbaas",
+      status: "PRIVATE", databaseBackupConfigured: fixture.configured ?? true,
+      databaseBackupPolicy: fixture.servicePolicy, databaseEngines: { postgresql: { versions: fixture.change === "bad-catalog" ? "17" : ["17", "18"] } },
+    }
+    const rows = ["a", "b"].map((id) => ({
+      id, type: "DATABASE_CLUSTER", ...scope, projectId: "prj-aurora", externalId: `pc-d-${id}`,
+      data: { database: {
+        id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: "17",
+        status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
+        created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
+      } },
+    }))
+    let services = 0
+    if (fixture.change === "no-scope") rows[0].region = "absent-location"
+    if (fixture.change === "missing-project") rows[0].projectId = ""
+    if (fixture.change === "legacy-region" || fixture.change === "ambiguous") rows[0].serviceId = ""
+    if (fixture.change === "ambiguous") rows[0].region = ""
+    setMockHandler(async (path: string, opts: { method?: string; cloud?: unknown; body?: { action?: string; data?: Record<string, unknown> } }) => {
+      if (path === `${project}/resource-types`) {
+        const res = await dispatch(path, opts)
+        const missing = fixture.change === "no-type" || (fixture.change === "revoked-type" && trace.reads > 0)
+        return { data: [...res.data, { ...scope, provider: "dbaas", resourceTypes: [missing ? "SERVER" : "DATABASE_CLUSTER"] }] }
+      }
+      if (path === `${project}/service`) {
+        services++
+        return { data: [{ id: "svc-dbaas-1", databaseBackupConfigured: true }, ...(fixture.change === "duplicate-service" ? [service] : []), {
+          ...service, ...(services > 1 && fixture.change === "service" ? { databaseBackupConfigured: false } : {}),
+        }] }
+      }
+      if (path === `${project}/resource?type=DATABASE_CLUSTER`) {
+        trace.reads++
+        if (fixture.change === "refresh-recreated" && trace.reads > 1) rows[0].data.database.created_at = "2026-12-02T01:00:00Z"
+        return { data: structuredClone(rows) }
+      }
+      const row = rows.find((r) => path === `${project}/cloud/${r.id}` || path === `${project}/cloud/${r.id}/action`)
+      if (!row) return dispatch(path, opts)
+      if (!path.endsWith("/action")) {
+        if (fixture.change === "read-error") throw new ApiError(503, 503, "Read unavailable")
+        if (fixture.change === "hold-read") await new Promise<void>((resolve) => { trace.release = resolve })
+        const fresh = structuredClone(row)
+        if (fixture.change === "retention" && fresh.data.database.backup) fresh.data.database.backup.retentionDays = 25
+        if (fixture.change === "resource") fresh.externalId = "replacement"
+        if (fixture.change === "recreated") fresh.data.database.created_at = "2026-12-02T01:00:00Z"
+        if (fixture.change === "lost-created") fresh.data.database.created_at = undefined
+        if (fixture.change === "hold-read") trace.completed = true
+        return { data: fresh }
+      }
+      if (opts.body?.action === "LIST_BACKUPS") {
+        trace.lists++
+        if (fixture.change === "refresh-recreated" && trace.reads > 1) {
+          await new Promise<void>((resolve) => { trace.release = resolve })
+          return { data: { result: [{ name: "new-copy", phase: "completed" }] } }
+        }
+        if (fixture.change === "hold-list") {
+          if (trace.lists === 1) {
+            await new Promise<void>((resolve) => { trace.release = resolve })
+            return { data: { result: [{ name: "before-request", phase: "completed" }] } }
+          }
+          return { data: { result: [{ name: "after-request", phase: "running" }] } }
+        }
+        if (fixture.change === "no-history") throw new ApiError(503, 503, "Unavailable")
+        if (fixture.change === "malformed-history") return { data: { result: [null] } }
+        return { data: { result: [{ name: `copy-${row.id}`, phase: "completed" }, { name: `pending-${row.id}`, phase: "running" }] } }
+      }
+      trace.writes.push({ path, cloud: opts.cloud, body: opts.body })
+      if (fixture.refuse) throw new ApiError(fixture.refuse, fixture.refuse, "Conflict")
+      if (fixture.change === "bad-ack") return { data: { result: null } }
+      if (fixture.change === "hold-post") await new Promise<void>((resolve) => { trace.release = resolve })
+      if (opts.body?.action === "SET_BACKUP") {
+        if (fixture.change === "server-update" && row.data.database.backup) row.data.database.backup.retentionDays = 21
+        row.data.database.backup = { ...row.data.database.backup, ...opts.body.data, enabled: true }
+      }
+      trace.completed = true
+      return { data: { result: opts.body?.action === "SET_BACKUP" ? "UPDATING" : "BACKING_UP" } }
+    })
+  }, { fixture, scope })
+  await navigate(page, `${base}/a`)
+  await expect(page.getByRole("heading", { name: "database-a", exact: true }).first()).toBeVisible()
+  const tab = page.getByRole("tab", { name: "Backups" })
+  if (fixture.configured !== false) {
+    await tab.click()
+    if (!["no-history", "no-scope", "no-type", "malformed-history", "ambiguous", "duplicate-service", "hold-list"].includes(fixture.change ?? "")) {
+      await expect(page.getByText("copy-a", { exact: true })).toBeVisible()
+    }
+  }
+}
+
+async function schedule(page: Page) {
+  await page.getByRole("button", { name: "Schedule", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByRole("switch", { name: "Scheduled backups" })).toBeVisible()
+  return dialog
+}
+
+const writes = (page: Page) => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.writes)
+const sent = (data: Record<string, unknown>) => [{
+  path: "/project/prj-aurora/cloud/a/action", cloud: scope, body: { action: "SET_BACKUP", data: { enabled: true, ...data } },
+}]
+const platform = { servicePolicy: managed, backup: { policy: managed, enabled: true, schedule: weekly, retentionDays: 14 } }
+
+test("clearing an operator schedule preserves unlimited retention", async ({ page }) => {
+  await open(page, { backup: { enabled: true, schedule: weekly } })
+  const dialog = await schedule(page)
+  await expect(dialog.getByLabel("Keep for (days)")).toHaveValue("0")
+  await dialog.getByRole("switch").click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "", retentionDays: 0 }))
+})
+
+test("managed schedule-only edits omit retention and use the database's own service", async ({ page }) => {
+  await open(page, platform)
+  const dialog = await schedule(page)
+  await expect(dialog.getByLabel("Keep for (days)")).toHaveValue("14")
+  await expect(dialog).not.toContainText("forever")
+  await dialog.getByRole("switch").click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "" }))
+  await expect(page.getByText("14 days", { exact: true })).toBeVisible()
+})
+
+test("a stale or inconsistent policy never falls back to unlimited retention", async ({ page }) => {
+  await open(page, { servicePolicy: managed, backup: { enabled: true, schedule: weekly } })
+  await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Back up now" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Restore", exact: true }).first()).toBeEnabled()
+  await expect(page.getByText("kept forever")).toHaveCount(0)
+  expect(await writes(page)).toEqual([])
+})
+
+test("a unique region resolves an older operator row without a service id", async ({ page }) => {
+  await open(page, { backup: { enabled: true, schedule: weekly, retentionDays: 10 }, change: "legacy-region" })
+  const dialog = await schedule(page)
+  await dialog.getByRole("switch").click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "", retentionDays: 10 }))
+})
+
+test("an operator's seven days are not a managed policy and custom cron survives edits", async ({ page }) => {
+  const cron = "15 6 * * 1,4"
+  await open(page, { backup: { enabled: true, schedule: cron, retentionDays: 7 } })
+  const dialog = await schedule(page)
+  await expect(dialog.getByRole("combobox", { name: "Schedule" })).toContainText(cron)
+  await expect(dialog).toContainText("0 keeps backups forever")
+  const days = dialog.getByLabel("Keep for (days)")
+  await days.fill("3651")
+  await expect(dialog.getByRole("button", { name: "Apply" })).toBeDisabled()
+  await days.fill("3650")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(page.getByText("3650 days", { exact: true })).toBeVisible()
+  expect(await writes(page)).toEqual(sent({ schedule: cron, retentionDays: 3650 }))
+})
+
+test("on-demand operator database keeps its original window, not an edit hidden by the switch", async ({ page }) => {
+  await open(page, { backup: { enabled: true, schedule: weekly, retentionDays: 87 } })
+  const dialog = await schedule(page)
+  await dialog.getByLabel("Keep for (days)").fill("1")
+  await dialog.getByRole("switch").click()
+  await expect(dialog).toContainText("87 days")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "", retentionDays: 87 }))
+})
+
+test("an operator can configure a store for the first time without claiming a backup already exists", async ({ page }) => {
+  await open(page, {})
+  await expect(page.getByRole("button", { name: "Back up now" })).toBeDisabled()
+  await expect(page.getByText("Backups are not configured for this database.")).toBeVisible()
+  const dialog = await schedule(page)
+  await dialog.getByRole("switch").click()
+  await expect(dialog.getByLabel("Keep for (days)")).toHaveValue("30")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 30 }))
+})
+
+test("managed schedule changes retain the server's latest window and refresh a settled row", async ({ page }) => {
+  await open(page, { ...platform, change: "server-update" })
+  const dialog = await schedule(page)
+  await dialog.getByLabel("Keep for (days)").fill("27")
+  await dialog.getByLabel("Keep for (days)").fill("14")
+  await dialog.getByRole("combobox", { name: "Schedule" }).click()
+  await page.getByRole("option", { name: "Daily at 02:00" }).click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(page.getByText("21 days", { exact: true })).toBeVisible()
+  expect(await writes(page)).toEqual(sent({ schedule: "0 2 * * *" }))
+})
+
+for (const n of [1, 30]) {
+  test(`the managed form accepts ${n} and blocks invalid numeric text before sending`, async ({ page }) => {
+    await open(page, platform)
+    const dialog = await schedule(page)
+    const input = dialog.getByLabel("Keep for (days)")
+    const apply = dialog.getByRole("button", { name: "Apply" })
+    await expect(dialog).toContainText("default to 7 days")
+    for (const invalid of ["", " ", "0", "-1", "31", "3650", "7.0", "1e1", "0x10", "0.99999999999999999", "30.0000000000000001"]) {
+      await input.fill(invalid)
+      await expect(input).toHaveAttribute("aria-invalid", "true")
+      await expect(apply).toBeDisabled()
+    }
+    expect(await writes(page)).toEqual([])
+    await input.fill(String(n))
+    await apply.click()
+    await expect(page.getByText(n === 1 ? "1 day" : "30 days", { exact: true })).toBeVisible()
+    expect(await writes(page)).toEqual(sent({ retentionDays: n, schedule: weekly }))
+  })
+}
+
+for (const [name, fixture] of Object.entries<Fixture>({
+  "unknown version": { ...platform, servicePolicy: "future" },
+  "one-sided resource marker": { backup: platform.backup },
+  "missing window": { servicePolicy: managed, backup: { enabled: true, policy: managed } },
+  "invalid zero window": { ...platform, backup: { ...platform.backup, retentionDays: 0 } },
+  "invalid stored type": { ...platform, backup: { ...platform.backup, retentionDays: "14" } },
+  "disabled store": { ...platform, backup: { enabled: false, policy: "unavailable" } },
+  "explicit null policy": { servicePolicy: null, backup: { enabled: true } },
+  "wrong engine": { ...platform, engine: "mariadb" },
+  "unknown location": { ...platform, change: "no-scope" },
+  "location without the database type": { ...platform, change: "no-type" },
+  "wrong service provider": { ...platform, change: "wrong-provider" },
+  "malformed version catalog": { ...platform, change: "bad-catalog" },
+  "missing managed project": { ...platform, change: "missing-project" },
+  "ambiguous legacy location": { backup: { enabled: true, schedule: weekly }, change: "ambiguous" },
+  "duplicate service": { ...platform, change: "duplicate-service" },
+})) {
+  test(`backup changes are unavailable for ${name}`, async ({ page }) => {
+    await open(page, fixture)
+    await expect(page.getByRole("alert").filter({ hasText: "Backup settings unavailable" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeDisabled()
+    await expect(page.getByRole("button", { name: "Back up now" })).toBeDisabled()
+    await expect(page.getByText(/kept forever/i)).toHaveCount(0)
+    expect(await writes(page)).toEqual([])
+  })
+}
+
+for (const change of ["retention", "service", "resource", "read-error", "revoked-type", "recreated", "lost-created"] as const) {
+  test(`preflight stops a stale submission: ${change}`, async ({ page }) => {
+    await open(page, { ...platform, change })
+    const dialog = await schedule(page)
+    await dialog.getByLabel("Keep for (days)").fill("13")
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText(/before trying again\./)).toBeVisible()
+    expect(await writes(page)).toEqual([])
+  })
+}
+
+test("a manual backup stops if the database was recreated under the same IDs", async ({ page }) => {
+  await open(page, { ...platform, change: "recreated" })
+  await page.getByRole("button", { name: "Back up now" }).click()
+  await expect(page.getByText(/before trying again\./)).toBeVisible()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a refresh discards the schedule draft for a recreated database", async ({ page }) => {
+  await open(page, { ...platform, change: "refresh-recreated" })
+  const dialog = await schedule(page)
+  await dialog.getByLabel("Keep for (days)").fill("19")
+  await page.evaluate(() => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click())
+  await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)).toBeGreaterThan(1)
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
+  await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Restore", exact: true })).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.release?.())
+  await expect(page.getByText("new-copy", { exact: true })).toBeVisible()
+  await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
+  expect(await writes(page)).toEqual([])
+})
+
+for (const change of ["bad-ack", "conflict"] as const) {
+  test(`${change} never patches, retries or reports success`, async ({ page }) => {
+    await open(page, { ...platform, ...(change === "conflict" ? { refuse: 409 } : { change }) })
+    const dialog = await schedule(page)
+    await dialog.getByLabel("Keep for (days)").fill("15")
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect(page.getByText(/before trying again\./)).toBeVisible()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)).toBeGreaterThan(1)
+    await expect(page.getByText("14 days", { exact: true })).toBeVisible()
+    await expect(page.getByText("Backup settings update requested")).toHaveCount(0)
+    expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 15 }))
+  })
+}
+
+for (const change of ["hold-read", "hold-post"] as const) {
+  test(`warm navigation isolates the next draft and history during ${change}`, async ({ page }) => {
+    await open(page, { ...platform, change })
+    const dialog = await schedule(page)
+    await dialog.getByLabel("Keep for (days)").fill("16")
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
+    await expect(dialog.getByRole("button", { name: "Applying…" })).toBeDisabled()
+    await navigate(page, `${base}/b`)
+    await expect(dialog).toHaveCount(0)
+    await page.getByRole("tab", { name: "Backups" }).click()
+    await expect(page.getByText("copy-b", { exact: true })).toBeVisible()
+    await expect(page.getByText("copy-a", { exact: true })).toHaveCount(0)
+    const next = await schedule(page)
+    await next.getByLabel("Keep for (days)").fill("19")
+    await page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.release?.())
+    await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.completed)).toBe(true)
+    if (change === "hold-post") await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.reads)).toBeGreaterThan(1)
+    await expect(next.getByLabel("Keep for (days)")).toHaveValue("19")
+    await expect(page.getByText("Backup settings update requested")).toHaveCount(0)
+    expect(await writes(page)).toEqual(change === "hold-read" ? [] : sent({ schedule: weekly, retentionDays: 16 }))
+  })
+}
+
+test("manual requests use their own action and history; unfinished runs cannot be restored", async ({ page }) => {
+  await open(page, platform)
+  const restore = page.getByRole("button", { name: "Restore", exact: true })
+  await expect(restore.first()).toBeEnabled()
+  await expect(restore.last()).toBeDisabled()
+  await page.getByRole("button", { name: "Back up now" }).click()
+  await expect(page.getByText("Backup requested", { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.lists)).toBeGreaterThan(1)
+  expect(await writes(page)).toEqual([{ path: "/project/prj-aurora/cloud/a/action", cloud: scope, body: { action: "CREATE_BACKUP", data: {} } }])
+})
+
+test("closing the dialog before the read finishes cancels the pending submission", async ({ page }) => {
+  await open(page, { ...platform, change: "hold-read" })
+  const dialog = await schedule(page)
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
+  await page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.release?.())
+  await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeEnabled()
+  expect(await writes(page)).toEqual([])
+})
+
+test("a manual backup must read history again even when the first list is still pending", async ({ page }) => {
+  await open(page, { ...platform, change: "hold-list" })
+  await expect.poll(() => page.evaluate(() => !!(window as unknown as { dbTest: Trace }).dbTest.release)).toBe(true)
+  await page.getByRole("button", { name: "Back up now" }).click()
+  await expect(page.getByText("Backup requested", { exact: true })).toBeVisible()
+  await page.evaluate(() => (window as unknown as { dbTest: Trace }).dbTest.release?.())
+  await expect(page.getByText("after-request", { exact: true })).toBeVisible()
+  await expect(page.getByText("before-request", { exact: true })).toHaveCount(0)
+  expect(await writes(page)).toHaveLength(1)
+})
+
+test("a failed history read is not reported as an empty list", async ({ page }) => {
+  await open(page, { ...platform, change: "no-history" })
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load backup history" })).toBeVisible()
+  await expect(page.getByText("No backups found.")).toHaveCount(0)
+})
+
+test("malformed history does not offer a restore or break the page", async ({ page }) => {
+  await open(page, { ...platform, change: "malformed-history" })
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load backup history" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0)
+})
+
+test("the entire tab stays hidden without a configured provider store", async ({ page }) => {
+  await open(page, { ...platform, configured: false })
+  await expect(page.getByRole("tab", { name: "Backups" })).toHaveCount(0)
+  expect(await writes(page)).toEqual([])
+})

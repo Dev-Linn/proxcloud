@@ -39,8 +39,10 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
+import { DatabaseBackups } from "./DatabaseBackups"
+import { backupLocation } from "./backupPolicy"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
-import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location } from "@/lib/types"
+import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
 
@@ -229,7 +231,7 @@ function useDatabasesData(pid: string) {
     [qc, pid],
   )
 
-  return { dLocs, dScope, clusters, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase }
+  return { dLocs, dScope, clusters, locations, services, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase }
 }
 
 export default function DatabasesPage() {
@@ -484,9 +486,14 @@ export function DatabaseClusterDetailPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
-  const { clusters, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase } =
+  const { clusters, services, locations, serviceFor, enginesFor, platformVersionFor, rowServiceId, rowScope, invalidate, patchDatabase } =
     useDatabasesData(pid)
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId)
+  const rowLocation = resource && rowScope(resource)
+  const location = resource && backupLocation(resource, locations.data ?? [])
+  const backupService = resource && serviceFor(location?.serviceId ?? rowServiceId(resource))
+  const backupScope = !clusters.isError && !services.isError && !locations.isError && location?.serviceId === backupService?.id &&
+    services.data?.filter((s) => s.id === location?.serviceId).length === 1 ? location : undefined
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   const del = useMutation({
@@ -516,8 +523,8 @@ export function DatabaseClusterDetailPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void clusters.refetch()}
-              disabled={clusters.isFetching}
+              onClick={() => { void clusters.refetch(); void services.refetch(); void locations.refetch() }}
+              disabled={clusters.isFetching || services.isFetching || locations.isFetching}
               aria-label="Refresh"
             >
               <RefreshCw className={clusters.isFetching ? "size-4 animate-spin" : "size-4"} />
@@ -541,13 +548,15 @@ export function DatabaseClusterDetailPage() {
         />
       ) : (
         <DatabaseDetail
+          key={JSON.stringify([pid, resource.id, resource.externalId, rowLocation?.serviceId, rowLocation?.region])}
           pid={pid}
-          scope={rowScope(resource)}
+          scope={rowLocation}
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
           platformVersion={platformVersionFor(rowServiceId(resource))}
-          backupConfigured={!!serviceFor(rowServiceId(resource))?.databaseBackupConfigured}
+          backupService={backupService}
+          backupScope={backupScope}
           paramCatalog={serviceFor(rowServiceId(resource))?.databaseParameters}
           onDeleted={() => setDeleteOpen(true)}
           onPatch={(patch) => patchDatabase(resource.id, patch)}
@@ -1049,7 +1058,7 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, platformVersion, backupConfigured, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
@@ -1057,9 +1066,8 @@ function DatabaseDetail({
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   platformVersion: string
-  // False when the location has no backup object store — the backup surface stays hidden
-  // rather than offering a toggle that would write nowhere.
-  backupConfigured: boolean
+  backupService?: ProjectService
+  backupScope?: CloudScope
   // Per-engine tunable catalog from the service DTO — the configuration form renders from
   // this, so it can never offer a setting the server allowlist would reject.
   paramCatalog?: Record<string, unknown[]>
@@ -1086,22 +1094,9 @@ function DatabaseDetail({
   const [domainOpen, setDomainOpen] = useState(false)
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
   const [accessOpen, setAccessOpen] = useState(false)
-  const [backupOpen, setBackupOpen] = useState(false)
-  const navigate = useNavigate()
-  // Read live off the DB cluster, never from the cache: this list is what a customer picks a
-  // recovery point from, and a stale answer there is worse than a slow one.
-  const backupRuns = useMutation({
-    mutationFn: () =>
-      apiFetch<{ result?: BackupRun[] }>(`/project/${pid}/cloud/${resource.id}/action`, {
-        method: "POST",
-        body: { action: "LIST_BACKUPS", data: {} },
-        cloud: scope,
-      }),
-    onError: (e: Error) => toast.error(e.message),
-  })
-  const runs = (backupRuns.data?.result ?? []).slice(0, 10) as BackupRun[]
+  const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
-  const backupsOn = (d.backup as BackupState | undefined)?.enabled === true
+  const backupsOn = d.backup?.enabled === true
   const readEndpointOn = d.read_endpoint === true
   const [readOpen, setReadOpen] = useState(false)
   // The tunable catalog comes from the SERVER so the form can never offer a setting the
@@ -1200,12 +1195,7 @@ function DatabaseDetail({
         {/* One tab per concern, each carrying BOTH the current state and the controls that
             change it. The flat button row this replaces made every action look equally likely
             and told the customer nothing about what was already configured. */}
-        <Tabs
-          defaultValue="overview"
-          onValueChange={(v) => {
-            if (v === "backups" && !backupRuns.data && !backupRuns.isPending) backupRuns.mutate()
-          }}
-        >
+        <Tabs defaultValue="overview">
           <div className="-mx-1 overflow-x-auto px-1 pb-1">
             <TabsList className="w-max">
               <TabsTrigger value="overview">Overview</TabsTrigger>
@@ -1382,87 +1372,7 @@ function DatabaseDetail({
 
           {supports(engine, "BACKUP") && backupConfigured && (
             <TabsContent value="backups" className="mt-4">
-              <Card>
-                <CardHeader><CardTitle className="text-base">Backups</CardTitle></CardHeader>
-                <CardContent className="grid gap-3">
-                  <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                    <DbRow k="Scheduled backups" v={backupScheduleLabel((d.backup as BackupState) ?? {})} />
-                    <DbRow k="Retention" v={(d.backup as BackupState)?.retentionDays ? `${(d.backup as BackupState).retentionDays} days` : "kept forever"} />
-                  </dl>
-                  <p className="text-xs text-muted-foreground">
-                    This database archives continuously to the platform object store, so you can
-                    back up at any time and recover to a point in time. The schedule only adds
-                    unattended full backups on top.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        act("CREATE_BACKUP")
-                          .then(() => toast.success("Backup started"))
-                          .then(() => backupRuns.mutate())
-                          .catch((e: Error) => toast.error(e.message))
-                      }
-                    >
-                      Back up now
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={() => backupRuns.mutate()} disabled={backupRuns.isPending}>
-                      {backupRuns.isPending ? "Loading…" : "Refresh"}
-                    </Button>
-                    <Button size="sm" variant="outline" onClick={() => setBackupOpen(true)}>
-                      Schedule
-                    </Button>
-                  </div>
-                  {/* The history lives HERE rather than behind a dialog: the reason to look at a
-                      backup list is almost always to pick one to recover from, so the list and the
-                      Restore action belong on the same surface. */}
-                  <div className="grid gap-1">
-                    <div className="text-xs text-muted-foreground">Backups</div>
-                    {runs.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">
-                        {backupRuns.isPending
-                          ? "Loading…"
-                          : "No backups yet — the first one runs on the next schedule, or start one now."}
-                      </p>
-                    ) : (
-                      runs.map((b) => (
-                        <div key={b.name} className="flex items-center justify-between gap-3 border p-2 text-xs">
-                          <span className="truncate font-mono">{b.name}</span>
-                          <span className="flex shrink-0 items-center gap-3">
-                            <span className="text-muted-foreground">
-                              {timeAgo(b.finishedAt || b.startedAt || b.createdAt)}
-                            </span>
-                            <StatusBadge status={b.phase} />
-                            {supports(engine, "RESTORE") ? (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                // Only a finished copy can be recovered from; a running or failed
-                                // one would send the customer into a create that cannot succeed.
-                                disabled={String(b.phase ?? "").toLowerCase() !== "completed"}
-                                onClick={() => {
-                                  const q = new URLSearchParams({ restore: String(resource.externalId ?? resource.id), backup: b.name })
-                                  navigate(`/p/${pid}/databases?${q.toString()}`)
-                                }}
-                              >
-                                Restore
-                              </Button>
-                            ) : null}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  {supports(engine, "RESTORE") ? (
-                    <p className="text-xs text-muted-foreground">
-                      Restoring recovers into a NEW database — this one keeps running and is never
-                      written to. The recovery replays the archive to its end, so it includes
-                      changes made after the backup you pick; the form lets you stop at an earlier
-                      point in time instead.
-                    </p>
-                  ) : null}
-                </CardContent>
-              </Card>
+              <DatabaseBackups pid={pid} resource={resource} scope={backupScope} service={backupService} />
             </TabsContent>
           )}
 
@@ -1595,27 +1505,6 @@ function DatabaseDetail({
             const r = res as { username?: string; password?: string }
             if (r.password) setNewCredentials({ [r.username ?? username]: r.password })
             toast.success(`Password rotated for ${username}`)
-          }}
-        />
-      )}
-
-      {backupOpen && (
-        <BackupDialog
-          pid={pid}
-          scope={scope}
-          resourceId={resource.id}
-          backup={(d.backup as BackupState) ?? {}}
-          onClose={() => setBackupOpen(false)}
-          onSubmit={async (body) => {
-            await act("SET_BACKUP", body)
-            onPatch({ backup: { ...(d.backup as BackupState), ...body }, sync_status: "OutOfSync" })
-            toast.success(body.enabled ? "Backups updated" : "Backups disabled")
-            setBackupOpen(false)
-          }}
-          onRunNow={async () => {
-            await act("CREATE_BACKUP")
-            onPatch({ sync_status: "OutOfSync" })
-            toast.success("Backup started")
           }}
         />
       )}
@@ -2550,8 +2439,6 @@ type ParamDef = {
 }
 type LogEntry = { pod: string; container?: string; log?: string; error?: string }
 
-type BackupState = { enabled?: boolean; schedule?: string; retentionDays?: number }
-
 // The opt-in safety backup offered before the two actions that can lose data. Deliberately NOT
 // a promise that the change waits for the backup: gating on completion would let one stuck
 // backup block every later change to the database. Continuous archiving is the real guarantee —
@@ -2577,16 +2464,6 @@ function BackupFirstToggle({
     </div>
   )
 }
-// One row of backup history, as ListBackups normalises it across the three operators.
-type BackupRun = {
-  name: string
-  phase?: string
-  createdAt?: string
-  startedAt?: string
-  finishedAt?: string
-  error?: string
-}
-
 // What a "Restore this backup" click carries into the create form.
 //
 // Deliberately NOT a recovery time. Prefilling the backup's finish time looks right and loses
@@ -2600,165 +2477,6 @@ type BackupRun = {
 // backupName is for mysql, the one engine that recovers by naming a backup object.
 type InitialRestore = { sourceId: string; backupName?: string }
 
-// Common schedules, so nobody has to know cron. The value is the 5-FIELD form the server
-// stores; CNPG's six-field arity is the chart's problem, never the customer's.
-//
-// Weekly is the DEFAULT and it is listed first for that reason. Each run is a full copy of the
-// database, so a daily schedule at the same retention is seven times the object store; the log
-// ships continuously either way, so recovery still reaches any second in the window.
-const BACKUP_SCHEDULES = [
-  { value: "0 2 * * 0", label: "Weekly (Sunday 02:00)" },
-  { value: "0 2 * * *", label: "Daily at 02:00" },
-  { value: "0 * * * *", label: "Hourly" },
-  { value: "", label: "On demand only" },
-]
-
-// Backups: posture + history. The object store is operator config — nothing here names a
-// bucket, and the customer cannot point backups anywhere else.
-function BackupDialog({
-  pid, scope, resourceId, backup, onClose, onSubmit, onRunNow,
-}: {
-  pid: string
-  scope: CloudScope | undefined
-  resourceId: string
-  backup: BackupState
-  onClose: () => void
-  onSubmit: (body: { enabled: boolean; schedule: string; retentionDays: number }) => Promise<void>
-  onRunNow: () => Promise<void>
-}) {
-  // The store is always wired; this switch is the SCHEDULE, so it starts from whether one exists.
-  const [enabled, setEnabled] = useState(!!backup.schedule)
-  const [schedule, setSchedule] = useState(backup.schedule || "0 2 * * 0")
-  const [retention, setRetention] = useState(String(backup.retentionDays ?? 30))
-  const [pending, setPending] = useState(false)
-
-  // The list is read live off the database cluster, not from the cache: someone reading it is
-  // usually deciding what to restore, and a stale answer there is worse than a slow one.
-  const list = useMutation({
-    mutationFn: () =>
-      apiFetch<{ result?: BackupRun[] }>(`/project/${pid}/cloud/${resourceId}/action`, {
-        method: "POST",
-        body: { action: "LIST_BACKUPS", data: {} },
-        cloud: scope,
-      }),
-    onError: (e: Error) => toast.error(e.message),
-  })
-  const runs = (list.data?.result ?? []) as BackupRun[]
-  useEffect(() => {
-    list.mutate()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Backups</DialogTitle>
-          <DialogDescription>
-            This database already archives continuously to the platform object store — on-demand
-            backups and point-in-time recovery work without any of this. What you set here is the
-            unattended schedule and how long backups are kept.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="grid gap-4 py-2">
-          <div className="flex items-center justify-between border p-3">
-            <div>
-              <Label htmlFor="bk-enabled" className="text-sm font-medium">Scheduled backups</Label>
-              <div className="text-xs text-muted-foreground">
-                Turning this off only stops the unattended runs. Continuous archiving keeps going,
-                so you can still back up on demand and recover to a point in time.
-              </div>
-            </div>
-            <Switch id="bk-enabled" checked={enabled} onCheckedChange={setEnabled} />
-          </div>
-
-          {enabled && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="grid gap-2">
-                <Label>Schedule</Label>
-                <Select value={schedule} onValueChange={setSchedule}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {BACKUP_SCHEDULES.map((s) => (
-                      <SelectItem key={s.value || "ondemand"} value={s.value}>{s.label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  Each run is a full copy, so a more frequent schedule costs proportionally more
-                  storage. Recovery reaches any point in time either way.
-                </p>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="bk-ret">Keep for (days)</Label>
-                <Input id="bk-ret" value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric" placeholder="30" />
-                <p className="text-xs text-muted-foreground">0 keeps backups forever.</p>
-              </div>
-            </div>
-          )}
-
-          {(
-            <div className="grid gap-2">
-              <div className="flex items-center justify-between">
-                <Label>Recent backups</Label>
-                <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => list.mutate()} disabled={list.isPending}>
-                    {list.isPending ? "Loading…" : "Refresh"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => onRunNow().then(() => list.mutate()).catch((e: Error) => toast.error(e.message))}
-                  >
-                    Back up now
-                  </Button>
-                </div>
-              </div>
-              {runs.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {list.isPending ? "Loading…" : "No backups yet — the first one runs on the next schedule, or start one now."}
-                </p>
-              ) : (
-                <div className="grid gap-1">
-                  {runs.slice(0, 10).map((b) => (
-                    <div key={b.name} className="flex items-center justify-between border p-2 text-xs">
-                      <span className="font-mono">{b.name}</span>
-                      <span className="flex items-center gap-3">
-                        <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
-                        <StatusBadge status={b.phase} />
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button
-            disabled={pending}
-            onClick={() => {
-              const days = Number(retention)
-              if (!Number.isInteger(days) || days < 0 || days > 3650) {
-                return toast.error("Keep for must be 0–3650 days")
-              }
-              setPending(true)
-              onSubmit({ enabled: true, schedule: enabled ? schedule : "", retentionDays: days })
-                .catch((e: Error) => toast.error(e.message))
-                .finally(() => setPending(false))
-            }}
-          >
-            {pending ? "Applying…" : "Apply"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 // One definition row, matching the server detail page's layout.
 function DbRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
   return (
@@ -2767,14 +2485,6 @@ function DbRow({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
       <dd className={mono ? "font-mono text-xs break-all" : "text-sm"}>{v}</dd>
     </div>
   )
-}
-
-// Human wording for the stored 5-field cron, so the summary does not make the customer read
-// cron to find out when their backups run.
-function backupScheduleLabel(b: BackupState): string {
-  if (!b.schedule) return "On demand only"
-  const found = BACKUP_SCHEDULES.find((s) => s.value === b.schedule)
-  return found ? found.label : b.schedule
 }
 
 // The database's own log, read on demand from the engine pods' stdout and stored nowhere —
