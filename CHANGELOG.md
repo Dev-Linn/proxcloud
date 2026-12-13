@@ -385,6 +385,10 @@ release now `0.15.1`. The app chart, installer and Compose image defaults move t
   of the admin console by `web/admin/e2e/signin.spec.ts` (`npm run test:e2e`, mock mode). No CI job runs any of these
   tests: they are run by hand, and CI runs only the consoles' build and `test:smoke`. Not verified on a lab.
 
+- **Servers → Console opens the selected server in the new tab** (refs #930). When a sign-in has a destination,
+  the customer console waits for it instead of also opening the first project's dashboard. A normal sign-in at
+  `/` still opens the default dashboard. The browser test uses a real Keycloak and simulated server APIs.
+
 - **Admin API: a billing profile PUT changes only the contact and company fields** (#896, refs #890,
   `internal/platform/adminapi/billingprofiles.go`, `web/admin/src/docs/content/reference/billing-profiles.md`). The PUT
   replaced the whole stored profile with one built from its body. A PUT that carried only contact fields cleared the

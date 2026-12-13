@@ -61,6 +61,11 @@ export function setReturnPath(state: unknown) {
   pending = safeReturnPath((state as { returnTo?: unknown } | null | undefined)?.returnTo)
 }
 
+// Reading during render must not consume the return path. Only the router effect takes it.
+export function hasPendingReturnPath(): boolean {
+  return pending !== "" && pending !== "/"
+}
+
 export function takeReturnPath(): string {
   const p = pending
   pending = ""

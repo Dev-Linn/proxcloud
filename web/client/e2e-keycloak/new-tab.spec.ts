@@ -80,6 +80,95 @@ test("a new tab on a page of the console signs in by itself and shows that page"
   await expect(second).toHaveURL(`${consoleURL}/p/p1/servers?from=new-tab#list`)
 })
 
+// Project data must be present: a dashboard redirect from HomePage could otherwise go undetected.
+async function serveServer(context: BrowserContext) {
+  await serveConsole(context)
+  const server = { id: "vm1", type: "SERVER", data: { server: { name: "web-01", status: "ACTIVE" } } }
+  await context.route(`${consoleURL}/api/v1/project/p1/**`, (route) => {
+    const req = route.request()
+    const { pathname, searchParams } = new URL(req.url())
+    const reply = (data: unknown) => route.fulfill({ json: { data } })
+    switch (pathname.replace("/api/v1/project/p1/", "")) {
+      case "init": return reply({})
+      case "service":
+      case "public-networks": return reply([])
+      case "resource-types": return reply([{ serviceId: "compute", provider: "proxmox", region: "lab" }])
+      case "resource": return reply(searchParams.get("type") === "SERVER" ? [server] : [])
+      case "cloud/vm1": return reply(server)
+      case "cloud/vm1/action": {
+        const { action } = req.postDataJSON()
+        if (action === "GET_CONSOLE_STATE") return reply({ result: { status: "running", serialDisplay: true } })
+        if (action === "SERIAL_CONSOLE") return reply({ result: { url: "ws://localhost:5283/mock-serial" } })
+      }
+    }
+    return route.fallback()
+  })
+  await context.routeWebSocket(/mock-serial/, (socket) => { socket.send("OK") })
+  await context.route(`${consoleURL}/api/v1/init/p1`, (route) =>
+    route.fulfill({ json: { data: { id: "p1", menu: { items: { compute: { enabled: true } } } } } }),
+  )
+  await context.route(`${consoleURL}/api/v1/project`, (route) =>
+    route.fulfill({ json: { data: [{ id: "p1", name: "Test project" }] } }),
+  )
+  await context.route(`${consoleURL}/api/v1/features`, (route) => route.fulfill({ json: { data: [] } }))
+}
+
+const serverConsoleURL = `${consoleURL}/p/p1/servers/vm1/console`
+
+async function expectServerConsole(page: Page) {
+  await expect(page.getByRole("tab", { name: "Serial" })).toBeVisible({ timeout: 15_000 })
+  await expect(page).toHaveURL(serverConsoleURL)
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible()
+  await expect(passwordButton(page)).toHaveCount(0)
+}
+
+test("Servers > Console opens the selected server in a new tab without another sign-in click", async ({ context }) => {
+  await serveServer(context)
+  const first = await context.newPage()
+  await first.goto(`${consoleURL}/`)
+  await passwordButton(first).click()
+  await enterPassword(first)
+  await expect(first).toHaveURL(`${consoleURL}/p/p1/dashboard`)
+  await first.getByRole("link", { name: "Servers", exact: true }).click()
+  await first.getByRole("link", { name: "web-01", exact: true }).click()
+  await expect(first).toHaveURL(`${consoleURL}/p/p1/servers/vm1`)
+  const opened = context.waitForEvent("page")
+  await first.getByRole("button", { name: "Console", exact: true }).click()
+  await expectServerConsole(await opened)
+  await expect(first).toHaveURL(`${consoleURL}/p/p1/servers/vm1`)
+})
+
+test("a signed-out server console link returns to the server after interactive sign-in", async ({ context }) => {
+  await serveServer(context)
+  const page = await context.newPage()
+  await page.goto(serverConsoleURL)
+  await passwordButton(page).click()
+  await enterPassword(page)
+  await expectServerConsole(page)
+})
+
+for (const suffix of ["?from=bookmark", "#section"]) {
+  test(`a root bookmark ${suffix} shows the default project after sign-in`, async ({ context }) => {
+    await serveServer(context)
+    const page = await context.newPage()
+    await page.goto(`${consoleURL}/${suffix}`)
+    await passwordButton(page).click()
+    await enterPassword(page)
+    await expect(page).toHaveURL(`${consoleURL}/p/p1/dashboard`, { timeout: 10_000 })
+    await expect(projectConsole(page)).toBeVisible()
+  })
+}
+
+test("a root bookmark without a project keeps its query and fragment in a new tab", async ({ context }) => {
+  await serveConsole(context)
+  await signIn(context)
+  const page = await context.newPage()
+  const bookmark = `${consoleURL}/?from=bookmark#section`
+  await page.goto(bookmark)
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible({ timeout: 10_000 })
+  await expect(page).toHaveURL(bookmark)
+})
+
 test("two tabs opened at once both sign in by themselves", async ({ context }) => {
   await serveConsole(context)
   await signIn(context)
