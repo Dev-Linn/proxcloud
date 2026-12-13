@@ -210,6 +210,8 @@ export type ProjectQuotaUsage = {
 }
 
 export type Location = {
+  /** Only supplied on an enabled S3 location for callers with API access. */
+  s3Endpoint?: string
   serviceId?: string
   region?: string
   displayName?: string

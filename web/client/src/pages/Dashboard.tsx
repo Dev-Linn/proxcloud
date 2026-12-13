@@ -19,7 +19,7 @@ import {
   useProjectId, useProjectQuota, useUIMenu,
 } from "@/lib/hooks"
 import { fmtMoney, forecastExplanation, forecastLabel, timeAgo } from "@/lib/format"
-import type { CostInfo } from "@/lib/types"
+import type { CostInfo, Location } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
 
 // Stable slot assignment: sort categories so a service keeps its color across
@@ -76,6 +76,30 @@ function QuickActions({ pid }: { pid: string }) {
         ))}
       </div>
     </div>
+  )
+}
+
+// Use the same location data as the quota picker. Never request S3 credentials on the dashboard.
+function S3Endpoints({ pid, locations }: { pid: string; locations: Location[] }) {
+  const menu = useUIMenu(pid)
+  if (menu.isError || !menu.data?.menu?.items?.["object-store"]?.enabled) return null
+  const stores = locations.filter((loc) =>
+    (loc.provider === "ceph-s3" || loc.provider === "rustfs") && loc.resourceTypes?.includes("BUCKET") &&
+    loc.serviceId && loc.region && loc.s3Endpoint,
+  )
+  if (!stores.length) return null
+  return (
+    <section aria-label="Object storage connections" className="mb-6 divide-y border bg-card px-4">
+      {stores.map((store) => (
+        <div key={`${store.serviceId}/${store.region}`} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-3 text-sm">
+          <span className="font-medium">S3 endpoint</span>
+          <code className="min-w-0 select-all wrap-anywhere text-xs">{store.s3Endpoint}</code>
+          <span className="wrap-anywhere text-muted-foreground">
+            {store.serviceName || store.serviceId} · Region: {store.region}
+          </span>
+        </div>
+      ))}
+    </section>
   )
 }
 
@@ -218,6 +242,7 @@ export function DashboardPage() {
 
       {/* First thing on the page: what the user came to DO. Stats read; actions act. */}
       <QuickActions pid={pid} />
+      <S3Endpoints pid={pid} locations={locations ?? []} />
 
       {costLoading ? (
         <div className="grid gap-4 md:grid-cols-3">

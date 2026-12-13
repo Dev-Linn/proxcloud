@@ -14,7 +14,10 @@ const dbPorts: Record<string, number> = { postgresql: 5432, mysql: 3306, mariadb
 
 // --- Listing ----------------------------------------------------------------
 
-on("GET /project/:pid/resource-types", () => ({ data: locations }))
+// Override only the mock location response for dashboard compatibility scenarios.
+on("GET /project/:pid/resource-types", () => ({
+  data: (globalThis as { __mockLocations?: typeof locations }).__mockLocations ?? locations,
+}))
 // prj-staging is a site that serves less (handlers/platform.ts): its operator gave the project no public network.
 on("GET /project/:pid/public-networks", ({ params }) => ({ data: params.pid === "prj-staging" ? [] : publicNetworks }))
 on("GET /project/:pid/quota-usage", ({ params, opts }) => {

@@ -16,6 +16,8 @@ Within a bucket you upload, download, and delete objects, and organise them into
 
 ## S3 access keys
 
+The project dashboard lists the S3 endpoint and signing region for each available object store when you have API access. It does not request your access keys. If several stores are listed, the S3 access keys page shows credentials for the default store only. Use the endpoint and region shown next to those keys.
+
 Under **Storage → S3 access keys** you'll find your project's **S3 credentials** — an access key, a secret key, an endpoint, and a region. Point the AWS CLI or any S3 client at them:
 
 ```bash

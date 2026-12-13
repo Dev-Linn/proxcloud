@@ -77,6 +77,7 @@ export const locations: Location[] = [
     displayName: "Hanoi Object Storage",
     resourceTypes: ["BUCKET"],
     provider: "ceph-s3",
+    s3Endpoint: "https://s3.example.com",
     serviceName: "ProxCloud S3",
   },
   {

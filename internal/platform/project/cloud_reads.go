@@ -2,8 +2,13 @@ package project
 
 import (
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -164,7 +169,7 @@ var serviceResourceTypes = map[string][]string{
 // reads this and filters to the locations whose resourceTypes include the type being created (the FE
 // shows "no available locations" when the filtered list is empty). Only for an ACTIVE project.
 func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
-	_, p, ok := h.resolveForMember(w, r)
+	u, p, ok := h.resolveForMember(w, r)
 	if !ok {
 		return
 	}
@@ -172,6 +177,11 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		httpx.List(w, []any{})
 		return
 	}
+	// Look up the extra permission at most once, and only for projects with an S3 location.
+	canShowS3 := sync.OnceValue(func() bool {
+		return h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc) &&
+			!slices.Contains(h.svc.HiddenServices(r.Context()), "object-store")
+	})
 	out := []map[string]any{}
 	for _, svcID := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(r.Context(), svcID)
@@ -213,15 +223,43 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 			}
 			country, _ := rcfg["country"].(string)
 			displayName, _ := rcfg["displayName"].(string)
-			out = append(out, map[string]any{
+			location := map[string]any{
 				"name": name, "country": country, "displayName": displayName,
 				"serviceName": es.Name, "serviceId": es.ID, "region": regionName,
 				// provider ("proxmox" | "ceph-s3" | …) lets the create form label which backend a
 				// location belongs to.
 				"provider":      es.Provider(),
 				"resourceTypes": types,
-			})
+			}
+			if endpoint := s3LocationEndpoint(es, p, h.defaultRegion, regionName, types, canShowS3); endpoint != "" {
+				location["s3Endpoint"] = endpoint
+			}
+			out = append(out, location)
 		}
 	}
 	httpx.List(w, out)
+}
+
+// Use the signing region of tryTenantClient and CephConfig. A location never
+// needs the project's access keys, the provider's admin URL or website URL.
+func s3LocationEndpoint(es *externalservice.ExternalService, p *Project, fallback, region string, types []string, allowed func() bool) string {
+	if !es.IsObjectStore() || !slices.Contains(types, cloud.TypeBucket) || !allowed() {
+		return ""
+	}
+	signing := p.ServiceRegion(es.ID)
+	if signing == "" {
+		signing = fallback
+	}
+	if signing == "" {
+		signing = es.CephRegion()
+	}
+	if signing == "" || signing != region {
+		return ""
+	}
+	endpoint := strings.TrimRight(es.S3Endpoint(), "/")
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(endpoint, "?#") {
+		return ""
+	}
+	return endpoint
 }
