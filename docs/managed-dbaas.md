@@ -294,6 +294,14 @@ POST /api/v1/project/{projectId}/cloud
 search. Use the same major version as the source. mariadb replays binlogs to `targetTime` only
 when the source ran replication, otherwise it lands on the nearest physical backup.
 
+For PostgreSQL, select the source database's **service and region** and the same PostgreSQL major.
+The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
+Before creating anything, the portal also reads the source Application on that service. Its chart values must
+be synced and point to the configured backup store; the database itself can be degraded. A conflict (`409`)
+means the source could not be confirmed. Refresh the database and check its backup settings. If the cluster
+cannot be read (`503`), wait until it is available. Neither check verifies that a base backup and enough WAL
+exist to reach the requested time. PostgreSQL recovery uses the archive and optional time, not a named backup.
+
 ## Pricing (DigitalOcean parity)
 
 The seed price plan carries **one `database_cluster` rule per engine** (filter `engine eq …`),

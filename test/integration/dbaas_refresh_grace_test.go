@@ -43,17 +43,31 @@ type dbKube struct {
 	down            bool   // the cluster cannot be read
 	lbDown          string // the database whose load balancer Service cannot be read; "" = none
 	asked           int    // lists of the Applications since the last change
+	appReads        []string
+	createWrites    int // includes setup writes that precede ApplyApplication
 }
 
 func (k *dbKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.createWrites++
 	return nil
 }
-func (k *dbKube) ApplyNetworkPolicy(context.Context, map[string]any) error { return nil }
+func (k *dbKube) ApplyNetworkPolicy(context.Context, map[string]any) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.createWrites++
+	return nil
+}
 func (k *dbKube) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.createWrites++
 	return nil
 }
 func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 	k.mu.Lock()
+	k.createWrites++
 	k.apps[app["metadata"].(map[string]any)["name"].(string)] = app
 	then := k.onApply
 	k.onApply = nil
@@ -62,6 +76,25 @@ func (k *dbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 		then()
 	}
 	return nil
+}
+func (k *dbKube) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.appReads = append(k.appReads, ns+"/"+name)
+	if k.down {
+		return nil, errors.New("private fixture diagnostic")
+	}
+	app := k.apps[name]
+	if app == nil || app["metadata"].(map[string]any)["namespace"] != ns {
+		return nil, nil
+	}
+	raw, err := json.Marshal(app)
+	if err != nil {
+		return nil, err
+	}
+	var copy map[string]any
+	err = json.Unmarshal(raw, &copy)
+	return copy, err
 }
 func (k *dbKube) ListApplications(_ context.Context, _, selector string) ([]map[string]any, error) {
 	k.mu.Lock()

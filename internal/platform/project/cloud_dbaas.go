@@ -70,10 +70,18 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
 		return
 	}
-	// Restore reads another database's backups, so PROVE the source is one of this project's
-	// databases and shares the engine. Without this check a customer could name any database id
-	// on the platform and recover someone else's data into their own instance.
-	if spec.RestoreFrom != nil {
+	region := proj.ServiceRegion(es.ID)
+	if region == "" {
+		region = es.DbaasRegion()
+	}
+	// A PostgreSQL physical restore uses the destination provider's store.
+	// Check the source before CreateDatabase makes even the namespace writes.
+	if spec.RestoreFrom != nil && spec.Engine == dbaas.EnginePostgreSQL {
+		if err := h.checkPostgresRestore(r, proj, es, ds, region, spec); err != nil {
+			h.fail(w, err)
+			return
+		}
+	} else if spec.RestoreFrom != nil {
 		src, err := h.dbaasSourceForRestore(r.Context(), proj, spec)
 		if err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
@@ -94,10 +102,6 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		return
 	}
 	now := time.Now().UTC()
-	region := proj.ServiceRegion(es.ID)
-	if region == "" {
-		region = es.DbaasRegion()
-	}
 	cr := &cloud.CloudResource{
 		ServiceID: es.ID, Region: region, ProjectID: proj.ID,
 		Type: cloud.TypeDatabaseCluster, ExternalID: spec.ID,
@@ -924,6 +928,14 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		obj, ok := raw.(map[string]any)
 		if !ok {
 			return spec, fmt.Errorf("restoreFrom must be an object")
+		}
+		if spec.Engine == dbaas.EnginePostgreSQL {
+			// Do not silently turn a malformed recovery target into "latest".
+			if raw, present := obj["targetTime"]; present {
+				if text, ok := raw.(string); !ok || (text != "" && strings.TrimSpace(text) == "") {
+					return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
+				}
+			}
 		}
 		spec.RestoreFrom = &dbaas.RestoreSource{
 			SourceID:   strings.TrimSpace(strAny(obj["sourceDatabaseId"])),
