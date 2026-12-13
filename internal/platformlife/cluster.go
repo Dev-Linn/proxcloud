@@ -472,6 +472,10 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				}
 				if msg != "" {
 					detail = strings.TrimSuffix(msg+"; "+detail, "; ")
+				} else if a.c.Feature == FeatureSandbox && x.in.Spec.sandboxMode() == SandboxShared {
+					if hint := sandboxPrepullHint(ctx, target, a, live); hint != "" {
+						detail = strings.TrimSpace(hint + " " + detail)
+					}
 				}
 				if why == "" && detail != "" {
 					why = " " + a.name() + ": " + detail

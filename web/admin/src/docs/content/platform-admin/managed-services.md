@@ -107,6 +107,8 @@ The page lists the stages and reads the run every few seconds:
 - A stage that did not work yet and is trying again shows why and what you can do meanwhile, before its time limit ends the run. A cluster that has just started (the seed after a restart) refuses ProxCloud's credential for some seconds; the stage says so and tries again, and fails only when it is refused five times on end (about four minutes).
 - If ProxCloud itself stopped during a run, the run is shown as failed with `job_dead`. **Retry** or **Remove managed services** goes on; until then the settings cannot be saved.
 
+With shared sandboxes, step 9 can show a `template-prepull` pod and the built-in image it is waiting on. `PodInitializing` alone does not mean the download is progressing. For `ErrImagePull` or `ImagePullBackOff`, check the pod events in `sandbox-system` on the platform cluster. If the wave times out, wait for `template-prepull` to be ready and fix any other reported issue, then press **Retry**. A failed run does not finish automatically.
+
 ## When a run fails
 
 The failed stage shows a code, a message and what to do.

@@ -1283,6 +1283,13 @@ The code interpreter's startup uses the provider's phased readiness budget; size
 site. Historical SB5 measurements under the former fixed 50 s limit took 37–40 s at 1 vCPU on an idle nested node
 and failed on a busy node; they are not a current startup SLA.
 
+On a managed platform with placement `shared`, the `template-prepull` DaemonSet in `sandbox-system` prepares
+the two images in order. During a build or upgrade the `pc-platform-sandbox` row can name one waiting pod,
+the image and its Kubernetes waiting reason. This is not a download counter. If the wave times out, check
+the pod events and the DaemonSet before [retrying the run](managed-services.md#how-long-running-states-look).
+This check uses the run's existing workload client. It neither changes the sandbox provider's permissions nor
+adopts a template.
+
 ### 5.5 Measured on the lab (2026-11-08)
 
 A compose stack on this branch (`pc-sb5`, scheduler off, jobs by trigger) with its own Proxmox provider (pool prefix

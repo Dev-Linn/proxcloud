@@ -2152,6 +2152,12 @@ A Remove has three stages: Delete the platform cluster (`remove-cluster`, 45 min
   to 5 minutes and the retry counter goes up. The row shows the code the stage would fail with, the message, what
   you can do meanwhile and `must finish by`. This is normal during stages 2, 4, 7 and 9: an import,
   a boot, a kubeadm join and a chart sync take minutes.
+- With shared sandboxes, a `Synced/Progressing` row for `pc-platform-sandbox` in stage 9 can name a
+  `template-prepull` pod and the built-in image its init container is waiting on. `PodInitializing`
+  does not prove the download is making progress. For `ErrImagePull` or `ImagePullBackOff`, check
+  the pod events on the platform cluster for the cause. The wave still has 20 minutes. If it times
+  out, wait for the DaemonSet to be ready and fix any other reported issue before **Retry**. A
+  failed run does not register the providers or finish the upgrade when the images arrive later.
 - A stage fails when its time limit passes (with the code it was waiting on, or `<stage>_timeout`
   when it had none), after 40 passing errors, or at once on a refusal: a Proxmox 4xx other than 429, a
   Kubernetes 4xx other than 401, 403, 409 and 429 (for 401 and 403 see below), a failed Proxmox task, a
