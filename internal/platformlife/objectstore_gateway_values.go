@@ -48,7 +48,7 @@ func storeGatewayValues(b *BOM, in *Installation, siteDomain, image string) (nam
 		return "", nil, errors.New("platform: invalid installation for the gateway preview")
 	}
 	s := in.Spec.ObjectStore
-	if s.StorageProfile != "std" || s.TenantSizeGiB < 1 || s.TenantSizeGiB > 65536 || s.InternalCapacityGiB < 1 || s.InternalCapacityGiB > 65536 {
+	if _, ok := s.storePairBytes(); !ok {
 		return "", nil, errors.New("platform: both stores need explicit capacities on std")
 	}
 	domain := strings.TrimSuffix(strings.TrimSpace(siteDomain), ".")
