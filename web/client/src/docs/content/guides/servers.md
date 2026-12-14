@@ -23,7 +23,11 @@ There is no console log: Proxmox keeps no record of what a server printed on its
 
 The **Overview** tab has a panel, **Connect**. It says what applies on your site: the SSH command when the server has a public address; where to attach one when the site offers a public network; and, when the site offers none, that nothing outside your networks can reach the server and how to log in anyway (**Set password**, then the **Serial** console, or SSH from another server on the same network).
 
-The console page has two tabs. **Serial** is a text terminal on the server's serial port, and **Graphical (VNC)** is its screen. A server made from a cloud image shows its screen on the serial port, so the page opens on **Serial** for it and the graphical tab only shows one line saying so. A serial port replays nothing: press **Enter** to get the login prompt. Logging in there needs a password (**More actions → Set password**); a key pair alone is for SSH. When the server is stopped or started again, an open serial session ends: the page says **Disconnected** within about ten seconds and offers **Reconnect**.
+The console page has two tabs. **Serial** is a text terminal on the server's serial port, and **Graphical (VNC)** shows its screen. If the server uses its serial port as its display, the page opens on **Serial** and the graphical tab only shows one line saying so.
+
+**Connected** means the serial connection is open, not that the guest has displayed a login prompt. The terminal does not replay earlier output. If you expect a login prompt, click inside the terminal and press **Enter**. If it stays quiet, check **Graphical (VNC)**; not every guest offers a serial login. To move keyboard focus out of the terminal, press **Ctrl+Shift+Space**.
+
+Logging in there needs a password (**More actions → Set password**); a key pair alone is for SSH. When the server is stopped or started again, an open serial session ends: the page says **Disconnected** within about ten seconds and offers **Reconnect**.
 
 Actions the cloud behind your project can't perform are not shown; on Proxmox there is no rescue action. With password login the password is set on the image's default account. The server's **Network** tab lists the addresses the guest reports.
 

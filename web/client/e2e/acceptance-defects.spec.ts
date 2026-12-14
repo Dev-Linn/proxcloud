@@ -98,7 +98,7 @@ test("the console opens on Serial for a serial display, says to press Enter, and
   await page.goto(`${P}/servers/res-server-001/console`)
   await expect(page.getByRole("tab", { name: "Serial" })).toHaveAttribute("aria-selected", "true")
   await expect(page.getByText("Connected", { exact: true })).toBeVisible()
-  await expect(page.locator(".xterm-rows")).toContainText("Press Enter to see the login prompt")
+  await expect(page.locator(".xterm-rows")).toContainText("Click the terminal, then press Enter")
 
   // The Graphical tab says why it shows one line.
   await page.getByRole("tab", { name: "Graphical (VNC)" }).click()

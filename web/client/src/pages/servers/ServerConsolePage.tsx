@@ -9,7 +9,7 @@
 //     pasting is done by SYNTHESISING KEYSTROKES ("Send text").
 //   Serial — a plain text stream (the guest's ttyS0) rendered in a real terminal, so selection,
 //     copy and paste are native. This is the one to use for command work.
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { Link, useParams } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 import RFB from "@novnc/novnc"
@@ -69,6 +69,7 @@ export default function ServerConsolePage() {
   const { data: server } = useCloudResource(pid, resourceId)
   // The tab the user picked, or none yet: then the page opens on the console that shows something.
   const [picked, setPicked] = useState<string | null>(null)
+  const serialPointer = useRef<HTMLButtonElement | null>(null)
 
   // useCloudScope builds a fresh object every render, so the console effects depend on these
   // primitives instead — depending on the object reconnects the socket on EVERY render.
@@ -107,7 +108,13 @@ export default function ServerConsolePage() {
       <Tabs value={tab} onValueChange={setPicked}>
         <TabsList>
           <TabsTrigger value="vnc">Graphical (VNC)</TabsTrigger>
-          <TabsTrigger value="serial">Serial</TabsTrigger>
+          <TabsTrigger
+            value="serial"
+            onPointerDown={(e) => { if (e.button === 0) serialPointer.current = e.currentTarget }}
+            onBlur={() => { serialPointer.current = null }}
+          >
+            Serial
+          </TabsTrigger>
         </TabsList>
 
         {/* Mount-gated so only the visible console holds a socket open. */}
@@ -123,7 +130,7 @@ export default function ServerConsolePage() {
         </TabsContent>
         <TabsContent value="serial" className="mt-3">
           {ready && tab === "serial" ? (
-            <SerialConsole pid={pid} resourceId={resourceId} cloud={{ serviceId: serviceId!, region: region! }} />
+            <SerialConsole pid={pid} resourceId={resourceId} cloud={{ serviceId: serviceId!, region: region! }} pointerTab={serialPointer} />
           ) : null}
         </TabsContent>
       </Tabs>
@@ -346,11 +353,18 @@ function VncConsole({ pid, resourceId, cloud }: { pid: string; resourceId: strin
 }
 
 // ── Serial ───────────────────────────────────────────────────────────────────────────────────
-function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: string; cloud: Scope }) {
+function SerialConsole({ pid, resourceId, cloud, pointerTab }: {
+  pid: string
+  resourceId: string
+  cloud: Scope
+  pointerTab: RefObject<HTMLButtonElement | null>
+}) {
   const hostRef = useRef<HTMLDivElement>(null)
+  const reconnectRef = useRef<HTMLButtonElement>(null)
   const [state, setState] = useState<ConsoleState>("connecting")
   const [message, setMessage] = useState("")
   const [attempt, setAttempt] = useState(0)
+  const [quiet, setQuiet] = useState(false)
 
   const { serviceId, region } = cloud
 
@@ -361,8 +375,12 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
     let observer: ResizeObserver | null = null
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let watch: ReturnType<typeof setInterval> | undefined
+    let authed = false
+    let lastOutput = 0
+    const initialFocus = document.activeElement
     setState("connecting")
     setMessage("")
+    setQuiet(false)
 
     void (async () => {
       try {
@@ -381,9 +399,25 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
         term.open(hostRef.current)
         fit.fit()
 
-        // Ctrl+C / Ctrl+V belong to the guest shell (SIGINT / literal), so copy & paste use the
-        // terminal convention of Ctrl+Shift+C / Ctrl+Shift+V.
+        // Ignore input while connecting. Never queue keys for a later connection.
+        const encoder = new TextEncoder()
+        const sendInput = (data: string) => {
+          if (cancelled || !authed || ws?.readyState !== WebSocket.OPEN) return
+          const bytes = encoder.encode(data)
+          ws.send(new Uint8Array([...encoder.encode(`0:${bytes.length}:`), ...bytes]))
+        }
+
+        // Tab belongs to the guest shell. Provide a way back to the page
+        // without forwarding the escape shortcut or typing into the guest.
         term.attachCustomKeyEventHandler((e) => {
+          if (e.code === "Space" && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+            if (e.type === "keydown") {
+              e.preventDefault()
+              reconnectRef.current?.focus()
+            }
+            return false
+          }
+          // Leave plain Ctrl+C and Ctrl+V to the guest.
           if (!e.ctrlKey || !e.shiftKey || e.type !== "keydown") return true
           if (e.key === "C" || e.key === "c") {
             const sel = term?.getSelection()
@@ -391,12 +425,11 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
             return false
           }
           if (e.key === "V" || e.key === "v") {
-            void navigator.clipboard?.readText().then((t) => {
-              if (t && ws?.readyState === WebSocket.OPEN) {
-                const data = new TextEncoder().encode(t)
-                ws.send(new Uint8Array([...new TextEncoder().encode(`0:${data.length}:`), ...data]))
-              }
-            })
+            if (authed) {
+              void navigator.clipboard?.readText().then((text) => {
+                if (text) sendInput(text)
+              })
+            }
             return false
           }
           return true
@@ -404,15 +437,8 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
 
         // Proxmox termproxy framing: the session opens with "<user>:<ticket>\n" (ProxCloud's proxy sends it) and
         // answers "OK"; after that input is "0:<bytes>:<data>", a resize "1:<cols>:<rows>:" and a keep-alive "2".
-        const encoder = new TextEncoder()
-        const sendInput = (data: string) => {
-          if (ws?.readyState !== WebSocket.OPEN) return
-          const bytes = encoder.encode(data)
-          const frame = new Uint8Array([...encoder.encode(`0:${bytes.length}:`), ...bytes])
-          ws.send(frame)
-        }
         const sendSize = () => {
-          if (ws?.readyState === WebSocket.OPEN && term) ws.send(encoder.encode(`1:${term.cols}:${term.rows}:`))
+          if (authed && ws?.readyState === WebSocket.OPEN && term) ws.send(encoder.encode(`1:${term.cols}:${term.rows}:`))
         }
 
         observer = new ResizeObserver(() => {
@@ -427,7 +453,6 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
 
         ws = new WebSocket(url, ["binary"])
         ws.binaryType = "arraybuffer"
-        let authed = false
         ws.onopen = () => {
           if (cancelled) return
           keepAlive = setInterval(() => {
@@ -435,7 +460,7 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
           }, 30_000)
         }
         ws.onmessage = (e: MessageEvent) => {
-          if (!term) return
+          if (cancelled || !term) return
           let bytes = typeof e.data === "string" ? encoder.encode(e.data) : new Uint8Array(e.data as ArrayBuffer)
           if (!authed) {
             if (bytes[0] !== 0x4f || bytes[1] !== 0x4b) { // "OK"
@@ -448,10 +473,24 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
             bytes = bytes.slice(2)
             setState("connected")
             sendSize()
+            // The tab gets focus after pointer-down mounts this pane. The
+            // overlay's Reconnect button disappears, leaving focus on body.
+            // Don't interrupt keyboard tab navigation or another control.
+            const active = document.activeElement
+            if (
+              (active === document.body && (initialFocus === active || !initialFocus?.isConnected)) ||
+              (active === reconnectRef.current && active === initialFocus && attempt > 0) ||
+              (active !== null && active === pointerTab.current)
+            ) {
+              term.focus()
+            }
             // A serial port replays nothing: the screen stays empty until the guest prints again.
-            term.write("\x1b[2mConnected. Press Enter to see the login prompt.\x1b[0m\r\n")
+            term.write("\x1b[2mConnected. Click the terminal, then press Enter if you need a login prompt.\x1b[0m\r\n")
             const connectedAt = Date.now()
+            lastOutput = connectedAt
             watch = setInterval(() => {
+              // Silence is not a disconnect. Never probe a guest by typing into it.
+              if (Date.now() - lastOutput >= 30_000) setQuiet(true)
               void fetchConsoleInfo(pid, resourceId, { serviceId, region })
                 .then((info) => {
                   if (cancelled || !consoleSessionEnded(info, Date.now() - connectedAt)) return
@@ -463,7 +502,11 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
                 .catch(() => undefined) // a failed read says nothing about the session
             }, 10_000)
           }
-          term.write(bytes)
+          if (bytes.length) {
+            lastOutput = Date.now()
+            setQuiet(false)
+            term.write(bytes)
+          }
         }
         ws.onerror = () => {
           if (cancelled) return
@@ -471,6 +514,7 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
           setMessage("Serial console connection failed. Is the serial console enabled for this region?")
         }
         ws.onclose = () => {
+          clearInterval(keepAlive)
           clearInterval(watch)
           if (cancelled) return
           setState((s) => (s === "error" ? s : "disconnected"))
@@ -496,20 +540,20 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
       }
       term?.dispose()
     }
-  }, [pid, resourceId, serviceId, region, attempt])
+  }, [pid, resourceId, serviceId, region, attempt, pointerTab])
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <StatusDot state={state} />
         <div className="ml-auto">
-          <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+          <Button ref={reconnectRef} variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
             <RefreshCw className={cn("size-4", state === "connecting" && "animate-spin")} /> Reconnect
           </Button>
         </div>
       </div>
 
-      <div className="relative min-h-[55vh] overflow-hidden border bg-black p-2">
+      <div className="relative min-h-[55vh] overflow-hidden border bg-black p-2 focus-within:ring-2 focus-within:ring-ring">
         <div ref={hostRef} className="size-full min-h-[52vh]" />
         {state === "error" || state === "disconnected" ? (
           <div className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center">
@@ -522,9 +566,13 @@ function SerialConsole({ pid, resourceId, cloud }: { pid: string; resourceId: st
           </div>
         ) : null}
       </div>
+      <p role="status" className="text-sm">
+        {state === "connected" && quiet &&
+          "No new serial output for 30 seconds. If you expected a login prompt, click the terminal and press Enter or try Graphical (VNC)."}
+      </p>
       <p className="text-xs text-muted-foreground">
-        Select text to copy with Ctrl+Shift+C, paste with Ctrl+Shift+V — plain Ctrl+C still goes to
-        the guest as SIGINT. Press Enter if the login prompt has not been drawn yet.
+        Ctrl+Shift+Space returns focus to Reconnect. Copy with Ctrl+Shift+C and paste with Ctrl+Shift+V.
+        Plain Ctrl+C still goes to the guest as SIGINT.
       </p>
     </div>
   )
