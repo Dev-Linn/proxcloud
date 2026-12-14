@@ -9,7 +9,11 @@ import (
 func TestObjectStoreLifecycleRefusals(t *testing.T) {
 	for name, mark := range map[string]func(*Installation){
 		"desired pair only": func(in *Installation) { in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true} },
-		"partial tenant":    func(in *Installation) { in.Status.Components = []ComponentStatus{{Name: "objectstore"}} },
+		"unknown send outcome": func(in *Installation) {
+			in.Status.StoreClaims = &StoreClaimJournal{Tenant: StoreClaimReceipt{Sent: true}}
+		},
+		"empty journal":  func(in *Installation) { in.Status.StoreClaims = &StoreClaimJournal{} },
+		"partial tenant": func(in *Installation) { in.Status.Components = []ComponentStatus{{Name: "objectstore"}} },
 		"internal claim": func(in *Installation) {
 			in.Status.Volumes = []Volume{{Component: "objectstore-internal", PVC: "private/claim"}}
 		},
@@ -39,7 +43,8 @@ func TestObjectStoreLifecycleRefusals(t *testing.T) {
 					t.Errorf("%s: %s, disabled=%d, Kubernetes=%d, PVE=%d", kind, end, p.disabled, p.k8sWrites(), len(p.pve.writes))
 				}
 				_, after, kept := p.state.snapshot()
-				if !reflect.DeepEqual(before.Spec, after.Spec) || !reflect.DeepEqual(creds, kept) || !reflect.DeepEqual(before.Status.Components, after.Status.Components) || !reflect.DeepEqual(before.Status.Volumes, after.Status.Volumes) {
+				if !reflect.DeepEqual(before.Spec, after.Spec) || !reflect.DeepEqual(creds, kept) || !reflect.DeepEqual(before.Status.Components, after.Status.Components) ||
+					!reflect.DeepEqual(before.Status.StoreClaims, after.Status.StoreClaims) || !reflect.DeepEqual(before.Status.Volumes, after.Status.Volumes) {
 					t.Fatal("a failed resume discarded installation state")
 				}
 			}
@@ -75,6 +80,7 @@ func TestObjectStoreCancelRetainsPartialPair(t *testing.T) {
 			p.mutate(func(run *Run, in *Installation, _ *Secrets) {
 				run.CancelRequested = true
 				in.Status.Volumes = []Volume{{Component: "objectstore", PVC: "tenant/data"}}
+				in.Status.StoreClaims = &StoreClaimJournal{Internal: StoreClaimReceipt{Sent: true}}
 			})
 			if kind == RunRemove {
 				p.upTo(StageRemoveSecrets)
@@ -85,6 +91,7 @@ func TestObjectStoreCancelRetainsPartialPair(t *testing.T) {
 			}
 			run, after, kept := p.state.snapshot()
 			if run.State != RunCancelled || run.FinishedAt == nil || !after.ObjectStoreBlocked() ||
+				!reflect.DeepEqual(before.Status.StoreClaims, after.Status.StoreClaims) ||
 				!reflect.DeepEqual(before.Status.Volumes, after.Status.Volumes) || !reflect.DeepEqual(secrets, kept) {
 				t.Fatal("cancellation lost the retained claim or its installation state")
 			}

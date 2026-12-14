@@ -174,6 +174,8 @@ type Status struct {
 	Components        []ComponentStatus `json:"components,omitempty"`
 	Volumes           []Volume          `json:"volumes,omitempty"`
 	Providers         *ProviderIDs      `json:"providers,omitempty"`
+	// StoreClaims survives a failed run, even before a single volume exists.
+	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
 	// TenantsAttach is the spec.tenants.attach the register stage applied last ("" = none was): a run acts on the
 	// choice only when it differs, so an apply never undoes what the operator changed on a provider since.
 	TenantsAttach string `json:"tenantsAttach,omitempty"`

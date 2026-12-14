@@ -44,7 +44,7 @@ func (p pendingStorePair) matches(b *BOM, in *Installation, inv *kamajik8s.Volum
 }
 
 // Both first-binding observations and pending comparisons require the same
-// operation and class, with no existing installation record for either store.
+// operation and class, with no component or volume recorded for either store.
 func (p pendingStorePair) firstStorePair(b *BOM, in *Installation, inv *kamajik8s.VolumeInventory) (storeGatewayRoute, bool) {
 	if in == nil || !storeInstallationID.MatchString(p.InstallationID) || p.InstallationID != in.ID ||
 		inv == nil || len(inv.Claims) != 2 || inv.PVs == nil || in.Validate() != nil {
@@ -58,6 +58,10 @@ func (p pendingStorePair) firstStorePair(b *BOM, in *Installation, inv *kamajik8
 	}
 	route, err := b.storeGateway()
 	if err != nil || !p.validIDs() || !p.matchesClass(inv.Class, in.Spec.Storage.Boot) {
+		return storeGatewayRoute{}, false
+	}
+	// An independent pair cannot override an incomplete or different journal.
+	if journal := in.Status.StoreClaims; journal != nil && !journal.matches(in, route, p) {
 		return storeGatewayRoute{}, false
 	}
 	for _, existing := range in.Status.Volumes {

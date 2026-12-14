@@ -27,9 +27,9 @@ func isStoreComponent(name string) bool {
 }
 
 // ObjectStoreBlocked is independent of Installed: a partial first apply can
-// leave just one component or volume and no successfully installed BOM.
+// leave just a create intent and no volume, component or installed BOM.
 func (in *Installation) ObjectStoreBlocked() bool {
-	return (in.Spec.ObjectStore != nil && in.Spec.ObjectStore.Enabled) ||
+	return in.Status.StoreClaims != nil || (in.Spec.ObjectStore != nil && in.Spec.ObjectStore.Enabled) ||
 		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) ||
 		slices.ContainsFunc(in.Status.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
 }
@@ -42,15 +42,29 @@ func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {
 	return &value
 }
 
+// A partial journal may not identify its installation, run or storage correctly.
+// Freeze the actual context read under lock, not what the journal claims it was.
+type storeClaimContext struct {
+	installation, service, run, boot string
+}
+
+func (in *Installation) storeClaimContext() storeClaimContext {
+	if in.Status.StoreClaims == nil {
+		return storeClaimContext{}
+	}
+	return storeClaimContext{in.ID, in.ServiceID, in.LastRunID, in.Spec.Storage.Boot}
+}
+
 // A boolean is insufficient: a callback could drop just one of the two stores.
 // Copy the matching rows before calling it, including the nested timestamp.
 type storeInventory struct {
 	components []ComponentStatus
 	volumes    []Volume
+	claims     *StoreClaimJournal
 }
 
 func (st *Status) storeInventory() storeInventory {
-	var out storeInventory
+	out := storeInventory{claims: st.StoreClaims.clone()}
 	for _, c := range st.Components {
 		if !isStoreComponent(c.Name) {
 			continue
@@ -71,7 +85,7 @@ func (st *Status) storeInventory() storeInventory {
 
 func (saved storeInventory) matches(st *Status) bool {
 	current := st.storeInventory()
-	return slices.Equal(saved.volumes, current.volumes) && reflect.DeepEqual(saved.components, current.components)
+	return reflect.DeepEqual(saved.claims, current.claims) && slices.Equal(saved.volumes, current.volumes) && reflect.DeepEqual(saved.components, current.components)
 }
 
 func (s *ObjectStoreSpec) equal(other *ObjectStoreSpec) bool {

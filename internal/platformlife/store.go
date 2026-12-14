@@ -186,12 +186,14 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, change func(ol
 		// pair as the comparison and audit baseline under the run lock.
 		input := old
 		input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
+		input.Status.StoreClaims = old.Status.StoreClaims.clone()
 		inventory := old.Status.storeInventory()
+		claims := old.storeClaimContext()
 		next, err := change(input)
 		if err != nil {
 			return err
 		}
-		if !inventory.matches(&next.Status) {
+		if claims != next.storeClaimContext() || !inventory.matches(&next.Status) {
 			return ErrObjectStorePreserved
 		}
 		if err := next.Spec.PreserveObjectStore(&old.Spec); err != nil {

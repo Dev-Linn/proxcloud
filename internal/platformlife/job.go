@@ -362,12 +362,17 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 			return ErrNotFound
 		}
 		settings, inventory := in.Spec.ObjectStore.clone(), in.Status.storeInventory()
+		claims := in.storeClaimContext()
+		originalRun, originalInstallation := run.ID, run.InstallationID
 		if err := fn(run, in, sec); err != nil {
 			return err
 		}
 		// A failed or cancelled run may record its outcome, but a checkpoint
 		// must not change the pair or erase either member's ownership records.
-		if !settings.equal(in.Spec.ObjectStore) || !inventory.matches(&in.Status) {
+		if inventory.claims != nil && (run.ID != originalRun || run.InstallationID != originalInstallation) {
+			return ErrObjectStorePreserved
+		}
+		if claims != in.storeClaimContext() || !settings.equal(in.Spec.ObjectStore) || !inventory.matches(&in.Status) {
 			return ErrObjectStorePreserved
 		}
 		if err := s.SaveRun(tc, run); err != nil {

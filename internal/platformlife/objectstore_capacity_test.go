@@ -120,6 +120,7 @@ func TestStoreCapacityUnknown(t *testing.T) {
 		"no nodes":             func(f *capacityFixture) { f.in.Spec.Clusters[0].NodeGroups[0].Nodes = nil },
 		"duplicate node":       func(f *capacityFixture) { f.in.Spec.Clusters[0].NodeGroups[0].Nodes[0] = "pve1" },
 		"no storage":           func(f *capacityFixture) { f.in.Spec.ObjectStore = nil },
+		"prior create intent":  func(f *capacityFixture) { f.in.Status.StoreClaims = &StoreClaimJournal{} },
 		"disabled pair":        func(f *capacityFixture) { f.in.Spec.ObjectStore.Enabled = false },
 		"wrong profile":        func(f *capacityFixture) { f.in.Spec.ObjectStore.StorageProfile = "other" },
 		"tenant omitted":       func(f *capacityFixture) { f.in.Spec.ObjectStore.TenantSizeGiB = 0 },

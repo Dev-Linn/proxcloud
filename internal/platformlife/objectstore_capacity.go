@@ -37,7 +37,7 @@ func checkStoreCapacity(in *Installation, defs []pve.StorageDef, byNode map[stri
 	if in == nil || len(in.Spec.Clusters) != 1 || in.Validate() != nil || math.IsNaN(headroomPct) || headroomPct < 0 || headroomPct >= 100 {
 		return 0, errStoreCapacityUnknown
 	}
-	if inventory := in.Status.storeInventory(); len(inventory.components) != 0 || len(inventory.volumes) != 0 {
+	if inventory := in.Status.storeInventory(); inventory.claims != nil || len(inventory.components) != 0 || len(inventory.volumes) != 0 {
 		return 0, errStoreCapacityUnknown
 	}
 	need, ok := in.Spec.ObjectStore.storePairBytes()

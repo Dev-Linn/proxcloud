@@ -182,6 +182,24 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	set(pgdoc.M{"status": pgdoc.M{"phase": "failed", "volumes": []any{pgdoc.M{"component": "objectstore-internal", "pvc": "private/retained"}}}})
 	testRuns()
 	checkBlock(off)
+
+	// No volume or component was ever recorded. A later reader may see
+	// only an uncertain POST, even with the setting disabled. A legacy PUT
+	// must preserve it, not turn it back into a new installation.
+	set(pgdoc.M{"status": pgdoc.M{"phase": "failed", "storeClaims": pgdoc.M{
+		"operation": "44444444-4444-4444-8444-444444444444", "installationId": id,
+		"tenant": pgdoc.M{"sent": true, "namespace": "store-green", "sizeGiB": 100},
+	}}})
+	prior := get()
+	if j := prior.Status.StoreClaims; j == nil || !j.Tenant.Sent || j.Tenant.UID != "" {
+		t.Fatal("expected a recorded send with no reply")
+	}
+	call("admin-sub", "PUT", one, body(prior.Rev, ""), 200, "")
+	if next := get(); next.Rev != prior.Rev+1 || !reflect.DeepEqual(next.Status.StoreClaims, prior.Status.StoreClaims) {
+		t.Fatal("a legacy PUT discarded the uncertain claim")
+	}
+	testRuns()
+	checkBlock(off)
 }
 
 func TestPlatformObjectStoreCallbackRollback(t *testing.T) {
@@ -259,5 +277,141 @@ func TestPlatformObjectStoreCallbackRollback(t *testing.T) {
 	}
 	if p, err := store.Probe(ctx, in.ID); err != nil || p == nil {
 		t.Fatal("failed Remove erased the probe", err)
+	}
+}
+
+func TestPlatformStoreClaimJournalPreserved(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	store := platformlife.NewStore(db, textcrypt.New("test-key"))
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := &platformlife.Installation{Name: "lab", ServiceID: "fixture"}
+	if err := store.Create(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	const runID = "pr-0123456789abcdef"
+	// The old serialised form: an incomplete journal — the internal send went
+	// out and its reply was never recorded. No spec, no volumes, no components.
+	seed := pgdoc.M{
+		"operation":      "44444444-4444-4444-8444-444444444444",
+		"classUid":       "33333333-3333-4333-8333-333333333333",
+		"installationId": in.ID,
+		"runId":          runID,
+		"storage":        "std-boot",
+		"tenant": pgdoc.M{
+			"namespace": "store-green", "sizeGiB": 100, "sent": true,
+			"uid": "11111111-1111-4111-8111-000000000001", "resourceVersion": "41",
+		},
+		"internal": pgdoc.M{
+			"namespace": "store-blue", "sizeGiB": 50, "sent": true,
+		},
+	}
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, in.ID, pgdoc.M{"status.storeClaims": seed, "lastRunId": runID, "spec.storage.boot": "std-boot"}, nil); err != nil || !ok {
+		t.Fatal("seed journal", err)
+	}
+	get := func() *platformlife.Installation {
+		t.Helper()
+		got, err := store.Get(ctx, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	base := get()
+	j := base.Status.StoreClaims
+	if j == nil || !j.Tenant.Sent || j.Tenant.UID != seed["tenant"].(pgdoc.M)["uid"] || !j.Internal.Sent || j.Internal.UID != "" || !base.ObjectStoreBlocked() {
+		t.Fatal("expected only the first receipt and an uncertain second send")
+	}
+	edits := map[string]func(*platformlife.Installation){
+		"change installation":   func(i *platformlife.Installation) { i.ID = "pi-deadbeef" },
+		"change provider":       func(i *platformlife.Installation) { i.ServiceID = "other" },
+		"change run":            func(i *platformlife.Installation) { i.LastRunID = "pr-fedcba9876543210" },
+		"change storage":        func(i *platformlife.Installation) { i.Spec.Storage.Boot = "other" },
+		"drop journal":          func(i *platformlife.Installation) { i.Status.StoreClaims = nil },
+		"drop operation":        func(i *platformlife.Installation) { i.Status.StoreClaims.Operation = "" },
+		"change tenant UID":     func(i *platformlife.Installation) { i.Status.StoreClaims.Tenant.UID = "other" },
+		"change tenant version": func(i *platformlife.Installation) { i.Status.StoreClaims.Tenant.ResourceVersion = "42" },
+		"undo send":             func(i *platformlife.Installation) { i.Status.StoreClaims.Internal.Sent = false },
+		"supply reply":          func(i *platformlife.Installation) { i.Status.StoreClaims.Internal.UID = "new" },
+	}
+	for name, edit := range edits {
+		_, _, err := store.Update(ctx, in.ID, base.Rev, func(next platformlife.Installation) (*platformlife.Installation, error) {
+			edit(&next)
+			return &next, nil
+		})
+		if !errors.Is(err, platformlife.ErrObjectStorePreserved) || !reflect.DeepEqual(get(), base) {
+			t.Fatalf("Update did not refuse %s unchanged: %v", name, err)
+		}
+	}
+	before, after, err := store.Update(ctx, in.ID, base.Rev, func(next platformlife.Installation) (*platformlife.Installation, error) {
+		next.Name = "lab-renamed"
+		return &next, nil
+	})
+	if err != nil || !reflect.DeepEqual(before, base) || !reflect.DeepEqual(after.Status.StoreClaims, j) ||
+		before.Status.StoreClaims == after.Status.StoreClaims || after.Rev != base.Rev+1 || after.Name != "lab-renamed" {
+		t.Fatal("unrelated edit lost the journal or aliased its audit baseline", err)
+	}
+	stored := get()
+	if !reflect.DeepEqual(stored, after) {
+		t.Fatal("unrelated edit did not persist")
+	}
+	if err := store.SaveProbe(ctx, &platformlife.TenantProbe{ID: in.ID, State: platformlife.ProbeFailed, Node: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	run := &platformlife.Run{ID: runID, InstallationID: in.ID, State: platformlife.RunQueued, Kind: platformlife.RunRemove, Confirmed: true}
+	if err := store.SaveRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*platformlife.Run){
+		"run id":          func(r *platformlife.Run) { r.ID = "pr-fedcba9876543210" },
+		"installation id": func(r *platformlife.Run) { r.InstallationID = "pi-deadbeef" },
+	} {
+		err := store.Mutate(ctx, runID, func(r *platformlife.Run, _ *platformlife.Installation, _ *platformlife.Secrets) error {
+			edit(r)
+			return nil
+		})
+		if !errors.Is(err, platformlife.ErrObjectStorePreserved) || !reflect.DeepEqual(get(), stored) {
+			t.Fatalf("Mutate did not preserve the run's %s: %v", name, err)
+		}
+		if got, err := store.Run(ctx, runID); err != nil || got == nil || got.InstallationID != in.ID || got.State != platformlife.RunQueued {
+			t.Fatal("run identity changed on rollback", err)
+		}
+	}
+	for name, edit := range edits {
+		err := store.Mutate(ctx, runID, func(r *platformlife.Run, i *platformlife.Installation, _ *platformlife.Secrets) error {
+			r.State = platformlife.RunSucceeded
+			edit(i)
+			return nil
+		})
+		if !errors.Is(err, platformlife.ErrObjectStorePreserved) {
+			t.Fatalf("Mutate accepted %s: %v", name, err)
+		}
+		if got, err := store.Run(ctx, runID); err != nil || got.State != platformlife.RunQueued {
+			t.Fatal("run changed on rollback", err)
+		}
+		if !reflect.DeepEqual(get(), stored) {
+			t.Fatal("installation changed on rollback", name)
+		}
+	}
+	// A failed run still records its own outcome, and keeps the journal and the probe.
+	if err := store.Mutate(ctx, runID, func(r *platformlife.Run, i *platformlife.Installation, _ *platformlife.Secrets) error {
+		r.State = platformlife.RunFailed
+		r.Code = platformlife.CodeObjectStorePreserved
+		i.Status.Phase = platformlife.PhaseFailed
+		return nil
+	}); err != nil {
+		t.Fatal("the failed run could not record its outcome", err)
+	}
+	if got, err := store.Run(ctx, runID); err != nil || got.State != platformlife.RunFailed {
+		t.Fatal("the run did not record the failure", err)
+	}
+	got := get()
+	if got.Status.Phase != platformlife.PhaseFailed || !reflect.DeepEqual(got.Status.StoreClaims, j) {
+		t.Fatal("failure did not preserve the incomplete journal")
+	}
+	if probe, err := store.Probe(ctx, in.ID); err != nil || probe == nil || probe.Node != "fixture" {
+		t.Fatal("failed remove erased the probe", err)
 	}
 }
