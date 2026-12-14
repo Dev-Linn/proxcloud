@@ -280,8 +280,11 @@ export function DataTable<TData>({
 
   useLayoutEffect(() => {
     if (!paginationEnabled || pageState.pageIndex < pageCount) return
+    // A new server page reports a placeholder total of zero until it loads.
+    // Clamp only on a successful result, e.g. after the last row was removed.
+    if (manual && (isLoading || error)) return
     table.setPageIndex(pageCount - 1)
-  }, [paginationEnabled, pageCount, pageState.pageIndex, table])
+  }, [paginationEnabled, pageCount, pageState.pageIndex, manual, isLoading, error, table])
 
   const ariaSort = (col: Column<TData, unknown>): React.AriaAttributes["aria-sort"] => {
     if (!col.getCanSort()) return undefined
@@ -582,17 +585,21 @@ export function DataTable<TData>({
             <span className="font-medium text-foreground">{filteredRowCount}</span>
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="hidden sm:inline">Rows per page</span>
-            <Select value={String(pageState.pageSize)} onValueChange={(value) => table.setPageSize(Number(value))}>
-              <SelectTrigger size="sm" className="h-7! w-[4.5rem] bg-card font-mono text-xs" aria-label="Rows per page">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {pageSizeOptions.map((size) => (
-                  <SelectItem key={size} value={String(size)}>{size}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {(!server || server.onPageSizeChange) && (
+              <>
+                <span className="hidden sm:inline">Rows per page</span>
+                <Select value={String(pageState.pageSize)} onValueChange={(value) => table.setPageSize(Number(value))}>
+                  <SelectTrigger size="sm" className="h-7! w-[4.5rem] bg-card font-mono text-xs" aria-label="Rows per page">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    {pageSizeOptions.map((size) => (
+                      <SelectItem key={size} value={String(size)}>{size}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            )}
             <span className="mx-1 whitespace-nowrap tabular-nums">
               Page {pageIndex + 1} of {pageCount}
             </span>
