@@ -57,4 +57,7 @@ type: application
 #     actually stamp (valkey.io/cluster, opensearch.org/*); the valkey ACL users get
 #     explicit permissions; the mysql CR carries a backup image; every object name
 #     derived from a customer identifier maps '_' to '-'.
-version: 0.5.2
+# 0.5.3 passes path-style addressing to barman-cloud-restore for base data,
+# not just WAL. Requires an ObjectStore CRD with data.restoreAdditionalCommandArgs.
+# FerretDB recovery reads the source CNPG server <id>-pg inside the <id> folder.
+version: 0.5.3

@@ -105,7 +105,8 @@ spec:
   {{/*
   Recovery replaces initdb entirely: the DocumentDB extension, its roles and the
   grant all come back inside the restored datadir, so re-running the bootstrap
-  SQL would be both redundant and wrong. serverName must be the SOURCE's id.
+  SQL would be both redundant and wrong. Barman uses the source CNPG cluster
+  name (<id>-pg) inside the ObjectStore folder, which is still keyed by <id>.
   */}}
   bootstrap:
     recovery:
@@ -120,7 +121,7 @@ spec:
         name: barman-cloud.cloudnative-pg.io
         parameters:
           barmanObjectName: {{ include "database-cluster.name" . }}-restore-store
-          serverName: {{ .Values.restore.sourceId }}
+          serverName: {{ printf "%s-pg" .Values.restore.sourceId | quote }}
   {{- else }}
   bootstrap:
     initdb:

@@ -38,7 +38,7 @@ spec:
       restoreAdditionalCommandArgs:
         - "--addressing-style=path"
     data:
-      additionalCommandArgs:
+      restoreAdditionalCommandArgs:
         - "--addressing-style=path"
     {{- end }}
 {{- end }}

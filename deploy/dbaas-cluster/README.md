@@ -29,7 +29,7 @@ Full operator runbook: [`docs/managed-dbaas.md`](../../docs/managed-dbaas.md).
    | operator | install namespace (LOAD-BEARING) | version guidance | engine |
    |---|---|---|---|
    | CloudNativePG | `cnpg-system` | **≥ 1.29.1** | postgresql + the ferretdb backend |
-   | `plugin-barman-cloud` (+ cert-manager) | `cnpg-system` | **0.7.1** (the version the chart was exercised with); needs CNPG ≥ 1.26 and cert-manager for its operator↔plugin mTLS | postgresql/ferretdb **backups and restore** — provides `barmancloud.cnpg.io` `ObjectStore`; without it the Application renders an unknown kind and stays OutOfSync |
+   | `plugin-barman-cloud` (+ cert-manager) | `cnpg-system` | For path-style restores with `database-cluster` 0.5.3, check both the plugin and the installed `ObjectStore` CRD support `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`). The older 0.7.1 chart exercise did not establish this. Use cert-manager for operator↔plugin mTLS. | postgresql/ferretdb **backups and restore** — provides `barmancloud.cnpg.io` `ObjectStore`; without it the Application renders an unknown kind and stays OutOfSync |
    | Percona Operator for MySQL (ps-operator) | `ps-operator` | current stable; verify served CRD version (`kubectl api-resources \| grep ps.percona.com`) | mysql |
    | mariadb-operator | `mariadb-operator` | **26.x** | mariadb |
    | valkey-operator | `valkey-operator-system` | **only if the valkey beta gate will open** — the official `valkey-io/valkey-operator` v0.4.x (CRD `valkey.io/ValkeyCluster`), Valkey 9.x only | valkey |

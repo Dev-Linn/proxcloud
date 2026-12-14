@@ -80,9 +80,22 @@ class PostgreSQLCatalogTests(unittest.TestCase):
                 writes.append((task["name"], request.get("method", "GET")))
         self.assertEqual(writes, [(self.registration["name"], "POST")])
 
+    def test_services_use_the_barman_pin_checked_for_base_restore(self):
+        # This pin's ObjectStore CRD supports data.restoreAdditionalCommandArgs.
+        # Recheck that contract when moving the plugin; this is not a live CRD check.
+        plays = yaml.safe_load((ROOT / "installer/playbooks/50-services-cluster.yml").read_text(encoding="utf-8"))
+        tasks = task_nodes([task for play in plays for task in play.get("tasks", [])])
+        pins = [task["environment"]["BARMAN_PLUGIN_VERSION"] for task in tasks
+                if "BARMAN_PLUGIN_VERSION" in task.get("environment", {})]
+        self.assertEqual(pins, ["{{ pc_ver.barman_plugin }}"])
+        computed = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/computed.yml").read_text(encoding="utf-8"))
+        self.assertEqual(computed["pc_ver"], "{{ pc_versions }}")
+        versions = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.yml").read_text(encoding="utf-8"))
+        self.assertEqual(versions["pc_versions"]["barman_plugin"], "v0.15.1")
+
     def test_new_provider_chart_pin_still_comes_from_checkout_metadata(self):
         chart = yaml.safe_load((ROOT / "deploy/charts/database-cluster/Chart.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(chart["version"], "0.5.2")
+        self.assertEqual(chart["version"], "0.5.3")
         self.assertEqual(self.provider["config"]["argocd"]["chartName"], "database-cluster")
         self.assertEqual(self.provider["config"]["argocd"]["chartVersion"], "{{ pc_chart_database }}")
         computed = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/computed.yml").read_text(encoding="utf-8"))
