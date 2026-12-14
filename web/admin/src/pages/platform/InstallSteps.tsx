@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, useClusterInfo } from "@/pages/setup/common"
 import {
   CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
-  type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  STORE_ACTION, storeBlocked, type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
 
@@ -1012,7 +1012,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAsking(null)}>Not now</Button>
-            <Button disabled={!asking || typed !== asking.confirm || pending} onClick={() => { const a = asking!; setAsking(null); start(a.part, typed) }}>{pending ? "Starting…" : "Upgrade"}</Button>
+            <Button disabled={!canManage || !asking || typed !== asking.confirm || pending} onClick={() => { const a = asking!; setAsking(null); start(a.part, typed) }}>{pending ? "Starting…" : "Upgrade"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1038,6 +1038,7 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
   const load = plannedMemory(specToForm(installation.name, s))
   const siteNodes = useSiteNodes(installation.serviceId)
   const blocking = plan.data?.blocking ?? []
+  const storageBlocked = storeBlocked(installation)
   const installed = !!installation.status.bom
   return (
     <StepCard n={4} title="Review and install" description="What this release installs and what it creates on Proxmox.">
@@ -1119,16 +1120,16 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
           ) : <p className="text-muted-foreground">No component changes version.</p>}
         </div>
       ) : null}
-      {plan.data?.upgrade ? (
+      {!storageBlocked && plan.data?.upgrade ? (
         <UpgradePlan installation={installation} upgrade={plan.data.upgrade} canManage={canManage} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
       ) : null}
-      {plan.data?.upgrade && plan.data.replacement ? (
+      {!storageBlocked && plan.data?.upgrade && plan.data.replacement ? (
         <UpgradePlan installation={installation} upgrade={plan.data.replacement} replaces={plan.data.upgrade.to.release} canManage={canManage} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
       ) : null}
       {blocking.length ? (
         <Alert variant="destructive">
           <AlertTitle>This release cannot be applied to what is installed</AlertTitle>
-          <AlertDescription><ul className="list-disc pl-5">{blocking.map((b) => <li key={b}>{b}</li>)}</ul></AlertDescription>
+          <AlertDescription><ul className="list-disc pl-5">{blocking.map((b) => <li key={b}>{b.startsWith("object_store_preserved:") ? STORE_ACTION : b}</li>)}</ul></AlertDescription>
         </Alert>
       ) : null}
       {errCode(error) === "bom_installed" ? ( // the upgrade finished after this page read the plan (another session's run)
@@ -1138,7 +1139,7 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
         </Alert>
       ) : <ErrorNote title="The run did not start" error={error} />}
       <div className="flex flex-wrap items-center gap-3">
-        <Button disabled={!canManage || installing || dirty || blocking.length > 0} onClick={onInstall}>
+        <Button disabled={!canManage || storageBlocked || installing || dirty || blocking.length > 0} aria-describedby={storageBlocked ? "stored-s3-blocked" : undefined} onClick={onInstall}>
           {installing ? "Starting…" : installed ? "Apply this release" : "Install"}
         </Button>
         {dirty ? <span className="text-sm text-muted-foreground">Save the settings first.</span> : null}

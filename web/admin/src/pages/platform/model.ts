@@ -3,6 +3,7 @@
 // Installation.Validate, and what the operator does for each failure code (design §4.7). The API validates again and
 // also checks what only it can read (the provider's networks), so this copy only saves a round trip.
 import { ApiError } from "@/lib/api"
+import type { ManagedS3Spec } from "./managedS3Form"
 
 // replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
 export type Machine = { node: string; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
@@ -23,6 +24,7 @@ export type Spec = {
   // Optional: where sandboxes run (internal/platformlife/sandbox.go). A spec without it keeps what is stored; "off"
   // switches them off. Offered only by a release whose BOM has the sandbox chart (bomOffersSandboxes).
   sandbox?: SandboxSpec
+  objectStore?: ManagedS3Spec // read-only: omitting it on PUT keeps the server's saved pair, even on a draft
 }
 export type SandboxMachines = { nodes: string[]; count: number; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -58,6 +60,7 @@ export type Installation = {
     // controlPlaneReplicas: the count above one a run handed to the cluster; absent means one
     clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number }[]
     components?: { name: string; cluster: string; version: string }[]
+    volumes?: { component: string }[]
     providers?: { kubernetes?: string; database?: string; sandbox?: string }
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
     // functions: what a run built for spec.sandbox.functions (platformlife.FunctionsStatus), absent until the wake
@@ -78,6 +81,13 @@ export type Installation = {
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; error?: string; code?: string }
 }
+// Match Installation.ObjectStoreBlocked even on a partial first install with no BOM.
+const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
+export const hasStoreResources = (status: Installation["status"]) =>
+  !!(status.components?.some((c) => isStore(c.name)) || status.volumes?.some((v) => isStore(v.component)))
+export const storeBlocked = (i: Installation) => !!i.spec.objectStore?.enabled || hasStoreResources(i.status)
+export const STORE_ACTION = "Use a release that supports managing both stores. Keep the saved settings and volume records intact."
+
 export type Check = { id: string; status: "ok" | "warn" | "fail"; message: string }
 // The last "Test the tenant path" of an installation (GET or POST …/tenant-path-probe; internal/platformlife/tenantprobe.go).
 export type TenantProbe = {
@@ -345,8 +355,12 @@ export function formToSpec(f: Form, prev?: Spec): Spec {
   // The mode is sent only when routed, and the tag only with a bridge: a spec stored before either field stays as it is.
   const routed = f.networkMode === "routed"
   const vlan = !routed && f.vlan.trim() ? num(f.vlan) : undefined
+  // Omit the whole read-only block, including fields unknown to this console.
+  // The API preserves its own copy; never mutate the cached response.
+  const writable = { ...prev }
+  delete writable.objectStore
   return {
-    ...prev,
+    ...writable,
     pveApiUrl: f.pveApiUrl.trim(),
     storage: { boot: f.boot.trim(), iso: f.iso.trim(), import: f.import.trim() },
     network: { ...(routed ? { mode: "routed" } : {}), bridge: f.bridge.trim(), ...(vlan ? { vlan } : {}), prefix: f.prefix.trim(), gateway: f.gateway.trim(), dns: words(f.dns), ...(mtu ? { mtu } : {}) },
@@ -677,6 +691,7 @@ const ISOLATION = `${BLOCKED}. Then press Check in step 3: its isolation row run
 
 // One row of the preflight (POST …/preflight) → what fixes it.
 const CHECK_ACTION: Record<string, string> = {
+  object_store_preserved: STORE_ACTION,
   flags: "Turn the switches on with ./proxcloud-up.sh install --managed-services, and save a GitHub token under Integrations.",
   spec: "Correct the settings in step 1 and save.",
   network: "Correct the platform network in step 1 and save.",
@@ -702,6 +717,7 @@ export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Re
 const RETRY = "Press Retry. The time limits start again."
 // A failure code of a run or a stage (design §4.7 and internal/platformlife/run.go) → what the operator does.
 const CODE_ACTION: Record<string, string> = {
+  object_store_preserved: STORE_ACTION,
   preflight_failed: "Open the failed checks of this stage. Run the identities script again or correct the settings, then press Check.",
   isolation_not_enforced: ISOLATION,
   image_import_failed: "Open Template updates to see the import, then Retry. If it keeps failing, install a newer ProxCloud release.",

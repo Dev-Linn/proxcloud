@@ -71,9 +71,34 @@ function strict(v: unknown, shape: Shape, at = "") {
   }
 }
 const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, memoryMiB: true, diskGiB: true }
+const OBJECT_STORE: Shape = {
+  enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
+  gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true,
+}
+const PRESERVED = "object_store_preserved"
+const STORE_MESSAGE = "This build cannot manage or remove recorded object storage."
+function storeBlocked(row: Doc) {
+  const store = (name: string) => name === "objectstore" || name === "objectstore-internal"
+  return row.spec.objectStore?.enabled || row.status.components?.some((c: Doc) => store(c.name)) || row.status.volumes?.some((v: Doc) => store(v.component))
+}
+
+// As in Spec.PreserveObjectStore, the saved block wins over a disabled form's
+// defaults. Reject any attempt to activate, change or retire an enabled pair.
+function preserveStores(spec: Doc, old?: Doc) {
+  const request = spec.objectStore
+  if (request && (Boolean(old?.enabled) !== Boolean(request.enabled) ||
+    (old?.enabled && Object.keys(OBJECT_STORE).some((k) => old[k] !== request[k])))) {
+    throw fail(409, PRESERVED, STORE_MESSAGE)
+  }
+  if (old) spec.objectStore = structuredClone(old)
+  else if (request) spec.objectStore = { enabled: false }
+  else delete spec.objectStore
+}
+
 const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   spec: {
+    objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, cores: true, memoryMiB: true, diskGiB: true },
       functions: { enabled: true, portalURL: true, portalCA: true } },
@@ -466,10 +491,12 @@ on("POST /admin/platform/installations", ({ opts }) => {
   strict(b, INSTALLATION)
   refuse(b.name, b.spec, b.serviceId)
   if (mockPlatform.installations.some((i) => i.serviceId === b.serviceId)) throw fail(409, "installation_exists", "this provider already has an installation")
+  const spec = structuredClone(b.spec)
+  preserveStores(spec)
   // What the API fills in: the seed's mode and pool, the cluster's name and roles, the node image mode, and the import
   // store of the provider when none is named.
   const made = create(b.name, {
-    ...b.spec,
+    ...spec,
     storage: { ...b.spec.storage, import: importOf(b.serviceId, b.spec) },
     seed: { mode: "vm", pool: "proxcloud-seed", ...b.spec.seed },
     clusters: (b.spec.clusters ?? []).map((c: Doc) => ({ name: "pc-platform", roles: ["kamaji", "dbaas"], ...c, controlPlane: { ...c.controlPlane, replicas: c.controlPlane?.replicas || 1 } })),
@@ -557,7 +584,9 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   // A changed seed address: its old /32, which an earlier save added, goes and the new one comes (the API does the
   // same for the API address and the node range).
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
-  Object.assign(in_, { name: b.name, spec: structuredClone(b.spec), rev: in_.rev + 1, updatedAt: now() })
+  const spec = structuredClone(b.spec)
+  preserveStores(spec, in_.spec.objectStore)
+  Object.assign(in_, { name: b.name, spec, rev: in_.rev + 1, updatedAt: now() })
   return { data: was === is ? view(in_) : { ...view(in_), siteChanges: { blockedCidrs: [`${is}/32`], blockedCidrsRemoved: [`${was}/32`] } } }
 })
 
@@ -621,7 +650,8 @@ on("POST /admin/platform/installations/:id/kubernetes-version", ({ params }) => 
 })
 
 on("POST /admin/platform/installations/:id/preflight", ({ params }) => {
-  const rows = checks(find(params.id))
+  const in_ = find(params.id)
+  const rows = storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : checks(in_)
   return { data: { ok: rows.every((c) => c.status !== "fail"), checks: rows } }
 })
 
@@ -652,6 +682,7 @@ on("GET /admin/platform/installations/:id/tenant-path-probe", ({ params }) => {
 on("GET /admin/platform/installations/:id/plan", ({ params }) => {
   const in_ = find(params.id)
   const installed = in_.status.bom ?? null
+  if (storeBlocked(in_)) return { data: { installed, target: installed ?? bomRef, changes: [], blocking: [`${PRESERVED}: ${STORE_MESSAGE}`] } }
   if (installed?.sha256 === previous.sha256) {
     const pending = in_.status.targetBom
     return { data: { installed, target: pending ?? installed, newer: bomRef, changes: [], blocking: [], upgrade: upgradePlan(in_), ...(stale(in_) ? { replacement: upgradePlan(in_, true) } : {}) } }
@@ -729,6 +760,7 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   strict(b, { kind: true, confirm: true, targetBom: true, seedBackupTaken: true, part: true })
   if (b.part !== undefined && b.part !== "seed") throw fail(400, "bad_part", 'bad_part: part must be "seed" or empty')
   if (b.kind !== "apply" && b.kind !== "remove") throw fail(400, "invalid_kind", "kind is apply or remove")
+  if (storeBlocked(in_)) throw fail(409, PRESERVED, STORE_MESSAGE)
   // An apply that names this release as its target is an upgrade: allowed as the plan says, with the plan's phrase.
   // The platform part of an upgrade that replaces machines continues a started upgrade and still takes its phrase.
   const continues = preset === "upgradek8s" && b.kind === "apply" && !b.targetBom && !!in_.status.targetBom && !in_.rollBegun

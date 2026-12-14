@@ -23,7 +23,7 @@ import { hasPermission } from "@/lib/permissions"
 import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK, errMsg, setupStatusQuery } from "@/pages/setup/common"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
-import { ATTACH_LABEL, GATE_LABEL, PLATFORM_KEY, STAGE_TITLE, codeAction, errCode, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, stageNumbers, type Installation, type Run, type SandboxGate, type Stage } from "./model"
+import { ATTACH_LABEL, GATE_LABEL, PLATFORM_KEY, STAGE_TITLE, STORE_ACTION, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, stageNumbers, storeBlocked, type Installation, type Run, type SandboxGate, type Stage } from "./model"
 import { KubernetesVersion } from "./Tenants"
 
 const POLL_MS = 3000
@@ -243,6 +243,7 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
   const active = runActive(run)
   const remove = run.kind === "remove"
   const ended = run.state === "failed" || run.state === "cancelled"
+  const blocked = storeBlocked(installation)
   const seedCD = run.code === "job_dead" && installation.status.seed?.cdVolume
   // The run's own failure repeats its failed stage's; show it only when no stage carries it (job_dead, a cancel).
   const stageFailed = run.stages?.some((s) => s.state === "failed" && s.code === run.code)
@@ -278,7 +279,7 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
         />
       ) : null}
       {seedCD ? <p className="text-sm">The seed's start-up disc is still on <span className="font-mono">{seedCD}</span>. Retry or Remove deletes it.</p> : null}
-      {ended ? (
+      {ended && !blocked ? (
         <p className="text-sm text-muted-foreground">
           {remove
             ? "A removal that stops keeps what it already deleted. Remove again goes on from there."
@@ -295,9 +296,9 @@ function RunCard({ run, installation, canManage, dirty, focus, onRetry, retrying
             <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first.</span>
           </>
         ) : null}
-        {ended && !remove ? <Button disabled={!canManage || retrying || dirty} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
-        {ended && !remove && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
-        {ended && remove ? <Button variant="destructive" disabled={!canManage} onClick={onRemove}>Remove again</Button> : null}
+        {ended && !remove ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
+        {ended && !blocked && !remove && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
+        {ended && remove ? <Button variant="destructive" disabled={!canManage || blocked} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRemove}>Remove again</Button> : null}
       </div>
     </Section>
   )
@@ -432,7 +433,7 @@ function ProviderItem({ id, label, kind, row, installation, canManage }: {
           <span>
             <State state="warn" className="mr-2" />
             New projects do not get this provider{applied === "all" || applied === "new" ? "" : ", and the install attached it to no project"}.{" "}
-            Choose who gets it in step 1 below and press “Apply this release”, or{" "}
+            {storeBlocked(installation) ? "To change an individual project, " : "Choose who gets it in step 1 below and press “Apply this release”, or "}
             <Link to={to} className="underline underline-offset-4">attach it on the provider's Projects tab</Link>.
           </span>
         ) : (
@@ -529,7 +530,7 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
         <h3 className="font-semibold">Providers</h3>
         <p className="text-muted-foreground">
           What the install registered for tenants, and what a tenant can use of it now. The settings say who gets them: {ATTACH_LABEL[choice].toLowerCase()}
-          {choice !== (installation.status.tenantsAttach ?? "none") ? ". That is not applied yet: press “Apply this release” below." : "."}
+          {choice !== (installation.status.tenantsAttach ?? "none") ? (storeBlocked(installation) ? ". This change is saved but cannot be applied by this release." : ". That is not applied yet: press “Apply this release” below.") : "."}
         </p>
         <ul aria-label="Providers" className="grid list-disc grid-cols-1 gap-3 pl-5">
           {p?.kubernetes ? <ProviderItem id={p.kubernetes} label={`${installation.name} Kubernetes`} kind="kubernetes" row={providers.find((s) => s.id === p.kubernetes)} installation={installation} canManage={canManage} /> : null}
@@ -595,7 +596,7 @@ function Ready({ installation, live, loading, error, canManage, providers }: {
         <p className="text-sm">
           <State state={days !== undefined && days < 30 ? "warn" : "ok"} className="mr-2" />
           The seed's access to the platform cluster is valid until {fmtDateTime(expires)}.
-          {days !== undefined && days < 30 ? " Press “Apply this release” below to renew it." : " Every apply renews it when under 90 days are left."}
+          {storeBlocked(installation) ? " Renewal requires a release that can manage the recorded storage." : days !== undefined && days < 30 ? " Press “Apply this release” below to renew it." : " Every apply renews it when under 90 days are left."}
         </p>
       ) : null}
 
@@ -702,8 +703,8 @@ function SeedAccess({ installation, canManage, active, locked, onRemove }: {
       ) : <p className="text-sm text-muted-foreground">The seed is not ready yet, so there is nothing to download or replace.</p>}
       {phase !== "draft" && phase !== "removed" ? (
         <div className="grid grid-cols-1 gap-1.5 text-sm">
-          <div><Button variant="destructive" disabled={!canManage || active} onClick={onRemove}>Remove managed services</Button></div>
-          <p className="text-muted-foreground">Asks you to type the installation's name. Not possible during a run: cancel it first.</p>
+          <div><Button variant="destructive" disabled={!canManage || active || storeBlocked(installation)} onClick={onRemove}>Remove managed services</Button></div>
+          <p className="text-muted-foreground">{storeBlocked(installation) ? "Removal is blocked to preserve managed S3 storage." : "Asks you to type the installation's name. Not possible during a run: cancel it first."}</p>
         </div>
       ) : null}
     </Section>
@@ -711,6 +712,32 @@ function SeedAccess({ installation, canManage, active, locked, onRemove }: {
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────────
+
+// Read the installation directly, not the future editor's defaults. An enabled
+// setting is not evidence that a store is running or that a backup exists.
+function StoredS3({ installation }: { installation: Installation }) {
+  const saved = installation.spec.objectStore
+  const recorded = hasStoreResources(installation.status)
+  if (!saved && !recorded) return null
+  return (
+    <section aria-labelledby="stored-s3" className="grid min-w-0 gap-2 border p-4 text-sm">
+      <h2 id="stored-s3" className="font-semibold">Managed S3 records</h2>
+      {saved ? (
+        <>
+          <p>{saved.enabled ? "Enabled in saved settings" : "Disabled in saved settings"} · Read only</p>
+          <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <div><dt className="text-muted-foreground">Tenant store</dt><dd>{saved.tenantSizeGiB ? `${saved.tenantSizeGiB} GiB` : "Not recorded"}</dd></div>
+            <div><dt className="text-muted-foreground">Internal store</dt><dd>{saved.internalCapacityGiB ? `${saved.internalCapacityGiB} GiB` : "Not recorded"}</dd></div>
+            {saved.storageProfile ? <div><dt className="text-muted-foreground">Storage profile</dt><dd className="wrap-anywhere">{saved.storageProfile}</dd></div> : null}
+            {saved.host ? <div><dt className="text-muted-foreground">Saved hostname</dt><dd className="wrap-anywhere">{saved.host}</dd></div> : null}
+          </dl>
+        </>
+      ) : null}
+      {recorded ? <p>Recorded storage resources may still hold data.</p> : null}
+      {storeBlocked(installation) ? <p id="stored-s3-blocked">This release blocks Install, Apply and Remove. {STORE_ACTION}</p> : null}
+    </section>
+  )
+}
 
 export default function PlatformPage() {
   const qc = useQueryClient()
@@ -727,6 +754,7 @@ export default function PlatformPage() {
     retry: false,
   })
   const stored = list.data?.[0]
+  const storageBlocked = !!stored && storeBlocked(stored)
   const services = useAdminList<{ id: string; name: string; config?: Record<string, any> }>("/admin/service")
   const proxmox = (services.data?.data ?? []).filter((s) => s.config?.provider === "proxmox").sort((a, b) => a.name.localeCompare(b.name))
   const provider = stored ? proxmox.find((s) => s.id === stored.serviceId) : proxmox[0]
@@ -802,6 +830,7 @@ export default function PlatformPage() {
           <Alert><AlertTitle>You can read this page</AlertTitle><AlertDescription>Changing anything needs the permission admin:service:manage.</AlertDescription></Alert>
         ) : null}
         <p className="sr-only" role="status" aria-atomic="true">{announcement(run.data)}</p>
+        {stored ? <StoredS3 installation={stored} /> : null}
         {ready && stored ? <Ready installation={stored} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={services.data?.data ?? []} /> : null}
         {phase === "removed" && stored ? (
           <Section title={`Managed services “${stored.name}” were removed`} state="removed">
@@ -831,7 +860,7 @@ export default function PlatformPage() {
           </>
         ) : null}
         {stored ? <SeedAccess installation={stored} canManage={canManage} active={active} locked={locked} onRemove={() => setRemoving(true)} /> : null}
-        {stored ? (
+        {stored && !storageBlocked ? (
           <RemoveDialog
             key={String(removing)}
             installation={stored}
