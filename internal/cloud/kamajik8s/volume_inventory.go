@@ -337,7 +337,8 @@ func inventoryPVSource(pv map[string]any) bool {
 	return true
 }
 
-// Keep only the fields used by the pair check. No last-applied configuration,
+// Keep only the fields used by the pair check. Preserve refusal signals as
+// flags, not owner, selector, data source or mount option details. Never copy
 // arbitrary annotations, CSI volume attributes or Secret references.
 func volumeFields(obj map[string]any) map[string]any {
 	fields := func(src any, keys ...string) map[string]any {
@@ -352,22 +353,59 @@ func volumeFields(obj map[string]any) map[string]any {
 	}
 	meta, _ := obj["metadata"].(map[string]any)
 	result := fields(obj, "apiVersion", "kind", "provisioner", "volumeBindingMode", "allowVolumeExpansion", "allowedTopologies", "reclaimPolicy")
+	// The store profile requires mountOptions to be absent, even if
+	// an explicit list is empty. Keep the same rule on class and volume.
+	if _, exists := obj["mountOptions"]; exists {
+		result["mountOptions"] = true
+	}
 	result["parameters"] = fields(obj["parameters"], "storage", "csi.storage.k8s.io/fstype")
 	metadata := fields(meta, "name", "namespace", "uid", "resourceVersion", "deletionTimestamp")
-	metadata["annotations"] = fields(meta["annotations"], "helm.sh/resource-policy", "proxcloud.io/platform-installation", "proxcloud.io/component")
+	if _, exists := meta["ownerReferences"]; exists {
+		metadata["ownerReferences"] = true
+	}
+	rawAnnotations, _ := meta["annotations"].(map[string]any)
+	annotations := fields(rawAnnotations, "helm.sh/resource-policy", "proxcloud.io/platform-installation", "proxcloud.io/component")
+	_, ns := metaNameNS(obj)
+	if ns != "" { // only claims in this inventory are namespaced
+		if op := strValue(rawAnnotations["proxcloud.io/store-operation"]); storeClaimUUID(op) {
+			annotations["proxcloud.io/store-operation"] = op
+		}
+		if _, exists := rawAnnotations["volume.kubernetes.io/selected-node"]; exists {
+			annotations["volume.kubernetes.io/selected-node"] = true
+		}
+	}
+	metadata["annotations"] = annotations
 	result["metadata"] = metadata
 	spec, _ := obj["spec"].(map[string]any)
 	s := fields(spec, "accessModes", "storageClassName", "volumeMode", "volumeName", "nodeAffinity")
+	for _, key := range []string{"selector", "dataSource", "dataSourceRef", "volumeAttributesClassName", "mountOptions"} {
+		if _, exists := spec[key]; exists {
+			s[key] = true
+		}
+	}
+	// Only the supported values are useful for positive comparisons. Unknown
+	// or malformed values must not look like an affirmative match.
+	if spec["persistentVolumeReclaimPolicy"] == "Delete" {
+		s["persistentVolumeReclaimPolicy"] = "Delete"
+	}
 	s["capacity"] = fields(spec["capacity"], "storage")
 	s["claimRef"] = fields(spec["claimRef"], "name", "namespace", "uid")
-	s["csi"] = fields(spec["csi"], "driver", "volumeHandle")
+	source, _ := spec["csi"].(map[string]any)
+	csi := fields(source, "driver", "volumeHandle")
+	if source["fsType"] == "ext4" {
+		csi["fsType"] = "ext4"
+	}
+	if value, exists := source["readOnly"]; exists && value != false {
+		csi["readOnly"] = true
+	}
+	s["csi"] = csi
 	resources, _ := spec["resources"].(map[string]any)
 	s["resources"] = map[string]any{"requests": fields(resources["requests"], "storage")}
 	result["spec"] = s
 	status, _ := obj["status"].(map[string]any)
 	state := fields(status, "phase")
 	state["capacity"] = fields(status["capacity"], "storage")
-	if _, ns := metaNameNS(obj); ns != "" {
+	if ns != "" {
 		if raw, exists := status["allocatedResources"]; exists {
 			state["allocatedResources"] = fields(raw, "storage")
 		}
