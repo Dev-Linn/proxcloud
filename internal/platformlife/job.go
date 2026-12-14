@@ -120,6 +120,11 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		} else if !found {
 			return ErrNotFound
 		}
+		// Even an explicitly confirmed Remove must not discard a partial
+		// installation. Check under the same lock as PUT, before any write.
+		if in.ObjectStoreBlocked() {
+			return ErrObjectStorePreserved
+		}
 		if kind == RunRemove && targetBOM != "" {
 			return ErrBadTarget
 		}
@@ -356,8 +361,14 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		} else if in == nil {
 			return ErrNotFound
 		}
+		settings, inventory := in.Spec.ObjectStore.clone(), in.Status.storeInventory()
 		if err := fn(run, in, sec); err != nil {
 			return err
+		}
+		// A failed or cancelled run may record its outcome, but a checkpoint
+		// must not change the pair or erase either member's ownership records.
+		if !settings.equal(in.Spec.ObjectStore) || !inventory.matches(&in.Status) {
+			return ErrObjectStorePreserved
 		}
 		if err := s.SaveRun(tc, run); err != nil {
 			return err
@@ -367,7 +378,7 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 			return err
 		}
 		// A Remove that has wiped the status (removeSecrets): the last tenant path test was about the platform that is gone.
-		if run.Kind == RunRemove && !in.Installed() {
+		if run.Kind == RunRemove && !in.Installed() && !in.ObjectStoreBlocked() {
 			if _, err := s.probes().DeleteByID(tc, in.ID); err != nil {
 				return err
 			}

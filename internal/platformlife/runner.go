@@ -367,6 +367,12 @@ func (x *acq) execute(ctx context.Context) end {
 	if run.CancelRequested {
 		return x.finish(ctx, RunCancelled, "", "")
 	}
+	// This build cannot establish that both stores are empty or manage their
+	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
+	// volumes or disabling a provider. Remove confirmation is not data consent.
+	if in.ObjectStoreBlocked() {
+		return x.finish(ctx, RunFailed, CodeObjectStorePreserved, ErrObjectStorePreserved.Error())
+	}
 	if run.Kind == RunApply {
 		b, ok := Lookup(run.BOM.SHA256)
 		if !ok {

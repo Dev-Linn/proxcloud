@@ -51,6 +51,9 @@ type Spec struct {
 	// sandbox service" on a new installation; a PUT without it for an installed platform keeps the stored block
 	// (KeepSandbox), so only the explicit placement off switches sandboxes off.
 	Sandbox *SandboxSpec `json:"sandbox,omitempty"`
+	// ObjectStore is optional, including on a round trip through an older client.
+	// This build can preserve a pair but cannot provision or remove it.
+	ObjectStore *ObjectStoreSpec `json:"objectStore,omitempty"`
 	// Access is what the operator opens to named networks. Not fixed: it may be set, changed and cleared on an
 	// installed platform, and the next apply makes it so.
 	Access Access `json:"access,omitzero"`

@@ -116,6 +116,9 @@ func (s *Store) Ensure(ctx context.Context) error {
 
 // Create stores a new installation in phase draft with a fresh id.
 func (s *Store) Create(ctx context.Context, in *Installation) error {
+	if err := in.Spec.PreserveObjectStore(nil); err != nil {
+		return err
+	}
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return err
@@ -179,8 +182,19 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, change func(ol
 		} else if run != nil {
 			return ErrRunActive
 		}
-		next, err := change(old)
+		// A callback may edit a pointed-to field in place. Keep the original
+		// pair as the comparison and audit baseline under the run lock.
+		input := old
+		input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
+		inventory := old.Status.storeInventory()
+		next, err := change(input)
 		if err != nil {
+			return err
+		}
+		if !inventory.matches(&next.Status) {
+			return ErrObjectStorePreserved
+		}
+		if err := next.Spec.PreserveObjectStore(&old.Spec); err != nil {
 			return err
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()

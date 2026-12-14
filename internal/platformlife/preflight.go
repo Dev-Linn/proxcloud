@@ -171,6 +171,9 @@ func OK(checks []Check) bool {
 // Run runs every check it can and returns one row each.
 func (p Preflight) Run(ctx context.Context) []Check {
 	in := p.Installation
+	if in.ObjectStoreBlocked() {
+		return []Check{{ID: CodeObjectStorePreserved, Status: CheckFail, Message: ErrObjectStorePreserved.Error()}}
+	}
 	s := in.Spec
 	var out []Check
 	row := func(id string, problems []string, passed string) {

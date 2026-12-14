@@ -146,6 +146,13 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		return Plan{}, err
 	}
 	p := Plan{Installed: in.Status.BOM, Target: refOf(cur), Changes: []PlanChange{}, Blocking: []string{}}
+	if in.ObjectStoreBlocked() {
+		if in.Status.BOM != nil {
+			p.Target = *in.Status.BOM
+		}
+		p.Blocking = append(p.Blocking, CodeObjectStorePreserved+": "+ErrObjectStorePreserved.Error())
+		return p, nil
+	}
 	if in.Status.BOM == nil {
 		if target != "" && target != cur.SHA256 {
 			return p, ErrBadTarget

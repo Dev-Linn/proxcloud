@@ -67,6 +67,8 @@ const (
 	CodeStageUnavailable = "stage_unavailable"
 	// CodeTenantsExist refuses a Remove while tenant clusters or databases still run on the workload cluster.
 	CodeTenantsExist = "tenants_exist"
+	// CodeObjectStorePreserved stops a build that cannot safely reconcile recorded store data.
+	CodeObjectStorePreserved = "object_store_preserved"
 	// CodeVolumeDeleteFailed: a recorded volume of the platform could not be deleted at Remove.
 	CodeVolumeDeleteFailed = "volume_delete_failed"
 	CodeCredentialsMissing = "credentials_missing"

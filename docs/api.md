@@ -1311,6 +1311,15 @@ are several, `errors.details.problems`.
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
+- `spec.objectStore` is reserved for the paired tenant and internal stores. This build reads and preserves
+  existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
+  keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
+  none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
+  `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
+  If either store has a recorded component or volume, or the pair is enabled, preflight fails and the plan
+  is blocked. Apply and Remove return `409 object_store_preserved` before enqueue, even with confirmation.
+  A queued run resumed by this build stops before provisioning or deleting resources. Use a build that
+  supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec` and names
   the `rev` it read (`409 rev_conflict` otherwise). It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`

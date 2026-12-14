@@ -148,6 +148,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "rev_conflict", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRunActive):
 		platformErr(w, http.StatusConflict, "run_active", err.Error(), nil)
+	case errors.Is(err, platformlife.ErrObjectStorePreserved):
+		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadConfirm):
@@ -319,6 +321,9 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 // checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. stored is
 // the spec an update replaces (nil on a create): what it already holds is not refused by a rule that came later.
 func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, stored *platformlife.Spec) error {
+	if err := in.Spec.PreserveObjectStore(stored); err != nil {
+		return err
+	}
 	if err := platformlife.ApplyPreset(preset, &in.Spec, in.BuildsThree()); err != nil {
 		return &invalidInstallation{status: http.StatusBadRequest, code: "invalid_installation", msg: "The installation is not valid", problems: []string{err.Error()}}
 	}
@@ -676,6 +681,9 @@ func (h *Handler) importedTemplates(ctx context.Context, serviceID string) (func
 
 // PlatformPreflight runs the read-only checks of an installation against its provider; a run's first stage calls it.
 func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Installation) ([]platformlife.Check, error) {
+	if in.ObjectStoreBlocked() {
+		return (platformlife.Preflight{Installation: in}).Run(ctx), nil
+	}
 	if h.esSvc == nil {
 		return nil, serviceNotFoundErr(in.ServiceID)
 	}
@@ -734,6 +742,10 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 	// ?target=<sha256>: the BOM to plan the move to (default: this build's own).
 	plan, err := platformlife.PlanFor(in, r.URL.Query().Get("target"))
 	if platformStoreErr(w, err) {
+		return
+	}
+	if in.ObjectStoreBlocked() {
+		httpx.OK(w, plan)
 		return
 	}
 	// An installed platform's change adds machines: the capacity row says whether they fit, as stage 1 of the apply will.
