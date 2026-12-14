@@ -28,9 +28,9 @@ token keeps the current one.
   sandbox provider's templates use, and the sandbox update jobs.
 - **Jobs** — every import you started and every smoke test, their progress and result.
 
-Results are cached for two minutes, and *Checked …* under the list says when GitHub was last asked
-(up to two minutes ago); **Check now** asks GitHub again. The remaining GitHub API quota
-is shown at the bottom.
+Results are cached for two minutes. Replacing the GitHub integration or its token makes the next
+check fetch a fresh list. *Checked …* under the list says when GitHub was last asked (up to two
+minutes ago); **Check now** asks GitHub again. The remaining GitHub API quota is shown at the bottom.
 
 ## Importing a VM template
 

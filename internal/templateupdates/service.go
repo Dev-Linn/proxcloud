@@ -2,9 +2,11 @@ package templateupdates
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +48,8 @@ type Service struct {
 	Sandbox        PGSandbox
 	mu             sync.Mutex
 	cache          *discoveryCache
+	lookup         uint64 // sequence assigned before reading the integration
+	writer         uint64 // newest miss or invalidation; cache hits never supersede a refresh
 	newRegistry    func(token string) (Registry, error)
 	now            func() time.Time // nil = time.Now (tests step it)
 }
@@ -54,7 +58,13 @@ type discoveryCache struct {
 	at      time.Time
 	vm      []VMLine
 	sandbox []SandboxRow
-	names   string
+	key     discoveryKey
+}
+
+// The integration can be edited in place. Do not retain its token in the cache.
+type discoveryKey struct {
+	names, integrationID string
+	fingerprint          [sha256.Size]byte
 }
 
 // SetRegistryFactory replaces the GitHub/GHCR client with another Registry built from the token (integration tests
@@ -64,31 +74,40 @@ func (s *Service) SetRegistryFactory(f func(token string) (Registry, error)) { s
 // ErrNotConfigured surfaces as "configure the GitHub integration" (HTTP 409).
 var ErrNotConfigured = errors.New("configure the GitHub integration (a classic personal access token with read:packages) first")
 
-// Client builds a GitHub client from the integration's current token.
-func (s *Service) Client(ctx context.Context) (*Client, error) {
-	tok, _, err := s.Token(ctx)
+func (s *Service) integration(ctx context.Context) (string, string, error) {
+	tok, id, err := s.Token(ctx)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	if strings.TrimSpace(tok) == "" {
-		return nil, ErrNotConfigured
+		return "", "", ErrNotConfigured
+	}
+	return tok, id, nil
+}
+
+// Client builds a GitHub client from the integration's current token.
+func (s *Service) Client(ctx context.Context) (*Client, error) {
+	tok, _, err := s.integration(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return NewClient(tok, s.Options)
 }
 
 func (s *Service) registry(ctx context.Context) (Registry, *Client, error) {
+	tok, _, err := s.integration(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.registryFor(tok)
+}
+
+func (s *Service) registryFor(tok string) (Registry, *Client, error) {
 	if s.newRegistry != nil {
-		tok, _, err := s.Token(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		if tok == "" {
-			return nil, nil, ErrNotConfigured
-		}
 		r, err := s.newRegistry(tok)
 		return r, nil, err
 	}
-	c, err := s.Client(ctx)
+	c, err := NewClient(tok, s.Options)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,10 +182,33 @@ type ProviderStatus struct {
 // cacheTTL keeps repeated page loads from spending the rate limit.
 const cacheTTL = 2 * time.Minute
 
+// A slow settings read may finish after a newer request has already filled the cache.
+// Only a miss or invalidation claims the right to replace that entry.
+func (s *Service) beginDiscoveryWrite(lookup uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lookup > s.writer {
+		s.writer = lookup
+		s.cache = nil
+	}
+}
+
 // Discover lists the newest artifacts and merges the installed/pinned state of providers.
 func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandboxNames []string, refresh bool) (*Discovery, error) {
+	s.mu.Lock()
+	s.lookup++
+	lookup := s.lookup
+	s.mu.Unlock()
+
+	// The same configuration snapshot must select both the cache entry and the registry.
+	tok, id, err := s.integration(ctx)
+	if err != nil {
+		s.beginDiscoveryWrite(lookup)
+		return nil, err
+	}
+	sandboxNames = slices.Clone(sandboxNames)
 	sort.Strings(sandboxNames)
-	key := strings.Join(sandboxNames, ",")
+	key := discoveryKey{names: strings.Join(sandboxNames, ","), integrationID: id, fingerprint: sha256.Sum256([]byte(tok))}
 	var vm []VMLine
 	var sb []SandboxRow
 	var rl *RateLimit
@@ -178,10 +220,12 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	s.mu.Lock()
 	c := s.cache
 	s.mu.Unlock()
-	if c != nil && !refresh && now().Sub(c.at) < cacheTTL && c.names == key {
+	if c != nil && !refresh && c.key == key && now().Sub(c.at) < cacheTTL {
 		vm, sb, checkedAt = cloneVM(c.vm), cloneSB(c.sandbox), c.at
 	} else {
-		reg, client, err := s.registry(ctx)
+		// A failed explicit refresh must not silently restore the previous list.
+		s.beginDiscoveryWrite(lookup)
+		reg, client, err := s.registryFor(tok)
 		if err != nil {
 			return nil, err
 		}
@@ -195,8 +239,11 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 			rl = client.LastRateLimit()
 		}
 		checkedAt = now()
+		entry := &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), key: key}
 		s.mu.Lock()
-		s.cache = &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), names: key}
+		if lookup == s.writer {
+			s.cache = entry
+		}
 		s.mu.Unlock()
 	}
 	out := &Discovery{VM: vm, Sandbox: sb, CheckedAt: checkedAt.UTC(), RateLimit: rl, Providers: []ProviderStatus{}}

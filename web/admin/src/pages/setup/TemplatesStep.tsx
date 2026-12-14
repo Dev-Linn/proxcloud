@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
+import { integrationChanged } from "@/lib/integration-cache"
 import { STATE, type Placement, type Status, type TemplateState, type Templates, type VMLine } from "@/pages/system/TemplateUpdatesPage"
 import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard, errMsg, useClusterInfo, useInvalidateSetup, type SetupStep } from "./common"
 
@@ -123,7 +124,7 @@ function TemplateSubSteps({ serviceId }: { serviceId: string }) {
         {tokenOK ? (
           <p className="text-sm text-muted-foreground">Connected as {status.data?.login}.</p>
         ) : status.data ? (
-          <GitHubToken status={status.data} onSaved={() => { void qc.invalidateQueries({ queryKey: ["tu-status"] }); invalidate() }} />
+          <GitHubToken status={status.data} onSaved={() => integrationChanged(qc, "GitHub")} />
         ) : null}
       </SubStep>
 

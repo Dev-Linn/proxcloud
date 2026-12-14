@@ -48,7 +48,9 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
   `Authorization` header is dropped on any cross-host redirect (GHCR blob → signed storage URL).
 - Rate limits are surfaced, not hidden: `X-RateLimit-*` of the last call is shown on the page; a
   primary (403/429 + `X-RateLimit-Remaining: 0`) or secondary (`Retry-After`) limit becomes HTTP 429
-  with the reset/retry time. Discovery results are cached for 2 minutes; **Check now** bypasses it.
+  with the reset/retry time. Discovery results are cached for 2 minutes for the same GitHub integration,
+  token and set of sandbox names. Replacing the integration or its token makes the next discovery ask
+  GitHub again. Removing it makes discovery unavailable immediately. **Check now** bypasses the cache.
 
 ## 2. Discovery (read-only)
 

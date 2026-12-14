@@ -24,6 +24,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
+import { integrationChanged } from "@/lib/integration-cache"
 
 // The Go create/update body is { thirdParty, name?, config{}, secret{} } — see
 // internal/platform/admin/thirdpartyintegration.go. `config`/`secret` are free-form objects; the
@@ -153,16 +154,11 @@ export default function IntegrationsPage() {
   const [editing, setEditing] = useState<EditTarget | null>(null)
   const [deleting, setDeleting] = useState<Integration | null>(null)
 
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ["admin-list", LIST_PATH] })
-    qc.invalidateQueries({ queryKey: ["admin-list", STATS_PATH] })
-  }
-
   const remove = useMutation({
-    mutationFn: (id: string) => apiFetch(`${LIST_PATH}/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
+    mutationFn: (item: Integration) => apiFetch(`${LIST_PATH}/${item.id}`, { method: "DELETE" }),
+    onSuccess: (_, item) => {
       setDeleting(null)
-      invalidate()
+      integrationChanged(qc, item.thirdParty)
       toast.success("Integration removed")
     },
     onError: (e) => toast.error((e as Error).message),
@@ -344,7 +340,7 @@ export default function IntegrationsPage() {
           key={editing.vendor + (editing.installed?.id ?? "new")}
           target={editing}
           onClose={() => setEditing(null)}
-          onSaved={() => { setEditing(null); invalidate() }}
+          onSaved={() => { setEditing(null); integrationChanged(qc, editing.vendor) }}
         />
       )}
 
@@ -358,7 +354,7 @@ export default function IntegrationsPage() {
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDeleting(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={() => deleting && remove.mutate(deleting.id)} disabled={remove.isPending}>
+            <Button variant="destructive" onClick={() => deleting && remove.mutate(deleting)} disabled={remove.isPending}>
               {remove.isPending ? "Removing…" : "Remove"}
             </Button>
           </DialogFooter>
