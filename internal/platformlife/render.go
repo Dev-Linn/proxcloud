@@ -414,54 +414,63 @@ func Applications(b *BOM, in RenderInput) ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		values, err := mergeValues(c.Values, p.values)
+		app, err := renderApplication(b, in, c, p, ownsMetadata)
 		if err != nil {
-			return nil, fmt.Errorf("platform: %s/%s: %w", c.Cluster, c.Name, err)
+			return nil, err
 		}
-		helm := map[string]any{"releaseName": c.Name} // the installer's release names, which charts derive object names from
-		if len(values) > 0 {
-			helm["valuesObject"] = values
-		}
-		if p.skipCRDs {
-			helm["skipCrds"] = true
-		}
-		server := destination(c.Cluster, in)
-		sync := map[string]any{
-			"automated": map[string]any{"prune": !c.Stateful, "selfHeal": true},
-			// CreateNamespace: capi-tenant syncs into proxcloud-system before the platform component creates it.
-			"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"},
-			"retry":       map[string]any{"limit": 10, "backoff": map[string]any{"duration": "30s", "factor": 2, "maxDuration": "5m"}},
-		}
-		// One Application owns a namespace's metadata (ArgoCD lets only one): the first in BOM order of a namespace whose
-		// pods all go to one group. A backstop: it acts only on pods created after it, so a chart on a tainted group also
-		// places its pods through its values.
-		if p.pin != "" && !ownsMetadata[server+" "+c.Namespace] {
-			ownsMetadata[server+" "+c.Namespace] = true
-			annotations := map[string]any{}
-			for k, v := range groupPlacement(p.pin).Annotations() {
-				annotations[k] = v
-			}
-			sync["managedNamespaceMetadata"] = map[string]any{"annotations": annotations}
-		}
-		spec := map[string]any{
-			"project":     argoProject,
-			"source":      map[string]any{"repoURL": c.Chart.Repo, "chart": c.Chart.Name, "targetRevision": c.Chart.Version, "helm": helm},
-			"destination": map[string]any{"server": server, "namespace": c.Namespace},
-			"syncPolicy":  sync,
-		}
-		if p.ignore != nil {
-			spec["ignoreDifferences"] = p.ignore
-		}
-		name := c.Name
-		if c.Cluster == ClusterWorkload {
-			name = ClusterName + "-" + c.Name
-		}
-		app := object("argoproj.io/v1alpha1", "Application", argoNamespace, name)
-		app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
-		app["spec"] = spec
 		apps = append(apps, app)
 	}
 	return apps, nil
+}
+
+// renderApplication builds the ArgoCD object once componentPart has supplied the site's chart values.
+func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata map[string]bool) (map[string]any, error) {
+	values, err := mergeValues(c.Values, p.values)
+	if err != nil {
+		return nil, fmt.Errorf("platform: %s/%s: %w", c.Cluster, c.Name, err)
+	}
+	helm := map[string]any{"releaseName": c.Name} // the installer's release names, which charts derive object names from
+	if len(values) > 0 {
+		helm["valuesObject"] = values
+	}
+	if p.skipCRDs {
+		helm["skipCrds"] = true
+	}
+	server := destination(c.Cluster, in)
+	sync := map[string]any{
+		"automated": map[string]any{"prune": !c.Stateful, "selfHeal": true},
+		// CreateNamespace: capi-tenant syncs into proxcloud-system before the platform component creates it.
+		"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"},
+		"retry":       map[string]any{"limit": 10, "backoff": map[string]any{"duration": "30s", "factor": 2, "maxDuration": "5m"}},
+	}
+	// One Application owns a namespace's metadata (ArgoCD lets only one): the first in BOM order of a namespace whose
+	// pods all go to one group. A backstop: it acts only on pods created after it, so a chart on a tainted group also
+	// places its pods through its values.
+	if p.pin != "" && !ownsMetadata[server+" "+c.Namespace] {
+		ownsMetadata[server+" "+c.Namespace] = true
+		annotations := map[string]any{}
+		for k, v := range groupPlacement(p.pin).Annotations() {
+			annotations[k] = v
+		}
+		sync["managedNamespaceMetadata"] = map[string]any{"annotations": annotations}
+	}
+	spec := map[string]any{
+		"project":     argoProject,
+		"source":      map[string]any{"repoURL": c.Chart.Repo, "chart": c.Chart.Name, "targetRevision": c.Chart.Version, "helm": helm},
+		"destination": map[string]any{"server": server, "namespace": c.Namespace},
+		"syncPolicy":  sync,
+	}
+	if p.ignore != nil {
+		spec["ignoreDifferences"] = p.ignore
+	}
+	name := c.Name
+	if c.Cluster == ClusterWorkload {
+		name = ClusterName + "-" + c.Name
+	}
+	app := object("argoproj.io/v1alpha1", "Application", argoNamespace, name)
+	app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
+	app["spec"] = spec
+	return app, nil
 }
 
 func destination(cluster string, in RenderInput) string {
