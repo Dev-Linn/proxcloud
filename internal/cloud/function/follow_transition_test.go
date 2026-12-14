@@ -13,6 +13,7 @@ const followRolloutRepo = "ghcr.io/acme/functions/api"
 
 func followRolloutTarget() TagFollowTarget {
 	return TagFollowTarget{
+		FunctionID: "fixture-function", ServiceID: "fixture-service", FollowRevision: "rev-1",
 		Spec: Spec{
 			ProjectID: "fixture-project", Name: "api",
 			Snapshot: Snapshot{
@@ -67,6 +68,9 @@ func TestTagFollowRolloutRejectsStaleObservation(t *testing.T) {
 		name   string
 		mutate func(*TagFollowTarget)
 	}{
+		{"function", func(t *TagFollowTarget) { t.FunctionID = "another-function" }},
+		{"location", func(t *TagFollowTarget) { t.ServiceID = "another-service" }},
+		{"same tag after resume", func(t *TagFollowTarget) { t.FollowRevision = "rev-2" }},
 		{"image", func(t *TagFollowTarget) { t.Spec.Image = followRolloutRepo + ":other" }},
 		{"tag", func(t *TagFollowTarget) { t.Follow.Tag = "canary" }},
 		{"opt out", func(t *TagFollowTarget) { t.Follow = nil }},
@@ -154,6 +158,10 @@ func TestTagFollowRolloutNoProposal(t *testing.T) {
 		wantReads int
 	}{
 		{name: "not opted in", mutate: func(t *TagFollowTarget) { t.Follow = nil }},
+		{name: "no function", mutate: func(t *TagFollowTarget) { t.FunctionID = "" }},
+		{name: "no location", mutate: func(t *TagFollowTarget) { t.ServiceID = "" }},
+		{name: "no project", mutate: func(t *TagFollowTarget) { t.Spec.ProjectID = "" }},
+		{name: "unversioned selection", mutate: func(t *TagFollowTarget) { t.FollowRevision = "" }},
 		{name: "no serving deployment", mutate: func(t *TagFollowTarget) { t.ServingDeploymentID = "" }},
 		{name: "already rolling out", mutate: func(t *TagFollowTarget) { t.DeployingID = "pending" }},
 		{name: "operator-denied host", hosts: []string{"quay.io"}, wantErr: true},

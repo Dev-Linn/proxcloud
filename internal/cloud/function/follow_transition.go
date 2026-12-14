@@ -11,8 +11,11 @@ import (
 // again before claiming a rollout. Follow and Paused belong to the function,
 // not to an immutable deployment snapshot.
 type TagFollowTarget struct {
+	FunctionID          string
+	ServiceID           string
 	Spec                Spec
 	Follow              *ImageFollow
+	FollowRevision      string // a new revision even when reselecting the same tag
 	Paused              bool
 	ServingDeploymentID string
 	ImageDigest         string // recorded for the serving deployment
@@ -31,7 +34,8 @@ func (t TagFollowTarget) PauseOnRollback() TagFollowTarget {
 }
 
 func (t TagFollowTarget) eligible() bool {
-	return t.Follow != nil && !t.Paused && t.ServingDeploymentID != "" && t.DeployingID == ""
+	return t.FunctionID != "" && t.ServiceID != "" && t.Spec.ProjectID != "" && t.FollowRevision != "" &&
+		t.Follow != nil && !t.Paused && t.ServingDeploymentID != "" && t.DeployingID == ""
 }
 
 // TagFollowProposal binds the planner's pin to the target observed before the
