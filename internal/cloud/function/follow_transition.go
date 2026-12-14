@@ -18,6 +18,7 @@ type TagFollowTarget struct {
 	FollowRevision      string // a new revision even when reselecting the same tag
 	Paused              bool
 	ServingDeploymentID string
+	DeploySeq           int    // newest attempt, including a failed rollout that left the same image serving
 	ImageDigest         string // recorded for the serving deployment
 	DeployingID         string // nonempty while a rollout holds the claim
 }
@@ -69,7 +70,9 @@ func (p TagFollowProposal) Apply(current TagFollowTarget) (Spec, bool) {
 	if p.image == "" || !current.eligible() || !reflect.DeepEqual(current, p.observed) {
 		return current.Spec, false
 	}
-	next := current.Spec
+	// Validation can fill defaults inside pointer fields. A candidate must
+	// not write through to the serving spec, or to another planner's copy.
+	next := copyFollowSpec(current.Spec)
 	next.Image = p.image
 	return next, true
 }

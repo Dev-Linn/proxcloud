@@ -26,7 +26,7 @@ func followRolloutTarget() TagFollowTarget {
 			MinInstances: 1, MaxInstances: 3, IdleSeconds: 100, Concurrency: 20,
 			Exposure: ExposurePublic, Auth: AuthToken, PublicRateLimit: &sandbox.RateLimit{RPS: 12, Burst: 18},
 		},
-		Follow: &ImageFollow{Tag: "release"}, ServingDeploymentID: "serving-1",
+		Follow: &ImageFollow{Tag: "release"}, ServingDeploymentID: "serving-1", DeploySeq: 1,
 		ImageDigest: "sha256:" + strings.Repeat("a", 64),
 	}
 }
@@ -50,6 +50,16 @@ func TestTagFollowRolloutChangesOnlyImage(t *testing.T) {
 	if resolver.calls != 1 {
 		t.Fatal("apply must not resolve anything")
 	}
+	other, ok := proposal.Apply(current)
+	if !ok {
+		t.Fatal("candidate creation consumed the observation")
+	}
+	other.Env["MODE"] = "candidate"
+	other.RegistryAuth.Server = "another.example"
+	other.Network.AllowOut[0] = "another.example"
+	if !reflect.DeepEqual(observed, current) || !reflect.DeepEqual(got, want) {
+		t.Fatal("validating one candidate could mutate the serving state or another candidate")
+	}
 	// A claim blocks replay while pending; the new serving pin blocks it after
 	// adoption, even if the runtime reports a different platform digest.
 	current.DeployingID = "rollout-2"
@@ -71,6 +81,7 @@ func TestTagFollowRolloutRejectsStaleObservation(t *testing.T) {
 		{"function", func(t *TagFollowTarget) { t.FunctionID = "another-function" }},
 		{"location", func(t *TagFollowTarget) { t.ServiceID = "another-service" }},
 		{"same tag after resume", func(t *TagFollowTarget) { t.FollowRevision = "rev-2" }},
+		{"failed rollout left same serving id", func(t *TagFollowTarget) { t.DeploySeq++ }},
 		{"image", func(t *TagFollowTarget) { t.Spec.Image = followRolloutRepo + ":other" }},
 		{"tag", func(t *TagFollowTarget) { t.Follow.Tag = "canary" }},
 		{"opt out", func(t *TagFollowTarget) { t.Follow = nil }},
@@ -119,10 +130,14 @@ func TestTagFollowRolloutPausesAfterRollback(t *testing.T) {
 	}
 	current.DeployingID = "rollback-2"
 	assertNoFollowRollout(t, pending, current)
-	// After a failed rollback the old serving target is still eligible.
+	// After a failed rollback the same serving target is still eligible,
+	// but the next attempt needs a new sequence number and a fresh read.
 	current.DeployingID = ""
-	if _, ok := pending.Apply(current); !ok || current.Paused {
-		t.Fatal("failed rollback consumed the observation or paused following")
+	current.DeploySeq++
+	assertNoFollowRollout(t, pending, current)
+	pending, err = sync.PlanFollowRollout(t.Context(), current)
+	if _, ok := pending.Apply(current); err != nil || !ok || current.Paused || resolver.calls != 2 {
+		t.Fatal("failed rollback prevented a fresh observation or paused following")
 	}
 	// A successful rollback adopts the historical pin, then pauses following.
 	current.ServingDeploymentID = "rollback-3"
@@ -135,7 +150,7 @@ func TestTagFollowRolloutPausesAfterRollback(t *testing.T) {
 	}
 	assertNoFollowRollout(t, pending, paused)
 	proposal, err := sync.PlanFollowRollout(t.Context(), paused)
-	if err != nil || resolver.calls != 1 {
+	if err != nil || resolver.calls != 2 {
 		t.Fatalf("paused target read a digest: %v, reads %d", err, resolver.calls)
 	}
 	assertNoFollowRollout(t, proposal, paused)

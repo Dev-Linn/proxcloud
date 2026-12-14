@@ -6,6 +6,8 @@
   digest-pinned image. The resolver has a test double only; no scheduler, registry call or opt-in route is enabled.
 - The project handler reads the preference from the function record, not from deployment history. Adopting a
   rollback pauses an existing preference in the same transaction as the serving snapshot and billing row.
+- The internal handoff to the deployment path checks the selection and serving records again under the function
+  lock after taking the quota lock. No registry lookup happens in this transaction. Only tests call the handoff.
 
 **Why**
 - A failed read cannot replace a serving image. Comparing the deployed pin before the runtime's platform digest
