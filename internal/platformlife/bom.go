@@ -112,7 +112,8 @@ type Component struct {
 	Group       string   `yaml:"group" json:"group"`       // workload node group: "" (system), all, system, kamaji, dbaas
 	Stateful    bool     `yaml:"stateful" json:"stateful"` // prune off, never deleted by a run
 	UpgradeFrom []string `yaml:"upgradeFrom,omitempty" json:"upgradeFrom,omitempty"`
-	// Feature groups optional components under one setting. An empty feature is always rendered.
+	// Feature groups optional components under one setting. An empty feature is always rendered
+	// except for the services gateway, which follows the services it fronts.
 	// Declaring a feature does not by itself enable it for any installation (For) or upgrade (Classify).
 	Feature string         `yaml:"feature,omitempty" json:"feature,omitempty"`
 	Values  map[string]any `yaml:"values,omitempty" json:"values,omitempty"` // Helm values the component always gets
@@ -130,9 +131,11 @@ const (
 	// FeatureSandbox is the feature of the sandbox chart's component (Component.Feature).
 	FeatureSandbox = "sandbox"
 	// FeatureObjectStore covers both the tenant and the internal store, never one without the other.
-	FeatureObjectStore  = "objectstore"
-	objectStoreTenant   = "objectstore"
-	objectStoreInternal = "objectstore-internal"
+	FeatureObjectStore   = "objectstore"
+	objectStoreTenant    = "objectstore"
+	objectStoreInternal  = "objectstore-internal"
+	servicesGateway      = "services-gateway"
+	servicesGatewayChart = "proxcloud-services-gateway"
 )
 
 // Feature returns the first component marked with name, or nil. Only sandbox is a single-component feature.
@@ -156,7 +159,14 @@ func (b *BOM) For(s Spec) *BOM {
 
 // forFeatures keeps all components of each requested feature, in BOM order, without editing the embedded BOM.
 func (b *BOM) forFeatures(enabled ...string) *BOM {
-	skip := func(c Component) bool { return c.Feature != "" && !slices.Contains(enabled, c.Feature) }
+	skip := func(c Component) bool {
+		// The gateway is not a feature itself. S3 is its only declared route
+		// so far, and no installation setting selects it in this build.
+		if c.Name == servicesGateway {
+			return !slices.Contains(enabled, FeatureObjectStore)
+		}
+		return c.Feature != "" && !slices.Contains(enabled, c.Feature)
+	}
 	if !slices.ContainsFunc(b.Components, skip) {
 		return b
 	}
@@ -304,7 +314,7 @@ func (b *BOM) Validate() error {
 
 	seen := map[string]bool{}
 	lastWave := map[string]int{}
-	var tenantStore, internalStore *Component
+	var tenantStore, internalStore, gateway *Component
 	for i, c := range b.Components {
 		field := fmt.Sprintf("components[%d] %s/%s", i, c.Cluster, c.Name)
 		if c.Cluster != ClusterSeed && c.Cluster != ClusterWorkload {
@@ -333,6 +343,18 @@ func (b *BOM) Validate() error {
 		// Check names as well as feature keys: omitting the key must not make a store unconditional.
 		workloadApp := c.Cluster == ClusterWorkload && c.Install == InstallApplication
 		switch {
+		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
+			gateway = &b.Components[i]
+			if c.Name != servicesGateway || c.Chart.Name != servicesGatewayChart || c.Chart.Repo != ownRepo+"charts" ||
+				movingZero.MatchString(c.Chart.Version) || !sha256Digest.MatchString(c.Chart.Digest) {
+				bad("%s: requires the pinned %s chart from our chart repository", field, servicesGatewayChart)
+			}
+			if !workloadApp || c.Group != GroupSystem || c.Stateful || c.Feature != "" || len(c.Values) != 0 {
+				bad("%s: the gateway must be a stateless system workload application without a feature or static values", field)
+			}
+			if !dedicatedNamespace(c.Namespace) {
+				bad("%s: gateway requires a dedicated workload namespace", field)
+			}
 		case c.Name == objectStoreTenant || c.Name == objectStoreInternal:
 			if c.Name == objectStoreTenant {
 				tenantStore = &b.Components[i]
@@ -343,7 +365,7 @@ func (b *BOM) Validate() error {
 				bad("%s: requires feature %q, a stateful workload application in group system", field, FeatureObjectStore)
 			}
 			// Match the namespace restrictions of the dedicated claim client.
-			if len(c.Namespace) > 63 || c.Namespace == "default" || c.Namespace == "openshift" || strings.HasPrefix(c.Namespace, "kube-") {
+			if !dedicatedNamespace(c.Namespace) {
 				bad("%s: feature %q requires a dedicated workload namespace", field, FeatureObjectStore)
 			}
 			if c.Chart.Repo != mirrorRepo || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
@@ -361,6 +383,18 @@ func (b *BOM) Validate() error {
 			version(field+".upgradeFrom", v)
 		}
 	}
+	if gateway != nil {
+		if tenantStore == nil || internalStore == nil {
+			bad("%s requires both object store components", servicesGateway)
+		} else if gateway.Wave <= max(tenantStore.Wave, internalStore.Wave) {
+			bad("%s must follow both object stores in a later wave", servicesGateway)
+		}
+		for _, c := range b.Components {
+			if c.Cluster == ClusterWorkload && c.Name != servicesGateway && c.Namespace == gateway.Namespace {
+				bad("%s shares namespace %q with workload component %q", servicesGateway, gateway.Namespace, c.Name)
+			}
+		}
+	}
 	// The stores must not share namespace ownership with any other workload
 	// component, including one selected only for a different feature.
 	if tenantStore != nil || internalStore != nil {
@@ -376,6 +410,11 @@ func (b *BOM) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Validate already checks the DNS label syntax for every component.
+func dedicatedNamespace(name string) bool {
+	return len(name) <= 63 && name != "default" && name != "openshift" && !strings.HasPrefix(name, "kube-")
 }
 
 // Embedded is a BOM with the sha256 of the file it was parsed from, the key a run records it by.
