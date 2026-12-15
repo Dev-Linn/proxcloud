@@ -44,7 +44,14 @@ type catalogStore struct {
 	verifier catalogVerifier
 }
 
+// errCatalogStoreUnavailable: a reader built without a database (only a test or a
+// misconfigured caller does that) refuses instead of dereferencing a nil store.
+var errCatalogStoreUnavailable = errors.New("catalog_store_unavailable")
+
 func (s catalogStore) ensure(ctx context.Context) error {
+	if s.db == nil {
+		return errCatalogStoreUnavailable
+	}
 	if _, ok := catalogStamp(s.policy.floor); !ok {
 		return errors.New("catalog_invalid_floor")
 	}
@@ -87,6 +94,9 @@ func (s catalogState) valid() bool {
 
 func (s catalogStore) read(ctx context.Context) (catalogState, error) {
 	var state catalogState
+	if s.db == nil {
+		return state, errCatalogStoreUnavailable
+	}
 	found, err := s.db.C(catalogCollection).Get(ctx, catalogRow, &state)
 	if err != nil {
 		return catalogState{}, err
@@ -117,6 +127,9 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		return nil, catalogSigningTimes{}, err
 	}
 	candidate := catalogMark{Serial: doc.Serial, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Manifest))}
+	if s.db == nil {
+		return nil, catalogSigningTimes{}, errCatalogStoreUnavailable
+	}
 	err = s.db.WithTx(ctx, func(tc context.Context) error {
 		if err := s.db.LockXact(tc, catalogLock); err != nil {
 			return err

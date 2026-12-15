@@ -13,7 +13,8 @@
   on **System → Template updates** show mode, source, serial, signed time, commit and run, the verification
   result or the refusal, and the entries. Equivocation and downgrade refusals are audited with a distinct
   `alert` field and shown as their own badge, so the tamper/rollback alarms filter apart from ordinary
-  refresh failures; a failed daily trusted-root refresh shows as `trustedRoot: "trusted_root_outdated"`. Discovery of the built-in lines now takes its offered digests from the
+  refresh failures; a failed daily trusted-root refresh shows as `trustedRoot: "trusted_root_outdated"`. Discovery of
+  the built-in lines now takes its offered digests from the
   verified catalog; a catalog-only entry is shown (*new*) but **not importable** — the approval flow, the
   serial-reset action and the air-gapped upload are later releases.
 
@@ -22,6 +23,6 @@
 - The signed catalog is **read-only in v0.15.2**: nothing becomes importable from it, and the existing
   discovery, import, smoke and publish flows are unchanged (`off` mode restores the v0.15.1 behaviour exactly).
   New public egress host: `tuf-repo-cdn.sigstore.dev` (the Sigstore TUF CDN; only in `follow`/`pinned`, once a
-  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor
-  (`catalogSerialFloor`); a site whose release still carries the placeholder floor refuses to start in a
-  fetching mode and stays on `off`.
+  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor (`catalogSerialFloor`); a
+  build that still carries the placeholder floor fetches nothing and reports `catalog_floor_not_set`, and the API
+  starts. A reader built without its database refuses with `catalog_store_unavailable` (#980) instead of failing.

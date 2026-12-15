@@ -41,39 +41,3 @@ func TestCatalogReaderRunReturnsAtOnce(t *testing.T) {
 		t.Fatal("a reader that never ran has no worker to join, Done must be closed")
 	}
 }
-
-// The blocking path the release lead found: every build of this branch
-// carries the placeholder catalogSerialFloor, so the default configuration
-// (mode follow, the config's zero value) must still start. The exported
-// constructor is the exact call cmd/api/main.go makes; on this branch it
-// returns a reader that fetches nothing instead of an error (the fetching
-// behaviour itself is proven in
-// internal/templateupdates.TestNewCatalogReaderPlaceholderFloorFetchesNothing).
-func TestCatalogReaderDefaultConfigStartsWithPlaceholderFloor(t *testing.T) {
-	reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{Mode: ""})
-	if err != nil {
-		t.Fatalf("the placeholder floor must not fail the API on any build of the branch: %v", err)
-	}
-	if reader == nil {
-		t.Fatal("the default mode on this branch must build a (fetches-nothing) reader, not none")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		reader.Run(ctx) // the polarized worker must not start; Run returns at once
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run blocked: the catalog worker would keep the API from starting")
-	}
-	st, err := reader.CatalogStatus(context.Background(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode != "follow" || st.Refusal != "catalog_floor_not_set" {
-		t.Fatalf("%+v", st)
-	}
-}

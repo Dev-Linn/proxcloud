@@ -364,3 +364,20 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 		t.Fatalf("audited: %+v", audited)
 	}
 }
+
+// A fetching reader built without a database (a test, or a caller that forgot
+// the DB) refuses with catalog_store_unavailable and serves the built-in lines;
+// it never dereferences a nil store. The real floor is injected, so this does not
+// depend on the compiled catalogSerialFloor.
+func TestCatalogReaderWithoutDatabaseRefusesInsteadOfPanicking(t *testing.T) {
+	store := catalogStore{policy: catalogPolicy{mode: catalogFollow, floor: "20261212000000"}}
+	if err := store.ensure(t.Context()); !errors.Is(err, errCatalogStoreUnavailable) {
+		t.Fatalf("ensure: %v", err)
+	}
+	if _, err := store.read(t.Context()); !errors.Is(err, errCatalogStoreUnavailable) {
+		t.Fatalf("read: %v", err)
+	}
+	if _, _, err := store.lastGood(t.Context()); !errors.Is(err, errCatalogStoreUnavailable) {
+		t.Fatalf("lastGood: %v", err)
+	}
+}
