@@ -15,15 +15,15 @@ const catalogSerialFloorPlaceholder = "99999999999999"
 // install, so a fresh or reset site cannot be fed a signed catalog older
 // than its own release.
 //
-// #TODO-PR(v0.15.2 release prep): replace this placeholder with the real
-// serial before the release. The release lead prints it after the first
-// `vm-catalog.yml` run has published v1:
+// Set during the release prep of v0.15.2-rc.1 to the serial of the published,
+// attestation-verified catalog v1 (the first one the `vm-catalog.yml`
+// workflow published on main, package
+// ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1), read with
 //
 //	python3 images/vm_catalog.py floor
 //
-// (it runs `gh attestation verify` against the vm-catalog.yml identity and
-// prints the catalog's serial). TestCatalogSerialFloorPlaceholder refuses a
-// release until the placeholder is gone; the value must then be a valid
-// serial (a 20060102150405 stamp) and, on a release branch, must not be
-// lower than the floor of the previous tag on that branch.
-const catalogSerialFloor = catalogSerialFloorPlaceholder
+// TestCatalogSerialFloorPlaceholder refuses a release until the placeholder
+// is gone; the value must be a valid serial (a 20060102150405 stamp) and, on
+// a release branch, must not be lower than the floor of the previous tag on
+// that branch (the release lead reads it off git tag).
+const catalogSerialFloor = "20261215154507"

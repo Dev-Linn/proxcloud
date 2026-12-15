@@ -7,6 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2-rc.1] - 2026-12-16
+
+The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release:
+`v0.15.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
+name it. The candidate holds the three pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976),
+all of them in template updates, plus the release prep: the platform BOM's release line `0.15.2-dev` to
+`0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of the published,
+attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
+`docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull request of 0.15.2 joins them). In
+short: the VM lines come from a table of OS families (Ubuntu, Debian, CachyOS), the portal reads the signed VM
+catalog published on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` read-only (verified against the Sigstore
+public-good trusted root, one accepted signer identity, the serial floor and no downgrade; the modes
+`PROXCLOUD_TEMPLATE_UPDATES_CATALOG` `follow` (default), `pinned` and `off`), and the portal checks the two new
+Ubuntu desktop lines `proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server
+lines. One new public egress host: `tuf-repo-cdn.sigstore.dev` (the fetching modes; `ghcr.io` was already contacted).
+`docs/releases/v0.15.2-rc.1.md` lists the upgrade steps and the candidate's limits. Not for a production site.
+
+### Added
+
+- **Template updates: a signed VM catalog, read-only** (#974, `internal/templateupdates/catalog_*.go`,
+  [docs/template-updates.md](docs/template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)). The portal reads the
+  catalog `vm-catalog.yml` publishes on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` and verifies it against the
+  Sigstore public-good trusted root embedded at build time, accepting exactly one signer identity
+  (`vm-catalog.yml@refs/heads/main` of this repository, GitHub-hosted, first run attempt, one verified tlog entry
+  and timestamp), then the strict schema, the family table and the serial rules (never below the compiled floor,
+  never beyond the verified signing time; no downgrade, no equivocation — every refusal audited and shown).
+  Mode via `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` (`follow` default, `pinned` with
+  `..._CATALOG_DIGEST`, `off` = exactly v0.15.1); unreachable falls back to the last accepted catalog and then to
+  the built-in list. `GET /admin/template-updates/catalog` (`admin:service:read`) and a read-only *Catalog* panel
+  on **System → Template updates** show mode, source, serial, signed time, commit and run, the verification
+  result or the refusal, and the entries. Equivocation and downgrade refusals are audited with a distinct
+  `alert` field and shown as their own badge, so the tamper/rollback alarms filter apart from ordinary
+  refresh failures; a failed daily trusted-root refresh shows as `trustedRoot: "trusted_root_outdated"`. Discovery of the built-in lines now takes its offered digests from the
+  verified catalog; a catalog-only entry is shown (*new*) but **not importable** — the approval flow, the
+  serial-reset action and the air-gapped upload are later releases.
+- **Template updates: the Ubuntu desktop lines, portal side** (#976, port of #887,
+  `internal/templateupdates/family.go`, `docs/template-updates.md`). The portal now checks the built-in packages
+  `proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server lines, so the signed
+  catalog and the discovery can surface them and the import smoke test maps each to its Ubuntu release. A desktop
+  has no Kubernetes line: the artifact contract and the tag parser refuse that variant for it, and `pve.DefaultUserOf`
+  keeps `ubuntu` for the slug. The packages appear only after the images are built and published from `main`.
+
+### Changed
+
+- **Template updates: the VM lines come from a table of OS families** (#949, `internal/templateupdates/family.go`). The
+  families `ubuntu`, `debian` and `cachyos` each own their slug grammar, the os-release the smoke test expects
+  (CachyOS: rolling, `BUILD_ID=rolling` and no `VERSION_ID`), the login user, whether a Kubernetes node image exists
+  (Ubuntu server slugs only), the provenance URL hosts and the template's hardware caps. The package list and
+  the OSes the artifact contract accepts come from that table, including both new Ubuntu desktop lines; a template
+  still gets 2 vCPU and 2048 MiB. Tags parse for any slug of a known family, so job payloads decode without the
+  list; the contract still accepts the built-in OSes only. No behaviour changes for the existing lines.
+- **Release tags check the portal version** (#949, `.github/scripts/release_policy.py line`): the new constant
+  `templateupdates.PortalVersion` (`0.15.2-dev` on `release/v0.15`, `0.16.0-dev` on `main`, always the next patch of
+  the branch with `-dev`) must have the tag's `X.Y.Z` core, or the tag's runs refuse it
+  ([docs/ci-release.md](docs/ci-release.md#the-release-procedure-on-a-release-branch)).
+- **The platform BOM's release is `0.15.2-rc.1`** (`deploy/platform/platform-bom.yaml`), with the pins of the
+  branch; against `0.15.1` the release line alone differs. It is a release BOM: `bom-verify.yml` compares it with
+  `--release`. The two goldens that carry the release label (`render-secrets`, `render-seed-argocd`) follow.
+- **The compiled catalog serial floor is `20261215154507`**, the serial of the published, attestation-verified
+  catalog v1 (`internal/templateupdates/catalog_floor.go`, the release prep of the VM catalog): every catalog with a
+  lower serial is refused in every mode. `PortalVersion` stays `0.15.2-dev` (the tag gate checks its core).
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.15.1`.
+
+### Upgrade notes
+
+- The signed catalog is **read-only in v0.15.2**: nothing becomes importable from it, and the existing
+  discovery, import, smoke and publish flows are unchanged (`off` mode restores the v0.15.1 behaviour exactly).
+  New public egress host: `tuf-repo-cdn.sigstore.dev` (the Sigstore TUF CDN; only in `follow`/`pinned`, once a
+  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor
+  (`catalogSerialFloor`); a site whose release still carries the placeholder floor refuses to start in a
+  fetching mode and stays on `off`.
+
+### Not verified
+
+- This candidate on a lab or a site, at the time of writing: it is part of the commit the tag sits on, and the lab
+  round runs on CI's images of that commit before the tag is pushed.
+- The catalog reader against the real catalog and the real Sigstore public-good trusted root, the discovery taking
+  its digests from a verified catalog, and both Ubuntu desktop lines end to end (their images are built and
+  published from `main` only, after this branch).
+- This candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- The signed catalog is read-only (above): a catalog-only entry is shown (*new*) but not importable.
+- Of the `v0.15.1` list, #959 (the admin console's first **Next** on an uncached server-paged list shows page one;
+  the fix #960 is on `main` and not yet on this branch) and #969 (a server created with username `root` refuses
+  SSH password login) remain; `docs/releases/v0.15.2-rc.1.md` lists them.
+- The known issues of `v0.15.1` that are still true; `docs/releases/v0.15.2-rc.1.md` lists those of this candidate.
+
 ## [0.15.1] - 2026-12-12
 
 The first patch of `v0.15.0`, on `release/v0.15`. The branch keeps the `0.15.0` BOM (#924) and backports 24 changes
@@ -541,8 +631,39 @@ release now `0.15.1`. The app chart, installer and Compose image defaults move t
 - The limits in the `0.15.0` section still apply except that the lab later moved from `0.15.0-rc.2` to `0.15.0`
   on CI's images of `a781b1f7`, with sandboxes off. This was not an installation of the published stable images.
 
+### Verified on a lab
+
+The tag `v0.15.1` is on `fb4498aa`. On 2026-12-14 and 2026-12-15 two labs, each of three Proxmox VE 9.3 nodes, ran
+the Docker Compose portal on CI's images of that commit, with the scheduler off and no managed-services platform.
+The owner set the scope: the portal upgrade, the consoles and the Admin API, and a cloud provider connection. No
+round found a new defect.
+
+- **The portal upgrade from `v0.15.0`.** `proxcloud-up.sh upgrade` took its backup first and ended in about 69 s.
+  All eight services came back with no restart, and a restore of the backup matched every application table. On one
+  lab Keycloak kept a second cluster discovery row after the restore; it holds no user data.
+- **New tabs.** In a real browser both consoles opened a bookmarked page in a second tab with its query and
+  fragment, with no second click on **Sign in**.
+- **The operator console.** Organization pages listed 51 of 51 organizations once each. The only owner could not be
+  demoted or removed (`400`). A billing profile edit kept tax, payment, suspension and invoice contacts. All nine
+  menu placeholders were filled. A project that is not active refused a new member.
+- **The Admin API with a SigV4 key.** Unsigned calls answered `401`. Deleting the only owner answered `409` and
+  changed nothing. Deleting another user removed their organization and project memberships and their login. A `PUT`
+  with contact fields only kept the profile's twelve other settings and its invoice recipients. Organization paging
+  kept the member filter on every page.
+- **A cloud provider connection.** **Test connection** with a pinned certificate and a token reached the cluster:
+  three nodes online, the firewall and token checks done.
+- **CI.** The push checks, the hand-started nightly run at the tagged commit (twenty rounds of the guest tests, the
+  UDP load balancer pair among them) and the release-line scans succeeded on their first attempt.
+
+On a lab, only, and resting on CI and their tests: UDP load balancers, the platform move to `0.15.1`, a CachyOS
+import and Servers → Console on a real server. Service provider paging was seen with one provider only.
+
 ### Known issues
 
+- **Next page can show page one again** (#959). On a server-paged list of the admin console that is not cached
+  yet, such as Organizations, the first click on **Next** shows page one. Affected: the operator console, since
+  before `v0.15.0`. What to do: click **Next** again. The fix #960 is on `main` and reaches this branch by a later
+  forward merge.
 - Of the `0.15.0` list, the new-tab problem (#888), lost billing profile settings (#890), memberships on new deletes
   (#889) and missing menu placeholders (#892) are addressed above. Earlier data is not repaired automatically.
 - The invoice and card tax mismatch, missing sign-up credit and suspension override issues in #891 remain. Check

@@ -59,8 +59,9 @@ relying on them.
 | Version / source | Status |
 |------------------|--------|
 | `v0.15.1` | Current stable release; report issues against it; fixes land on `release/v0.15` and ship in a patch release; no SLA |
-| `release/v0.15` | The branch of the current release: `v0.15.1` plus the fixes for its next patch; not a release until tagged; no SLA |
+| `release/v0.15` | The branch of the current release: `v0.15.1` plus the work of the next release; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
+| `v0.15.2-rc.1` | Release candidate of `v0.15.2`, for a lab; not for production and not supported; use `v0.15.1` |
 | `v0.15.0` | Previous stable release; no stated backport support; upgrade to `v0.15.1` (see the changelog) |
 | `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.15.1` |
 | `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3` | Older stable releases; no stated backport support; upgrade to `v0.15.1` |
