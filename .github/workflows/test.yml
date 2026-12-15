@@ -79,6 +79,18 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         shell: bash
@@ -111,10 +123,14 @@ jobs:
           path: ${{ runner.temp }}/proxcloud-test-charts
           key: proxcloud-test-charts-${{ hashFiles('deploy/platform/**/*.yaml') }}
           restore-keys: proxcloud-test-charts-
+      # The opt-in real-PostgreSQL tests (pgFixture, TEMPLATEUPDATES_TEST_POSTGRES: a disposable loopback DSN,
+      # internal/templateupdates/runner_postgres_test.go) run here, not only by hand: no other job of this file
+      # starts PostgreSQL, so the job gets the smallest service container for it.
       - name: Unit tests (including required offline chart renders)
         env:
           CI: "1"
           PROXCLOUD_TEST_CHART_CACHE: ${{ runner.temp }}/proxcloud-test-charts
+          TEMPLATEUPDATES_TEST_POSTGRES: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
         run: go test -json ./... 2>&1 | python3 .github/scripts/go_test_report.py
       # Standard library only. Helm renders the realm and seed files from the chart; the Compose
       # plugin of the runner renders the model and its shellcheck reads the script (all three are

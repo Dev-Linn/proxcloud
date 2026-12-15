@@ -106,3 +106,25 @@ func TestCSIGatewaySelfSigned(t *testing.T) {
 		t.Fatalf("off by default: %+v", c.CSIGateway)
 	}
 }
+
+func TestTemplateUpdatesCatalogModes(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogMode != "follow" || c.Jobs.TemplateUpdatesCatalogDigest != "" {
+		t.Fatalf("default: %q %q", c.Jobs.TemplateUpdatesCatalogMode, c.Jobs.TemplateUpdatesCatalogDigest)
+	}
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "pinned")
+	t.Setenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST", "sha256:"+strings.Repeat("a", 64))
+	c, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Jobs.TemplateUpdatesCatalogMode != "pinned" || !strings.HasPrefix(c.Jobs.TemplateUpdatesCatalogDigest, "sha256:") {
+		t.Fatalf("pinned: %q %q", c.Jobs.TemplateUpdatesCatalogMode, c.Jobs.TemplateUpdatesCatalogDigest)
+	}
+}

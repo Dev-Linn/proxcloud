@@ -1062,6 +1062,34 @@ func run() error {
 		Jobs: jobStore, DB: pg, Receipts: templateupdates.PGReceipts{DB: pg}, Smokes: templateupdates.PGSmokes{DB: pg}, VMEnabled: cfg.Jobs.TemplateUpdatesVM,
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
+	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
+	// read once at start; "off" builds no reader and issues no catalog request at all.
+	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
+		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest, DB: pg,
+		Audit: func(st templateupdates.CatalogStatus) {
+			ev := audit.SystemEvent()
+			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
+			ev.ResourceDisplayName = "VM catalog refused"
+			ev.Outcome = audit.OutcomeFailure
+			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: st.Refusal}}
+			if st.Alert != "" { // equivocation/downgrade: a tamper/rollback alarm, filterable apart
+				ev.Changes = append(ev.Changes, audit.PropertyChange{Field: "alert", NewValue: st.Alert})
+			}
+			auditSvc.LogAsync(ev)
+		},
+	}); err != nil {
+		return fmt.Errorf("template update catalog: %w", err)
+	} else if reader != nil {
+		tuSvc.Catalog = reader
+		if err = reader.Ensure(ctx); err != nil {
+			return fmt.Errorf("template update catalog store: %w", err)
+		}
+		// Run gives its worker (a startup trusted-root refresh can take 90 s) its own goroutine, so
+		// boot goes on in follow/pinned mode; the context ties the worker to the API's lifetime.
+		readerCtx, stopCatalog := context.WithCancel(ctx)
+		reader.Run(readerCtx)
+		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
+	}
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {

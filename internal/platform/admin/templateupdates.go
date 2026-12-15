@@ -51,6 +51,7 @@ func (h *Handler) SetTemplateUpdates(s *templateupdates.Service) { h.templateUpd
 
 func (h *Handler) routeTemplateUpdates(r chi.Router) {
 	r.Get("/template-updates", h.templateUpdatesDiscover)
+	r.Get("/template-updates/catalog", h.templateUpdatesCatalog)
 	r.Get("/template-updates/status", h.templateUpdatesStatus)
 	r.Get("/template-updates/history", h.templateUpdatesHistory)
 	r.Get("/template-updates/placement/{serviceId}", h.templateUpdatesPlacement)
@@ -104,6 +105,21 @@ func templateUpdatesErr(w http.ResponseWriter, err error) {
 	default:
 		httpx.WriteError(w, httpx.BadRequest(err.Error()))
 	}
+}
+
+// templateUpdatesCatalog is the read-only signed-catalog panel state
+// (docs/template-updates.md "Catalog reader"): it works without the GitHub
+// integration and never changes anything. ?refresh=1 forces a pointer read.
+func (h *Handler) templateUpdatesCatalog(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, templateUpdatesReadPerm) || !h.templateUpdatesReady(w) {
+		return
+	}
+	st, err := h.templateUpdates.CatalogStatus(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		templateUpdatesErr(w, err)
+		return
+	}
+	httpx.OK(w, st)
 }
 
 func (h *Handler) templateUpdatesStatus(w http.ResponseWriter, r *http.Request) {

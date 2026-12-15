@@ -8,5 +8,6 @@
   still gets 2 vCPU and 2048 MiB. Tags parse for any slug of a known family, so job payloads decode without the
   list; the contract still accepts the built-in OSes only. No behaviour changes for the existing lines.
 - **Release tags check the portal version** (`.github/scripts/release_policy.py line`): the new constant
-  `templateupdates.PortalVersion` (`0.16.0-dev` on `main`, always the next patch with `-dev`) must have the tag's
-  `X.Y.Z` core, or the tag's runs refuse it ([docs/ci-release.md](docs/ci-release.md#the-release-procedure-on-a-release-branch)).
+  `templateupdates.PortalVersion` (`0.15.2-dev` on `release/v0.15`, `0.16.0-dev` on `main`, always the next patch of
+  the branch with `-dev`) must have the tag's `X.Y.Z` core, or the tag's runs refuse it
+  ([docs/ci-release.md](docs/ci-release.md#the-release-procedure-on-a-release-branch)).

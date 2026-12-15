@@ -46,12 +46,17 @@ type Service struct {
 	// SandboxEnabled is PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED: the sandbox mirror runner and its endpoints.
 	SandboxEnabled bool
 	Sandbox        PGSandbox
-	mu             sync.Mutex
-	cache          *discoveryCache
-	lookup         uint64 // sequence assigned before reading the integration
-	writer         uint64 // newest miss or invalidation; cache hits never supersede a refresh
-	newRegistry    func(token string) (Registry, error)
-	now            func() time.Time // nil = time.Now (tests step it)
+	// Catalog is the signed VM catalog reader (docs/template-updates.md,
+	// "Catalog reader"): discovery offers the built-in lines' images from it
+	// when a verified catalog exists, and falls back to the v0.15.1 path
+	// otherwise. Nil = mode "off" with no reader (the panel answers "off").
+	Catalog     *CatalogReader
+	mu          sync.Mutex
+	cache       *discoveryCache
+	lookup      uint64 // sequence assigned before reading the integration
+	writer      uint64 // newest miss or invalidation; cache hits never supersede a refresh
+	newRegistry func(token string) (Registry, error)
+	now         func() time.Time // nil = time.Now (tests step it)
 }
 
 type discoveryCache struct {
@@ -229,7 +234,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		if err != nil {
 			return nil, err
 		}
-		if vm, err = DiscoverVM(ctx, reg); err != nil {
+		if vm, err = s.discoverVM(ctx, reg); err != nil {
 			return nil, err
 		}
 		if sb, err = DiscoverSandbox(ctx, reg, sandboxNames); err != nil {
@@ -259,6 +264,30 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		MarkWithdrawn(out, blocked)
 	}
 	return out, nil
+}
+
+// discoverVM reads the catalog reader's state (it coalesces its own refresh
+// and carries the 2-minute cache into the last-good fallback) and offers the
+// built-in lines' images from the verified catalog; with no verified catalog
+// it is exactly the v0.15.1 DiscoverVM path.
+func (s *Service) discoverVM(ctx context.Context, reg Registry) ([]VMLine, error) {
+	if s.Catalog == nil {
+		return DiscoverVM(ctx, reg)
+	}
+	sel, err := s.Catalog.read(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return sel.discoverVM(ctx, reg, PortalVersion)
+}
+
+// CatalogStatus is the read-only catalog state for the admin page
+// (GET /admin/template-updates/catalog). Without a reader the site is "off".
+func (s *Service) CatalogStatus(ctx context.Context, force bool) (CatalogStatus, error) {
+	if s.Catalog == nil {
+		return CatalogStatus{Mode: string(catalogOff), Source: "builtin"}, nil
+	}
+	return s.Catalog.CatalogStatus(ctx, force)
 }
 
 func cloneVM(in []VMLine) []VMLine {

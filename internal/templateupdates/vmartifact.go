@@ -72,6 +72,8 @@ type VMManifest struct {
 	SchemaVersion     int    `json:"schema_version"`
 	ImageTag          string `json:"image_tag"`
 	Disk              VMDisk `json:"disk"`
+	// For cross-checking a catalog entry, not a new API response field.
+	exportRunRef string
 }
 
 // Package returns the GHCR package of the manifest (proxcloud-vm-<os>[-k8s]).
@@ -284,6 +286,7 @@ func ParseVMManifest(raw []byte) (*VMManifest, error) {
 	}
 	out := &VMManifest{Kind: "vm-template", OS: osName, Arch: "amd64", Variant: variant, KubernetesVersion: k8s, SourceCommit: commit,
 		BuildVersion: build, SchemaVersion: 1, ImageTag: tag}
+	out.exportRunRef, _ = strOf(r["run_ref"])
 	out.UpstreamChecksum, _ = strOf(q["upstream_checksum"])
 	out.Disk = VMDisk{Filename: "disk.qcow2", Format: "qcow2", Bytes: dBytes, VirtualSizeBytes: dVirt}
 	out.Disk.SHA256, _ = strOf(d["sha256"])
