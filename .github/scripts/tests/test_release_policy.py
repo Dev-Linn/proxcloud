@@ -211,6 +211,7 @@ class LineRepository(unittest.TestCase):
             text = (ROOT / policy.BOM).read_text(encoding="utf-8")  # the real BOM with another release line
             bom.write_text(re.sub(r"(?m)^release:\s*\S+", "release: " + release, text, count=1), encoding="utf-8")
             self.portal(release.split("-")[0] + "-dev")  # the next patch with -dev, as the branch carries it
+            self.floor()  # a real compiled floor: the line gate refuses the placeholder
         else:
             with open(self.root / name, "a", encoding="utf-8") as handle:
                 handle.write("line\n")
@@ -223,6 +224,13 @@ class LineRepository(unittest.TestCase):
         path = self.root / policy.PORTAL_VERSION
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('package templateupdates\n\nconst PortalVersion = "%s"\n' % version, encoding="utf-8")
+
+    def floor(self, serial="20261215000000"):
+        """A real catalogSerialFloor in the work tree: the line gate refuses a tag while the release prep left
+        the placeholder."""
+        path = self.root / policy.CATALOG_FLOOR
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("package templateupdates\n\nconst catalogSerialFloor = \"%s\"\n" % serial, encoding="utf-8")
 
     def switch(self, branch, start=None):
         git(self.root, "switch", "--quiet", *(("-c", branch, start) if start else (branch,)))
@@ -307,6 +315,38 @@ class TagOnItsLineTests(LineRepository):
         self.publish()
         self.assertIn("has the core None", policy.check_line("v0.15.2-rc.1", self.root))
         self.assertEqual(policy.portal_core(ROOT), ROOT.joinpath(policy.PORTAL_VERSION).read_text().split('"')[1].split("-")[0])
+
+    def test_a_tag_whose_catalog_floor_is_the_placeholder_is_refused(self):
+        # The floor gate: the release prep must replace catalogSerialFloorPlaceholder with the serial of the
+        # current verified v1 catalog before any tag; the fetching catalog modes refuse to start on it.
+        self.switch("release/v0.14")
+        self.commit("0.14.1-rc.1")
+        self.publish()
+        self.floor(policy._FLOOR_PLACEHOLDER)
+        git(self.root, "commit", "--quiet", "-am", "placeholder floor")
+        self.publish()
+        why = policy.check_line("v0.14.1-rc.1", self.root)
+        self.assertIn("still holds the release placeholder floor", why)
+        # Through the constant, and fails closed when the file cannot be read.
+        (self.root / policy.CATALOG_FLOOR).write_text(
+            "package templateupdates\n\nconst catalogSerialFloorPlaceholder = \"%s\"\n\nconst catalogSerialFloor = catalogSerialFloorPlaceholder\n"
+            % policy._FLOOR_PLACEHOLDER, encoding="utf-8")
+        git(self.root, "commit", "--quiet", "-am", "constant placeholder")
+        self.publish()
+        self.assertIn("still holds the release placeholder floor", policy.check_line("v0.14.1-rc.1", self.root))
+        (self.root / policy.CATALOG_FLOOR).unlink()
+        git(self.root, "commit", "--quiet", "-am", "no floor")
+        self.publish()
+        self.assertIn("still holds the release placeholder floor", policy.check_line("v0.14.1-rc.1", self.root))
+        # A real serial passes.
+        self.floor()
+        git(self.root, "add", "--all")
+        git(self.root, "commit", "--quiet", "-m", "real floor")
+        self.publish()
+        self.assertIsNone(policy.check_line("v0.14.1-rc.1", self.root))
+        # The gate itself is tested only on these fixtures: the real checkout
+        # holds the placeholder until release prep fills it in, and asserting
+        # that here would turn that one-line commit red.
 
     def test_main_refuses_and_fails_closed(self):
         for result, error, code in ((None, None, 0), ("not on its line", None, 1), (None, OSError("git"), 1)):

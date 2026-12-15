@@ -16,6 +16,7 @@ publishing never does.
 | VM import job (download by digest → verify → new **staged** template) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`) until lab-verified |
 | Lifecycle: smoke test → Publish → Withdraw + digest blocklist (§4) | done, behind the same flag, **not lab-verified** |
 | Sandbox mirror → prepull → pin switch from the portal (+ rollback) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED=true`) until cluster-verified (§5) |
+| Signed VM catalog reader, read-only (§2a) | done, **`follow` by default**; catalog-only entries are shown but not importable until the approval release |
 
 Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 [`internal/platform/admin/templateupdates.go`](../internal/platform/admin/templateupdates.go), page
@@ -106,6 +107,70 @@ provider's template uses, the newest `<YYYYMMDD>-<sha7>` tag of `ghcr.io/mutex-s
 manifest with an image config, or an index with a `linux/amd64` image; artifacts refused). *Pinned* =
 templates whose image's last path segment is `sandbox-<name>` (the ghcr source or the
 `<registry>/library/` mirror), compared by digest. The page offers the exact `images.yaml` pin line.
+
+## 2a. The signed VM catalog (read-only, v0.15.2)
+
+Since v0.15.2 the portal also reads the **signed VM catalog** the `vm-catalog.yml` workflow publishes
+on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` (pointer `v1`, immutable `v1-<serial>`, detached
+Sigstore bundle `v1-<serial>-bundle`; the format is specified on `main` in `docs/vm-catalog.md`).
+In v0.15.2 the catalog is **read-only**: it decides which digests of the *built-in* lines are
+offered, and nothing else. A catalog-only entry is shown (state *new*) but is not importable, there
+is no approval API, and no serial-reset endpoint — those ship with the approval release.
+
+### Modes (environment, read at start, shown on the page)
+
+| Variable | Values | Meaning |
+|---|---|---|
+| `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` | `follow` (default) \| `pinned` \| `off` | `follow` tracks the `v1` pointer; `pinned` reads exactly the digest in `..._CATALOG_DIGEST` and never the pointer; `off` issues no catalog request at all (exactly the v0.15.1 behaviour). |
+| `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST` | `sha256:<64hex>` | Required for `pinned`, refused in the other modes. |
+
+A fetching mode refuses to start while the compiled serial floor (`catalogSerialFloor`,
+`internal/templateupdates/catalog_floor.go`) still carries its release placeholder; the release prep
+replaces it with the serial of the first published catalog (`python3 images/vm_catalog.py floor`).
+
+### What is verified, and the refusal reasons
+
+Every candidate (a fresh fetch and the re-verification of the stored last-good on load) is checked
+against the Sigstore public-good trusted root embedded at build time, with **exactly one** accepted
+signer identity: the certificate SAN, Build Signer URI and Build Config URI all equal
+`vm-catalog.yml@refs/heads/main` of this repository, issuer `token.actions.githubusercontent.com`,
+the repository and owner **ids** of `mutex-solutions/proxcloud`, `github-hosted` runner, trigger
+`workflow_dispatch`/`schedule`, a first run attempt only (a GitHub re-run is refused,
+`catalog_rerun`), one verified transparency-log entry and one verified observer timestamp, and an
+in-toto statement whose single subject is the catalog package and whose digest is the manifest the
+portal fetched. Serial rules: never below the compiled floor (`catalog_below_floor`), never later
+than the verified signing time + 5 min (`catalog_serial_future`) or earlier than the certificate's
+NotBefore − 60 min (`catalog_serial_stale`); in `follow`, a lower serial than the stored one is
+refused (`catalog_downgrade`) and the same serial with another digest is refused
+(`catalog_equivocation`) and audited. **Every refusal of a candidate is audited** as a system audit
+event (`TEMPLATE_CATALOG`) and is shown on the page; equivocation and downgrade are audited with a
+distinct `alert` field (and shown as their own badge) so operators can filter the tamper/rollback
+alarms apart from the ordinary refresh failures. A refused catalog never replaces the last good
+one.
+
+### Fallbacks and the egress hosts
+
+Unreachable registry → the last accepted catalog ("catalog not refreshed since …"); no last good →
+the built-in discovery path exactly as in v0.15.1; refused → last good plus the reason. The reader
+fetches anonymously (no PAT, no GitHub integration) with a 2-minute discovery cache (the page's
+*Check now* bypasses it) and at most every 15 minutes in the background. Two egress hosts are
+involved, both public: **`ghcr.io`** (already used for the images and already reachable on sites
+that use Template updates) and the new **`tuf-repo-cdn.sigstore.dev`** (the Sigstore TUF CDN the
+portal refreshes its embedded trusted root from, daily; with `off` it is never contacted, a failed
+refresh only keeps the embedded root, and an air-gapped site that keeps `off` never needs it). While a
+refresh has failed since the last good one, the page and the endpoint carry `trustedRoot:
+"trusted_root_outdated"`: the embedded snapshot is in use, and a later key rotation may make new
+catalogs unverifiable. Blob
+downloads follow one redirect to `pkg-containers.githubusercontent.com` (the signed CDN URL GHCR
+serves); the anonymous pull token is never passed there.
+
+### The page and the API
+
+`GET /api/v1/admin/template-updates/catalog` (`admin:service:read`, `?refresh=1` forces a pointer
+read; no GitHub integration needed) returns mode, source, serial, signed time, age, source commit
+and run, digest, the verification result or the refusal reason, the compiled floor and the entries
+(read-only). The *Catalog* panel above the VM tabs on **Admin → System → Template updates** shows
+the same; it has no actions.
 
 ## 3. VM import job
 

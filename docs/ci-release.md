@@ -1126,9 +1126,11 @@ From `v0.14` on, every app tag of a minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ..
 branch `release/vX.Y`, and `main` holds the next minor at `X.(Y+1).0-dev`. The release branch is the
 only source of app tags: `release_policy.py line` (the first step of the tag gate in `docker.yml` and
 `helm.yml`) refuses a `v*` tag whose commit is not on `origin/release/vX.Y` of its version, whose
-BOM `release:` is not the tag's version, or whose `templateupdates.PortalVersion`
-(`internal/templateupdates/version.go`) has another `X.Y.Z` core than the tag, and nothing is built or
-published. `PortalVersion` is what a VM catalog entry's `min_portal` is compared with; it is always the
+BOM `release:` is not the tag's version, whose `templateupdates.PortalVersion`
+(`internal/templateupdates/version.go`) has another `X.Y.Z` core than the tag, or whose
+`catalogSerialFloor` (`internal/templateupdates/catalog_floor.go`) still holds the release placeholder
+(replace it with `python3 images/vm_catalog.py floor` — the release prep of the VM catalog), and nothing
+is built or published. `PortalVersion` is what a VM catalog entry's `min_portal` is compared with; it is always the
 next patch of its branch with `-dev` (`main`: `X.(Y+1).0-dev`), so a candidate and every build between
 tags carry the core of the release they become. The tags `v0.14.0` and
 older were cut from `main`; the sections below that say "cut from `main`" are their record. The

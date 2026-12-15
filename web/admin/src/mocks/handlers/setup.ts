@@ -227,6 +227,22 @@ on("GET /admin/template-updates/status", () => ({
   },
 }))
 on("GET /admin/template-updates", () => ({ data: templateDiscovery }))
+// The signed catalog panel in the follow default (docs/template-updates.md): mode, source, the
+// verified header and the built-in entries with one catalog-only row. Read-only, no actions.
+on("GET /admin/template-updates/catalog", () => ({
+  data: {
+    mode: "follow", source: "last_good", serial: "20261212093000", signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
+    ageSeconds: 86400, sourceCommit: "0123456789abcdef0123456789abcdef01234567", runRef: "https://github.com/mutex-solutions/proxcloud/actions/runs/123456",
+    digest: "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", verification: "verified",
+    verificationNote: "Signed by vm-catalog.yml on main", floor: "20261210000000", catalogAgeDays: 1,
+    entries: [
+      { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", newest: "ubuntu-2404-os-20261110-aabbccddeeff", images: 2 },
+      { package: "proxcloud-vm-cachyos-desktop", displayName: "CachyOS Desktop", family: "cachyos", slug: "cachyos-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "bb", newest: "cachyos-desktop-os-rolling-ccddeeffaabb", images: 1 },
+      { package: "proxcloud-vm-ubuntu-2404-desktop", displayName: "Ubuntu 24.04 Desktop", family: "ubuntu", slug: "ubuntu-2404-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "new", trustHash: "cc", newest: "ubuntu-2404-desktop-os-20261110-ddeeffaabbcc", images: 1 },
+    ],
+    withdrawn: [{ package: "proxcloud-vm-ubuntu-2604", digest: "sha256:1234", since: "2026-12-01", reason: "orphan files (known issue)" }],
+  },
+}))
 on("GET /admin/template-updates/history", () => ({ data: { items: [], jobs: {} } }))
 on("GET /admin/template-updates/placement/:serviceId", () => ({ data: templatePlacement }))
 on("GET /admin/template-updates/templates", () => ({ data: { items: templates, smokes: [], vmUpdatesEnabled: mockSetup.templateFlag } }))

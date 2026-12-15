@@ -1,0 +1,119 @@
+{
+  "entries": [
+    {
+      "default_user": "cachyos",
+      "deprecated": null,
+      "display_name": "CachyOS",
+      "family": "cachyos",
+      "images": [
+        {
+          "build_version": "20261210120000",
+          "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "disk_bytes": 1024,
+          "disk_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "manifest_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "run_ref": "https://github.com/mutex-solutions/proxcloud/actions/runs/123",
+          "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "tag": "cachyos-os-20261210120000-aaaaaaaaaaaa",
+          "virtual_size_bytes": 5368709120
+        }
+      ],
+      "min_portal": "0.15.2",
+      "min_resources": {
+        "disk_gib": 5,
+        "memory_mib": 2048,
+        "vcpu": 2
+      },
+      "os_release": {
+        "build_id": "rolling",
+        "id": "cachyos",
+        "version_id": null
+      },
+      "package": "proxcloud-vm-cachyos",
+      "rolling": true,
+      "slug": "cachyos",
+      "stability": "preview",
+      "variant": "server"
+    },
+    {
+      "default_user": "debian",
+      "deprecated": {
+        "reason": "Example only",
+        "replacement": null,
+        "since": "2026-11-16"
+      },
+      "display_name": "Debian 13 desktop",
+      "family": "debian",
+      "images": [],
+      "min_portal": "0.15.2",
+      "min_resources": {
+        "disk_gib": 5,
+        "memory_mib": 2048,
+        "vcpu": 2
+      },
+      "os_release": {
+        "build_id": null,
+        "id": "debian",
+        "version_id": "13"
+      },
+      "package": "proxcloud-vm-debian-13-desktop",
+      "rolling": false,
+      "slug": "debian-13-desktop",
+      "stability": "preview",
+      "variant": "desktop"
+    },
+    {
+      "default_user": "ubuntu",
+      "deprecated": null,
+      "display_name": "Kubernetes node (Ubuntu 26.04)",
+      "family": "ubuntu",
+      "images": [
+        {
+          "build_version": "20261210120000",
+          "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "disk_bytes": 1024,
+          "disk_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kubernetes_version": "1.36.6",
+          "manifest_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "run_ref": "https://github.com/mutex-solutions/proxcloud/actions/runs/123",
+          "source_commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "tag": "ubuntu-2604-k8s-1.36.6-20261210120000-cccccccccccc",
+          "virtual_size_bytes": 8589934592
+        }
+      ],
+      "min_portal": "0.15.2",
+      "min_resources": {
+        "disk_gib": 8,
+        "memory_mib": 2048,
+        "vcpu": 2
+      },
+      "os_release": {
+        "build_id": null,
+        "id": "ubuntu",
+        "version_id": "26.04"
+      },
+      "package": "proxcloud-vm-ubuntu-2604-k8s",
+      "rolling": false,
+      "slug": "ubuntu-2604",
+      "stability": "stable",
+      "variant": "kubernetes"
+    }
+  ],
+  "generated_at": "2026-12-11T09:30:00Z",
+  "schema": 1,
+  "serial": "20261211093000",
+  "source": {
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "repository": "mutex-solutions/proxcloud",
+    "run_ref": "https://github.com/mutex-solutions/proxcloud/actions/runs/456"
+  },
+  "withdrawn": [
+    {
+      "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix",
+      "digest": "sha256:5d3a865bae99f5b6c3f3e512ba42a825235c76ef0be8f20739d5fdce77da6371",
+      "package": "proxcloud-vm-ubuntu-2604",
+      "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+      "since": "2026-11-16"
+    }
+  ]
+}

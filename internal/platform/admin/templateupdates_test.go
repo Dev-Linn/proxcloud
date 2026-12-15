@@ -39,6 +39,7 @@ func TestTemplateUpdatesPermissionGates(t *testing.T) {
 	tenant := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}
 	routes := []struct{ method, path string }{
 		{"GET", "/admin/template-updates"}, {"GET", "/admin/template-updates/status"}, {"GET", "/admin/template-updates/history"},
+		{"GET", "/admin/template-updates/catalog"},
 		{"GET", "/admin/template-updates/placement/svc"}, {"POST", "/admin/template-updates/vm"}, {"POST", "/admin/template-updates/sandbox"},
 		{"POST", "/admin/template-updates/sandbox/rollback"}, {"GET", "/admin/template-updates/sandbox/state"}, {"GET", "/admin/template-updates/sandbox/pins"},
 		{"GET", "/admin/template-updates/templates"}, {"GET", "/admin/template-updates/blocklist"},
@@ -55,6 +56,9 @@ func TestTemplateUpdatesPermissionGates(t *testing.T) {
 	op := &httpx.RequestContext{SigV4KeyID: "pk-test"}
 	if w := tuDo(r, "GET", "/admin/template-updates", "", op); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("unwired discovery: %d", w.Code)
+	}
+	if w := tuDo(r, "GET", "/admin/template-updates/catalog", "", op); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("unwired catalog: %d", w.Code)
 	}
 	for _, path := range []string{"/admin/template-updates/sandbox", "/admin/template-updates/sandbox/rollback"} {
 		if w := tuDo(r, "POST", path, "{}", op); w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), "images.yaml") {

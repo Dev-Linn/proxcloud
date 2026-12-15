@@ -89,7 +89,28 @@ def check_line(tag, root=ROOT):
     if core != version:
         return ("the tagged commit's PortalVersion (%s) has the core %s, and the tag %s needs %s: the pull request "
                 "after the previous tag sets it to %s-dev" % (PORTAL_VERSION, core, tag, version, version))
+    if catalog_floor_placeholder(root):
+        return ("the tagged commit's internal/templateupdates/catalog_floor.go still holds the release placeholder "
+                "floor: replace it with the serial of the current verified v1 catalog (python3 images/vm_catalog.py "
+                "floor) before tagging, or the fetching catalog modes refuse to start and every catalog is refused "
+                "below the floor")
     return check_older(tag, root)
+
+
+CATALOG_FLOOR = "internal/templateupdates/catalog_floor.go"
+_FLOOR_PLACEHOLDER = "99999999999999"  # catalogSerialFloorPlaceholder in Go
+_FLOOR = re.compile(r'(?m)^const catalogSerialFloor = (.+)$')
+
+
+def catalog_floor_placeholder(root=ROOT):
+    """True when internal/templateupdates/catalog_floor.go in `root` does not set catalogSerialFloor to a real
+    serial (the placeholder, either as its literal value or through catalogSerialFloorPlaceholder; anything else
+    fails closed: a fetching catalog mode refuses to start on it)."""
+    try:
+        found = _FLOOR.findall((Path(root) / CATALOG_FLOOR).read_text(encoding="utf-8"))
+    except OSError:
+        return True
+    return len(found) != 1 or found[0].strip() in ('"%s"' % _FLOOR_PLACEHOLDER, "catalogSerialFloorPlaceholder")
 
 
 def portal_core(root=ROOT):

@@ -22,6 +22,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch } from "@/lib/api"
+import { TemplateCatalogPanel } from "@/components/TemplateCatalogPanel"
+import { useTemplateCatalog } from "@/lib/useTemplateCatalog"
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useTabParam } from "@/lib/hooks"
@@ -184,6 +186,8 @@ export default function TemplateUpdatesPage() {
     enabled: !!configured,
     retry: false,
   })
+  // The signed catalog reader works without the GitHub integration.
+  const catalog = useTemplateCatalog(refresh)
   const history = useQuery({
     queryKey: ["tu-history"],
     queryFn: () => apiFetch<History>(`${BASE}/history`),
@@ -225,6 +229,8 @@ export default function TemplateUpdatesPage() {
       />
 
       <GitHubCard status={status.data} loading={status.isLoading} />
+
+      <TemplateCatalogPanel data={catalog.data} loading={catalog.isLoading} error={catalog.error} />
 
       {configured && (
         <Tabs value={tab} onValueChange={setTab} className="mt-4">

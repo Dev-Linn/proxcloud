@@ -139,6 +139,13 @@ type Config struct {
 		// TemplateUpdatesSandbox turns on the built-in sandbox image mirror (docs/template-updates.md §5): the
 		// fenced runner AND the mirror/rollback endpoints. OFF by default until verified on a real cluster.
 		TemplateUpdatesSandbox bool
+		// TemplateUpdatesCatalogMode is the signed VM catalog reader mode (docs/template-updates.md):
+		// "follow" (default, track the v1 pointer), "pinned" (read exactly TemplateUpdatesCatalogDigest) or
+		// "off" (no catalog request at all; the built-in list). Read at start; shown on the page.
+		TemplateUpdatesCatalogMode string
+		// TemplateUpdatesCatalogDigest is the sha256:<64hex> manifest the "pinned" mode reads and never the
+		// pointer. Required for "pinned", refused in the other modes.
+		TemplateUpdatesCatalogDigest string
 		// PlatformEnabled turns on the managed-services platform's installation routes (docs/adr/0009): its records,
 		// credentials, preflight, plan and runs. Its runner starts only with TemplateUpdatesVM on too. OFF by default until
 		// the in-platform path has run on a lab.
@@ -293,6 +300,8 @@ func Load() (*Config, error) {
 	c.Jobs.RabbitFanout = boolEnv("PROXCLOUD_JOBS_RABBIT_FANOUT") || k.Bool("proxcloud.jobs.rabbit-fanout")
 	c.Jobs.TemplateUpdatesVM = boolEnv("PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED") || k.Bool("proxcloud.template-updates.vm-enabled")
 	c.Jobs.TemplateUpdatesSandbox = boolEnv("PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED") || k.Bool("proxcloud.template-updates.sandbox-enabled")
+	c.Jobs.TemplateUpdatesCatalogMode = envOr("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "follow")
+	c.Jobs.TemplateUpdatesCatalogDigest = os.Getenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST")
 	c.Jobs.PlatformEnabled = boolEnv("PROXCLOUD_PLATFORM_ENABLED") || k.Bool("proxcloud.platform.enabled")
 	c.Jobs.PlatformSkipRolloutGate = boolEnv("PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE")
 	c.Jobs.WorkerConcurrency = 2
