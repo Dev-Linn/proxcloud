@@ -335,8 +335,9 @@ path, the `separate` sandbox placement, and the published artifacts of `v0.15.0`
 On 2026-12-12 a lab moved from `0.15.0-rc.2` to `0.15.0` using the CI images of `a781b1f7`, with sandboxes off.
 The platform recorded the release without replacing any pods. This did not test the published `v0.15.0` images.
 
-`v0.15.1` is a patch of `v0.15.0`. Its platform BOM changes only the release label. Its release commit still needs
-successful push checks, the hand-started nightly run and the lab round before the tag. Offline discovery of both
+`v0.15.1` is a patch of `v0.15.0`. Its platform BOM changes only the release label. It was tagged on `fb4498aa` on
+2026-12-15 after the push checks, the hand-started nightly run at that commit and a lab round on two
+labs. Offline discovery of both
 published CachyOS packages on the backport tree checked metadata, not an import or a boot. See the
 [release notes of v0.15.1](releases/v0.15.1.md) for the upgrade precautions and limits.
 
