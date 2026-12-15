@@ -58,11 +58,17 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 
 ### VM templates
 
-Packages (the built-in lines of the OS families compiled into the portal, `internal/templateupdates/family.go`):
-`proxcloud-vm-{ubuntu-2404,ubuntu-2604,debian-12,debian-13,debian-13-desktop,cachyos,cachyos-desktop}` and
-`proxcloud-vm-ubuntu-2604-k8s`. A family (`ubuntu`, `debian`, `cachyos`) owns its slug grammar, the os-release the
-smoke test expects, the login user, whether a Kubernetes node image exists (Ubuntu server slugs only), the
-provenance URL hosts and the template's hardware caps (8 vCPU, 16 GiB; a built-in line gets 2 vCPU and 2048 MiB). `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
+The portal checks these built-in packages from `internal/templateupdates/family.go`:
+
+- Ubuntu: `proxcloud-vm-ubuntu-2404`, `proxcloud-vm-ubuntu-2604`, `proxcloud-vm-ubuntu-2404-desktop`,
+  `proxcloud-vm-ubuntu-2604-desktop` and `proxcloud-vm-ubuntu-2604-k8s`.
+- Debian: `proxcloud-vm-debian-12`, `proxcloud-vm-debian-13` and `proxcloud-vm-debian-13-desktop`.
+- CachyOS: `proxcloud-vm-cachyos` and `proxcloud-vm-cachyos-desktop`.
+
+A missing package (HTTP 404) contributes no rows. Listing a package here does not mean it has been published.
+A family owns its slug grammar, the os-release the smoke test expects, the login user, whether a Kubernetes node
+image exists (Ubuntu server slugs only), the provenance URL hosts and the template's hardware caps (8 vCPU,
+16 GiB; a built-in line gets 2 vCPU and 2048 MiB). `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
 version in the tag) that upstream still calls experimental; their provenance URL must be a CachyOS Server Edition
 release download (`https://github.com/CachyOS/Server-Edition/releases/download/…`).
 For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
@@ -72,7 +78,7 @@ pages).
 - Tags are immutable-style ([public-vm-artifacts.md](public-vm-artifacts.md)):
   `<os>-os-<YYYYMMDDHHMMSS>-<12hex>` or `<os>-k8s-<ver>-<YYYYMMDDHHMMSS>-<12hex>`. There is no
   `latest`; any other tag is ignored. A tag must belong to its package (an `os` tag in the `-k8s`
-  package is ignored) and Kubernetes is accepted only on Ubuntu, as in the contract.
+  package is ignored) and Kubernetes is accepted only on Ubuntu server slugs, never desktop slugs.
 - **Update line** = OS + variant (+ Kubernetes version). Lines never supersede each other: 1.36 does
   not replace 1.35.
 - **Newest** = highest `build_version` from the tag, then package `created_at`, then digest. The
@@ -384,7 +390,7 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    (`ide0` on a node image, any slot on an OS image) keeps it and gets no second one. The template itself is never changed.
 4. **Grow** `scsi0` by +8 GiB, then **start**.
 5. Guest agent **ping**, then **`guest-get-osinfo`** within 5 minutes; the reported `ID`/`VERSION_ID`
-   must match the artifact (`debian-13` and `debian-13-desktop` → `debian`/`13`, `ubuntu-2604` → `ubuntu`/`26.04`).
+   must match the artifact (`debian-13` and `debian-13-desktop` → `debian`/`13`, `ubuntu-2604` and `ubuntu-2604-desktop` → `ubuntu`/`26.04`).
    `cachyos` and `cachyos-desktop` → `cachyos` with no `VERSION_ID` (a rolling release has none; a guest that reports
    one fails), and then `/etc/os-release`, read through `guest-exec` because `guest-get-osinfo` does not report it,
    must say `BUILD_ID=rolling`. No other OS passes without its `VERSION_ID`.

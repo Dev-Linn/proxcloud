@@ -30,7 +30,10 @@ OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
       # CachyOS Server Edition (images/build.py). libguestfs has no os-release ID `cachyos` and names it from
       # /etc/arch-release: Arch, a rolling release without a version. The desktop slug is the same image + KDE Plasma.
       "cachyos": ("archlinux", 0, 0, "cachyos"),
-      "cachyos-desktop": ("archlinux", 0, 0, "cachyos")}
+      "cachyos-desktop": ("archlinux", 0, 0, "cachyos"),
+      # The Ubuntu server cloud images with GNOME (images/build.py): the layout and the accounts of their release.
+      "ubuntu-2404-desktop": ("ubuntu", 24, 4, "ubuntu"),
+      "ubuntu-2604-desktop": ("ubuntu", 26, 4, "ubuntu")}
 # Accepted template virtual disk sizes per variant: an explicit allowlist, deliberately narrower than the artifact
 # contract. First the size the builders make now (images/build.py DEFAULT_BUILD_DISK_GIB, images/k8s-build-config.py
 # K8S_BUILD_DISK_GIB), then the per-OS sizes of build.py BUILD_DISK_GIB_BY_OS (6 GiB: Ubuntu 26.04), then the 20 GiB

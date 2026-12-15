@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// VMPackages are the published VM artifact packages: one per native OS plus the Kubernetes
+// VMPackages are the VM artifact packages to check: one per native OS plus the Kubernetes
 // node-image line (docs/vm-artifact-publishing.md), derived from the built-in lines of the family table (family.go).
 var _, VMPackages = builtinLines()
 

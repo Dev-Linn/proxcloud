@@ -433,14 +433,14 @@ def ssh(sdir, suffix, user, address, remote, stdin=b"", timeout=30):
     return subprocess.run(argv, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
 
 
-def guest_record(raw, variant, os_id):
+def guest_record(raw, variant, os_id, desktop=False):
     """Strict gate on the guest's single line: exact keys, booleans, counters and sha256 values only."""
     need(len(raw) <= 65536, "guest_output_refused")
     try:
         row = json.loads(raw.decode("ascii"))
     except (ValueError, UnicodeError):
         row = None
-    names = set(coldboot_guest.names(variant, os_id))
+    names = set(coldboot_guest.names(variant, os_id, desktop))
     count = lambda v: type(v) is int and 0 <= v < 1 << 20  # noqa: E731
     sha = lambda v: type(v) is str and HEX64.fullmatch(v) is not None  # noqa: E731
     need(type(row) is dict and set(row) == GUEST_KEYS and type(row["checks"]) is dict
@@ -468,11 +468,13 @@ def guest_checks(sdir, cfg, clone, address, public):
             pass
         need(time.monotonic() < end, "ssh_unreachable")
         time.sleep(5)
+    desktop = cfg["os"].endswith("-desktop")
     remote = ["sudo", "-n", "/usr/bin/python3", "-I", "-", cfg["variant"], distro, version, user,
-              cfg["kubernetes_version"] or "-", hashlib.sha256(public.split()[1].encode()).hexdigest()]
+              cfg["kubernetes_version"] or "-", hashlib.sha256(public.split()[1].encode()).hexdigest()] + (
+              ["desktop"] if desktop else [])
     done = ssh(sdir, suffix, user, address, remote, Path(coldboot_guest.__file__).read_bytes(), GUEST_DEADLINE)
     need(done.returncode == 0, "guest_checks_unreadable")
-    row = guest_record(done.stdout, cfg["variant"], distro)
+    row = guest_record(done.stdout, cfg["variant"], distro, desktop)
     # The host key this job talked to is the one the record reports: both came from one peer.
     hosts = [line.split() for line in known.read_text(encoding="ascii").splitlines() if line.strip()]
     need(len(hosts) == 1 and len(hosts[0]) == 3 and hosts[0][1] == "ssh-ed25519"
@@ -855,7 +857,7 @@ def main(argv=None):
         if a.command == "run":
             # Names of the guest checks that did not hold, per clone: a fixed vocabulary, no guest text.
             names = set(coldboot_guest.COMMON + coldboot_guest.OS_ONLY + coldboot_guest.PACMAN_ONLY
-                        + coldboot_guest.K8S)
+                        + coldboot_guest.K8S + coldboot_guest.DESKTOP)
             verdict["failed_checks"] = {
                 str(row.get("suffix")): sorted(k for k, v in row.get("checks", {}).items() if v is not True and k in names)
                 for row in result.get("clones", []) if isinstance(row, dict) and row.get("suffix") in SUFFIXES}

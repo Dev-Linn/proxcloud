@@ -23,7 +23,8 @@ MAX = 8 << 30
 # Accepted virtual sizes per variant. This file runs alone inside the capsule, so it repeats
 # vm_sanitize.VIRTUAL_BYTES; images/tests/test_template_disk_sizes.py keeps the two equal.
 VIRTUAL_BYTES = {"os": (5 << 30, 6 << 30, 20 << 30), "kubernetes": (8 << 30, 20 << 30)}
-OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop")
+OSES = ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop",
+        "ubuntu-2404-desktop", "ubuntu-2604-desktop")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
        "LC_ALL": "C", "LIBGUESTFS_BACKEND": "direct", "LIBGUESTFS_BACKEND_SETTINGS": "force_tcg"}
 LAUNCH = ("import runpy, sys; sys.path.insert(0, '/bootstrap'); "

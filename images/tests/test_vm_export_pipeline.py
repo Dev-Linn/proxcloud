@@ -301,7 +301,7 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(vm_publish_stage.selector(selected["artifact_name"]),
                              (selected["os"], "20261114120000", SHA[:12], selected["variant"]))
         self.assertEqual(pipeline.OSES, ("ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop",
-                                         "cachyos", "cachyos-desktop"))
+                                         "cachyos", "cachyos-desktop", "ubuntu-2404-desktop", "ubuntu-2604-desktop"))
         self.assertEqual(pipeline.OSES, tuple(vm_sanitize.OS))
         # The capsule scripts run alone and repeat the list; the artifact contract and the cold boot take the same.
         from vm_export import inspect_os, stream_sanitized
@@ -313,6 +313,14 @@ class PlanTests(unittest.TestCase):
         desktop = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS="debian-13-desktop", EXPORT_KUBERNETES_VERSION="none"), NOW)
         self.assertEqual(desktop["artifact_name"], "vm-export-debian-13-desktop-20261114120000-cccccccccccc")
         self.assertEqual(vm_publish_stage.selector(desktop["artifact_name"]), ("debian-13-desktop", "20261114120000", SHA[:12], "os"))
+        for name in ("ubuntu-2404-desktop", "ubuntu-2604-desktop"):
+            desktop = pipeline.plan(github(EXPORT_VARIANT="os", EXPORT_OS=name, EXPORT_KUBERNETES_VERSION="none"), NOW)
+            self.assertEqual(vm_publish_stage.selector(desktop["artifact_name"]), (name, "20261114120000", SHA[:12], "os"))
+            # A desktop has no Kubernetes line: the artifact contract refuses that variant for it.
+            with self.assertRaises(ValueError):
+                vm_artifact.request_valid({"kind": "vm-template", "os": name, "arch": "amd64", "variant": "kubernetes",
+                                           "kubernetes_version": "1.35.10", "source_commit": SHA,
+                                           "upstream_checksum": "8" * 64, "build_version": "20261114120000"})
         # The build version is the export run's own UTC time, to the second.
         with patch.object(pipeline.datetime, "datetime", FixedNow):
             self.assertEqual(pipeline.plan(github())["build_version"], "20261114120000")

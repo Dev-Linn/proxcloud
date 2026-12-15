@@ -195,11 +195,12 @@ class FakeHost:
     def __init__(self, pve):
         self.pve, self.argvs, self.rows, self.on_guest, self.guest_rc, self.down = pve, [], {}, None, 0, 0
         self.expect = ("kubernetes", "ubuntu", "26.04", "ubuntu", "1.37.2")
+        self.desktop = False  # A -desktop slug: the job adds `desktop` after the key hash.
         self.keygen_rc, self.key_mode, self.known = 0, 0o600, "%(address)s ssh-ed25519 %(key)s\n"
         self.key_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeJobKey %s\n" % coldboot.KEY_COMMENT
 
     def row(self, variant, address):
-        names = coldboot_guest.names(variant, self.expect[1])
+        names = coldboot_guest.names(variant, self.expect[1], self.desktop)
         return {"checks": {name: True for name in names}, "machine_id_sha256": sha("machine" + address),
                 "host_key_sha256": sha(self.host_key(address)), "snapd_present": True,
                 "snapd_serial_sha256": sha("serial" + address), "snapd_device_key_sha256": sha("key" + address),
@@ -235,7 +236,8 @@ class FakeHost:
         if remote == ["true"]:
             return subprocess.CompletedProcess(argv, 0, b"")
         assert kwargs["input"].startswith(b"#!/usr/bin/env python3")
-        if remote != ["sudo", "-n", "/usr/bin/python3", "-I", "-", *self.expect, sha(public.split()[1])]:
+        if remote != ["sudo", "-n", "/usr/bin/python3", "-I", "-", *self.expect, sha(public.split()[1])] + (
+                ["desktop"] if self.desktop else []):
             return subprocess.CompletedProcess(argv, 2, b"")  # The guest script refuses any other call.
         if self.on_guest:
             self.on_guest(address)
@@ -405,16 +407,18 @@ class HappyPathTests(ColdBootCase):
         self.assertEqual([coldboot.guest_os(name) for name in coldboot.OSES], [
             ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True), ("debian", "12", "debian", False),
             ("debian", "13", "debian", False), ("debian", "13", "debian", False), ("cachyos", "rolling", "cachyos", False),
-            ("cachyos", "rolling", "cachyos", False)])
+            ("cachyos", "rolling", "cachyos", False), ("ubuntu", "24.04", "ubuntu", True), ("ubuntu", "26.04", "ubuntu", True)])
         absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
         for os_name, version in (("debian-13-desktop", "13"), ("debian-12", "12")):
             with self.subTest(os=os_name):
                 self.setUp()
                 self.record(variant="os", os_name=os_name, version=None)
                 self.host.expect = ("os", "debian", version, "debian", "-")
+                self.host.desktop = os_name.endswith("-desktop")
                 self.host.rows = {a.split("/")[0]: absent for a in ADDRESSES}
                 result = self.run_job(variant="os", os=os_name, kubernetes_version=None)
                 self.assertEqual((result["accepted"], result["reason"]), (True, None))
+                self.assertEqual(set(result["clones"][0]["checks"]) >= set(coldboot_guest.DESKTOP), self.host.desktop)
                 self.assertEqual(result["distinct_identity"], dict.fromkeys(coldboot.IDENTITY + ("snapd_present",), True))
                 users = {m[2]["ciuser"] for m in self.pve.mutations if "ciuser" in m[2]}
                 self.assertEqual(users, {"debian"})
@@ -430,6 +434,32 @@ class HappyPathTests(ColdBootCase):
                 self.assertEqual((result["accepted"], result["reason"]), (False, "identity_not_distinct"))
                 self.assertIs(result["distinct_identity"]["snapd_present"], False)
 
+    def test_an_ubuntu_desktop_clone_is_checked_as_its_release_with_snapd_and_the_desktop_checks(self):
+        for os_name, version in (("ubuntu-2404-desktop", "24.04"), ("ubuntu-2604-desktop", "26.04")):
+            with self.subTest(os=os_name):
+                self.setUp()
+                self.record(variant="os", os_name=os_name, version=None)
+                self.host.expect, self.host.desktop = ("os", "ubuntu", version, "ubuntu", "-"), True
+                result = self.run_job(variant="os", os=os_name, kubernetes_version=None)
+                self.assertEqual((result["accepted"], result["reason"]), (True, None))
+                self.assertEqual(set(result["clones"][1]["checks"]),
+                                 set(coldboot_guest.COMMON + coldboot_guest.OS_ONLY + coldboot_guest.DESKTOP))
+                self.assertEqual({m[2]["ciuser"] for m in self.pve.mutations if "ciuser" in m[2]}, {"ubuntu"})
+        # A clone that did not reach the greeter fails the run, and the verdict names the check.
+        for check in coldboot_guest.DESKTOP:
+            with self.subTest(check=check):
+                self.setUp()
+                self.record(variant="os", os_name="ubuntu-2404-desktop", version=None)
+                self.host.expect, self.host.desktop = ("os", "ubuntu", "24.04", "ubuntu", "-"), True
+                self.host.rows["192.0.2.51"] = {"checks": dict(self.host.row("os", "192.0.2.51")["checks"], **{check: False})}
+                result = self.run_job(variant="os", os="ubuntu-2404-desktop", kubernetes_version=None)
+                self.assertEqual((result["accepted"], result["reason"]), (False, "guest_checks_failed"))
+        # The server slug sends no `desktop` and gets no desktop check: a desktop record is refused for it.
+        line = json.dumps(self.host.row("os", "192.0.2.50")).encode()
+        self.assertIn("display_manager_active", coldboot.guest_record(line, "os", "ubuntu", True)["checks"])
+        with self.assertRaises(coldboot.Refused):
+            coldboot.guest_record(line, "os", "ubuntu")
+
     def test_a_cachyos_clone_is_checked_with_pacman_as_its_own_user_and_without_snapd(self):
         absent = {"snapd_present": False, "snapd_serial_sha256": None, "snapd_device_key_sha256": None, "snapd_snaps": 0}
         for os_name in ("cachyos", "cachyos-desktop"):
@@ -437,13 +467,15 @@ class HappyPathTests(ColdBootCase):
                 self.setUp()
                 self.record(variant="os", os_name=os_name, version=None)
                 self.host.expect = ("os", "cachyos", "rolling", "cachyos", "-")  # Rolling: BUILD_ID, no VERSION_ID.
+                self.host.desktop = os_name == "cachyos-desktop"
                 self.host.rows = {a.split("/")[0]: absent for a in ADDRESSES}
                 result = self.run_job(variant="os", os=os_name, kubernetes_version=None)
                 self.assertEqual((result["accepted"], result["reason"]), (True, None))
-                self.assertEqual(set(result["clones"][0]["checks"]), set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY))
+                self.assertEqual(set(result["clones"][0]["checks"]), set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY
+                                                                         + (coldboot_guest.DESKTOP if self.host.desktop else ())))
                 self.assertEqual({m[2]["ciuser"] for m in self.pve.mutations if "ciuser" in m[2]}, {"cachyos"})
         # A record with apt's checks is not a CachyOS record: the parent gate refuses it.
-        self.host.expect = ("os", "debian", "13", "debian", "-")
+        self.host.expect, self.host.desktop = ("os", "debian", "13", "debian", "-"), False
         line = json.dumps(self.host.row("os", "192.0.2.50")).encode()
         self.assertTrue(coldboot.guest_record(line, "os", "debian")["checks"]["apt_metadata_available"])
         with self.assertRaises(coldboot.Refused):
@@ -1946,7 +1978,7 @@ class GuestScriptTests(unittest.TestCase):
         self.assertNotIn("from ", source.split('"""', 2)[2].split("def ", 1)[0])
         produced = set(re.findall(r'(?m)^\s+"([a-z0-9_]+)": ', source.split("checks = {", 1)[1].split("print(", 1)[0]))
         self.assertEqual(produced, set(coldboot_guest.COMMON + coldboot_guest.K8S + coldboot_guest.OS_ONLY
-                                       + coldboot_guest.PACMAN_ONLY))
+                                       + coldboot_guest.PACMAN_ONLY + coldboot_guest.DESKTOP))
         self.assertEqual(coldboot.GUEST_KEYS, set(re.findall(r'"([a-z0-9_]+)": ', source.split("print(json.dumps({", 1)[1])) | {"checks"})
         for word in ("write_text", "write_bytes", "unlink", "open("):  # Read-only in the guest.
             self.assertNotIn(word, source)

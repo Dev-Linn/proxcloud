@@ -24,7 +24,7 @@ on:
       os:
         description: "OS of the template (kubernetes: ubuntu-2604 only)"
         type: choice
-        options: [ubuntu-2404, ubuntu-2604, debian-12, debian-13, debian-13-desktop, cachyos, cachyos-desktop]
+        options: [ubuntu-2404, ubuntu-2604, debian-12, debian-13, debian-13-desktop, cachyos, cachyos-desktop, ubuntu-2404-desktop, ubuntu-2604-desktop]
         required: true
       kubernetes_version:
         description: "Required for kubernetes; keep none for os"
@@ -240,7 +240,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-(ubuntu-2[46]04(-k8s)?|debian-1[23]|debian-13-desktop|cachyos(-desktop)?)$ ]]
+          [[ "$PACKAGE" =~ ^ghcr\.io/mutex-solutions/proxcloud-vm-(ubuntu-2[46]04(-k8s|-desktop)?|debian-1[23]|debian-13-desktop|cachyos(-desktop)?)$ ]]
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
       - name: Authenticate for the attestation only

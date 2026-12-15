@@ -32,8 +32,8 @@ MEMBERS = {"disk.qcow2": contract.MAX_DISK_BYTES - 1, "manifest.json": 65536, "S
 MAX_PAYLOAD_BYTES = sum(MEMBERS.values())
 MAX_ARCHIVE_BYTES = MAX_PAYLOAD_BYTES + 1024 ** 2
 MAX_METADATA_BYTES = 1024 ** 2
-NAME = (r"vm-export-(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop)"
-        r"-([0-9]{14})-([0-9a-f]{12})")
+NAME = (r"vm-export-(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop"
+        r"|ubuntu-2404-desktop|ubuntu-2604-desktop)-([0-9]{14})-([0-9a-f]{12})")
 # Separate, narrower selector for the accepted Kubernetes node template lines (Ubuntu 26.04 only).
 K8S_NAME = r"vm-k8s-export-(ubuntu-2604)-([0-9]{14})-([0-9a-f]{12})"
 # The Kubernetes versions accepted for publication: an explicit allowlist, kept equal to the sanitizer's

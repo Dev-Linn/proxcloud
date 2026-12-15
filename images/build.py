@@ -45,7 +45,8 @@ DEFAULT_BUILD_DISK_GIB = 5
 # system is 32 GiB), and so the smallest root disk of an Omarchy server; it does not limit the flavor either. The
 # size is also written in packer/iso: the disk, and the partition table the installer is given. It is not an
 # export size, and no ISO-installed OS is exported.
-BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "omarchy": 40}
+BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desktop": 20, "ubuntu-2404-desktop": 20,
+                        "ubuntu-2604-desktop": 20, "omarchy": 40}
 
 
 def build_disk_gib(os_slug):
@@ -61,6 +62,18 @@ CACHYOS = {
     "user": "cachyos",
     "checksum": "4209204896f9776d22c4e6828ac3dadb6676471b2b8ff8b08425f7e95f8c2e49",
 }
+UBUNTU_2404 = {
+    "url": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+    "sums": "https://cloud-images.ubuntu.com/noble/current/SHA256SUMS",
+    "algorithm": "sha256",
+    "user": "ubuntu",
+}
+UBUNTU_2604 = {
+    "url": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img",
+    "sums": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/SHA256SUMS",
+    "algorithm": "sha256",
+    "user": "ubuntu",
+}
 IMAGES = {
     "debian-13": {
         "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
@@ -74,18 +87,8 @@ IMAGES = {
         "algorithm": "sha512",
         "user": "debian",
     },
-    "ubuntu-2404": {
-        "url": "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
-        "sums": "https://cloud-images.ubuntu.com/noble/current/SHA256SUMS",
-        "algorithm": "sha256",
-        "user": "ubuntu",
-    },
-    "ubuntu-2604": {
-        "url": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img",
-        "sums": "https://cloud-images.ubuntu.com/releases/resolute/release-20261016/SHA256SUMS",
-        "algorithm": "sha256",
-        "user": "ubuntu",
-    },
+    "ubuntu-2404": UBUNTU_2404,
+    "ubuntu-2604": UBUNTU_2604,
     # Debian with a desktop: the `generic` image, because the kernel of `genericcloud` has no display, USB or
     # HID driver. The desktop itself is installed by packer/scripts/desktop-debian.sh.
     "debian-13-desktop": {
@@ -98,6 +101,10 @@ IMAGES = {
     # and the v3 build does not boot on a node without AVX2. The desktop slug adds its packages to the same image.
     "cachyos": CACHYOS,
     "cachyos-desktop": CACHYOS,
+    # Ubuntu with a desktop: the server cloud image of the same release (its kernel has the display and pointer
+    # drivers, through linux-modules-extra on 24.04); packer/scripts/desktop-ubuntu.sh installs the desktop.
+    "ubuntu-2404-desktop": UBUNTU_2404,
+    "ubuntu-2604-desktop": UBUNTU_2604,
     # Omarchy publishes no cloud image: the supported install is its release ISO, which installs itself from a
     # `cidata` drive (packer/iso). "iso" selects that mode; the other keys mean what they mean above, and the sums
     # file is the one-line `.sha256` beside the ISO. Desktop only: there is no server edition.

@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | Native OS (`debian-12`, `debian-13`, `ubuntu-2404`) | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` in the [native builder](<../images/build.py>) | 20 GiB |
 | Native OS `ubuntu-2604` | **6 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [below](#first-lab-build-of-each-image-type-must-confirm)) | 5 GiB (2026-11-14), 20 GiB before |
-| Native OS `debian-13-desktop`, `cachyos-desktop` | **20 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [desktop templates](#desktop-templates-20-gib)) | new slugs (2026-12) |
+| Native OS `debian-13-desktop`, `cachyos-desktop`, `ubuntu-2404-desktop`, `ubuntu-2604-desktop` | **20 GiB** | `BUILD_DISK_GIB_BY_OS` in the [native builder](<../images/build.py>) (see [desktop templates](#desktop-templates-20-gib)) | new slugs (2026-12) |
 | Native OS `cachyos` | **5 GiB** | `DEFAULT_BUILD_DISK_GIB` | new slug (2026-12) |
 | Native OS `omarchy` (installed from its ISO) | **40 GiB** | `BUILD_DISK_GIB_BY_OS`; the same size is written in the [ISO template](<../images/packer/iso/omarchy.pkr.hcl>) and in the partition table of its [installer answers](<../images/packer/iso/user_configuration.json>), and a test keeps the three equal | new slug (2026-12) |
 | Kubernetes node (`ubuntu-2404`, `ubuntu-2604`) | **8 GiB** | `K8S_BUILD_DISK_GIB` in the [Kubernetes build configuration](<../images/k8s-build-config.py>) | 20 GiB |
@@ -29,9 +29,9 @@ The native builder still only grows: a vendor disk larger than the size of its O
 
 ### Desktop templates: 20 GiB
 
-`debian-13-desktop` and `cachyos-desktop` are built on a 20 GiB disk, for the room. What the size means for a server made from them is the second point:
+`debian-13-desktop`, `cachyos-desktop`, `ubuntu-2404-desktop` and `ubuntu-2604-desktop` are built on a 20 GiB disk, for the room. What the size means for a server made from them is the second point:
 
-- **Room.** The desktop packages come on top of the server image: an estimated 2.5 to 3.5 GiB for Xfce on Debian, and more for KDE Plasma. Neither slug has been built, so these are estimates; the build log prints `df -Pk /` after the desktop install, and the floor is lowered only with that number.
+- **Room.** The desktop packages come on top of the server image: an estimated 2.5 to 3.5 GiB for Xfce on Debian, and more for KDE Plasma and for GNOME on Ubuntu (with Firefox from Mozilla's repository, and on 24.04 `linux-generic` with `linux-firmware`). None of these slugs has been built, so these are estimates; the build log prints `df -Pk /` after the desktop install, and the floor is lowered only with that number.
 - **The smallest disk, not the smallest server.** The image catalog has no minimum-memory field. Its only minimum is the disk, taken from the template: a create that names a root disk below 20 GiB is refused, and a server is never smaller than its template. The disk does not limit the flavor. A desktop server on the seeded `s1-small` flavor (1 vCPU, 1 GiB of memory, 10 GiB disk) is accepted: it gets the template's 20 GiB disk, 20 GiB counts against the project quota, and it runs with 1 vCPU and 1 GiB, less than a desktop is expected to need. The server create page sets the root disk to the larger of the two sizes and hides no flavor. `s2-medium` (2 vCPU, 2 GiB, 20 GiB) is the smallest seeded flavor with the memory Xfce is expected to need. A minimum memory or a flavor check per image would be a product change and is not part of this.
 
 20 GiB is the size of the templates built before 2026-11, so it is already on the sanitizer's allowlist and no export table changes. The three slugs added in 2026-12 are in no export table: they cannot be exported as public images.
