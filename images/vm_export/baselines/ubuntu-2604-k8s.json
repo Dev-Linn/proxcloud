@@ -1,5 +1,5 @@
 {
- "basis": "Reviewed Ubuntu 26.04 Kubernetes node template (image-builder): the 1.35.10 review, re-confirmed by the 1.37.2 read-only inventory, which differed ONLY in kubeadm/kubelet/kubectl and kubernetes-cni. inventory = vm_export.review project of the 1.37.2 inventory (repo sanitizer at c50ca9e). Refreshed 2026-12-07 for the December Ubuntu updates: the reviews of the 1.35.11, 1.36.7 and 1.37.3 templates built 2026-12-05 (export runs 47738956744, 47739632995, 47740391892) refused ONLY packages.cloud-init and packages.qemu-guest-agent. The review prints field names, never values, so the two versions are not read from the private inventories: they are the only newer ones the Ubuntu archive published for resolute before the builds, cloud-init 26.2-0ubuntu1~26.04.2 (resolute-security and -updates, 2026-11-18, USN-9153-1) and qemu-guest-agent 1:10.2.1+ds-1ubuntu3.4 (resolute-updates, 2026-12-03, LP 2168803). Every other field is the November one.",
+ "basis": "Reviewed Ubuntu 26.04 Kubernetes node template (image-builder): the 1.35.10 review, re-confirmed by the 1.37.2 read-only inventory, which differed ONLY in kubeadm/kubelet/kubectl and kubernetes-cni. inventory = vm_export.review project of the 1.37.2 inventory (repo sanitizer at c50ca9e). Refreshed 2026-12-07 for the December Ubuntu updates: the reviews of the 1.35.11, 1.36.7 and 1.37.3 templates built 2026-12-05 (export runs 47738956744, 47739632995, 47740391892) refused ONLY packages.cloud-init and packages.qemu-guest-agent. The review prints field names, never values, so the two versions are not read from the private inventories: they are the only newer ones the Ubuntu archive published for resolute before the builds, cloud-init 26.2-0ubuntu1~26.04.2 (resolute-security and -updates, 2026-11-18, USN-9153-1) and qemu-guest-agent 1:10.2.1+ds-1ubuntu3.4 (resolute-updates, 2026-12-03, LP 2168803). Every other field is the November one. Refreshed 2026-12-16 for cloud-init 26.2-0ubuntu1~26.04.3 (resolute-security, 2026-12-10, CVE-2026-122155: redacts the ds key of /run/cloud-init/instance-data.json for non-root users): the review of the 1.35.12 template built 2026-12-15 (export run 49639788847) refused ONLY packages.cloud-init, and that is the only newer build the archive published for the four reviewed packages since the 2026-12-05 builds; qemu-guest-agent is unchanged.",
  "inventory": {
   "close_error": null,
   "cloud_base_default_user": "ubuntu",
@@ -427,7 +427,7 @@
    "snapd": "hold"
   },
   "packages": {
-   "cloud-init": "26.2-0ubuntu1~26.04.2",
+   "cloud-init": "26.2-0ubuntu1~26.04.3",
    "openssh-server": "1:10.2p1-2ubuntu3.8",
    "qemu-guest-agent": "1:10.2.1+ds-1ubuntu3.4",
    "snapd": "2.78+ubuntu26.04"
