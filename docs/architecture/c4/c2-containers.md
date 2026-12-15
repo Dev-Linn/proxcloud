@@ -244,6 +244,7 @@ flowchart LR
   chartmirror["charts-mirror.yml<br/>third-party charts of the platform BOM,<br/>fetched as pinned"]:::impl
   vmexport["vm-artifact-export.yml, export job<br/>self-hosted: copy, sanitize, cold boot, bundle"]:::impl
   vmpublish["vm-artifact-export.yml, hosted jobs<br/>publish (vm-artifacts.yml), attest and verify the attestation, verify by anonymous pull"]:::impl
+  vmcatalog["vm-catalog.yml<br/>hosted only, no input: rebuild the VM catalog from main and the registry,<br/>verify each image attestation, push, attest, move v1"]:::impl
   helm["helm.yml<br/>lint, OCI chart publish"]:::impl
   ghcr["ghcr.io<br/>images and OCI charts"]:::impl
   chart["Chart proxcloud<br/>api, SPAs, gateway, Keycloak, CNPG"]:::impl
@@ -287,6 +288,9 @@ flowchart LR
   vmexport -->|"cold boot: two clones, guarded cleanup"| pve
   vmexport -->|"three-file bundle and public evidence (run artifacts), their sha256 (job outputs)"| vmpublish
   vmpublish -->|"VM image by the digest of its own push, provenance attestation, anonymous pull check"| ghcr
+  vmpublish -->|"catalog-refresh: workflow dispatch, no data"| vmcatalog
+  ghcr -->|"image tags, manifests, attestations (verified)"| vmcatalog
+  vmcatalog -->|"signed catalog v1-serial, bundle, pointer v1"| ghcr
 ```
 
 The one-host Compose install (`deploy/compose`) runs the same released API and console
@@ -324,6 +328,14 @@ image with an anonymous pull. The export job reads its lab secrets from the envi
 organization, not of this repository. The state of a cold boot is kept on the export runner
 outside the job's temp directory, so the next run can finish a cleanup the previous one
 could not. Details: [VM artifact export and publishing](../../vm-artifact-publishing.md).
+
+`vm-catalog.yml` publishes the VM catalog: the list of VM image packages and of their published images a portal may
+offer. It runs on a hosted runner only and takes no input: on a schedule, by hand, and when the hosted
+`catalog-refresh` job of an export run dispatches it with no data. It refuses a re-run and a commit that is no longer
+the head of `main`, rebuilds the catalog from `images/vm_catalog/` and from the registry, keeps only images whose own
+attestation by `vm-artifact-export.yml` (exact identity, subject name and digest) and contract files verify, pushes it
+under a new tag, signs it with its own attestation and moves the pointer `v1` last. Portals trust a catalog signed by
+this file only. Details: [VM catalog](../../vm-catalog.md).
 
 Both SPA images normalize only nginx's public document root to 0755 directories
 and 0644 files; the entrypoint also sets generated `config.js` to 0644 so nginx

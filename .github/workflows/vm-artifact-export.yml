@@ -332,3 +332,20 @@ jobs:
           # Exactly the three files, of exactly this artifact name, in exactly the package it stands for.
           python3 images/vm_publish_stage.py pulled --staging-dir "$anonymous/pull" \
             --evidence "$RUNNER_TEMP/evidence/vm-export-evidence.json" >> "$GITHUB_STEP_SUMMARY"
+
+  # Wakes vm-catalog.yml after a successful publication, so the catalog lists the new image without waiting for its
+  # schedule. It passes nothing: no checkout, no job output, no input. The catalog run rebuilds everything from main
+  # and the registry and verifies each image's own attestation; a dispatch from a compromised run gains nothing.
+  catalog-refresh:
+    needs: verify
+    if: success()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the catalog workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh workflow run vm-catalog.yml --repo mutex-solutions/proxcloud --ref main

@@ -22,6 +22,7 @@ The inputs are `variant`, `os`, `kubernetes_version` (`none` for a native export
 | `publish` | GitHub-hosted | The reusable publisher [`vm-artifacts.yml`](<../.github/workflows/vm-artifacts.yml>): authorizes the export job, downloads and re-verifies the bundle, pushes it with ORAS, records the digest of that push | The job token with `contents: read`, `actions: read`, `packages: write` |
 | `attest` | GitHub-hosted | A build-provenance attestation for the pushed digest, then `gh attestation verify` on it with the command the summary prints; a second attestation for the sha256 of the evidence record | `id-token: write`, `attestations: write`, `packages: write` |
 | `verify` | GitHub-hosted | Pulls the digest with no credential, verifies the three files, checks the evidence record against its attested sha256, writes the final summary | `contents: read` only: no token in the environment, no login |
+| `catalog-refresh` | GitHub-hosted | Only after `verify` succeeded: dispatches [`vm-catalog.yml`](<../.github/workflows/vm-catalog.yml>) on `main` with no data, so the [VM catalog](<vm-catalog.md>) lists the new image without waiting for its schedule. No checkout, no job output, no input | `actions: write` only |
 
 The `export` job runs one driver stage per step. A stage refuses unless exactly the earlier ones completed, and each one checks the record the previous one wrote:
 

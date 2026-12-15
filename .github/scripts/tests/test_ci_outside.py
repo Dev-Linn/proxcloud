@@ -46,6 +46,8 @@ HOSTED = {"ubuntu-latest", "ubuntu-24.04"}
 # The labels that route a job to the self-hosted runners.
 RUNNER_LABELS = ("self-hosted", "proxcloud-pve", "proxcloud-vm-artifact-export")
 # The image builds: the only workflows with a self-hosted runner, and the only push filter that starts one.
+# vm-catalog.yml is never added here: portals trust it as the only signer of the VM catalog because every job of it
+# runs on a hosted runner (docs/vm-catalog.md).
 SELF_HOSTED = {"k8s-node-templates.yml", "vm-artifact-export.yml", "vm-templates.yml"}
 SELF_HOSTED_EVENTS = {"workflow_dispatch", "schedule", "push"}
 SELF_HOSTED_PUSH = {"vm-templates.yml": {"branches": ["main"], "paths": ["images/packer/**", "images/build.py"]}}
@@ -355,6 +357,16 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(problems("fixture.yml", other), [])
         self.refused("fixture.yml", other, "    runs-on: ubuntu-latest\n",
                      "    runs-on: [self-hosted, proxcloud-pve]\n", "is not one of")
+
+    def test_the_catalog_signer_never_gets_a_self_hosted_runner_or_a_trigger_with_data(self):
+        self.assertNotIn("vm-catalog.yml", SELF_HOSTED | set(SELF_HOSTED_PUSH))
+        catalog = real("vm-catalog.yml")
+        self.assertEqual(problems("vm-catalog.yml", catalog), [])
+        self.refused("vm-catalog.yml", catalog, "    runs-on: ubuntu-24.04\n",
+                     "    runs-on: [self-hosted, linux, x64, proxcloud-vm-artifact-export]\n", "is not one of")
+        self.refused("vm-catalog.yml", catalog, "  workflow_dispatch: {}\n",
+                     "  workflow_dispatch: {}\n  workflow_run:\n    workflows: [vm-artifact-export]\n",
+                     "the trigger workflow_run")
 
     def test_a_job_whose_token_may_write_names_its_actions_by_commit(self):
         tag, pin = "actions/checkout@v7", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"

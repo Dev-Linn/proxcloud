@@ -1,0 +1,44 @@
+[
+ {
+  "verificationResult": {
+   "signature": {
+    "certificate": {
+     "buildConfigDigest": "6109cdead2770e92f1c5e6aae99f7022d19c1cd2",
+     "buildConfigURI": "https://github.com/mutex-solutions/proxcloud/.github/workflows/vm-artifact-export.yml@refs/heads/main",
+     "buildSignerDigest": "6109cdead2770e92f1c5e6aae99f7022d19c1cd2",
+     "buildSignerURI": "https://github.com/mutex-solutions/proxcloud/.github/workflows/vm-artifact-export.yml@refs/heads/main",
+     "buildTrigger": "workflow_dispatch",
+     "certificateIssuer": "CN=sigstore-intermediate,O=sigstore.dev",
+     "githubWorkflowName": "vm-artifact-export",
+     "githubWorkflowRef": "refs/heads/main",
+     "githubWorkflowRepository": "mutex-solutions/proxcloud",
+     "githubWorkflowSHA": "6109cdead2770e92f1c5e6aae99f7022d19c1cd2",
+     "githubWorkflowTrigger": "workflow_dispatch",
+     "issuer": "https://token.actions.githubusercontent.com",
+     "runInvocationURI": "https://github.com/mutex-solutions/proxcloud/actions/runs/48656411980/attempts/1",
+     "runnerEnvironment": "github-hosted",
+     "sourceRepositoryDigest": "6109cdead2770e92f1c5e6aae99f7022d19c1cd2",
+     "sourceRepositoryIdentifier": "1429848902",
+     "sourceRepositoryOwnerIdentifier": "341487370",
+     "sourceRepositoryOwnerURI": "https://github.com/mutex-solutions",
+     "sourceRepositoryRef": "refs/heads/main",
+     "sourceRepositoryURI": "https://github.com/mutex-solutions/proxcloud",
+     "sourceRepositoryVisibilityAtSigning": "public",
+     "subjectAlternativeName": "https://github.com/mutex-solutions/proxcloud/.github/workflows/vm-artifact-export.yml@refs/heads/main"
+    }
+   },
+   "statement": {
+    "_type": "https://in-toto.io/Statement/v1",
+    "predicateType": "https://slsa.dev/provenance/v1",
+    "subject": [
+     {
+      "digest": {
+       "sha256": "fbdee4380dcf1eb452deb347dca064fed644943318054976c9c675be744e4c2a"
+      },
+      "name": "ghcr.io/mutex-solutions/proxcloud-vm-cachyos"
+     }
+    ]
+   }
+  }
+ }
+]

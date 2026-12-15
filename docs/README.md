@@ -54,6 +54,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   [Offline sanitization](public-vm-sanitization.md) defines copy-only policy and
   residual limits; [export and publication](vm-artifact-publishing.md) describes the
   one workflow run from a lab template to an attested, anonymously verified image.
+  The [VM catalog](vm-catalog.md) lists the published images for portals, signed by its own
+  hosted-only workflow.
 
 - [Template build disk sizes](template-build-disk.md) — 5 GiB native OS and 8 GiB
   Kubernetes node templates (20 GiB before 2026-11, still accepted), fresh-base-only

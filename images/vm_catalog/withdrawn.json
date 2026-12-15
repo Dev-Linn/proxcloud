@@ -1,0 +1,72 @@
+[
+  {
+    "package": "proxcloud-vm-ubuntu-2604",
+    "digest": "sha256:5d3a865bae99f5b6c3f3e512ba42a825235c76ef0be8f20739d5fdce77da6371",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604",
+    "digest": "sha256:85a5f23601b7df941cd1f638c972e3c64a7cc939ddcbd59a1732c52376653ad4",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604",
+    "digest": "sha256:babd2a90dfdf4a8f62335e86efa06f82316126bb08a7f494d9869343055c5b97",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:025b22d11bdca8d3ec0cd729ef21c27724c7b4b2eeefc562e248303d4618766a",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:1317d15301ae81ac1a49b9d450a55b68da396ea1b0165784a3bef928364171c9",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:1420befe5aefd7ea6821fda6e593124e6122558f80e9afb09daed7ac7850bd0b",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:16e9fa7bb0e78a029d85f2958a29976b793e4ce0b889ccb05237163826762e8a",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:6b3af37d649f48b3b80e4f9317116187ebfa2842a0919958dff67eb9ac098b40",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:8eecb3eadc0d472056bf38e805eeb639dacb7d79ed51e91326079ffd7bcf9d72",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "digest": "sha256:e857fdac0ecf69d1e6b2ec6a60d2f3e23a837a89875fb9d0371679fbde632f02",
+    "since": "2026-11-16",
+    "reason": "stale orphan-file inode in the ext4 superblock (known issue)",
+    "advisory": "https://github.com/mutex-solutions/proxcloud/blob/main/docs/public-vm-sanitization.md#known-issue-stale-orphan-file-inode-in-ubuntu-2604-images-published-before-the-fix"
+  }
+]

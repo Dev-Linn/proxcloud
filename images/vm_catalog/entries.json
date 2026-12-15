@@ -1,0 +1,222 @@
+[
+  {
+    "package": "proxcloud-vm-cachyos",
+    "slug": "cachyos",
+    "family": "cachyos",
+    "variant": "server",
+    "display_name": "CachyOS",
+    "os_release": {
+      "id": "cachyos",
+      "version_id": null,
+      "build_id": "rolling"
+    },
+    "rolling": true,
+    "default_user": "cachyos",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-cachyos-desktop",
+    "slug": "cachyos-desktop",
+    "family": "cachyos",
+    "variant": "desktop",
+    "display_name": "CachyOS desktop",
+    "os_release": {
+      "id": "cachyos",
+      "version_id": null,
+      "build_id": "rolling"
+    },
+    "rolling": true,
+    "default_user": "cachyos",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-debian-12",
+    "slug": "debian-12",
+    "family": "debian",
+    "variant": "server",
+    "display_name": "Debian 12",
+    "os_release": {
+      "id": "debian",
+      "version_id": "12",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "debian",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-debian-13",
+    "slug": "debian-13",
+    "family": "debian",
+    "variant": "server",
+    "display_name": "Debian 13",
+    "os_release": {
+      "id": "debian",
+      "version_id": "13",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "debian",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-debian-13-desktop",
+    "slug": "debian-13-desktop",
+    "family": "debian",
+    "variant": "desktop",
+    "display_name": "Debian 13 desktop",
+    "os_release": {
+      "id": "debian",
+      "version_id": "13",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "debian",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2404",
+    "slug": "ubuntu-2404",
+    "family": "ubuntu",
+    "variant": "server",
+    "display_name": "Ubuntu 24.04",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "24.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2404-desktop",
+    "slug": "ubuntu-2404-desktop",
+    "family": "ubuntu",
+    "variant": "desktop",
+    "display_name": "Ubuntu 24.04 desktop",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "24.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604",
+    "slug": "ubuntu-2604",
+    "family": "ubuntu",
+    "variant": "server",
+    "display_name": "Ubuntu 26.04",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "26.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-desktop",
+    "slug": "ubuntu-2604-desktop",
+    "family": "ubuntu",
+    "variant": "desktop",
+    "display_name": "Ubuntu 26.04 desktop",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "26.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 5
+    },
+    "stability": "preview",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  },
+  {
+    "package": "proxcloud-vm-ubuntu-2604-k8s",
+    "slug": "ubuntu-2604",
+    "family": "ubuntu",
+    "variant": "kubernetes",
+    "display_name": "Kubernetes node (Ubuntu 26.04)",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "26.04",
+      "build_id": null
+    },
+    "rolling": false,
+    "default_user": "ubuntu",
+    "min_resources": {
+      "vcpu": 2,
+      "memory_mib": 2048,
+      "disk_gib": 8
+    },
+    "stability": "stable",
+    "min_portal": "0.15.2",
+    "deprecated": null
+  }
+]

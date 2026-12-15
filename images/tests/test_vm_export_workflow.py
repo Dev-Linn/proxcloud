@@ -19,8 +19,8 @@ import vm_sanitize  # noqa: E402
 WORKFLOWS = ROOT / ".github" / "workflows"
 TEXT = (WORKFLOWS / "vm-artifact-export.yml").read_text()
 HEAD, BODY = TEXT.split("\njobs:\n", 1)
-JOBS = dict(zip(re.findall(r"^  ([a-z]+):$", BODY, flags=re.M), re.split(r"^  [a-z]+:\n", BODY, flags=re.M)[1:]))
-EXPORT, PUBLISH, ATTEST, VERIFY = (JOBS[name] for name in ("export", "publish", "attest", "verify"))
+JOBS = dict(zip(re.findall(r"^  ([a-z-]+):$", BODY, flags=re.M), re.split(r"^  [a-z-]+:\n", BODY, flags=re.M)[1:]))
+EXPORT, PUBLISH, ATTEST, VERIFY, REFRESH = (JOBS[name] for name in ("export", "publish", "attest", "verify", "catalog-refresh"))
 CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2"
 UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
 ORAS = "oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4"
@@ -73,14 +73,16 @@ class TriggerTests(unittest.TestCase):
         self.assertTrue(HEAD.endswith("\npermissions: {}\n"))
         # No workflow-level env, defaults or concurrency: a top-level `env:` would hand a secret to every job.
         self.assertEqual(re.findall(r"^([A-Za-z_-]+):", TEXT, flags=re.M), ["name", "on", "permissions", "jobs"])
-        self.assertEqual(list(JOBS), ["export", "publish", "attest", "verify"])
+        self.assertEqual(list(JOBS), ["export", "publish", "attest", "verify", "catalog-refresh"])
         self.assertTrue(EXPORT.startswith("    if: " + GUARD + "\n"))
         # Every later job hangs on the export job (and so on its guard) through `needs`.
         self.assertIn("    needs: export\n", PUBLISH)
         self.assertIn("    needs: [export, publish]\n", ATTEST)
         self.assertIn("    needs: [export, publish, attest]\n", VERIFY)
-        self.assertEqual(re.findall(r"^    needs: (.+)$", BODY, flags=re.M), ["export", "[export, publish]", "[export, publish, attest]"])
-        self.assertEqual(re.findall(r"^    if: (.+)$", BODY, flags=re.M), [GUARD])  # No job runs on failure or always().
+        self.assertEqual(re.findall(r"^    needs: (.+)$", BODY, flags=re.M),
+                         ["export", "[export, publish]", "[export, publish, attest]", "verify"])
+        # No job runs on failure or always(): the catalog wake-up only after a fully verified publication.
+        self.assertEqual(re.findall(r"^    if: (.+)$", BODY, flags=re.M), [GUARD, "success()"])
         for item in ("continue-on-error", "|| true", "set +e", "pull_request", "matrix:", ":latest", "secrets: inherit",
                      "workflow_run"):
             self.assertNotIn(item, BODY)
@@ -164,7 +166,7 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(permissions(PUBLISH), {"contents": "read", "actions": "read", "packages": "write"})
         self.assertEqual(permissions(ATTEST), {"id-token": "write", "attestations": "write", "packages": "write"})
         self.assertEqual(permissions(VERIFY), {"contents": "read"})
-        self.assertEqual(TEXT.count("permissions:"), 5)
+        self.assertEqual(TEXT.count("permissions:"), 6)
         for name in ("export", "publish", "verify"):
             for item in ("id-token", "attestations"):
                 self.assertNotIn(item, JOBS[name], name)
@@ -440,10 +442,24 @@ class HostedJobTests(unittest.TestCase):
         self.assertEqual(TEXT.count("attest-build-provenance"), 2)
 
     def test_hosted_jobs_never_touch_the_lab(self):
-        for name in ("attest", "verify"):
+        for name in ("attest", "verify", "catalog-refresh"):
             for item in ("self-hosted", "secrets.", "PVE_", "proxcloud-pve", "qemu", "vm_export"):
                 self.assertNotIn(item, JOBS[name], (name, item))
         self.assertEqual(BODY.count("self-hosted"), 1)
+
+
+class CatalogRefreshTests(unittest.TestCase):
+    def test_the_wake_up_passes_nothing_and_can_only_dispatch_the_catalog(self):
+        # docs/vm-catalog.md: hosted, after a successful verify, actions: write alone, no checkout, no job output, no
+        # input, one command. The catalog run decides everything from main and the registry.
+        self.assertEqual(REFRESH, (
+            "    needs: verify\n    if: success()\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n"
+            "    permissions:\n      actions: write\n    steps:\n"
+            "      - name: Dispatch the catalog workflow on main\n        env:\n          GH_TOKEN: ${{ github.token }}\n"
+            "        shell: bash\n        run: gh workflow run vm-catalog.yml --repo mutex-solutions/proxcloud --ref main\n"))
+        self.assertEqual(permissions(REFRESH), {"actions": "write"})
+        for item in ("needs.", "outputs", "inputs.", "uses:", "secrets.", "-f ", "--field", "--raw-field", "--json"):
+            self.assertNotIn(item, REFRESH, item)
 
 
 if __name__ == "__main__":
