@@ -38,7 +38,7 @@ NAME = (r"vm-export-(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-deskt
 K8S_NAME = r"vm-k8s-export-(ubuntu-2604)-([0-9]{14})-([0-9a-f]{12})"
 # The Kubernetes versions accepted for publication: an explicit allowlist, kept equal to the sanitizer's
 # (vm_sanitize.K8S_VERSIONS) and the copy policy's (k8s_copy_policy.K8S_VERSIONS) by a test.
-K8S_VERSIONS = ("1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3")
+K8S_VERSIONS = ("1.35.10", "1.35.11", "1.35.12", "1.36.6", "1.36.7", "1.36.8", "1.37.2", "1.37.3", "1.37.4")
 
 
 def selector(name):

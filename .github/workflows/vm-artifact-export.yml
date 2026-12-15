@@ -29,7 +29,7 @@ on:
       kubernetes_version:
         description: "Required for kubernetes; keep none for os"
         type: choice
-        options: [none, "1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3"]
+        options: [none, "1.35.10", "1.35.11", "1.35.12", "1.36.6", "1.36.7", "1.36.8", "1.37.2", "1.37.3", "1.37.4"]
         required: false
         default: none
       template_vmid:

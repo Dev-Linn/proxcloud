@@ -11,7 +11,7 @@ import sys
 
 # Kubernetes node template versions accepted here: an explicit allowlist, kept equal to vm_publish_stage.K8S_VERSIONS
 # and the other module of this pair by images/tests/test_k8s_versions.py.
-K8S_VERSIONS = ("1.35.10", "1.35.11", "1.36.6", "1.36.7", "1.37.2", "1.37.3")
+K8S_VERSIONS = ("1.35.10", "1.35.11", "1.35.12", "1.36.6", "1.36.7", "1.36.8", "1.37.2", "1.37.3", "1.37.4")
 
 SOURCE = "/input/source.qcow2"
 # variant=kubernetes ONLY: the template's RAW root disk. EFI vars and cloud-init media are

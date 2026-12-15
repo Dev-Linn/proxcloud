@@ -419,13 +419,12 @@ class StagingTests(unittest.TestCase):
 
     def test_kubernetes_other_version_refused(self):
         """A bundle of a version nobody dispatched, and a version outside the allowlist."""
-        payload, raw = self.kubernetes_payload("1.35.12")
+        payload, raw = self.kubernetes_payload("1.36.6")
         name = "vm-k8s-export-ubuntu-2604-20261111000000-dddddddddddd"
         selected = self.inputs(name, raw, "1.35.10")
         destination = self.root / "k8s-other"
         stage.extract(str(self.archive(payload)), str(destination))
         with self.assertRaises(ValueError): stage.publication_plan(str(destination), selected)
-        with self.assertRaises(ValueError): self.inputs(name, raw, "1.35.12")
         # An accepted version, but not the dispatched one: a 1.36.6 dispatch never publishes a 1.37.2 bundle.
         payload, raw = self.kubernetes_payload("1.37.2")
         destination = self.root / "k8s-swapped"
@@ -435,7 +434,7 @@ class StagingTests(unittest.TestCase):
 
     def test_kubernetes_accepted_versions_publish_to_their_own_tag(self):
         name = "vm-k8s-export-ubuntu-2604-20261111000000-dddddddddddd"
-        for version in ("1.36.6", "1.37.2", "1.35.11", "1.36.7", "1.37.3"):
+        for version in ("1.36.6", "1.37.2", "1.35.11", "1.36.7", "1.37.3", "1.35.12", "1.36.8", "1.37.4"):
             with self.subTest(version=version):
                 payload, raw = self.kubernetes_payload(version)
                 selected = self.inputs(name, raw, version)
@@ -445,7 +444,7 @@ class StagingTests(unittest.TestCase):
                 self.assertEqual(plan["reference"], "ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2604-k8s:"
                                                     "ubuntu-2604-k8s-" + version + "-20261111000000-dddddddddddd")
                 self.assertFalse(plan["publish_eligible"] or plan["execute"] or any(plan["release_gates"].values()))
-        for version in ("1.36.5", "1.37.4", "1.38.0", "1.34.10", "1.35.12"):
+        for version in ("1.36.5", "1.37.5", "1.38.0", "1.34.10"):
             with self.subTest(refused=version):
                 payload, raw = self.kubernetes_payload(version)
                 with self.assertRaises(ValueError): self.inputs(name, raw, version)
