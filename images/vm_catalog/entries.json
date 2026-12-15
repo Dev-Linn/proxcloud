@@ -147,7 +147,7 @@
     "min_resources": {
       "vcpu": 2,
       "memory_mib": 2048,
-      "disk_gib": 5
+      "disk_gib": 20
     },
     "stability": "preview",
     "min_portal": "0.15.2",
@@ -191,7 +191,7 @@
     "min_resources": {
       "vcpu": 2,
       "memory_mib": 2048,
-      "disk_gib": 5
+      "disk_gib": 20
     },
     "stability": "preview",
     "min_portal": "0.15.2",
