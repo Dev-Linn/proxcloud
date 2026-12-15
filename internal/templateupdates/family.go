@@ -36,7 +36,8 @@ type family struct {
 	builtinK8s  []string // the slugs whose Kubernetes package is compiled in
 }
 
-// families are the families compiled into this portal. Their built-in slugs are the list of v0.15.1.
+// families are the families compiled into this portal. Built-in slugs identify
+// packages to check, not evidence that an image has been published.
 var families = []*family{
 	{
 		name: "ubuntu",
@@ -49,7 +50,7 @@ var families = []*family{
 		kubernetes:  true,
 		upstreamURL: regexp.MustCompile(`^https://(?:cloud-images\.ubuntu\.com|releases\.ubuntu\.com)/[A-Za-z0-9._/-]+$`),
 		maxVCPU:     8, maxMemMiB: 16384,
-		builtin:    []string{"ubuntu-2404", "ubuntu-2604"},
+		builtin:    []string{"ubuntu-2404", "ubuntu-2604", "ubuntu-2404-desktop", "ubuntu-2604-desktop"},
 		builtinK8s: []string{"ubuntu-2604"},
 	},
 	{
