@@ -555,11 +555,24 @@ systemd-run -q --unit=lb-hc-m2 ip netns exec m2 socat TCP4-LISTEN:32000,fork,reu
 				t.Fatalf("the forward chain dropped %d packets (before: %d) and the member saw %d packets with a public source: want both attempts dropped and none seen",
 					dropped, droppedBefore, counter("m1", "ip t", "c", "from-public"))
 			}
-			// A reload makes the forward chain anew, and a drop that is the new chain's policy alone is not in force
-			// for an instant of that load (lvsFiles). So new flows are sent to the member's address from the public
-			// side, as fast as they go, while the unit is reloaded again and again: no socket gets an answer and the
-			// member sees no datagram. (m1's table counts them by their payload: forwarded, they would carry the
-			// appliance's tenant address.) Too few reloads or datagrams fail the step too.
+			// Check both the traffic result and continuity of the actual table and chain. The table handle
+			// distinguishes a replacement even if a new table happens to reuse the chain's handle.
+			// Rule handles, unlike the base chain, must change when the file is loaded again.
+			type handles struct{ table, chain, rule string }
+			readHandles := func() handles {
+				t.Helper()
+				out := g.run(ctx, "nft -a list table ip proxcloud-lb")
+				one := func(pattern string) string {
+					t.Helper()
+					m := regexp.MustCompile(`(?m)^\s*`+pattern+`[^\n]*# handle ([0-9]+)`).FindAllStringSubmatch(out, -1)
+					if len(m) != 1 {
+						t.Fatalf("expected one handle for %q, got %d:\n%s", pattern, len(m), out)
+					}
+					return m[0][1]
+				}
+				return handles{one(`table ip proxcloud-lb `), one(`chain lb-forward `), one(`counter packets [0-9]+ bytes [0-9]+ drop comment "dropped"`)}
+			}
+			beforeReload := readHandles()
 			newFlows := func(first, seconds int, meanwhile string) (loads, sent, answered, reached int) {
 				t.Helper()
 				before := counter("m1", "ip t", "c", "new-flows")
@@ -579,18 +592,22 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 				t.Fatalf("%d reloads and %d datagrams in %d s: too few to show that a reload lets no new flow through (want %d and %d)",
 					loads, sent, lbNewFlowsSeconds, lbNewFlowsMinLoads, lbNewFlowsMinSent)
 			}
-			// Its control: the product's file with the drop as the chain's policy alone, loaded the same way under the
-			// same sender, lets new flows through. Where it lets none, the kernel has no such instant or the sender
-			// does not meet it, and the step above has shown nothing.
-			g.run(ctx, `sed 's/counter drop comment "dropped"/counter comment "dropped"/' /etc/proxcloud-lb/lvs.nft > /tmp/lvs-policy-alone.nft
-! grep -q 'counter drop comment' /tmp/lvs-policy-alone.nft && grep -q 'policy drop' /tmp/lvs-policy-alone.nft`)
-			controlLoads, _, controlAnswered, controlReached := newFlows(30000, 5, "nft -f /tmp/lvs-policy-alone.nft")
-			if controlAnswered == 0 || controlReached == 0 {
-				t.Fatalf("control: with the drop as the forward chain's policy alone, %d loads of the table let no new flow through (%d answered, the member saw %d datagrams): the step before proves nothing\n%s",
-					controlLoads, controlAnswered, controlReached, diag())
+			checkReload := func(before, after handles) {
+				t.Helper()
+				if before.table != after.table || before.chain != after.chain || before.rule == after.rule {
+					t.Fatalf("expected fresh rules on the same table and forward chain: before %+v, after %+v", before, after)
+				}
 			}
-			t.Logf("no new flow to a tenant address in %d reloads of the unit under %d datagrams (%d s); control, the drop as the policy alone: %d new flows answered in %d loads (5 s)",
-				loads, sent, lbNewFlowsSeconds, controlAnswered, controlLoads)
+			afterReload := readHandles()
+			checkReload(beforeReload, afterReload)
+			// A direct load must preserve the same isolation as a unit reload. The previous timing-dependent
+			// control assumed a new base chain was created; the file now keeps the existing one.
+			directLoads, directSent, directAnswered, directReached := newFlows(30000, 5, "nft -f /etc/proxcloud-lb/lvs.nft")
+			if directLoads < lbNewFlowsMinLoads || directSent < lbNewFlowsMinSent || directAnswered != 0 || directReached != 0 {
+				t.Fatalf("direct reloads: %d loads, %d sent, %d answered, %d reached the member", directLoads, directSent, directAnswered, directReached)
+			}
+			checkReload(afterReload, readHandles())
+			t.Logf("no new flow forwarded in %d unit reloads and %d direct loads under %d datagrams", loads, directLoads, sent+directSent)
 			// The control of the chain itself opens it by hand: no rule, and the policy accept (the drop is a rule, so
 			// the policy alone opens nothing). Its datagram and the check after the push come from two ports of the
 			// test's own choice, never the kernel's: the push keeps the connection entries, the chain accepts what is

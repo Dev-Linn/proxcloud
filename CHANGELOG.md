@@ -7,6 +7,550 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-12
+
+The first patch of `v0.15.0`, on `release/v0.15`. The branch keeps the `0.15.0` BOM (#924) and backports 24 changes
+from `main` (#926). Template updates discovers both CachyOS lines. The consoles restore the requested page on sign-in,
+user deletion removes memberships, and the Admin API and billing changes below tighten checks on what gets stored.
+
+The platform BOM changes only its `release` line. From `0.15.0` and `0.15.0-rc.2` the plan has one record-only row,
+with or without sandboxes. From earlier BOMs the plans and upgrade precautions of `v0.15.0` still apply, with the
+release now `0.15.1`. The app chart, installer and Compose image defaults move to `v0.15.1`. No managed chart moves.
+
+### Upgrade notes
+
+- **A user delete now removes the user from every organization and project, and refuses an organization's only owner**
+  (#901, refs #889, `internal/platform/adminapi/users.go`, `internal/platform/admin/user.go`). An integration or a
+  runbook that deletes users through `DELETE /admin-api/v1/users/{id}` gets a new answer, `409 Cannot remove the last
+  owner`, while the user is the only owner of an organization: give it another owner, or delete it in the operator
+  console once it has no projects. The console's delete answers `400 An organization must keep at least one owner: this
+  user is the only owner of "<name>"`. Members lists get shorter after a delete. Memberships left by deletes made before
+  this release stay: remove those `sub`s from the organization before a user with the same `sub` is created again.
+
+- **Admin API: a SigV4 request whose scope date is not the day of `X-Amz-Date`, or whose signed headers leave out `host`
+  or `x-amz-date`, is refused** (#902, refs #889, `pkg/auth/sigv4.go`). It gets `401` with an empty body, the answer of
+  any other signature that does not verify. A signer that follows the AWS SigV4 spec is not affected: `curl
+  --aws-sigv4`, the installer's and the seed script's signers and the MCP server's own calls already sign
+  `host;x-amz-date` with the scope date of `X-Amz-Date`. A signer of your own that does otherwise has to sign both
+  headers and take the scope date from the first eight characters of `X-Amz-Date`.
+
+- **"Publish on all nodes" without its provider answers `400`, where it answered `409`** (#907, refs #892,
+  `internal/platform/admin/templatepublishall.go`). `GET /api/v1/admin/template-updates/publish-all` without `serviceId`
+  or `digest`, and its POST without `serviceId`, answer `400` `confirm_digest` where they answered `409`
+  `provider_missing`. A client that branched on that `409` for a missing value reads the `400`. No request that was
+  accepted is refused, nothing stored changes, and the consoles always send both values.
+
+- **A price-plan rule needs a time unit the charge reads, a catalog resource type and an existing plan** (#915, refs
+  #891, `internal/platform/admin/priceplan.go`, `internal/platform/mcp/tools_admin_pricing.go`). `POST` and `PUT` on
+  `/api/v1/admin/price-plan/rule`, and the MCP tools `create_price_plan_rule` and `update_price_plan_rule`, answer `400
+  Time unit must be one of minute, hour, month` for any other `timeUnit`, `Hour` included, and `400 Resource type must
+  be one of instance, ...` for a `resourceType` that is in no letter case a type of `GET
+  /api/v1/admin/price-plan/resource-types`. A type in another letter case is accepted and stored as listed. The create
+  answers `404 Could not find price plan with id <id>` when `pricePlanId` names no plan. A refused request stores
+  nothing. The update replaces the whole rule, so it always sends both fields. Stored rules are not changed. A rule
+  stored with a time unit in another spelling (`Hour`, `day`) or with a type that is in no catalog has never been
+  charged. Find them in the rules of each plan, one plan at a time (the plan's rules table in the console, or `GET
+  /api/v1/admin/price-plan/{id}/rule`). A rule update through the API or `update_price_plan_rule` that sends the exact
+  value corrects such a rule in place and keeps its id. A corrected minute or hour rule charges from the next pass of
+  its time unit; when no other rule of that time unit priced the resource in the open cycle, that first pass also
+  charges every minute or hour since the cycle's start, or since the resource's creation if later, up to the month cap.
+
+- **The rules, the resource types and the price adjustments of a price plan that does not exist answer `404`, where they
+  answered `200`** (#910, refs #891, `internal/platform/admin/priceplan.go`,
+  `internal/platform/admin/priceadjustmentrule.go`). This is for `GET /api/v1/admin/price-plan/{id}/rule`, `GET
+  /api/v1/admin/price-plan/{id}/resource-types` and `GET /api/v1/admin/price-adjustment-rules/price-plan/{id}`, which
+  answered no rules, the whole catalog and no adjustments for an id no plan has, and for `POST
+  /api/v1/admin/price-adjustment-rules` with such a `pricePlanId`, which stored the adjustment. They now answer `404`
+  with the message `Could not find price plan with id <id>`, the answer of `GET /api/v1/admin/price-plan/{id}`, and the
+  create stores nothing. A client that wants the catalog without a plan reads `GET
+  /api/v1/admin/price-plan/resource-types`. The operator console's plan page reads the rules and the adjustments next to
+  the plan and shows the plan's `404`; it takes the catalog from the route without a plan. The MCP tools
+  `list_price_plan_rules`, `list_price_adjustment_rules` and `create_price_adjustment_rule` pass the `404` on. No stored
+  data changes, and nothing is to be done at the upgrade.
+
+- **Approving a bank transfer whose pending deposit's amount is not above zero is refused** (#918, refs #890,
+  `internal/platform/admin/banktransfer.go`, `internal/platform/payment/addfunds.go`). `POST
+  /api/v1/admin/bank-transfer/{id}/approve` (and the MCP tool `approve_bank_transfer`, which calls it) answered `200`
+  and made an account credit of that amount, or `500` when the deposit had no amount. It now answers `400 Amount is
+  required and must be positive.` and writes nothing: the transfer and the deposit stay pending. Correct the amount with
+  `PUT /api/v1/admin/account-credit-transactions/{id}`, sending the record's fields as stored with the amount changed (a
+  field it is not sent is cleared), then approve again, or reject the transfer. Credits made before the upgrade are not
+  changed, and settlement still applies one below zero as a negative amount.
+- **A deposit or card charge whose stored amount is not above zero is not settled on any path** (#918, refs #890,
+  `internal/platform/payment/addfunds.go`, `internal/platform/payment/collect.go`,
+  `internal/platform/payment/scanner.go`). It stays `PENDING`: no credit, nothing paid on a bill. The deposit's
+  re-check, `GET /api/v1/admin/account-credit-transactions/{id}/sync`, answers `400 Amount is required and must be
+  positive.` where it answered `200`, or `500` with no amount. A card charge's re-check, `GET
+  /api/v1/admin/collect-transactions/{id}/sync`, answers `200` with that message recorded on the charge, as the
+  stuck-transaction scanner records it. Correct the amount with the record edit (for a charge, `PUT
+  /api/v1/admin/collect-transactions/{id}`, sending the fields as stored), then re-check it.
+
+- **The custom menu's URL placeholders: the list gains `billingProfile.email`, and all nine are now filled** (#919, refs
+  #892, `internal/platform/admin/custommenu.go`, `web/client/src/pages/MorePage.tsx`). `GET
+  /api/v1/admin/menu/placeholders` (the admin console's **Custom menu** page and the MCP tool `get_menu_placeholders`)
+  answers `billingProfile: ["id", "name", "email"]`; it answered `["id", "name"]`. The client portal filled four of
+  them, wherever they stood. It no longer fills a placeholder written in the scheme, the user part, the host name or the
+  port of an item's URL: it stays as written, so the link shows the literal text there. For such an item, move the value
+  into the path or the query, or write the host out.
+
+- **Savings contract expiry reminders stop on a site whose switch is stored off** (#916, refs #891,
+  `internal/platform/billing/reminder.go`). A site that entered reminder days under **System → Billing configuration →
+  Settings** with **Savings contract expiry notifications** off has the switch stored `false`, and its customers were
+  still mailed. From this release they are not: no reminder is scheduled and none already scheduled is sent. To keep the
+  reminders, turn the switch on. A switch never saved (a configuration written through the Admin API without it) stays
+  on, and the console now shows it on.
+
+- **Consoles: an identity provider of your own must answer `prompt=none`** (#900, refs #888, `docs/auth.md`). Behind a
+  provider other than the product's Keycloak (`keycloakx.enabled: false`), every new tab of either console now sends it
+  one authorization request with `prompt=none`. Without a session it must answer `login_required`,
+  `interaction_required`, `consent_required` or `account_selection_required`; any other error shows "The sign-in did not
+  finish" on the login page of every new tab. Check it before the upgrade. Keycloak as the product installs it (chart or
+  Compose) needs nothing.
+
+- **`PUT /admin-api/v1/billing_profiles/{id}` no longer resets what its body does not write** (#896, refs #890,
+  `internal/platform/adminapi/billingprofiles.go`). A PUT no longer brings the payment mode, the tax and suspension
+  settings or the activation record back to their defaults, no longer unlinks the profile from its organization when
+  `organization_id` is left out, and no longer resets the invoice recipients to the body's email. The payment mode, tax
+  payer flag, suspension override, tax configuration and invoice recipients are changed where they are set: the
+  profile's page in the console (**Payment settings**, **Company and banking**, **Automatic suspension override**, **Tax
+  configuration**, **Billing contacts**).
+
+- **`POST /admin-api/v1/billing_profiles` stores the platform base currency when the body carries no `currency`** (#909,
+  refs #890, `internal/platform/adminapi/billingprofiles.go`). The answer and the stored profile carry it where they
+  were blank; a `currency` of only spaces counts as none, and with no base currency configured it stays blank. A
+  `currency` that is sent is stored as sent. A profile created before this release keeps a blank currency, and a credit
+  in the base currency to it still answers `501 NOT_IMPLEMENTED`. To give it one: while it is `NEW`, activate it (`POST
+  /admin-api/v1/billing_profiles/{id}/activate`), which sets the base currency; in any status, send a PUT that carries
+  `currency` (a PUT also replaces the contact and company fields and needs the member, so send them as stored), or enter
+  the currency in the **Currency** field of the profile's **Address** tab in the operator console and save. An `ACTIVE`
+  profile with a blank currency is also given the base currency when the charge job next reads it.
+
+- **`POST /admin-api/v1/users` refuses an `email` that is not an address** (#912, refs #889,
+  `internal/platform/adminapi/users.go`). A create whose `email` is not one bare address (a display name, a list of
+  addresses, white space inside, an empty local part or domain) or is longer than 255 bytes answered `200` and stored
+  the user; it now answers `400 email is not a valid address`, stores nothing and makes no login at the identity
+  provider. A create whose address a stored user holds in another letter case answers `409 A user with this email
+  already exists.` before any login is made, where it stored a second user (with `sub`) or answered `400` with the
+  database's words (without). The MCP tool `create_user` calls the same route. Users already stored are not checked or
+  changed. A client sends the bare address.
+
+- **Admin API: an unknown path or method answers `{"error": …}`, not `{"errors": …}`** (#905, refs #889,
+  `internal/platform/adminapi/adminapi.go`). A client that read `errors.code` (`404`, `405`) on such an answer reads
+  `error.code` (`NOT_FOUND`, `METHOD_NOT_ALLOWED`) now, as on every other Admin API error.
+
+- **`POST /admin-api/v1/projects` refuses a project without a name or an organization that exists, which it accepted
+  with `200`** (#904, refs #889, `internal/platform/adminapi/projects.go`). A body whose `name` is missing, empty or
+  only spaces is refused with `400 name is required`; one without `organization_id` with `400 organization_id is
+  required`; one whose `organization_id` names no organization with `404 Organization not found`. Each stored a project
+  before. The MCP tool `create_project` calls this route. A client sends a name and the id of an existing organization.
+  Projects stored before the upgrade are not changed: in the projects list (`GET /admin-api/v1/projects`) one without a
+  name has no `name`, one without an organization has no `organization_id`, and one of a missing organization has an
+  `organization_id` that `GET /admin-api/v1/organizations/{id}` answers with `404`.
+
+- **Admin API: an organization needs a name** (#906, refs #889, `internal/platform/adminapi/organizations.go`). `POST
+  /admin-api/v1/organizations` (and the MCP tool `create_organization`, which calls it) without `name`, or with an empty
+  one or only spaces, and a `PUT /admin-api/v1/organizations/{id}` that sends such a `name`, answer `400 name is
+  required`. Send a name.
+- **Admin API: an organization's billing profile must exist** (#906, refs #889,
+  `internal/platform/adminapi/organizations.go`). `POST /admin-api/v1/organizations` (and the MCP tool
+  `create_organization`) and `PUT /admin-api/v1/organizations/{id}` with a `billing_profile_id` no billing profile has
+  answer `404 Billing profile not found`, as `POST /projects` does. An empty `billing_profile_id` on the update still
+  detaches.
+- **Admin API: a member's role must exist in the organization** (#906, refs #889,
+  `internal/platform/adminapi/organizations.go`). `POST /admin-api/v1/organizations/{id}/members` and `PUT
+  /admin-api/v1/organizations/{id}/members/{sub}/role` answer `400 role is required` without `role`, and `400 No role
+  named '<role>' in this organization` for a role that is not `OWNER`, `ADMIN`, `MEMBER` or a custom role of that
+  organization (a custom role of another organization, or `BILLING` with no custom role of that name, included). A
+  request refused before for its user or member (`404`, `409`) keeps that answer. Create the custom role first, or send
+  a built-in one. No MCP tool calls these two routes.
+
+- **Three operator routes refuse an account credit amount they accepted with `200`** (#898, refs #890,
+  `internal/platform/adminapi/accountcredits.go`, `internal/platform/admin/accountcredit.go`,
+  `internal/platform/admin/accountcredit_repo.go`). The two grants refuse an amount of zero or below (`0`, `-0`, a
+  negative amount) with `400 Invalid amount` and store nothing: `POST /admin-api/v1/account_credits` (and the MCP tool
+  `create_account_credit`, which calls it) and the console's `POST /api/v1/admin/account-credit/{billingProfileId}`. On
+  the Admin API a profile whose currency is not the base currency still gets its `501` before the amount is checked, as
+  before. The console's grant also refuses a request without an amount, which stored a credit of 0. The console's
+  update, `PUT /api/v1/admin/account-credit/{accountId}`, refuses an `amount` below zero with `400 Invalid amount` and
+  leaves the credit as it was; an `amount` of `0`, what is left of a used-up credit, is accepted. An update without an
+  `amount` is answered as before: it removes the stored amount, and the credit then counts as 0. The console's grant
+  dialog already sent only amounts above zero, and the console does not send the update. Credits stored before the
+  upgrade are not changed, and settlement still applies one below zero as a negative amount. They show in a billing
+  profile's **Account credits** tab in the console and in `GET /admin-api/v1/account_credits?billing_profile_id=`, one
+  profile at a time.
+
+### Added
+
+- **Template updates: the CachyOS lines** (#880, `internal/templateupdates/`). The portal discovers
+  `proxcloud-vm-cachyos` and `proxcloud-vm-cachyos-desktop`, accepts their tags and their artifact contract (a
+  provenance URL only from CachyOS Server Edition's release downloads, no Kubernetes variant), and imports them like
+  the Debian and Ubuntu lines. CachyOS is a rolling release whose os-release has `ID=cachyos` and `BUILD_ID=rolling`
+  but no `VERSION_ID`: the import smoke test expects `cachyos` with no version from `guest-get-osinfo`, then reads
+  the guest's `/etc/os-release` through the agent and fails unless it says `BUILD_ID=rolling`. The other OSes are
+  checked as before, so none of them passes without its `VERSION_ID`. No CachyOS import has run on a lab
+  ([docs/template-updates.md](docs/template-updates.md)).
+
+### Changed
+
+- **The build keeps the BOM of `0.15.0`** (#924, `deploy/platform/previous/0.15.0.yaml`, sha256
+  `328cffdcdd2eeb76b277dacff80f01dad309f52b8a00a4cc474e7f43a13d06a1`). Platforms installed or upgraded with `v0.15.0`
+  can still apply their recorded BOM. The branch moves to `0.15.1-dev` with the same pins, so the
+  plan from `0.15.0` changes only the release record, with or without sandboxes. The tenant cluster chart stays at
+  0.1.21 and the sandbox chart at 0.2.5. Both sandbox placements remain available, and functions still require `shared`.
+
+- **CI: the customer console's smoke test waits for a sign-in to finish before it looks at the page** (#920, refs #888,
+  `web/client/e2e-smoke/signin-return.spec.ts`; no product code). Since #900 a failed sign-in callback leaves the
+  address at `/` at once, so the test "a failed callback does not become the page to come back to" no longer waited for
+  the sign-in it had just started: its address and its absent button already held while the browser was on its way to
+  the provider and back, and its reload then met that navigation (`page.reload: net::ERR_ABORTED`). The job `spa-smoke
+  (client)` failed on two of the four pushes to `main` that ran it after #900, and 4 times in 80 local runs. Both tests
+  of the file now wait for the console's user init of the new session; 300 local runs in a row pass. The other test, "a
+  sign-in from an invitation link comes back to the link", starts at the address it expects, so without the wait it
+  passed 8 times in 10 with the return to the link broken; with it, it fails every time then.
+
+### Fixed
+
+- **A deleted user no longer stays a member** (#901, refs #889, `internal/platform/org/membership.go`,
+  `internal/platform/adminapi/users.go`, `internal/platform/admin/user.go`, `internal/platform/mcp/tools_admin.go`,
+  `docs/api.md`, `docs/auth.md`, `web/admin/src/docs/content/reference/users.md`, the console's delete dialog and mock).
+  The Admin API's and the console's user delete removed the login and the user row only. Memberships are kept by `sub`,
+  so the organization still listed the deleted `sub` with its role, and a user created later with the same `sub` was a
+  member again without anyone granting it. Both deletes now check first that the user is nobody's only owner, remove the
+  login as before, and then, in one transaction, remove the user from each organization through the write the customer
+  console's and the Admin API's member removal use (`org.Repo.RemoveMemberChecked`, which takes the organization's
+  projects with it), from any other project, and delete the row. No transaction is open while the identity provider is
+  asked. A refusal changes nothing, except when the user became an organization's only owner while the delete ran: then
+  the login is already gone; give the organization another owner and send the delete again. A delete that fails after
+  the login was removed (`502`, or a failed database part, now answered without the database's message) keeps the rest,
+  and sending it again finishes it. `TestAdminAPIUserDelete*` and `TestAdminConsoleUserDeleteLeavesNoMembership`
+  (`test/integration`) hold it. Not verified on a lab.
+
+- **Template updates: a list served from the two-minute cache says when GitHub was asked** (#908, refs #892,
+  `internal/templateupdates/service.go`, `web/admin/src/docs/content/platform-admin/cloud/template-updates.md`). The
+  `checkedAt` of `GET /api/v1/admin/template-updates` was the time of each answer, so the page said "Checked just now"
+  for a cached list. A cached answer now carries the time of the GitHub call it came from; **Check now**, a change in
+  the sandbox templates the providers use, or an expired cache ask GitHub again and answer the time of that call.
+  `TestDiscoverCachedListKeepsCheckedAt` (unit step of the CI job `go-test`) holds it. Not verified on a lab.
+
+- **Admin API: paging through `GET /admin-api/v1/service_providers` ends** (#894, refs #890,
+  `internal/platform/adminapi/serviceproviders.go`). The list applied the `marker` cursor to providers in the order the
+  database returned them, not in id order, so a client that passed each `next_marker` back as `marker`, as the reference
+  says, could get pages that repeated some providers and skipped others, each with a `next_marker`, without end. The
+  list is now in id order, as the other Admin API lists are: following `next_marker` returns each provider once, and the
+  last page has no `next_marker`. A client that read only the first page sees the providers in id order now. Checked
+  with PostgreSQL (`TestServiceProviderPagingVisitsEachOnceInIDOrder`), which runs in the integration step of the CI job
+  `go-test`.
+
+- **Template updates: "Publish on all nodes" without its parameters says what is missing** (#907, refs #892,
+  `internal/platform/admin/templatepublishall.go`, `docs/api.md`). `GET /api/v1/admin/template-updates/publish-all`
+  without `serviceId` or `digest` (or with only spaces), and its POST without `serviceId`, looked up the empty provider
+  and answered "The import's Proxmox provider no longer exists". The read now answers with a message that names what is
+  missing ("Give the serviceId and the digest to read"), as the POST does for a missing value ("Give the serviceId and
+  the package, and confirm the exact digest to publish"), after the permission check and before any provider lookup. The
+  parameter names are case-sensitive. A request with every value is answered as before.
+  `TestTemplateUpdatesPublishAllNeedsParameters` holds it. Not verified on a lab.
+
+- **Price plans: a rule's Usage shows the open bills it charged and what it applied on them** (#917, refs #891,
+  `internal/platform/admin/priceplan.go`, `internal/platform/admin/priceplan_repo.go`,
+  `internal/platform/admin/priceadjustmentrule.go`, `internal/platform/admin/priceadjustmentrule_repo.go`,
+  `internal/platform/mcp/tools_admin_pricing.go`, `web/admin/src/pages/system/PricePlanDetailPage.tsx`,
+  `web/admin/src/docs/content/platform-admin/billing/price-plans.md`, `docs/api.md`). The **Usage** action on a pricing
+  rule, `GET /api/v1/admin/price-plan/rule/{id}/usage` and the MCP tool `get_price_plan_rule_usage` answered 0 open
+  bills and 0 applied for every rule: the route never read the bills. They now give the number of open bills the rule
+  charged money on and the unrounded total it rated on them, before monthly caps, adjustments, discounts and tax, so the
+  total can be higher than the bills' lines; `docs/api.md` has the exact definition. Both usage answers, the pricing
+  rule's and the price adjustment rule's, now name the base currency the amounts are in (`currency`), and both dialogs
+  show that currency's sign where they always showed `$`. The rule's dialog says under **Total applied** what the total
+  is. Checked against PostgreSQL with a bill the charge job builds from the rule, another profile's open bill, a sent
+  bill, other rules' charges, two free rules and a base currency of EUR
+  (`test/integration/price_plan_rule_usage_test.go`, run by the CI job `go-test`), and in the console against its mock
+  (`web/admin/e2e/price-plan-rule-usage.spec.ts`, which no CI job runs). Not verified on a lab.
+
+- **A price-plan rule that could never be charged is refused** (#915, refs #891, `internal/platform/admin/priceplan.go`,
+  `internal/platform/mcp/tools_admin_pricing.go`, `docs/billing.md`,
+  `web/admin/src/docs/content/platform-admin/billing/price-plans.md`). The rule create and update checked only that the
+  time unit and the resource type were not empty, and the create did not look the plan up, while the charge reads a rule
+  only by an exact time unit, a catalog type and its plan. The MCP rule tools now name these answers, and the update's
+  description says that it replaces the whole rule. `TestPricePlanRuleChecks*` (`internal/platform/admin`,
+  `test/integration`) hold it. Not verified on a lab.
+
+- **Reads and adjustments under a price plan that does not exist no longer act as if it were empty** (#910, refs #891,
+  `internal/platform/admin/priceplan.go`, `internal/platform/admin/priceadjustmentrule.go`). The three reads and the
+  adjustment create never looked the plan up. They now do, after the permission check (and, for the create, after the
+  body's checks); for a plan that exists they answer as before. `TestPricePlanMissingReadsAnswer404`
+  (`test/integration`) holds it and runs in the integration step of the CI job `go-test`. Not verified on a lab.
+
+- **Admin API: `GET /organizations` with `member_sub` and `marker` lists only the member's organizations** (#897, refs
+  #889, `internal/platform/adminapi/adminapi.go`). The marker replaced the member filter, so the pages after the first
+  one also listed organizations the member is not in. A marker now applies on top of the other filters of a list: with
+  `member_sub` and a marker, the page holds only the member's organizations. Checked by
+  `TestOrgListMemberSubWithMarkerListsOnlyTheMembersOrgs`; not run on a lab.
+
+- **A payment never becomes an account credit, or a bill payment, of an amount not above zero** (#918, refs #890,
+  `internal/platform/admin/banktransfer.go`, `internal/platform/payment/addfunds.go`,
+  `internal/platform/payment/collect.go`, `internal/platform/payment/scanner.go`,
+  `internal/platform/mcp/tools_admin_billingops.go`, `docs/billing.md`). "Not above zero" is zero, below zero or
+  missing. A settle took the transaction's stored amount as it was. The record edit of a pending deposit or charge
+  accepts any amount and clears one it is not sent, and a customer's bank transfer request for an amount that rounds to
+  zero at two decimals (`0.004`) is stored as `0`. So an approval or a settle could make a credit below zero, which
+  lowered the profile's balance and raised the bill it settled, or record a payment of `0` or below on a bill the card
+  had paid. A record with no amount crashed the settle: in the stuck-transaction scanner that ended the pass, so the
+  other customers' payments and refunds after it were not settled, on that pass or the later ones. Every path that
+  settles a payment now refuses such an amount (a bank transfer approval, a deposit's re-check, a card deposit, a card
+  charge for a bill, an order or credit, the scanner), and the approval checks it before the transfer leaves pending.
+  The scanner records the refusal as `Amount is required and must be positive.` with a warning logged, not as a gateway
+  failure, and asks the gateway again on each pass until its 24 hour window ends. The record edit is unchanged: it edits
+  deposits, charges and card registrations alike, and an edited amount is checked when the payment is settled. Refunds
+  and the settlement of existing credits are unchanged. The MCP tool `approve_bank_transfer` names the refusal. Checked
+  against PostgreSQL in `test/integration/deposit_amount_test.go`. Through the operator console's routes, a deposit
+  edited to `-100`, `0`, `-0` or no amount is refused at approval with no credit, a zero balance and the deposit and the
+  transfer pending, then approved once corrected to `10`, and a second approval gets its `409` as before; `0.0001` is
+  approved as before (`TestBankTransferApproveDepositAmountAboveZero`). A customer's request for `0.004` is stored as
+  `0` and its approval refused (`TestBankTransferApproveCustomerDepositRoundedToZero`). A deposit whose transfer is
+  already `APPROVED`, edited to `-100`, `0` or no amount, is refused by its re-check, then settled by it once corrected
+  (`TestDepositRecheckMakesNoCreditNotAboveZero`). A scanner pass goes on past a deposit with no amount and settles
+  another customer's card deposit (`TestDepositScanGoesOnPastAmountNotAboveZero`). Card charges for a deposit, an order,
+  a paid bill and an unpaid bill, stored with `0`, `-5` or no amount, stay `PENDING` with the message and the bill as it
+  was, then settle once corrected and re-checked (`TestCardChargeAmountNotAboveZeroStaysPending`). The rule itself:
+  `TestNewAccountCreditRefusesNotAboveZero`. The refused cases fail on the previous `main`. The card gateway is a
+  stand-in. Not verified on a lab.
+
+- **Custom menu: the client portal fills in every URL placeholder the admin console offers** (#919, refs #892,
+  `web/client/src/pages/MorePage.tsx`, `web/client/src/lib/menu-url-placeholders.json`,
+  `internal/platform/admin/custommenu.go`, `.github/scripts/ci_changes.py`). The portal filled `{{project.id}}`,
+  `{{user.email}}`, `{{billingProfile.id}}` and `{{billingProfile.email}}` only, so an item whose URL used
+  `{{project.name}}`, `{{user.id}}`, `{{user.firstName}}`, `{{user.lastName}}` or `{{billingProfile.name}}` opened with
+  that text in it. Each is now filled for the person who opens the item and the project they are in: `user.id` is the id
+  the admin console shows for the user, the names are those of their account, and `billingProfile.name` is the contact's
+  full name, else the company name, else the email, else the id. The billing values are those the project's members
+  already read in the portal. Placeholders are filled in the path, the query and the fragment, each value URL-encoded; a
+  placeholder without a value becomes nothing, and any other `{{…}}` stays as written. An item opens only when its URL
+  starts with `http://` or `https://`, both as configured and once filled. An item waits only for the reads its URL
+  uses, and opens when they have answered or failed (a failed read gives no value). A read that never answers keeps back
+  only an item that uses it: the console's requests have no time limit, on this page as on the others. The API's list
+  and the portal's list are one file now: `TestMenuURLPlaceholders` compares the API's answer with it, the portal's
+  build fails when a name in it has no value in the portal, and a pull request that changes only that file runs the Go
+  tests. The browser test `web/client/e2e/menu-placeholders.spec.ts` (every placeholder filled; the billing profile's
+  name; the waits; values with `+`, `&`, `/`, `#`, `?`, a space, a quote and non-ASCII; an empty value; an unknown
+  placeholder; the scheme and host left as written) runs in no CI job (the consoles' job runs `test:smoke` only): run it
+  with `npx playwright test e2e/menu-placeholders.spec.ts` in `web/client`. Not verified on a lab.
+- **Admin console: the Custom menu page shows the URL placeholders as they are typed** (#919, refs #892,
+  `web/admin/src/pages/system/MenuPage.tsx`, `web/admin/src/mocks/fixtures/system.ts`). The list under **URL variables
+  you can use** and the URL field's example showed `project.id`, which the portal leaves as plain text; they show
+  `{{project.id}}`. The mock app answers the API's list and has an item that uses `{{project.id}}`. The browser test
+  `web/admin/e2e/menu-placeholders.spec.ts` runs in no CI job: run it with `npx playwright test
+  e2e/menu-placeholders.spec.ts` in `web/admin`.
+- **Docs: the custom menu's fields and URL placeholders** (#919, refs #892,
+  `web/admin/src/docs/content/platform-admin/settings/custom-menu.md`,
+  `web/admin/src/docs/content/reference/mcp-server.md`, `internal/platform/mcp/tools_admin_platform.go`). The
+  custom-menu page names the **Order** and **Render mode** fields (embedded by default; **Open in new window** for a
+  site that refuses to be framed), says which URLs the portal opens, lists the nine placeholders with an example and
+  where they are filled, and says that their values reach the configured site. The MCP page's admin toolset names
+  `get_menu_placeholders`, and `create_menu_item` and `update_menu_item` give `renderMode` as `IFRAME` or
+  `OPEN_NEW_WINDOW` (they said `NEW_TAB`, a value the console does not offer).
+
+- **Billing configuration: the "Savings contract expiry notifications" switch stops the reminders** (#916, refs #891,
+  `internal/platform/billing/reminder.go`, `internal/platform/billing/reminder_repo.go`,
+  `web/admin/src/pages/system/BillingConfigurationPage.tsx`, `docs/billing.md`,
+  `web/admin/src/docs/content/platform-admin/billing/savings-plans.md`). Neither the daily job that schedules the
+  reminders nor the hourly job that sends or queues them read the switch. With it stored `false`, both now do nothing,
+  in the default mode and with the mail outbox on, so a reminder scheduled while it was on is not sent either. Scheduled
+  reminders are kept, and once the switch is on they go out: the customer gets one mail with the days left at that time
+  and the contract's real end date, and nothing for a contract that expired or was renewed meanwhile. Reminders already
+  queued in the outbox stay queued. Only a stored boolean `false` is off: a switch absent or stored as another value is
+  on, and neither job fails for it. The console showed a switch never saved as off, so a save of any other field stored
+  it off; it now shows it on. With the switch on the reminders are as before. Checked against PostgreSQL by
+  `TestSavingsExpiryReminderSwitch*` (`test/integration/reminder_switch_test.go`), run in the integration step of the CI
+  job `go-test`, and in the console's mock app by `e2e/billing-config-expiry-switch.spec.ts`, which no CI job runs. Not
+  verified on a lab.
+
+- **Consoles: a page opened in a new tab signs in by itself and stays that page** (#900, refs #888,
+  `web/admin/src/App.tsx`, `web/admin/src/lib/auth.tsx`, `web/admin/src/lib/signin.ts`, `web/admin/src/pages/Login.tsx`,
+  `web/client/src/App.tsx`, `web/client/src/lib/auth.tsx`, `web/client/src/lib/signin.ts`,
+  `web/client/src/pages/Login.tsx`, `docs/auth.md`, `docs/configuration.md`, `docs/testing.md`). A regression since
+  v0.13.0, which keeps the session in the tab only (#580): a page opened with Ctrl-click or Cmd-click, a bookmark or a
+  pasted link showed the login page and waited for a click, and in the admin console the sign-in then ended on the
+  dashboard. Such a tab now signs in once through the identity provider's own session, a redirect with `prompt=none` and
+  no page shown there, and ends on the page asked for, with its query string and hash. When the provider has no session
+  for the person (`login_required`, `interaction_required`, `consent_required` or `account_selection_required`) the
+  login page shows on that page with no error, and a sign-in from there ends on it; any other sign-in error is shown
+  there, in the admin console too. A session the provider ends later (a sign-out in another tab, a timeout) shows the
+  login page with no error in both consoles; the customer console said "The sign-in did not finish" there before. One
+  attempt per tab: a reload, a session the API refuses later or a sign-out shows the login page and starts no new one;
+  the attempt is marked in the tab's `sessionStorage`. The page to come back to travels only in the sign-in's own state,
+  kept until the callback as for any sign-in, and is restored only as a path of the console. `/docs` never starts a
+  sign-in, and the customer console's invitation links keep their own sign-in page, without the attempt. Checked against
+  a real Keycloak by `web/admin/e2e-keycloak/new-tab.spec.ts` (`npm run test:keycloak` in `web/admin`) and
+  `web/client/e2e-keycloak/new-tab.spec.ts` (`npm run test:keycloak-theme` in `web/client`), and the return path guard
+  of the admin console by `web/admin/e2e/signin.spec.ts` (`npm run test:e2e`, mock mode). No CI job runs any of these
+  tests: they are run by hand, and CI runs only the consoles' build and `test:smoke`. Not verified on a lab.
+
+- **Servers → Console opens the selected server in the new tab** (refs #930). When a sign-in has a destination,
+  the customer console waits for it instead of also opening the first project's dashboard. A normal sign-in at
+  `/` still opens the default dashboard. The browser test uses a real Keycloak and simulated server APIs.
+
+- **Admin API: a billing profile PUT changes only the contact and company fields** (#896, refs #890,
+  `internal/platform/adminapi/billingprofiles.go`, `web/admin/src/docs/content/reference/billing-profiles.md`). The PUT
+  replaced the whole stored profile with one built from its body. A PUT that carried only contact fields cleared the
+  organization link, so the customer's reads of their profile answered 404, reset the payment mode to prepaid, the tax
+  payer flag, the activation time and record, the suspension override and settings and the tax configuration set in the
+  console, and replaced the invoice recipients with the body's email. It now writes the contact and company fields as a
+  set (one the body leaves out is still cleared) and the member as before, `organization_id` and `currency` only when
+  the body carries them, and leaves every other stored field as it is. `status` and `created_at` stay, and the answer
+  has the same shape. `TestAdminAPIProfilePut*` run on PostgreSQL in the integration step of the CI job `go-test`; three
+  of them guard behaviour that was already right. Not verified on a lab.
+
+- **Admin API: a refused or failed billing profile create writes nothing, and a profile created without `currency` takes
+  a credit** (#909, refs #890, `internal/platform/adminapi/billingprofiles.go`,
+  `web/admin/src/docs/content/reference/billing-profiles.md`). Without `organization_id` the create made the profile's
+  organization before it checked the members, so a create refused for `members: []` (`400`) or for a member `sub` no
+  user has (`404`) left an empty organization that the Admin API cannot delete. The members are now checked before
+  anything is written, and a create that fails after making the organization leaves nothing either. A profile created
+  without `currency` was stored with a blank one, so a credit in the base currency to it answered `501 NOT_IMPLEMENTED`
+  until it was activated; it now takes the credit at once, as the upgrade note says. A create that fails in the
+  database, and a create or PUT whose read of the member fails, answer `400 The billing profile could not be saved. Send
+  the request again.` without the database's message (the failed read of the member answered `404 User not found`).
+  `TestAdminAPIProfileCreate*` (`test/integration`) run on PostgreSQL in the integration step of the CI job `go-test`; 6
+  of their 15 cases guard behaviour that was already right. Not verified on a lab.
+
+- **Admin API: user create checks that `email` is an address** (#912, refs #889, `internal/platform/user/user.go`,
+  `internal/platform/adminapi/users.go`, `internal/platform/mcp/tools_admin.go`,
+  `web/admin/src/docs/content/reference/users.md`). The create checked only that the email was not empty. It now asks
+  `user.IsAddress` (`net/mail`, one bare address, no white space, at most 255 bytes: the limit the shipped identity
+  provider puts on a user's email) before the duplicate check and the login. A domain without a dot (`jane@corp`) is
+  accepted, as the identity provider accepts it at sign-up. The MCP tool `create_user` and the `users.md` sample said a
+  create without `sub` generates one; they now say the login is made at the identity provider and its id becomes the
+  `sub`. `TestIsAddress*`, `TestAdminAPIUserCreateRefusesAnEmailThatIsNotAnAddress`,
+  `TestAdminAPIUserCreateRefusesAnAddressOverTheLimit` and `TestAdminAPIUserCreateAcceptsAnAddress`
+  (`test/integration/adminapi_user_email_test.go`) hold it. Not verified on a lab.
+- **Admin API: the user list's `email` filter and the create's duplicate check ignore letter case** (#912, refs #889,
+  `internal/platform/adminapi/users.go`, `internal/platform/mcp/tools_admin.go`,
+  `web/admin/src/docs/content/reference/users.md`). `GET /admin-api/v1/users?email=` compared the value as given, while
+  the create stores the address in lower case, so an address typed in another case found nobody and the create then
+  answered `409`; the create's duplicate check looked for the lower-case address only, so a row that holds it in mixed
+  case (the operator console's user edit stores it as typed) did not block a second user. Both now use one match in any
+  letter case. A filter of only white space, or longer than 255 bytes (`user.MaxAddress`, the create's limit too),
+  matches no user without asking the database, and a failed list no longer answers the database's words. The list's
+  match and the create's duplicate check read the whole `users` table rather than the `email` index (about 60 ms a list
+  and 45 to 59 ms a create at 100,000 users). `TestAdminAPIUserEmailFilter*` and
+  `TestAdminAPIUserCreateRefusesAnEmailHeldInAnotherCase` (`test/integration/adminapi_user_email_test.go`) hold it. Not
+  verified on a lab.
+
+- **Admin API: a path or method it does not serve answers in its own error shape** (#905, refs #889,
+  `internal/platform/adminapi/adminapi.go`, `pkg/auth/auth.go`, `docs/api.md`, `docs/auth.md`, `docs/architecture.md`,
+  `docs/architecture/c4/c3-components.md`, `web/admin/src/docs/content/reference/overview.md`). Under `/admin-api/v1`, a
+  path no endpoint has answered `404 {"errors":{"code":404,"message":"not_found"}}` and a method its path does not have
+  answered `405 {"errors":{"code":405,"message":"method_not_allowed"}}`, the customer API's shape, while the reference
+  says every Admin API error is `{"error":{"code","message"}}`. They now answer `404
+  {"error":{"code":"NOT_FOUND","message":"Not Found"}}` and `405 {"error":{"code":"METHOD_NOT_ALLOWED","message":"Method
+  Not Allowed"}}` with an `Allow` header naming the path's methods, for every method the router knows (`GET`, `HEAD`,
+  `POST`, `PUT`, `PATCH`, `DELETE`, `TRACE`, `CONNECT`, `QUERY`); any other method (one in lower case, say) still gets
+  the customer API's `405`, as before. The reference's error table lists the `405`, and the `502 BAD_GATEWAY` of the
+  user create and delete it lacked. The order with authentication is as before: an unknown path answers `404` with or
+  without a signature, a known path under another method asks for one (`401`). Paths outside `/admin-api/v1` answer as
+  before, `/admin-api/users` too. `TestUnknownRouteAnswersTheErrorEnvelope`,
+  `TestMethodNotAllowedNamesTheRouteTablesMethods` and `TestAdminAPIUnknownRouteAnswersItsEnvelope` (job `go-test`) hold
+  it. Not verified on a lab.
+
+- **Admin API: a project create checks its name and its organization before it stores anything** (#904, refs #889,
+  `internal/platform/adminapi/projects.go`, `internal/platform/mcp/tools_admin.go`,
+  `web/admin/src/docs/content/reference/projects.md`). The route now answers as the upgrade note says, and stores
+  nothing and calls no platform cloud for a refused request. The refusals come in this order: a malformed body, the
+  name, the missing `organization_id`, `provision` with no platform cloud (`501`), the unknown organization, the unknown
+  billing profile. A database failure while the organization is read answers `400 The project could not be created. Send
+  the request again.` The reference page lists these answers and their order, and the MCP tool `create_project` says
+  both fields are checked. The name is stored without its leading and trailing spaces. A valid create answers as before:
+  `DISABLED`, no members, and the organization's billing profile as the effective one when the body leaves
+  `billing_profile_id` out. Checked through the Admin API router against PostgreSQL
+  (`TestAdminAPIProjectCreateNeedsItsOrganization`, `TestAdminAPIProjectCreateWithItsOrganization`,
+  `TestAdminAPIProjectCreateRefusedNeverProvisions`, `test/integration/adminapi_project_create_checks_test.go`, in the
+  integration step of the CI job `go-test`), reading the projects list back after each request. The name and
+  organization refusals fail on the previous `main`, with and without a platform cloud; the other rows hold the order.
+  Not verified on a lab.
+
+- **Admin API: organization create and update and member writes check what they store** (#906, refs #889,
+  `internal/platform/adminapi/organizations.go`, `internal/platform/org/membership.go`,
+  `internal/platform/org/handler.go`, `internal/platform/org/invite.go`, `internal/platform/mcp/tools_admin.go`,
+  `web/admin/src/docs/content/reference/organizations.md`). An organization could be stored with no name or pointing at
+  a billing profile that does not exist (its projects then showed that id as their billing profile), and a member with
+  no role or a role that grants nothing. Each is refused now before anything is written: a refused create adds no
+  organization and no owner, a refused member write adds or changes no one. The role is checked after the user and
+  member checks that were there, so their answers stay. A billing profile or role check that cannot read the database
+  answers `400` asking to send the request again, logged, without the database's message. The role rule is the customer
+  API's, moved to `org.Repo.RequireKnownRole` so the customer API and the Admin API use one. The MCP tool
+  `create_organization` says its `billing_profile_id` must exist; no MCP tool updates an organization or writes a
+  member. A valid request behaves as before. `TestAdminAPIOrganization*`
+  (`test/integration/adminapi_organization_write_checks_test.go`) holds it. Not verified on a lab.
+
+- **Account credits: the operator routes that grant a credit refuse zero and below, and the update refuses below zero**
+  (#898, refs #890, `internal/platform/adminapi/accountcredits.go`, `internal/platform/admin/accountcredit.go`,
+  `internal/platform/admin/accountcredit_repo.go`, `internal/platform/mcp/tools_admin.go`). These routes stored any
+  amount that parsed. A negative credit lowered the profile's balance and, at settlement, was applied as a negative
+  amount, so the bill was left with more unpaid than it was for; a granted credit of zero was a record with no use. Each
+  route now answers as the upgrade note says before anything is written. An amount that is not a number keeps its `400`
+  on each route, and a small positive amount (`0.0001`) is accepted as before: how many decimals a credit may have is
+  not changed. The order of the currency check (`501`) against the amount check is not changed on either route. The MCP
+  tool `create_account_credit` describes its `amount` as above zero. Checked through each router against PostgreSQL
+  (`TestAdminAPIAccountCreditAmountAboveZero`, `TestAdminConsoleAccountCreditAmountAboveZero`,
+  `TestAdminConsoleAccountCreditUpdateAmountNotBelowZero`, `test/integration/account_credit_amount_test.go`) with `0`,
+  `-100`, `-0`, `0.0001` and a string on each grant, and `0`, `-100`, `-0.01`, `20` and no amount on an update of a
+  credit of 50: after each request the profile's credit list and balance, or the stored amount, are read. The refused
+  cases fail on the previous `main`. Not verified on a lab.
+
+- **Three operator docs pages now say what the product does** (#911, refs #892,
+  `web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md`,
+  `web/admin/src/docs/content/platform-admin/settings/login-branding.md`,
+  `web/admin/src/docs/content/platform-admin/cloud/template-updates.md`; text only). Connect a cloud said a new
+  provider's traffic metrics start as `none`; a Proxmox provider meters from Proxmox's own counters (`pve`) from the
+  start, as its *Usage metrics* section says. Login branding covered only the Helm chart; it now says how to change the
+  theme on the one-host install: the theme directory Compose mounts from the checkout, a restart of the Keycloak
+  container, and how to keep the theme across an upgrade. Template updates named only Ubuntu and Debian; it now names
+  the CachyOS templates and the desktop editions too, and says that the lines it lists depend on the release. Not
+  verified on a lab.
+
+- **The Admin API reference for bills states the values the API returns** (#903, refs #890,
+  `web/admin/src/docs/content/reference/bills.md`, `internal/platform/mcp/tools_admin.go`,
+  `internal/platform/mcp/tools_admin_pricing.go`; text only). A bill's `status` is `OPEN`, `SENT` or `PAID`, not
+  `INVOICED`; the `status` filter matches exactly, and any other value answers `200` with an empty list, not an error
+  (the page and the `status` parameter of the MCP tool `list_bills` say so). An item's `resource_type` is the lower-case
+  billing resource type (all fourteen listed), not upper case. The page also says that `attributes` are the values at
+  the last charge that billed the item, that `amount` is not rounded while the bill is `OPEN` and is rounded to 2
+  decimals once it is sent, that a sent bill can carry a `sandbox` item per project with no `resource_id`, and that
+  `include_items` includes the items only for exactly `true`. The example answer is one the API gives. The MCP tool
+  `create_price_plan_rule` names `kubernetes_cluster` and `database_cluster`, not `k8s` and `database`.
+
+### Security
+
+- **UDP load balancers keep their filtering chains in place during reloads.** Appliances replace the rules of the
+  ProxCloud table in one transaction without deleting the table or its base chains. On the next reconciliation of
+  a pair with UDP listeners the portal updates the filtering file and reloads the UDP service. The service does
+  not need a restart. Check that both appliances report the listeners healthy after the upgrade.
+- **Admin API: the SigV4 check enforces the rules of its authentication page** (#902, refs #889, `pkg/auth/sigv4.go`,
+  `docs/auth.md`, `web/admin/src/docs/content/reference/authentication.md`). The date of the credential scope has to be
+  the day of `X-Amz-Date`, and `SignedHeaders` has to include `host` and `x-amz-date`. Before, a request signed with the
+  right secret was accepted with a scope date of another day, or with a signature that did not cover the host it was
+  sent to. The secret was needed either way. The clock-skew window, the region and service of the scope and the rest of
+  the check are unchanged. Checked by `TestVerifySigV4ScopeDateAndSignedHeaders` (`pkg/auth/sigv4_test.go`, CI job
+  `go-test`). Not verified on a lab.
+
+### Not verified
+
+- The published images of `v0.15.1`, a rollback, the installer path, a real charge and the import and boot of a
+  CachyOS template had not been tested when these notes were prepared. Both published CachyOS packages passed
+  offline discovery on the backport tree using their actual manifests and checksum files, not the disks.
+- The limits in the `0.15.0` section still apply except that the lab later moved from `0.15.0-rc.2` to `0.15.0`
+  on CI's images of `a781b1f7`, with sandboxes off. This was not an installation of the published stable images.
+
+### Known issues
+
+- Of the `0.15.0` list, the new-tab problem (#888), lost billing profile settings (#890), memberships on new deletes
+  (#889) and missing menu placeholders (#892) are addressed above. Earlier data is not repaired automatically.
+- The invoice and card tax mismatch, missing sign-up credit and suspension override issues in #891 remain. Check
+  invoices against charges, and check credits and suspension status manually. See the `0.15.0` section for details.
+- The slow template pulls (#922), Linked accounts (#923), sandbox and function limits (#857–#860), earlier tenant
+  Gateway API limits (#824) and load balancer settings from before `v0.15.0` still apply. See the upgrade notes of
+  `v0.15.0` and the [release notes](docs/releases/v0.15.1.md) for the affected sites and workarounds.
+
 ## [0.15.0] - 2026-12-11
 
 The minor release after `v0.14.3`, and the first one cut on a release branch of its own, `release/v0.15`, made from

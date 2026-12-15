@@ -47,7 +47,7 @@ The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
 
 ## Supported versions
 
-ProxCloud is under active development. `v0.15.0` is the current stable release;
+ProxCloud is under active development. `v0.15.1` is the current stable release;
 its tag publishes the app images and chart. Fixes for it land on its release branch,
 `release/v0.15`, ship in a patch release and reach `main` by a merge of that branch;
 only the newest minor gets fixes. There is no support SLA, and live installer and
@@ -58,14 +58,14 @@ relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.15.0` | Current stable release; report issues against it; fixes land on `release/v0.15` and ship in a patch release; no SLA |
-| `release/v0.15` | The branch of the current release: `v0.15.0` plus the fixes for its next patch; not a release until tagged; no SLA |
+| `v0.15.1` | Current stable release; report issues against it; fixes land on `release/v0.15` and ship in a patch release; no SLA |
+| `release/v0.15` | The branch of the current release: `v0.15.1` plus the fixes for its next patch; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
-| `v0.14.3` | Previous stable release; no stated backport support; upgrade to `v0.15.0` (see the changelog) |
-| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.15.0` |
-| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2` | Older stable releases; no stated backport support; upgrade to `v0.15.0` |
-| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.15.0` (breaking API changes since `v0.4.0`, see the changelog) |
-| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2` | Superseded prereleases; upgrade to `v0.15.0` (`v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
+| `v0.15.0` | Previous stable release; no stated backport support; upgrade to `v0.15.1` (see the changelog) |
+| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.15.1` |
+| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3` | Older stable releases; no stated backport support; upgrade to `v0.15.1` |
+| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.15.1` (breaking API changes since `v0.4.0`, see the changelog) |
+| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2` | Superseded prereleases; upgrade to `v0.15.1` (`v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
 | Older / untagged downstream builds | No stated backport support; report the exact commit |
 
 Every tag from `v0.4.0-rc.1` to `v0.6.0` mounts the unauthenticated job triggers

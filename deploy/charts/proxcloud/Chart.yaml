@@ -5,11 +5,11 @@ description: >-
   Deploys the Go API, the customer console (ui), the operator console (admin),
   and PostgreSQL-backed durable jobs without a broker, with Keycloak optional.
 type: application
-version: 0.15.0
+version: 0.15.1
 # appVersion carries the v prefix — it doubles as the default image tag (see the docker workflow).
-# Stable broker-free release v0.15.0 (after v0.14.3); its tag publishes these images and this chart version.
+# Stable broker-free release v0.15.1 (after v0.15.0); its tag publishes these images and this chart version.
 # Verify they are pullable before relying on these defaults (images.build=false).
-appVersion: "v0.15.0"
+appVersion: "v0.15.1"
 kubeVersion: ">=1.25.0-0"
 keywords:
   - proxcloud

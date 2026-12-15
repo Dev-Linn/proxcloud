@@ -320,8 +320,8 @@ func TestLVSFiles(t *testing.T) {
 	}
 	nft, sysctl, net, unit := files[lvsNft], files[lvsSysctl], files[lvsNet], files[lvsUnit]
 	for _, want := range []string{
-		"table ip proxcloud-lb\ndelete table ip proxcloud-lb\ntable ip proxcloud-lb {\n", // one transaction replaces the table
-		"    oifname \"ens18\" meta l4proto udp counter masquerade\n",                    // the guest's own name of the tenant NIC
+		"table ip proxcloud-lb\nflush table ip proxcloud-lb\ntable ip proxcloud-lb {\n", // one transaction replaces only the rules
+		"    oifname \"ens18\" meta l4proto udp counter masquerade\n",                   // the guest's own name of the tenant NIC
 		// The drop is the chain's last rule, not its policy alone (lvsFiles).
 		"    type filter hook forward priority 0; policy drop;\n    ct state established,related counter accept\n    counter drop comment \"dropped\"\n  }\n",
 		"    type filter hook prerouting priority -300;\n    meta l4proto tcp notrack\n",
@@ -333,8 +333,17 @@ func TestLVSFiles(t *testing.T) {
 			t.Errorf("lvs.nft lacks %q:\n%s", want, nft)
 		}
 	}
-	// No chain denies by its policy alone: a load makes every chain anew, and a new base chain has its drop policy
-	// only once the load is through, after its rules are in force. Whatever chain has the policy ends with a drop.
+	// A reload must preserve the table and its hooks. Only the down path may remove them.
+	for _, line := range strings.Split(nft, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && (fields[0] == "delete" || fields[0] == "destroy" || fields[0] == "flush" && line != "flush table "+lvsTable) {
+			t.Errorf("unexpected destructive operation in reload: %q", line)
+		}
+	}
+	if strings.Count(nft, "flush table "+lvsTable+"\n") != 1 || strings.Count(net, "nft -f "+lvsNft) != 1 {
+		t.Error("the appliance must replace its rules in one transaction")
+	}
+	// Every chain with a drop policy also ends in an explicit drop.
 	for _, chain := range strings.Split(nft, "  chain ")[1:] {
 		rules := strings.Split(strings.TrimRight(strings.SplitN(chain, "\n  }\n", 2)[0], "\n"), "\n")
 		if last := strings.Fields(rules[len(rules)-1]); strings.Contains(chain, "policy drop") && (len(rules) < 3 || !slices.Contains(last, "drop")) {

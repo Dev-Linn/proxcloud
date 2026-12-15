@@ -253,8 +253,9 @@ func RenderLVS(s LBSpec, vips []string) string {
 // the guest's name of net0, read from the guest (eth0 on Ubuntu 26.04, not "net0").
 func lvsFiles(tenantIface string) [][2]string {
 	return [][2]string{
-		// One statement a line: nft refuses a one-line chain without a semicolon before its brace (spike). The first
-		// two lines make the load replace the table in one transaction.
+		// Declare the table for first start, then replace its rules in one nft transaction. Flush the rules,
+		// not the table object: all five base chains must stay registered across reloads. Repeating the
+		// declarations also creates any chains absent on older appliances. Never flush another table.
 		//
 		// lb-input: no connection entry for a datagram IPVS did not take (the file's header). IPVS takes its own in
 		// the same hook at priority 98 and 99 and steals them, so the chain at 150 sees only what it left: a first
@@ -272,14 +273,9 @@ func lvsFiles(tenantIface string) [][2]string {
 		// and NTP are answers, VRRP is no UDP), and a client gets no "port unreachable" for a port without a
 		// listener. Give the chain a set of ports to let through if an appliance ever runs a UDP service of its own.
 		//
-		// lb-forward: the drop is the chain's last rule, and its policy as well. The file makes the chain anew at
-		// every load, and the kernel gives a new base chain its drop policy as the last step of the transaction
-		// (nf_tables_api.c: "We defer the drop policy until the transaction has been finalized"), after the hook
-		// of the chain before it is gone; the rules of the new chain are in force before both. With the policy
-		// alone, between those two steps of a reload the chain accepted what no rule had judged: a new flow from
-		// one NIC to the other. A rule has no such moment. The policy stays: it is what "up" and lvsserving() read,
-		// and what holds if the last rule is ever lost from the file.
-		{lvsNft, "table " + lvsTable + "\ndelete table " + lvsTable + "\ntable " + lvsTable + ` {
+		// lb-forward keeps both its drop policy and the explicit terminal drop. Reloading must not
+		// unregister the forward hook, even when the contents of the rules have not changed.
+		{lvsNft, "table " + lvsTable + "\nflush table " + lvsTable + "\ntable " + lvsTable + ` {
   chain lb-prerouting {
     type filter hook prerouting priority -300;
     meta l4proto tcp notrack

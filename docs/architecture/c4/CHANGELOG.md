@@ -4,6 +4,17 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-12: PR #926 Backport user deletion and Admin API routing to the 0.15 line
+
+**What changed**
+- The operator console and Admin API remove a deleted user's organization and project memberships through the shared membership write (#901).
+- For an unknown route, the authenticator now uses the mounted router's not-found response, including the Admin API's `NOT_FOUND` response (#905).
+
+**Why**
+- A deleted account must not leave roles behind. Clients also need a consistent error format for each API.
+
+**Diagrams updated:** `c3-components.md` (Authenticator and Organization). No new service or trust boundary.
+
 ## 2026-12-11: the platform BOM pins sandbox chart 0.2.5 (#878, no new element)
 
 **What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins

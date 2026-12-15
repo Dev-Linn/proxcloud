@@ -12,10 +12,10 @@ pc_versions:
   cert_manager_chart: v1.21.3  # ingress TLS and CSI gateway certificates; retained without RabbitMQ; stage 40 from the chart mirror
   keycloak: "26.8.2"
   # Chart + image tag of ProxCloud itself, with images.build=false. It must be a published release.
-  # Stable broker-free release v0.15.0 (after v0.14.3); its tag publishes its chart and images. Keep
+  # Stable broker-free release v0.15.1 (after v0.15.0); its tag publishes its chart and images. Keep
   # the default images.build=true until they are verified pullable at your site.
   # Do not override to an older Rabbit-dependent release with this broker-free installer.
-  proxcloud: v0.15.0
+  proxcloud: v0.15.1
   rustfs: 1.0.4
   # The sandbox registry (stage 55, docs/managed-sandbox.md §6): Zot, minimal build (no extensions), and the pause
   # image the template prepull DaemonSet idles in.

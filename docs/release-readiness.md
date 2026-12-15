@@ -332,6 +332,15 @@ node, several fixes that rest on their tests, the move from `0.15.0-rc.2` to `0.
 path, the `separate` sandbox placement, and the published artifacts of `v0.15.0` itself. The full lists are in the
 [release notes of v0.15.0](releases/v0.15.0.md).
 
+On 2026-12-12 a lab moved from `0.15.0-rc.2` to `0.15.0` using the CI images of `a781b1f7`, with sandboxes off.
+The platform recorded the release without replacing any pods. This did not test the published `v0.15.0` images.
+
+`v0.15.1` is a patch of `v0.15.0`. Its platform BOM changes only the release label. It was tagged on `fb4498aa` on
+2026-12-15 after the push checks, the hand-started nightly run at that commit and a lab round on two
+labs. Offline discovery of both
+published CachyOS packages on the backport tree checked metadata, not an import or a boot. See the
+[release notes of v0.15.1](releases/v0.15.1.md) for the upgrade precautions and limits.
+
 ## Intentional safety holds and operational defaults
 
 - **Managed sandbox saved lifecycle is held.** Pause, saved resume, paused
@@ -368,7 +377,7 @@ The owner decided on 2026-11-12 to release `v0.4.0` as stable, and on 2026-11-13
 that the next release is the stable `v0.5.0`, each with a narrowly scoped core and
 explicitly held features; neither need claim every managed service. Those decisions
 are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2` and `v0.6.0` (2026-11-14),
-`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10) and `v0.15.0` follow the same gate. For every release:
+`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12) and `v0.15.1` follow the same gate. For every release:
 
 1. Review the exact release commit for the release and its supported core surface
    and explicit experimental/held features. The version is not published until
