@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,9 +31,9 @@ const (
 	annotationTitle     = "org.opencontainers.image.title"
 )
 
-// VMOSes are the OSes the contract accepts. cachyos and cachyos-desktop are a rolling release: their os-release has
-// no VERSION_ID (expectedOS).
-var VMOSes = []string{"ubuntu-2404", "ubuntu-2604", "debian-12", "debian-13", "debian-13-desktop", "cachyos", "cachyos-desktop"}
+// VMOSes are the OSes the contract accepts: the built-in slugs of the family table (family.go). cachyos and
+// cachyos-desktop are a rolling release: their os-release has no VERSION_ID (expectedOS).
+var VMOSes, _ = builtinLines()
 
 var (
 	hex40RE       = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -42,11 +43,9 @@ var (
 	k8sVersionRE  = regexp.MustCompile(`^[1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})$`)
 	identityRE    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	runRefRE      = regexp.MustCompile(`^https://github\.com/mutex-solutions/proxcloud/actions/runs/[1-9][0-9]{0,19}$`)
-	ubuntuURLRE   = regexp.MustCompile(`^https://(?:cloud-images\.ubuntu\.com|releases\.ubuntu\.com)/[A-Za-z0-9._/-]+$`)
-	debianURLRE   = regexp.MustCompile(`^https://cloud\.debian\.org/[A-Za-z0-9._/-]+$`)
-	cachyosURLRE  = regexp.MustCompile(`^https://github\.com/CachyOS/Server-Edition/releases/download/[A-Za-z0-9._/-]+$`)
-	// TagRE is the published tag shape: <os>-os-<UTC>-<12hex> | <os>-k8s-<ver>-<UTC>-<12hex>.
-	TagRE = regexp.MustCompile(`^(ubuntu-2404|ubuntu-2604|debian-12|debian-13|debian-13-desktop|cachyos|cachyos-desktop)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
+	// TagRE is the published tag shape: <os>-os-<UTC>-<12hex> | <os>-k8s-<ver>-<UTC>-<12hex>. ParseTag also requires
+	// <os> to be a slug of a family (family.go); no slug of a family has an "-os" or "-k8s" part, so the split is unique.
+	TagRE = regexp.MustCompile(`^([a-z0-9]+(?:-[a-z0-9]+)*?)-(os|k8s-([1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})))-([0-9]{14})-([0-9a-f]{12})$`)
 )
 
 var vmChecks = []string{"cleaned_copy_only", "no_backing_file", "qemu_img_check", "offline_sanitization", "zero_free_space", "no_build_credentials_or_lab_network"}
@@ -296,12 +295,9 @@ func requestValid(q map[string]any) error {
 		return errContract
 	}
 	osName, _ := strOf(q["os"])
-	okOS := false
-	for _, o := range VMOSes {
-		okOS = okOS || o == osName
-	}
+	fam := familyOf(osName)
 	variant, _ := strOf(q["variant"])
-	if !okOS || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
+	if fam == nil || !slices.Contains(VMOSes, osName) || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
 		return errContract
 	}
 	build, _ := strOf(q["build_version"])
@@ -309,7 +305,7 @@ func requestValid(q map[string]any) error {
 		return errContract
 	}
 	if variant == "kubernetes" {
-		if !strings.HasPrefix(osName, "ubuntu-") || !match(k8sVersionRE, q["kubernetes_version"]) {
+		if !fam.kubernetesOn(osName) || !match(k8sVersionRE, q["kubernetes_version"]) {
 			return errContract
 		}
 	} else if _, ok := q["kubernetes_version"]; ok {
@@ -321,13 +317,7 @@ func requestValid(q map[string]any) error {
 			return errContract
 		}
 		u, _ := strOf(pm["upstream_url"])
-		re := debianURLRE
-		if strings.HasPrefix(osName, "ubuntu-") {
-			re = ubuntuURLRE
-		} else if strings.HasPrefix(osName, "cachyos") {
-			re = cachyosURLRE
-		}
-		if !re.MatchString(u) || strings.Contains(u, "..") || len(u) > 2048 {
+		if !fam.upstreamURL.MatchString(u) || strings.Contains(u, "..") || len(u) > 2048 {
 			return errContract
 		}
 	}
@@ -411,18 +401,20 @@ func (t TagInfo) Line() string {
 }
 
 // ParseTag parses a published tag; ok=false for anything not matching the contract (e.g. a
-// stray "latest", which is ignored).
+// stray "latest", which is ignored). The OS may be any slug of a family, built in or not: a durable job payload
+// decodes without knowing which lines this portal offers.
 func ParseTag(tag string) (TagInfo, bool) {
 	m := TagRE.FindStringSubmatch(tag)
 	if m == nil {
 		return TagInfo{}, false
 	}
-	if _, err := time.Parse("20060102150405", m[4]); err != nil {
+	fam := familyOf(m[1])
+	if _, err := time.Parse("20060102150405", m[4]); err != nil || fam == nil {
 		return TagInfo{}, false
 	}
 	t := TagInfo{OS: m[1], Variant: "os", BuildVersion: m[4], SourcePrefix: m[5]}
 	if m[2] != "os" {
-		if !strings.HasPrefix(m[1], "ubuntu-") {
+		if !fam.kubernetesOn(m[1]) {
 			return TagInfo{}, false
 		}
 		t.Variant, t.KubernetesVersion = "kubernetes", m[3]
