@@ -82,7 +82,7 @@ def schema(plan):
                 "cleanup_errors": exactly([]), "stderr_bytes_discarded": count, "pins": dict.fromkeys(pins, HEX)}
     # The OS is one the pipeline exports; its checks, vendor host and whether it ships snapd follow from it.
     distro, _, _, snapd = coldboot.guest_os(plan["os"]) if plan["os"] in coldboot.OSES else (None, None, None, None)
-    guest = coldboot_guest.names("kubernetes" if k8s else "os", distro)
+    guest = coldboot_guest.names("kubernetes" if k8s else "os", distro, plan["os"].endswith("-desktop"))  # as coldboot
     vendor = {"debian": r"cloud\.debian\.org", "cachyos": r"github\.com/CachyOS/Server-Edition/releases/download"}.get(
         distro, r"(?:cloud-images|releases)\.ubuntu\.com")
     clone = {"suffix": r"[ab]", "all_passed": true, "checks": dict.fromkeys(guest, true), "snapd_present": exactly(snapd),

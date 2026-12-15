@@ -243,7 +243,7 @@ class Lab:
         state = Path(self.option(argv, "--state-dir"))
         self.case.assertEqual((state.parent, state.stat().st_mode & 0o777, os.listdir(state)), (self.states, 0o700, []))
         run = pipeline.load(self.option(argv, "--sanitize-run"))
-        names = coldboot_guest.names("kubernetes" if self.k8s else "os", coldboot.guest_os(self.os)[0])
+        names = coldboot_guest.names("kubernetes" if self.k8s else "os", coldboot.guest_os(self.os)[0], self.os.endswith("-desktop"))
         snapd = coldboot.guest_os(self.os)[3]  # Ubuntu ships snapd, Debian does not.
 
         def clone(suffix):
@@ -784,7 +784,8 @@ class ChainTests(unittest.TestCase):
                 self.assertEqual(record["reference"], "ghcr.io/mutex-solutions/proxcloud-vm-%s:%s-os-20261114120000-cccccccccccc"
                                  % (os_name, os_name))
                 self.assertEqual(set(record["coldboot"]["clones"][0]["checks"]),
-                                 set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY))
+                                 set(coldboot_guest.COMMON + coldboot_guest.PACMAN_ONLY
+                                     + (coldboot_guest.DESKTOP if os_name.endswith("-desktop") else ())))
                 plan = dict(pipeline.load(lab.work / "plan.json"), tool_image_id=capsule.IMAGE_IDS[0])
                 for change in ({"review": {"sanitize_eligible": True}}, {"upstream_url": "https://github.com/other/x.qcow2"}):
                     with self.assertRaises(evidence.EvidenceRefused):
