@@ -142,6 +142,10 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 		return nil, ErrBlocklisted
 	}
 	if act {
+		// A digest the catalog lists in withdrawn upstream is not advanced (D5).
+		if err := s.withdrawalGate(ctx, in.Digest); err != nil {
+			return nil, err
+		}
 		// The preview gate before any node is touched (design 7).
 		if err := s.previewGate(ctx, in.Package, in.AcknowledgePreview); err != nil {
 			return nil, err

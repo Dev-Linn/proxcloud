@@ -841,6 +841,11 @@ func (s *Service) publishCatalog(ctx context.Context, pv LifecyclePVE, id, confi
 	} else if b != nil {
 		return nil, ErrBlocklisted
 	}
+	// A digest the catalog lists in withdrawn upstream is not published (D5);
+	// the published copies are left to the operator's Withdraw action.
+	if err := s.withdrawalGate(ctx, p.Digest); err != nil {
+		return nil, err
+	}
 	// Publish is where tenants start to see the template: a preview entry
 	// (of any package the current verified catalog lists as preview) asks the
 	// acknowledgement here, not at approval (design 7).

@@ -1308,7 +1308,16 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload}, nil
+				return &templateupdates.Executor{PVE: ps.C, Blobs: gh, Receipts: templateupdates.PGReceipts{DB: pg}, HeadroomPct: es.PVEStorageHeadroomPct(), UploadLock: ps.LockImportUpload,
+					Refused: func(ctx context.Context, d string) (string, error) {
+						if b, err := tuSvc.Receipts.Blocked(ctx, d); err != nil || b != nil {
+							return "digest_withdrawn", err
+						}
+						if up, err := tuSvc.UpstreamWithdrawn(ctx, d); err != nil || up {
+							return templateupdates.SmokeDigestUpstream, err
+						}
+						return "", nil
+					}}, nil
 			},
 			// Smoke tests (docs/template-updates.md, Lifecycle): PVE only, one per provider at a time.
 			Smokes: tuSvc.Smokes, DeadSmoke: tuSvc.Smokes.DeadUncleaned,
@@ -1327,7 +1336,7 @@ func run() error {
 				return &templateupdates.SmokeExecutor{PVE: ps.C, Receipts: tuSvc.Smokes, Blocked: func(ctx context.Context, d string) (bool, error) {
 					b, err := tuSvc.Receipts.Blocked(ctx, d)
 					return b != nil, err
-				}}, nil
+				}, Upstream: tuSvc.UpstreamWithdrawn}, nil
 			},
 			// Every finished import gets its automatic smoke test, except a platform run's (AutoSmoke).
 			OnImported: func(ctx context.Context, id string) {

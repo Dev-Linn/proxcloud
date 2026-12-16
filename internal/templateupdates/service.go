@@ -550,7 +550,12 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	} else if b != nil {
 		return nil, ErrBlocklisted
 	}
-	// The catalog gate first (design 7): a non-approved, non-built-in package
+	// The upstream withdrawal check first (design 7, D5): a digest the current
+	// verified catalog lists in withdrawn is refused before any registry read.
+	if err := s.withdrawalGate(ctx, req.Digest); err != nil {
+		return nil, err
+	}
+	// The catalog gate next (design 7): a non-approved, non-built-in package
 	// is refused before any registry read.
 	_, _, entry, err := s.catalogGate(ctx, req.Package)
 	if err != nil {

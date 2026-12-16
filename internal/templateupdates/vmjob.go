@@ -301,6 +301,9 @@ type Executor struct {
 	TaskWait time.Duration
 	// UploadLock serializes uploads per provider with customer image imports (nil = none).
 	UploadLock func(ctx context.Context) (func(), error)
+	// Refused reports a digest that may no longer be imported (blocklisted or withdrawn upstream),
+	// checked before the first external step of a queued, retried or replayed job (nil = never).
+	Refused func(ctx context.Context, digest string) (code string, err error)
 }
 
 // checkpoint persists r through the fence. Any error (lease lost included) stops the executor.
@@ -348,6 +351,16 @@ func (x *Executor) Run(ctx context.Context, jobID string, p VMPayload, f Fence) 
 		return nil
 	case StepFailed:
 		return permanent(r.Code, r.Message)
+	}
+	// Nothing external happened yet: a digest withdrawn since the enqueue is refused here.
+	if r.Step == StepQueued && x.Refused != nil {
+		code, err := x.Refused(ctx, p.Digest)
+		if err != nil {
+			return err
+		}
+		if code != "" {
+			return permanent(code, "the digest was withdrawn after the job was queued; it is not imported")
+		}
 	}
 	// 0. The VM is created in pool pc-templates, which a new cluster may not have: make sure of it before the upload.
 	if r.Step != StepImported {

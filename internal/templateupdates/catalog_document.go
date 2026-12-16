@@ -65,7 +65,13 @@ type catalogEntry struct {
 }
 
 type catalogDeprecation struct{ Since, Reason, Replacement string }
-type catalogWithdrawal struct{ Package, Digest, Since, Reason, Advisory string }
+type catalogWithdrawal struct {
+	Package  string `json:"package"`
+	Digest   string `json:"digest"`
+	Since    string `json:"since"`
+	Reason   string `json:"reason"`
+	Advisory string `json:"advisory,omitempty"`
+}
 type catalogImage struct {
 	Tag, Digest, BuildVersion, KubernetesVersion     string
 	ManifestSHA256, DiskSHA256, SourceCommit, RunRef string

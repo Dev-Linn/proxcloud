@@ -67,9 +67,10 @@ func (s catalogStore) ensure(ctx context.Context) error {
 			return err
 		}
 		// The catalog tables (state, revocations, entry decisions and their
-		// history) exist before the first read or decision, like the other
+		// history, the display baselines and the audit events they write)
+		// exist before the first read or decision, like the other
 		// template-update stores.
-		for _, collection := range []string{catalogCollection, catalogRevokedCollection, catalogEntryCollection, catalogDecisionLog} {
+		for _, collection := range []string{catalogCollection, catalogRevokedCollection, catalogEntryCollection, catalogDecisionLog, catalogDisplayCollection, "auditEvent"} {
 			if err := s.db.C(collection).Ensure(tc); err != nil {
 				return err
 			}
@@ -163,7 +164,7 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		}
 		state.Highest = next
 		state.LastGood = &raw
-		return s.db.C(catalogCollection).Upsert(tc, catalogRow, state)
+		return s.saveCatalog(tc, state, raw, doc)
 	})
 	if err != nil {
 		return nil, catalogSigningTimes{}, err

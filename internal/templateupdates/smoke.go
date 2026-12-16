@@ -64,6 +64,7 @@ const (
 const (
 	SmokeTemplateMismatch  = "template_mismatch"
 	SmokeDigestWithdrawn   = "digest_withdrawn"
+	SmokeDigestUpstream    = "digest_withdrawn_upstream"
 	SmokeCloneFailed       = "clone_failed"
 	SmokeConfigureFailed   = "configure_failed"
 	SmokeResizeFailed      = "resize_failed"
@@ -364,6 +365,8 @@ type SmokeExecutor struct {
 	Receipts SmokeStore
 	// Blocked reports whether the digest was withdrawn (nil = never).
 	Blocked func(ctx context.Context, digest string) (bool, error)
+	// Upstream reports whether the current verified catalog withdrew the digest (nil = never).
+	Upstream func(ctx context.Context, digest string) (bool, error)
 	// Bounds (defaults: clone task 30m, boot 5m, cloud-init 10m, guest command 60s, poll 5s).
 	TaskWait, BootTimeout, CloudInitTimeout, ExecTimeout, Poll time.Duration
 	// FreeWait is the pause before a kept volume is freed again (default 1m).
@@ -565,6 +568,13 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 			return checks, err
 		} else if b {
 			return checks, failed(SmokeDigestWithdrawn, "the artifact was withdrawn; it is not smoke-tested any more")
+		}
+	}
+	if x.Upstream != nil {
+		if b, err := x.Upstream(ctx, p.Digest); err != nil {
+			return checks, err
+		} else if b {
+			return checks, failed(SmokeDigestUpstream, "the publisher withdrew this digest upstream; it is not smoke-tested any more")
 		}
 	}
 	// The template must still be exactly this import (read only, never changed).

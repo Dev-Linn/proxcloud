@@ -1113,3 +1113,15 @@ func TestOwnedWaitsForItsRunningCreate(t *testing.T) {
 		t.Fatalf("the created VM: exists=%v own=%v err=%v", exists, own, err)
 	}
 }
+
+// A queued (or replayed) job whose digest was withdrawn after the enqueue fails before any
+// external step.
+func TestExecutorRefusesDigestWithdrawnAfterEnqueue(t *testing.T) {
+	x, pv, _, _, p := setup(t)
+	x.Refused = func(context.Context, string) (string, error) { return SmokeDigestUpstream, nil }
+	err := x.Run(context.Background(), testJob, p, &testFence{epoch: 1, budget: -1})
+	var perm *Permanent
+	if !errors.As(err, &perm) || perm.Code != SmokeDigestUpstream || len(pv.calls) != 0 {
+		t.Fatalf("got %v calls %v", err, pv.calls)
+	}
+}

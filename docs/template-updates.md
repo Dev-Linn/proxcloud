@@ -16,7 +16,7 @@ publishing never does.
 | VM import job (download by digest → verify → new **staged** template) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`) until lab-verified |
 | Lifecycle: smoke test → Publish → Withdraw + digest blocklist (§4) | done, behind the same flag, **not lab-verified** |
 | Sandbox mirror → prepull → pin switch from the portal (+ rollback) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED=true`) until cluster-verified (§5) |
-| Signed VM catalog reader and operator approval (§2a) | done, **`follow` by default**; a catalog-only entry is importable only after an admin approves it |
+| Signed VM catalog reader and operator approval (§2a) | done, **`follow` by default**; a catalog-only entry is importable only after an admin approves it; a withdrawn-upstream digest is refused (409 `digest_withdrawn_upstream`) |
 
 Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 [`internal/platform/admin/templateupdates.go`](../internal/platform/admin/templateupdates.go), page
@@ -122,7 +122,9 @@ Sigstore bundle `v1-<serial>-bundle`; the format is specified on `main` in `docs
 v0.15.2 read it **read-only**: it decided which digests of the *built-in* lines were offered, and a
 catalog-only entry (state *new*) was shown but not importable. Since v0.15.3 the catalog drives the
 **approval**: an operator approves, rejects or resets each catalog-only entry, approved entries are
-offered in discovery and become importable, and the serial can be reset back to a verified catalog.
+offered in discovery and become importable, the serial can be reset back to a verified catalog, and a
+digest the catalog lists as withdrawn **upstream** is refused everywhere new work would start
+([below](#upstream-withdrawals-and-the-display-fields-7-decision-d5)).
 
 ### Approval (§7 of the catalog design)
 
@@ -165,14 +167,36 @@ reset (undone) and decided again. The admin UI for these actions ships separatel
 `GET catalog` (which now reports the states, the approval's who/when and the `recovery` mark) are the
 contract.
 
-**Not in this release — ships in the next pull request (E2).** The refusal of digests the catalog
-lists as **withdrawn upstream** — import, smoke and publish answering 409
-`digest_withdrawn_upstream`, and a template already published from such a digest kept with a banner
-and the existing Withdraw action — and the audit event `template_catalog.entry_display_changed` (an
-approved entry's `display_name`, `deprecated` or `stability` moving without re-approval) are **not**
-implemented yet; nothing in this release enforces or audits them. Discovery already skips a
-withdrawn digest with the reason `digest_withdrawn_upstream` (it never offers the bytes), but the
-import, smoke and publish gates do not refuse it yet.
+### Upstream withdrawals and the display fields (§7, decision D5)
+
+A digest the current verified catalog lists in `withdrawn` (for any package) is refused with **409
+`digest_withdrawn_upstream`** — `errors.details` carries the publisher's `reason`, `since` and
+`advisory` (a `https://github.com/mutex-solutions/proxcloud/` URL or none) — at import
+(`POST /admin/template-updates/vm`, before any registry read), at the smoke enqueue, at
+`POST .../templates/{id}/publish` and at the advancing `POST .../publish-all`. This is the
+**publisher's** list and stays distinct from the local blocklist (409 `digest_withdrawn`, §4): with
+the catalog `off`, pinned to a catalog that does not list the digest, or no verified catalog at all,
+the gate is inert and everything works exactly as in v0.15.1. Discovery already skipped a withdrawn
+digest with the reason `digest_withdrawn_upstream` (it never offers the bytes); the gates now refuse
+it too.
+
+A template already **published** from such a digest is **never changed automatically** (D5): the
+catalog keeps reporting the list — `GET /admin/template-updates/catalog` `withdrawn[]` with `package`,
+`digest`, `since`, `reason` and `advisory` — and the page shows a banner per affected template with
+the existing **Withdraw** action. `GET .../templates` stays a pure listing and never refuses.
+
+**Display changes are audited.** When a newly accepted catalog moves the `display_name` or the
+`deprecated` of an entry that is **approved**, one system audit event
+`template_catalog.entry_display_changed` per entry records the package, the old and new values
+(`display_name`, `deprecated.since/reason/replacement`) and the catalog serials
+(`resourceMetadata.serial` and `previousSerial`). It is written in the same transaction as the
+acceptance (and of a serial reset) together with the entry's new baseline: written once per change,
+never on a read, and never for an entry that is not approved under the accepted catalog (an entry the
+catalog turns `changed` or `unsupported` is not audited). An approved entry with no baseline yet (the
+first acceptance after the upgrade) is compared with the values its approval recorded, and
+`previousSerial` is the last accepted catalog even when that one changed nothing. A serial reset back
+to a renamed catalog is a change of its own and gets its own event. `stability` moves stay outside the event
+(the preview acknowledgement is the gate, §2a above).
 
 ### Modes (environment, read at start, shown on the page)
 
@@ -250,10 +274,11 @@ Every import lands **staged** (§4). The former `"publish"` field is still parse
 compatibility: absent or `false` is ignored, **`true` is refused with HTTP 400**
 (`errors.details.code = "publish_at_import_removed"`) before any provider or GitHub call — a client
 that asked for publish-at-import gets a clear error instead of a silently staged template. A digest
-on the blocklist (§4) is refused with 409 (`digest_withdrawn`). With a catalog in a fetching mode,
-a package that is not built-in and not **approved** in the current verified catalog is refused with
-409 `catalog_entry_not_approved` before any registry read, and a digest the catalog does not list
-for that package with 409 `catalog_image_missing` (§2a).
+on the blocklist (§4) is refused with 409 (`digest_withdrawn`), and so is a digest the current
+verified catalog lists as **withdrawn upstream** (409 `digest_withdrawn_upstream`, §2a). With a
+catalog in a fetching mode, a package that is not built-in and not **approved** in the current
+verified catalog is refused with 409 `catalog_entry_not_approved` before any registry read, and a
+digest the catalog does not list for that package with 409 `catalog_image_missing` (§2a).
 
 **Inputs that the code cannot know are explicit and fail closed**: the provider, node, import
 storage and template disk storage are chosen by the admin from
@@ -543,7 +568,7 @@ Steps (each PVE mutation right after a successful fence check; the template itse
    token `Datastore.Allocate` on the template disk storage (in Proxmox that right opens every volume
    on the store). Without `Datastore.Audit` nothing is checked unless the task itself warned.
 
-FAIL codes: `template_mismatch`, `digest_withdrawn`, `clone_failed`, `configure_failed`,
+FAIL codes: `template_mismatch`, `digest_withdrawn`, `digest_withdrawn_upstream`, `clone_failed`, `configure_failed`,
 `resize_failed`, `start_failed`, `agent_timeout`, `osinfo_failed`, `osinfo_mismatch`,
 `cloudinit_timeout`, `cloudinit_failed`, `cloudinit_unreadable`, `disk_not_grown`,
 `disk_unverifiable`, `k8s_components_missing`, `k8s_version_mismatch`; terminal infrastructure codes
@@ -746,7 +771,12 @@ If a copy's tag change does not land, the digest is still blocklisted and the an
 full clones and are never touched.
 
 **Blocklisted digests** are shown as *withdrawn* in discovery (the newest artifact row) and refused
-by import (409), smoke (409, and FAIL `digest_withdrawn` if already queued) and publish (409).
+by import (409), smoke (409, and FAIL `digest_withdrawn` if already queued) and publish (409). A
+digest the signed catalog lists as withdrawn **upstream** is refused the same way but with its own
+code, `digest_withdrawn_upstream` (§2a); the two lists stay distinct. A smoke test queued before the
+upstream withdrawal fails with `digest_withdrawn_upstream`, and an import job still at `queued` when
+it starts (also after a retry or a replay) fails with `digest_withdrawn` or `digest_withdrawn_upstream`
+before any upload.
 
 ### Delete a withdrawn template
 
