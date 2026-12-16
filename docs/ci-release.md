@@ -2074,10 +2074,16 @@ checks its `0.15.2` core). The app chart, the installer's ProxCloud pin and `DEF
 and no chart of the product differs from its newest tag, so no chart tag is owed. Its
 `## [0.15.2-rc.1]` section of `CHANGELOG.md` and `docs/releases/v0.15.2-rc.1.md` are written from the fragments,
 and the fragments stay for the final of `v0.15.2`. Before its tag, the hand-started nightly run of `test.yml` runs
-on its commit and a lab round runs on CI's images of that commit, with the tag pushed only if both pass; nothing of
-it had run on a lab when its pull request was opened. The pull request after its tag adds
+on its commit and a lab round runs on CI's images of that commit, with the tag pushed only if both pass. The first
+release commit, `c26a85ae`, was never tagged: its lab round found #984 and #986, and the candidate's release pull
+request was made again on top of their fixes (#985, #987). The pull request after its tag adds
 `deploy/platform/previous/0.15.2-rc.1.yaml` and keeps the branch at `0.15.2-dev` (after a candidate a patch of the
 same release, the pull request after the tag keeps the value; the final of `v0.15.2` takes `0.15.2`).
+The tag `v0.15.2-rc.1` is on `64db9ed8` (2026-12-16), a non-latest prerelease. That commit changes docs only, so its
+push run of `docker.yml` built no image; the images of the lab round came from a `workflow_dispatch` of `docker.yml` on
+the branch at that commit (49703437964, tag `dev-64db9ed`). Its push checks, the nightly run at the commit (49702946721)
+and the tag's Docker (49714298613) and Helm (49714298636) runs succeeded on their first attempt, and the lab round
+passed on two labs. The pull request after the tag is #990.
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2162,7 +2168,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0` and `0.15.1`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0`, `0.15.1` and `0.15.2-rc.1`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -2665,6 +2671,16 @@ printed `all pins match` on it and on the thirty-nine previous BOMs on
 2026-12-15. A platform installed by `v0.15.1` or moved to its BOM records it,
 so a later build needs this file to go on with that platform.
 
+`0.15.2-rc.1` has the pins of `0.15.1` but for the release line (sha256
+`926d9008c259195060cc269ec3b8f5fcb4fec31d583058094397573fec0a3e5f`). It was copied from the tag `v0.15.2-rc.1`
+(`64db9ed8`, on `release/v0.15`), after the tag existed: `git show v0.15.2-rc.1:deploy/platform/platform-bom.yaml |
+sha256sum` gives that hash. Its goldens equal the files at the tag and differ from the 0.15.1 ones in the release label
+alone. It takes `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.15.1`
+(`TestSandboxIsOffered`, `TestFunctionsNeedTheChartThisBuildPins`), bringing the number of kept BOMs that take functions
+to fourteen. `bom_verify.py --release` printed `all pins match` on it before the tag, and on the forty previous BOMs, on
+2026-12-16. A platform installed by `v0.15.2-rc.1` or moved to its BOM records it, so a later build needs this file to
+go on with that platform (#990).
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
 is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` or `0.14.3`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
@@ -2814,6 +2830,14 @@ On `release/v0.15` the `0.15.1` BOM has the same 39 pairs as `0.15.1-dev` after 
 only the release record changes. The other 38 plans are the ones below, with `0.15.1` in place of `0.15.0`. The lab move from
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
+
+The pairs of the BOM on `release/v0.15` after the candidate `v0.15.2-rc.1` (the forty below and 0.15.2-rc.1 to it). The
+branch has the pins of the candidate, so the pair from 0.15.2-rc.1 differs in the release line alone: `Classify` gives
+one change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part
+and no machine replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.2-dev`. The forty older
+pairs are the ones of the next paragraph and below, with `0.15.2-dev` in place of the candidate's release.
+`TestUpgradeRollsNoMachine`, `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it
+(2026-12-16, #990).
 
 The pairs of the BOM on `release/v0.15` after the release `v0.15.1` (the thirty-nine below and 0.15.1 to it). The
 branch has the pins of the release `v0.15.1`, so the pair from 0.15.1 differs in the release line alone: `Classify`

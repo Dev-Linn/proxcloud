@@ -474,9 +474,7 @@ var previousSHA256 = map[string]string{
 	"0.15.0-rc.2": "cced69c321541cd8139bb68029e245e0886127b18e407822ea863142e9f4c349",
 	"0.15.0":      "328cffdcdd2eeb76b277dacff80f01dad309f52b8a00a4cc474e7f43a13d06a1",
 	"0.15.1":      "a862301ba59aab15cb10851c23635e74a54ac30537226311b51dabde4f1be7c1",
-	// 0.15.2-rc.1 is deliberately not kept here: the forward merge of release/v0.15 into main brings its
-	// CHANGELOG section, and the merge must keep the previous BOMs of the release branch untouched (forward_merge.sh).
-	// The pull request after the v0.15.2-rc.1 tag on the branch adds the file on both trees.
+	"0.15.2-rc.1": "926d9008c259195060cc269ec3b8f5fcb4fec31d583058094397573fec0a3e5f",
 }
 
 // A previous BOM is the file of its tag, byte for byte: an installed platform names it by this sha256, so a changed
@@ -522,10 +520,7 @@ func TestEveryReleaseHasItsPreviousBOM(t *testing.T) {
 		major, _ := strconv.Atoi(m[1])
 		minor, _ := strconv.Atoi(m[2])
 		release := m[1] + "." + m[2] + "." + m[3]
-		if (major == 0 && minor < 8) || release == cur.Release || release == "0.15.2-rc.1" {
-			// 0.15.2-rc.1: the forward merge of release/v0.15 into main brings its CHANGELOG section, but the merge
-			// must keep the previous BOMs of the release branch untouched (forward_merge.sh), and the file of a tag
-			// is added on both trees by the pull request after its tag. Kept out of previousSHA256 for that reason.
+		if (major == 0 && minor < 8) || release == cur.Release {
 			continue
 		}
 		if previousSHA256[release] == "" {

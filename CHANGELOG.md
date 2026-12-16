@@ -9,20 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.15.2-rc.1] - 2026-12-16
 
-The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release:
-`v0.15.1` stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still
-name it. The candidate holds the three pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976),
-all of them in template updates, plus the release prep: the platform BOM's release line `0.15.2-dev` to
-`0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of the published,
-attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
+The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release: `v0.15.1`
+stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still name it.
+The candidate holds the five pull requests of the 0.15.2 development on `release/v0.15` (#949, #974, #976, #985, #987),
+all of them in template updates (#987: its Compose setting), plus the release prep: the platform BOM's release line
+`0.15.2-dev` to `0.15.2-rc.1` with the pins of the branch, and the compiled catalog serial floor set to the serial of
+the published, attestation-verified catalog v1. Its entries are the fragments of `docs/changelog.d/` and
 `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the release pull request of 0.15.2 joins them). In
-short: the VM lines come from a table of OS families (Ubuntu, Debian, CachyOS), the portal reads the signed VM
-catalog published on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` read-only (verified against the Sigstore
-public-good trusted root, one accepted signer identity, the serial floor and no downgrade; the modes
-`PROXCLOUD_TEMPLATE_UPDATES_CATALOG` `follow` (default), `pinned` and `off`), and the portal checks the two new
-Ubuntu desktop lines `proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server
-lines. One new public egress host: `tuf-repo-cdn.sigstore.dev` (the fetching modes; `ghcr.io` was already contacted).
-`docs/releases/v0.15.2-rc.1.md` lists the upgrade steps and the candidate's limits. Not for a production site.
+short: the VM lines come from a table of OS families (Ubuntu, Debian, CachyOS), the portal reads the signed VM catalog
+published on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` read-only (verified against the Sigstore public-good trusted
+root, one accepted signer identity, the serial floor and no downgrade; the modes `PROXCLOUD_TEMPLATE_UPDATES_CATALOG`
+`follow` (default), `pinned` and `off`), and the portal checks the two new Ubuntu desktop lines
+`proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server lines. One new public egress
+host: `tuf-repo-cdn.sigstore.dev` (the fetching modes; `ghcr.io` was already contacted). `docs/releases/v0.15.2-rc.1.md`
+lists the upgrade steps and the candidate's limits. Not for a production site.
 
 ### Added
 
@@ -71,6 +71,17 @@ lines. One new public egress host: `tuf-repo-cdn.sigstore.dev` (the fetching mod
 - **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
   stay on `v0.15.1`.
 
+### Fixed
+
+- **The catalog status reports the digest of the catalog it shows** (#985, #984, `internal/templateupdates`): in
+  `pinned` mode, a pin below the serial a previous `follow` run stored keeps the high-water mark, and
+  `GET /api/v1/admin/template-updates/catalog` paired the pinned serial with that other catalog's digest. The verified
+  document now carries its own manifest digest; the registry and the last-good answers report it.
+- **A Compose install can choose the VM catalog mode** (#987, #986, `deploy/compose`): `compose.yaml` did not pass
+  `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` or its digest to the API, so every Compose install ran `follow`. The optional
+  `.env` keys `TEMPLATE_UPDATES_CATALOG` (`follow`, `pinned`, `off`) and `TEMPLATE_UPDATES_CATALOG_DIGEST` now reach
+  it, an exported shell variable of either name does not, and the README says how (Helm: `api.extraEnv`).
+
 ### Upgrade notes
 
 - The signed catalog is **read-only in v0.15.2**: nothing becomes importable from it, and the existing
@@ -82,11 +93,12 @@ lines. One new public egress host: `tuf-repo-cdn.sigstore.dev` (the fetching mod
 
 ### Not verified
 
-- This candidate on a lab or a site, at the time of writing: it is part of the commit the tag sits on, and the lab
-  round runs on CI's images of that commit before the tag is pushed.
-- The catalog reader against the real catalog and the real Sigstore public-good trusted root, the discovery taking
-  its digests from a verified catalog, and both Ubuntu desktop lines end to end (their images are built and
-  published from `main` only, after this branch).
+- This candidate's commit on a lab or a site, at the time of writing: the lab round runs on CI's images of that commit
+  before the tag is pushed. A first round ran on CI's images of `c26a85ae`, the release commit before #985 and #987
+  (never tagged): a Compose portal upgraded from `v0.15.1`, and the reader against the real catalog `v1` and the
+  real Sigstore public-good trusted root in `follow`, `pinned` and `off`. It found #984 and #986.
+- The discovery taking its digests from a verified catalog on a site with template updates on, and both Ubuntu
+  desktop lines end to end (their images are published from `main`; no import ran on a lab).
 - This candidate's images and its tag's workflows: they do not exist before the tag.
 
 ### Known issues
