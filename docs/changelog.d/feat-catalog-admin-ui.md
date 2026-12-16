@@ -10,8 +10,8 @@
   and a refusal toasts the backend's message and code and closes the dialog so it is reopened from
   the refreshed row), and **Reset serial…**
   (only while the status carries `recovery`) confirms the stored high-water mark, names the older
-  verified digest and a reason for `POST …/catalog/serial/reset`. The success or a refusal refreshes
-  the catalog query.
+  verified digest and a reason for `POST …/catalog/serial/reset`. A decision or an upload refreshes
+  the catalog query on success and on a refusal; the serial reset refreshes it on success.
 - **The preview acknowledgement at Publish** (#1001): the Publish dialog and Publish on all nodes
   offer the acknowledgement checkbox when the current catalog lists the package as `preview`; a
   409 `preview_not_acknowledged` (a stale cached catalog, or the entry flipped to `preview`)

@@ -66,6 +66,8 @@
   either `oras copy`s the `v1-<serial>` and `v1-<serial>-bundle` tags into a mirror and points the
   env key at it, or uploads each catalog's three files on the Template updates page (export on a
   connected machine: `oras pull` of `v1-<serial>` for `catalog.json`, `oras manifest fetch` of the
-  same digest for `manifest.json`, `oras pull` of `v1-<serial>-bundle` for `bundle.json`); the
-  Sigstore TUF CDN is not contacted in either case (the bundle carries the Rekor proof and the
-  signed timestamp, and the trusted root is embedded).
+  same digest for `manifest.json`, `oras pull` of `v1-<serial>-bundle` for `bundle.json`).
+  Verifying an upload or an uploaded reset target makes no network call (the bundle carries the
+  Rekor proof and the signed timestamp, and the trusted root is embedded); the reader's daily
+  refresh of that root from the Sigstore TUF CDN is still attempted in `follow` and `pinned`, and a
+  failed refresh only keeps the embedded root.
