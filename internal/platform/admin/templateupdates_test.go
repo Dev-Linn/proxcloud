@@ -40,6 +40,10 @@ func TestTemplateUpdatesPermissionGates(t *testing.T) {
 	routes := []struct{ method, path string }{
 		{"GET", "/admin/template-updates"}, {"GET", "/admin/template-updates/status"}, {"GET", "/admin/template-updates/history"},
 		{"GET", "/admin/template-updates/catalog"},
+		{"POST", "/admin/template-updates/catalog/entries/proxcloud-vm-debian-14/approve"},
+		{"POST", "/admin/template-updates/catalog/entries/proxcloud-vm-debian-14/reject"},
+		{"POST", "/admin/template-updates/catalog/entries/proxcloud-vm-debian-14/reset"},
+		{"POST", "/admin/template-updates/catalog/serial/reset"},
 		{"GET", "/admin/template-updates/placement/svc"}, {"POST", "/admin/template-updates/vm"}, {"POST", "/admin/template-updates/sandbox"},
 		{"POST", "/admin/template-updates/sandbox/rollback"}, {"GET", "/admin/template-updates/sandbox/state"}, {"GET", "/admin/template-updates/sandbox/pins"},
 		{"GET", "/admin/template-updates/templates"}, {"GET", "/admin/template-updates/blocklist"},

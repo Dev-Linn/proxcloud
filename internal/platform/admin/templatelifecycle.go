@@ -218,6 +218,10 @@ func (h *Handler) templateUpdatesPublish(w http.ResponseWriter, r *http.Request)
 	}
 	var req struct {
 		ConfirmDigest string `json:"confirmDigest"`
+		// AcknowledgePreview: publishing an image whose catalog entry is
+		// preview needs this explicit acknowledgement (design 7); without it
+		// the publish answers 409 preview_not_acknowledged.
+		AcknowledgePreview bool `json:"acknowledgePreview,omitempty"`
 	}
 	if !decodeLifecycleBody(w, r, &req) {
 		return
@@ -233,13 +237,14 @@ func (h *Handler) templateUpdatesPublish(w http.ResponseWriter, r *http.Request)
 		templateUpdatesErr(w, err)
 		return
 	}
-	res, err := h.templateUpdates.Publish(r.Context(), ps.C, id, req.ConfirmDigest, h.actor(r))
+	res, err := h.templateUpdates.PublishPreview(r.Context(), ps.C, id, req.ConfirmDigest, h.actor(r), req.AcknowledgePreview)
 	if err != nil {
 		templateUpdatesErr(w, err)
 		return
 	}
 	audit.RecordSnapshots(r.Context(), map[string]any{"published": false}, map[string]any{"published": true, "action": "publish", "importId": id,
-		"digest": res.Digest, "slug": res.Slug, "serviceId": res.ServiceID, "changedVmids": res.Changed, "smokeJob": res.Smoke, "unchanged": res.Unchanged})
+		"acknowledgePreview": req.AcknowledgePreview,
+		"digest":             res.Digest, "slug": res.Slug, "serviceId": res.ServiceID, "changedVmids": res.Changed, "smokeJob": res.Smoke, "unchanged": res.Unchanged})
 	httpx.OK(w, res)
 }
 

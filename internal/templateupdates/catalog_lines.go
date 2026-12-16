@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// The read-only catalog stage can offer images of built-in packages only.
-// A new family member stays visible in the catalog but cannot become an
-// import candidate before the operator-approval stage exists.
+// Structural support alone never approves a family member the portal does not
+// compile in: a plan is offered only in the builtin and approved states.
 type catalogLinePlan struct {
 	entry  catalogEntry
 	state  string
@@ -90,17 +89,38 @@ func catalogImageMatches(e catalogEntry, img catalogImage, v *VerifiedVM) bool {
 // Consume only a verified selection from CatalogReader. The registry still
 // validates each manifest and its small layers by digest. Do not list tags
 // when a catalog exists, even if none of its images passes verification.
+// Offered lines: the built-in entries and the ones an operator approved (the
+// decisions of the same verified snapshot, design 7).
 func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal string) ([]VMLine, error) {
 	if s.document == nil {
 		return DiscoverVM(ctx, reg)
 	}
-	withdrawn := make(map[string]bool, len(s.document.Withdrawn))
-	for _, w := range s.document.Withdrawn {
+	// With a store (the reader always carries one) the decisions of the same
+	// verified snapshot are applied and approved entries are offered too; a
+	// selection built without one (a test, or a caller with no database)
+	// offers the built-in plans alone.
+	plans := catalogLinePlans(s.document, portal)
+	if s.store.db != nil {
+		items, _, err := s.store.inventory(ctx, portal)
+		if err != nil {
+			return nil, err
+		}
+		plans = plans[:0]
+		for _, item := range items {
+			plans = append(plans, item.catalogLinePlan)
+		}
+	}
+	return discoverCatalogLines(ctx, reg, s.document, plans)
+}
+
+func discoverCatalogLines(ctx context.Context, reg Registry, doc *catalogDocument, plans []catalogLinePlan) ([]VMLine, error) {
+	withdrawn := make(map[string]bool, len(doc.Withdrawn))
+	for _, w := range doc.Withdrawn {
 		withdrawn[w.Digest] = true
 	}
 	lines := make(map[string]*VMLine)
-	for _, plan := range catalogLinePlans(s.document, portal) {
-		if plan.state != "builtin" {
+	for _, plan := range plans {
+		if plan.state != stateBuiltin && plan.state != stateApproved {
 			continue
 		}
 		e := plan.entry
@@ -115,7 +135,8 @@ func (s catalogSelection) discoverVM(ctx context.Context, reg Registry, portal s
 			line := info.Line()
 			row := lines[line]
 			if row == nil {
-				row = &VMLine{Line: line, Package: e.Package, OS: e.Slug, Variant: info.Variant, KubernetesVersion: info.KubernetesVersion, Installed: []InstalledVM{}}
+				row = &VMLine{Line: line, Package: e.Package, CatalogFamily: e.Family, CatalogDisplayName: e.DisplayName,
+					OS: e.Slug, Variant: info.Variant, KubernetesVersion: info.KubernetesVersion, Installed: []InstalledVM{}}
 				lines[line] = row
 			}
 			if row.Latest != nil {

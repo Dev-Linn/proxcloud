@@ -52,6 +52,13 @@ type VMPayload struct {
 	DiskStorage       string `json:"diskStorage"`
 	// Publish is ignored: imports always land staged (kept so older payloads still decode).
 	Publish bool `json:"publish"`
+	// Template minimum resources of the approved catalog entry (catalog design
+	// 7), carried from the enqueue to the import job: cores/memory =
+	// max(family default, entry minimum), clamped to the family caps.
+	// Optional: a built-in import or an older payload has none (0, 0) and
+	// keeps 2 vCPU / 2048 MiB.
+	MinVCPU      int `json:"minVCPU,omitempty"`
+	MinMemoryMiB int `json:"minMemoryMiB,omitempty"`
 }
 
 var (
@@ -91,6 +98,8 @@ func (p VMPayload) Validate() error {
 		return errors.New("payload sizes outside the contract")
 	case !serviceRE.MatchString(p.ServiceID), !nodeRE.MatchString(p.Node), !storageRE.MatchString(p.ImportStorage), !storageRE.MatchString(p.DiskStorage):
 		return errors.New("payload placement malformed")
+	case p.MinVCPU < 0 || p.MinVCPU > maxCatalogVCPU, p.MinMemoryMiB < 0 || p.MinMemoryMiB > maxCatalogMemMiB:
+		return errors.New("payload template minimum outside the family caps")
 	}
 	return nil
 }
@@ -292,6 +301,9 @@ type Executor struct {
 	TaskWait time.Duration
 	// UploadLock serializes uploads per provider with customer image imports (nil = none).
 	UploadLock func(ctx context.Context) (func(), error)
+	// Refused reports a digest that may no longer be imported (blocklisted or withdrawn upstream),
+	// checked before the first external step of a queued, retried or replayed job (nil = never).
+	Refused func(ctx context.Context, digest string) (code string, err error)
 }
 
 // checkpoint persists r through the fence. Any error (lease lost included) stops the executor.
@@ -339,6 +351,16 @@ func (x *Executor) Run(ctx context.Context, jobID string, p VMPayload, f Fence) 
 		return nil
 	case StepFailed:
 		return permanent(r.Code, r.Message)
+	}
+	// Nothing external happened yet: a digest withdrawn since the enqueue is refused here.
+	if r.Step == StepQueued && x.Refused != nil {
+		code, err := x.Refused(ctx, p.Digest)
+		if err != nil {
+			return err
+		}
+		if code != "" {
+			return permanent(code, "the digest was withdrawn after the job was queued; it is not imported")
+		}
 	}
 	// 0. The VM is created in pool pc-templates, which a new cluster may not have: make sure of it before the upload.
 	if r.Step != StepImported {
@@ -674,7 +696,7 @@ func (x *Executor) createAndImport(ctx context.Context, jobID string, p VMPayloa
 	}
 	vcpu, mem := templateVCPU, templateMemoryMiB
 	if fam := familyOf(p.OS); fam != nil { // always: the payload's tag names a family
-		vcpu, mem = fam.templateHardware(0, 0)
+		vcpu, mem = fam.templateHardware(p.MinVCPU, p.MinMemoryMiB)
 	}
 	cfg := map[string]string{
 		"ostype": "l26", "cores": strconv.Itoa(vcpu), "memory": strconv.Itoa(mem), "cpu": "host", "agent": "1",

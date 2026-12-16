@@ -164,9 +164,10 @@ func TestParseTagIsFamilyDriven(t *testing.T) {
 	}
 }
 
-// The contract still accepts the built-in OSes only: a new member of a family is not importable until the catalog
-// work makes it so.
-func TestContractKeepsTheBuiltinOSes(t *testing.T) {
+// The artifact contract accepts any slug of a family, built in or not (catalog design 5): a new
+// member of a known family is a catalog change only, and the approval gate at enqueue is the sole
+// authority on whether it may be imported.
+func TestContractAcceptsSlugsOfKnownFamilies(t *testing.T) {
 	raw, _, _ := golden(t, "os")
 	var q map[string]any
 	if err := json.Unmarshal(raw, &q); err != nil {
@@ -177,8 +178,8 @@ func TestContractKeepsTheBuiltinOSes(t *testing.T) {
 		req[k] = q[k]
 	}
 	for os, want := range map[string]bool{"debian-13": true, "ubuntu-2404": true, "cachyos": true,
-		"ubuntu-2404-desktop": true, "ubuntu-2604-desktop": true, "ubuntu-2804-desktop": false,
-		"debian-14": false, "ubuntu-2804": false, "fedora-41": false} {
+		"ubuntu-2404-desktop": true, "ubuntu-2604-desktop": true, "ubuntu-2804-desktop": true,
+		"debian-14": true, "ubuntu-2804": true, "fedora-41": false} {
 		req["os"] = os
 		if got := requestValid(req) == nil; got != want {
 			t.Errorf("%s: accepted %v, want %v", os, got, want)

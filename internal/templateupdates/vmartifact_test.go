@@ -28,6 +28,46 @@ func golden(t *testing.T, name string) (manifest, sums, disk []byte) {
 	return read("manifest.json"), read("SHA256SUMS"), read("disk.qcow2")
 }
 
+// golden14Desktop is the golden "os" artifact re-labelled to the catalog-only slug
+// debian-14-desktop: the same contract-conformant manifest.json (image_tag and the
+// receipt's request hash rebuilt over the new os, exactly as vm_artifact.py prepare
+// computes them) and the matching SHA256SUMS. Any slug of a family passes the
+// contract (catalog design 5); only the approval gate decides whether it imports.
+func golden14Desktop(t *testing.T) (manifest, sums, disk []byte) {
+	t.Helper()
+	base, _, disk := golden(t, "os")
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(base))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	const slug = "debian-14-desktop"
+	q := map[string]any{}
+	for _, k := range []string{"kind", "os", "arch", "variant", "source_commit", "upstream_checksum", "build_version", "provenance"} {
+		if v, ok := m[k]; ok {
+			q[k] = v
+		}
+	}
+	q["os"] = slug
+	m["os"] = slug
+	build, _ := strOf(m["build_version"])
+	m["image_tag"] = ImageTagFor(slug, "os", "", build, m["source_commit"].(string))
+	canon, err := canonicalRequest(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(canon)
+	m["clean_export_receipt"].(map[string]any)["request_sha256"] = hex.EncodeToString(sum[:])
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, '\n')
+	ms := sha256.Sum256(out)
+	return out, []byte(m["clean_export_receipt"].(map[string]any)["disk_sha256"].(string) + "  disk.qcow2\n" + hex.EncodeToString(ms[:]) + "  manifest.json\n"), disk
+}
+
 func TestParseVMManifestAcceptsReferenceOutput(t *testing.T) {
 	for _, name := range []string{"os", "k8s"} {
 		raw, sums, disk := golden(t, name)

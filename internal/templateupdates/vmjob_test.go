@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -467,6 +468,65 @@ func TestExecutorKubernetesTemplateStartsAtBoot(t *testing.T) {
 	vm := pv.vms[9201]
 	if !vm.template || vm.cfg.Str("onboot") != "1" || vm.cfg.Str("ide0") != "local-zfs:cloudinit" {
 		t.Fatalf("node image template: template %v, onboot %q, ide0 %q", vm.template, vm.cfg.Str("onboot"), vm.cfg.Str("ide0"))
+	}
+}
+
+// The approved entry's minimum resources reach the template hardware (catalog design 7):
+// cores/memory = max(the family default, the entry's minimum), clamped to the family caps;
+// a payload without a minimum keeps 2/2048. The bounds are checked by Validate; the caps
+// clamping itself is family.templateHardware (TestFamilyTemplateHardware).
+func TestExecutorApprovedEntryMinimumsReachTemplate(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		minVCPU, minMemMiB int
+		wantCores, wantMB  string
+	}{
+		{"none keeps the default", 0, 0, "2", "2048"},
+		{"the minimum raises both", 4, 8192, "4", "8192"},
+		{"a smaller minimum keeps the default", 1, 512, "2", "2048"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, pv, _, rec, p := setup(t)
+			p.MinVCPU, p.MinMemoryMiB = tc.minVCPU, tc.minMemMiB
+			if err := p.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			rec.m[testJob] = Receipt{ID: testJob, Kind: "vm", Payload: p, Step: StepQueued}
+			if err := x.Run(context.Background(), testJob, p, &testFence{epoch: 1, budget: -1}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := pv.vms[9201].cfg
+			if cfg.Str("cores") != tc.wantCores || cfg.Str("memory") != tc.wantMB {
+				t.Fatalf("template hardware: cores %q memory %q, want %q/%q", cfg.Str("cores"), cfg.Str("memory"), tc.wantCores, tc.wantMB)
+			}
+		})
+	}
+}
+
+// A payload's minimums are validated and bounded; the field is optional so payloads written
+// before it still decode.
+func TestVMPayloadMinimumsValidateAndStayOptional(t *testing.T) {
+	_, _, _, _, p := setup(t)
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	round, err := DecodeVMPayload(b)
+	if err != nil || round != p {
+		t.Fatalf("round trip: %+v %v", round, err)
+	}
+	p.MinVCPU, p.MinMemoryMiB = 4, 4096
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ vcpu, memMiB int }{
+		{-1, 0}, {0, -1}, {9, 0}, {0, 16385},
+	} {
+		bad := p
+		bad.MinVCPU, bad.MinMemoryMiB = tc.vcpu, tc.memMiB
+		if err := bad.Validate(); err == nil {
+			t.Errorf("MinVCPU %d MinMemoryMiB %d accepted", tc.vcpu, tc.memMiB)
+		}
 	}
 }
 
@@ -1051,5 +1111,17 @@ func TestOwnedWaitsForItsRunningCreate(t *testing.T) {
 	delete(pv.vms[9301].cfg, "lock")
 	if exists, own, _, err := x.owned(context.Background(), testJob, p, 9301); err != nil || !exists || !own {
 		t.Fatalf("the created VM: exists=%v own=%v err=%v", exists, own, err)
+	}
+}
+
+// A queued (or replayed) job whose digest was withdrawn after the enqueue fails before any
+// external step.
+func TestExecutorRefusesDigestWithdrawnAfterEnqueue(t *testing.T) {
+	x, pv, _, _, p := setup(t)
+	x.Refused = func(context.Context, string) (string, error) { return SmokeDigestUpstream, nil }
+	err := x.Run(context.Background(), testJob, p, &testFence{epoch: 1, budget: -1})
+	var perm *Permanent
+	if !errors.As(err, &perm) || perm.Code != SmokeDigestUpstream || len(pv.calls) != 0 {
+		t.Fatalf("got %v calls %v", err, pv.calls)
 	}
 }

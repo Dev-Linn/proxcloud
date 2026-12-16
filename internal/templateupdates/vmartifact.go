@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,7 +30,8 @@ const (
 	annotationTitle     = "org.opencontainers.image.title"
 )
 
-// VMOSes are the OSes the contract accepts: the built-in slugs of the family table (family.go). cachyos and
+// VMOSes are the built-in slugs of the family table (family.go): the packages discovery checks on
+// the v0.15.1 path. The contract itself accepts any slug of a family (requestValid); cachyos and
 // cachyos-desktop are a rolling release: their os-release has no VERSION_ID (expectedOS).
 var VMOSes, _ = builtinLines()
 
@@ -300,7 +300,10 @@ func requestValid(q map[string]any) error {
 	osName, _ := strOf(q["os"])
 	fam := familyOf(osName)
 	variant, _ := strOf(q["variant"])
-	if fam == nil || !slices.Contains(VMOSes, osName) || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
+	// Any slug of a family passes the contract (catalog design 5: a new member of a known family is
+	// a catalog change only). Whether a non-built-in package may be imported is decided solely by
+	// the approval gate at enqueue (catalogGate), not here.
+	if fam == nil || (variant != "os" && variant != "kubernetes") || !match(hex40RE, q["source_commit"]) || !match(upstreamSumRE, q["upstream_checksum"]) || !match(buildRE, q["build_version"]) {
 		return errContract
 	}
 	build, _ := strOf(q["build_version"])

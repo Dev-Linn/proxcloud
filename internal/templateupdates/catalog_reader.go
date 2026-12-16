@@ -26,6 +26,7 @@ type catalogSource interface {
 // document still reports why the last attempt to refresh was unsuccessful.
 type catalogSelection struct {
 	document  *catalogDocument
+	store     catalogStore
 	source    string
 	checkedAt time.Time
 	failure   error
@@ -115,7 +116,7 @@ func (r *CatalogReader) read(ctx context.Context, force bool) (catalogSelection,
 		r.mu.Unlock()
 		// A timed-out fetch must not cancel the last-good lookup. Each
 		// remaining waiter uses its own live context for that read.
-		return catalogSelection{document: doc, source: "registry", checkedAt: started, failure: err, signing: times}, nil
+		return catalogSelection{document: doc, store: r.store, source: "registry", checkedAt: started, failure: err, signing: times}, nil
 	})
 	select {
 	case <-ctx.Done():
@@ -135,7 +136,7 @@ func (r *CatalogReader) read(ctx context.Context, force bool) (catalogSelection,
 func (r *CatalogReader) fallback(ctx context.Context, checked time.Time, failure error) (catalogSelection, error) {
 	doc, times, err := r.store.lastGood(ctx)
 	if err == nil {
-		return catalogSelection{document: doc, source: "last_good", checkedAt: checked, failure: failure, signing: times}, nil
+		return catalogSelection{document: doc, store: r.store, source: "last_good", checkedAt: checked, failure: failure, signing: times}, nil
 	}
 	if ctx.Err() != nil {
 		return catalogSelection{}, ctx.Err()
@@ -170,15 +171,20 @@ type CatalogStatus struct {
 	// TrustedRoot reports that the daily trusted-root refresh has failed and
 	// the embedded snapshot is in use (design 6.2): the catalog still verifies,
 	// but a later key rotation may make new ones unverifiable.
-	TrustedRoot    string              `json:"trustedRoot,omitempty"`
-	CheckedAt      string              `json:"checkedAt,omitempty"`
-	CatalogAgeDays float64             `json:"catalogAgeDays,omitempty"`
-	Floor          string              `json:"floor"`
-	Entries        []CatalogEntry      `json:"entries"`
-	Withdrawn      []catalogWithdrawal `json:"withdrawn"`
+	TrustedRoot string `json:"trustedRoot,omitempty"`
+	// Recovery identifies the stored high-water mark for POST
+	// catalog/serial/reset (design 6.3); in pinned mode it is not the shown
+	// catalog. Nil when the site has no accepted mark yet.
+	Recovery       *CatalogRecoveryMark `json:"recovery,omitempty"`
+	CheckedAt      string               `json:"checkedAt,omitempty"`
+	CatalogAgeDays float64              `json:"catalogAgeDays,omitempty"`
+	Floor          string               `json:"floor"`
+	Entries        []CatalogEntry       `json:"entries"`
+	Withdrawn      []catalogWithdrawal  `json:"withdrawn"`
 }
 
-// CatalogEntry is one read-only line of the panel.
+// CatalogEntry is one line of the panel. State carries the decision
+// (design 7): builtin/new/approved/changed/rejected/unsupported/gone.
 type CatalogEntry struct {
 	Package     string `json:"package"`
 	DisplayName string `json:"displayName"`
@@ -193,6 +199,14 @@ type CatalogEntry struct {
 	TrustHash   string `json:"trustHash"`
 	Newest      string `json:"newest,omitempty"`
 	Images      int    `json:"images"`
+	// Revision changes with every decision and names the decision this row
+	// carries: an approve/reject/reset posts it back so two open dialogs
+	// cannot silently overwrite one another ("" = no decision yet).
+	Revision string `json:"revision,omitempty"`
+	// ApprovedBy and ApprovedAt are the stored approval of an approved
+	// entry (design 7: who, when, the serial and the trust hash).
+	ApprovedBy string `json:"approvedBy,omitempty"`
+	ApprovedAt string `json:"approvedAt,omitempty"`
 }
 
 // catalogAlert names a refusal that is a tamper/rollback alarm rather than an
@@ -239,6 +253,12 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		now = r.now
 	}
 	out.Source = sel.source
+	// The recovery mark: the stored high-water mark the serial reset confirms
+	// (design 6.3). Read even when the shown catalog failed to verify — the
+	// mark may be exactly what needs resetting.
+	if st, err := r.store.read(ctx); err == nil && st.Highest.Digest != "" {
+		out.Recovery = &CatalogRecoveryMark{Serial: st.Highest.Serial, Digest: st.Highest.Digest}
+	}
 	if !sel.checkedAt.IsZero() {
 		out.CheckedAt = sel.checkedAt.UTC().Format(time.RFC3339)
 	}
@@ -274,13 +294,21 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		// The digest of the document shown, not the high-water mark: in pinned
 		// mode a pin below the stored follow serial keeps the mark unchanged.
 		out.Digest = doc.Digest
-		for _, plan := range catalogLinePlans(doc, PortalVersion) {
+		items, _, err := r.store.inventory(ctx, PortalVersion)
+		if err != nil {
+			return out, err
+		}
+		for _, item := range items {
+			plan := item.catalogLinePlan
 			e := CatalogEntry{
 				Package: plan.entry.Package, DisplayName: plan.entry.DisplayName, Family: plan.entry.Family,
 				Slug: plan.entry.Slug, Variant: plan.entry.Variant, Stability: plan.entry.Stability,
 				MinPortal: plan.entry.MinPortal, Deprecated: plan.entry.Deprecated != nil,
 				State: plan.state, Reason: plan.reason, TrustHash: plan.entry.TrustHash,
-				Images: len(plan.entry.Images),
+				Images: len(plan.entry.Images), Revision: item.revision,
+			}
+			if item.decision != nil && item.decision.Status == stateApproved {
+				e.ApprovedBy, e.ApprovedAt = item.decision.Actor, item.decision.At.UTC().Format(time.RFC3339)
 			}
 			if len(plan.entry.Images) > 0 {
 				e.Newest = plan.entry.Images[0].Tag

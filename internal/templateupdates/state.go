@@ -39,6 +39,10 @@ func (s *Service) EnqueueSmoke(ctx context.Context, id string, net SmokeNetwork,
 	} else if b != nil {
 		return nil, ErrBlocklisted
 	}
+	// A digest the catalog lists in withdrawn upstream is not smoke-tested (D5).
+	if err := s.withdrawalGate(ctx, ip.Digest); err != nil {
+		return nil, err
+	}
 	p := SmokePayload{Version: 1, ImportID: rec.ID, Package: ip.Package, Tag: ip.Tag, Digest: ip.Digest, OS: ip.OS, Variant: ip.Variant,
 		KubernetesVersion: ip.KubernetesVersion, BuildVersion: ip.BuildVersion, ServiceID: ip.ServiceID, Node: ip.Node,
 		TemplateVMID: rec.VMID, DiskStorage: ip.DiskStorage, Network: net}

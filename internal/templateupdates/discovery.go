@@ -71,12 +71,17 @@ func VerifyVM(ctx context.Context, reg Registry, c Candidate) (*VerifiedVM, erro
 
 // VMLine is the discovery row for one update line.
 type VMLine struct {
-	Line              string      `json:"line"`
-	Package           string      `json:"package"`
-	OS                string      `json:"os"`
-	Variant           string      `json:"variant"`
-	KubernetesVersion string      `json:"kubernetesVersion,omitempty"`
-	Latest            *VerifiedVM `json:"latest,omitempty"`
+	Line    string `json:"line"`
+	Package string `json:"package"`
+	// CatalogFamily and CatalogDisplayName are shown beside the name on the
+	// page (design 7 N6: a display name alone must not pass for another
+	// entry). Empty for the v0.15.1 fallback path.
+	CatalogFamily      string      `json:"catalogFamily,omitempty"`
+	CatalogDisplayName string      `json:"catalogDisplayName,omitempty"`
+	OS                 string      `json:"os"`
+	Variant            string      `json:"variant"`
+	KubernetesVersion  string      `json:"kubernetesVersion,omitempty"`
+	Latest             *VerifiedVM `json:"latest,omitempty"`
 	// Skipped lists newer tags that failed validation (tag + reason), newest first.
 	Skipped []SkippedTag `json:"skipped,omitempty"`
 	// Installed is what this site has for the line, per provider (filled by the caller).

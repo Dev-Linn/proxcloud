@@ -1041,7 +1041,7 @@ failed on a node: the node's `message` says what to do. An advance never repeats
 (`smoke_failed`, `smoke_not_started`, `import_failed`), so posting again changes nothing until that is done. A
 `publish_failed` is this post's own refused publish, and the next post tries that publish again.
 
-Errors, each with a `code` in `details`: `409` `busy` (another advance of that provider runs), `digest_withdrawn`,
+Errors, each with a `code` in `details`: `409` `busy` (another advance of that provider runs), `digest_withdrawn`, `digest_withdrawn_upstream`,
 `vm_updates_disabled`, `provider_missing`, `provider_disabled` or `provider_incomplete`; `400` `confirm_digest` (the
 POST without a `serviceId` or a package or with a `confirmDigest` that is not the digest; the GET without `serviceId`
 or `digest`, whose message names what is missing; a malformed digest); `502` `pve_unreadable` (the provider's nodes,

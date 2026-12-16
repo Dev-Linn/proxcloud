@@ -1516,3 +1516,13 @@ func TestSmokeFreeLeftStopsWhenTheVMIDIsReused(t *testing.T) {
 		t.Fatalf("the VM that took the VMID was touched: %v", pv.calls)
 	}
 }
+
+// A digest withdrawn upstream after the smoke was queued is not smoke-tested either.
+func TestSmokeRefusesUpstreamWithdrawnDigest(t *testing.T) {
+	x, pv, rec, p := smokeSetup(t, "os")
+	x.Upstream = func(context.Context, string) (bool, error) { return true, nil }
+	_ = x.Run(context.Background(), smokeJob, p, &testFence{epoch: 1, budget: -1})
+	if r, _ := rec.LoadSmoke(context.Background(), smokeJob); r.Code != SmokeDigestUpstream || pv.mutations != 0 {
+		t.Fatalf("receipt %+v calls %v", r, pv.calls)
+	}
+}

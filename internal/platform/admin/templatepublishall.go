@@ -23,6 +23,8 @@ type publishAllRequest struct {
 	Package       string `json:"package"`
 	Digest        string `json:"digest"`
 	ConfirmDigest string `json:"confirmDigest"`
+	// AcknowledgePreview: see the publish route (design 7).
+	AcknowledgePreview bool `json:"acknowledgePreview,omitempty"`
 }
 
 func (h *Handler) templateUpdatesPublishAllGet(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +80,7 @@ func (h *Handler) publishAll(w http.ResponseWriter, r *http.Request, req publish
 	}
 	profile := es.PVEStorageProfiles()[es.PVEDefaultStorageProfile()]
 	rep, err := h.templateUpdates.PublishAll(ctx, ps.C, templateupdates.PublishAllInput{
-		ServiceID: es.ID, Package: req.Package, Digest: req.Digest, ConfirmDigest: req.ConfirmDigest,
+		ServiceID: es.ID, Package: req.Package, Digest: req.Digest, ConfirmDigest: req.ConfirmDigest, AcknowledgePreview: req.AcknowledgePreview,
 		Nodes: nodes, Options: opts, ImportStorage: es.PVEImportStorage(), DiskStorage: profile.StorageFor,
 		SmokeNet: func(ctx context.Context, _, node string) (templateupdates.SmokeNetwork, error) {
 			net := SmokeNetworkOf(es)
@@ -91,7 +93,8 @@ func (h *Handler) publishAll(w http.ResponseWriter, r *http.Request, req publish
 	}
 	if act && len(rep.Actions) > 0 {
 		audit.RecordSnapshots(ctx, nil, map[string]any{"action": "publish-all", "serviceId": es.ID, "package": req.Package, "digest": req.Digest,
-			"did": rep.Actions, "versionsLine": rep.VersionsLine, "complete": rep.Complete, "nodesMissing": rep.NodesMissing, "error": rep.Error})
+			"acknowledgePreview": req.AcknowledgePreview,
+			"did":                rep.Actions, "versionsLine": rep.VersionsLine, "complete": rep.Complete, "nodesMissing": rep.NodesMissing, "error": rep.Error})
 	}
 	httpx.OK(w, rep)
 }
