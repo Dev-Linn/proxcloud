@@ -5,8 +5,11 @@ package admin
 // when no catalog is wired.
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,5 +76,82 @@ func TestTemplateCatalogSerialResetRoute(t *testing.T) {
 	}
 	if w := tuDo(r, "POST", path, body, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestTemplateCatalogUploadRoute(t *testing.T) {
+	const path = "/admin/template-updates/catalog/upload"
+	h := &Handler{adminIssuer: "operator-realm"}
+	r := tuRouter(h)
+	tenant := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant-realm"}
+	if w := tuDo(r, "POST", path, "{}", tenant); w.Code != http.StatusForbidden {
+		t.Fatal(w.Code)
+	}
+	op := &httpx.RequestContext{Sub: "admin", Issuer: "operator-realm"}
+	if w := tuDo(r, "POST", path, "{}", op); w.Code != http.StatusServiceUnavailable {
+		t.Fatal(w.Code)
+	}
+	h.SetTemplateUpdates(&templateupdates.Service{})
+	// The body shape is checked before the site's catalog policy: a
+	// well-formed request on a disabled site answers catalog_disabled.
+	for _, invalid := range []string{`{"actor":"someone"}`, `{"catalog":1}`, `{"catalog":"eA=="} {}`, `{"catalog":"eA==","manifest":"eA==","bundle":"eA==","x":1}`,
+		`{"catalog":"eA==","manifest":"eA==","bundle":"eA==","unknown":1}`} {
+		if w := tuDo(r, "POST", path, invalid, op); w.Code != http.StatusBadRequest {
+			t.Errorf("bad body: %d %s", w.Code, w.Body.String())
+		}
+	}
+	// Past the strict-body bound the decoder fails closed too, with the same
+	// 400: the bound exists for the real-size bodies, not instead of the shape
+	// check (finding 7).
+	if w := tuDo(r, "POST", path, `{"catalog":"`+strings.Repeat("A", 2*templateUpdatesCatalogUploadMaxBody)+`"}`, op); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized body: %d %s", w.Code, w.Body.String())
+	}
+	if w := tuDo(r, "POST", path, `{"catalog":"eA==","manifest":"eA=="}`, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
+		t.Errorf("missing bundle on a disabled site: %d %s", w.Code, w.Body.String())
+	}
+	// A well-shaped body on a site with no catalog wired is refused inert.
+	if w := tuDo(r, "POST", path, `{"catalog":"eHl6","manifest":"eHl6","bundle":"eHl6"}`, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+// The serial reset takes an uploaded target (air-gapped sites): the fields
+// are part of the strict body and reach the service.
+func TestTemplateCatalogSerialResetUploadFields(t *testing.T) {
+	const path = "/admin/template-updates/catalog/serial/reset"
+	h := &Handler{adminIssuer: "operator-realm"}
+	r := tuRouter(h)
+	h.SetTemplateUpdates(&templateupdates.Service{})
+	op := &httpx.RequestContext{Sub: "admin", Issuer: "operator-realm"}
+	body := `{"highest":{"serial":"20261212110000","digest":"` + "sha256:" + strings.Repeat("a", 64) + `"},"confirmSerial":"20261212110000","digest":"` + "sha256:" + strings.Repeat("b", 64) + `","reason":"restore","catalog":"eHl6","manifest":"eHl6","bundle":"eHl6"}`
+	if w := tuDo(r, "POST", path, body, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	// Finding 2: the uploaded target is the reason the route cannot keep the
+	// 8 KiB strict body — the real-size fixture bodies (~23 KiB of base64,
+	// the same fixtures the upload path is documented against) pass the
+	// decoder and reach the service (a disabled site answers its code):
+	// the two artifact fixtures as catalog+manifest (the pair a real target
+	// is) and the bundle fixture alone as one oversized field.
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "templateupdates", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+	envelope := func(fields string) string {
+		return `{"highest":{"serial":"20261212110000","digest":"` + "sha256:" + strings.Repeat("a", 64) + `"},"confirmSerial":"20261212110000","digest":"` + "sha256:" + strings.Repeat("b", 64) + `","reason":"restore",` + fields + `}`
+	}
+	for name, fields := range map[string]string{
+		"catalog+manifest": fmt.Sprintf(`"catalog":%q,"manifest":%q,"bundle":%q`, read("catalog-v1.json"), read("catalog-export-example.oci.json"), read("catalog-export-example.oci.json")),
+		"bundle":           fmt.Sprintf(`"catalog":"%s","manifest":%q,"bundle":%q`, "eA==", read("catalog-export-example.oci.json"), read("catalog-export-example.bundle.json")),
+	} {
+		if w := tuDo(r, "POST", path, envelope(fields), op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
+			t.Fatalf("%s: real-size uploaded target: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if w := tuDo(r, "POST", path, `{"catalog":"`+strings.Repeat("A", 2*templateUpdatesCatalogUploadMaxBody)+`"}`, op); w.Code != http.StatusBadRequest {
+		t.Errorf("oversized body: %d %s", w.Code, w.Body.String())
 	}
 }

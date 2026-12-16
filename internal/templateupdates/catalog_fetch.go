@@ -8,20 +8,109 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 const catalogRepository = "mutex-solutions/proxcloud-vm-catalog"
 
+// catalogRegistryHostRE is a registry host[:port]: DNS labels with hyphens
+// inside, no scheme, path, credentials, wildcard or trailing dot, and
+// lowercase (Go's URL parser keeps the host's case otherwise). The port is
+// 1..65535. IP literals are not shape-checked by this pattern: they are
+// parsed with net/netip in validateRegistryIP (a dotted-quad IPv4 or a
+// bracketed IPv6 literal, each with an optional port).
+var catalogRegistryHostRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`)
+
+// catalogRegistryPortRE matches ":port", 1..65535 (validateRegistryIP checks
+// the port of a bare IPv4 literal and of a bracketed IPv6 literal with it
+// anchored as a full match).
+const catalogRegistryPortRE = `(?::(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?`
+
+// catalogRegistryPortFullRE is the same port check anchored as a full match,
+// for the bracketed form validateRegistryIP splits apart by hand.
+var catalogRegistryPortFullRE = regexp.MustCompile(`^` + catalogRegistryPortRE + `$`)
+
+// ValidateCatalogRegistryHost checks a PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY
+// value: a host[:port] (a DNS name or an IP literal, v4 or bracketed v6), no
+// scheme/path/credentials. "" is accepted (the default ghcr.io); anything
+// else is a configuration error.
+func ValidateCatalogRegistryHost(host string) error {
+	if host == "" {
+		return nil
+	}
+	if catalogRegistryHostRE.MatchString(host) || validateRegistryIP(host) == nil {
+		return nil
+	}
+	return errors.New("catalog_invalid_registry_host")
+}
+
+// validateRegistryIP checks an IP-literal host with net/netip: the bare form
+// is the dotted-quad IPv4 literal (no octet over 255, no zone, not an
+// IPv4-mapped v6 like "::ffff:1.2.3.4"), the bracketed form an IPv6 address —
+// a zone is refused in either spelling ("[fd00::1%eth0]" and "[fe80::1%25eth0]":
+// a zone cannot be addressed across a URL).
+func validateRegistryIP(host string) error {
+	invalid := errors.New("catalog_invalid_registry_host")
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return invalid
+		}
+		if strings.Contains(host[:end], "%") {
+			return invalid // a zone cannot be addressed across a URL
+		}
+		// The brackets demand a real IPv6 literal: netip reports an
+		// IPv4-mapped "::ffff:1.2.3.4" as a 4-byte address (Is6 false,
+		// Is4In6 true), which is not one.
+		addr, err := netip.ParseAddr(host[1:end])
+		if err != nil || !addr.Is6() || addr.Is4In6() {
+			return invalid
+		}
+		port := host[end+1:]
+		if port != "" && !catalogRegistryPortFullRE.MatchString(port) {
+			return invalid
+		}
+		return nil
+	}
+	// The bare form is the dotted-quad IPv4 literal and nothing else: split
+	// the port off (netip never sees the colon) and validate both halves. An
+	// IPv4-mapped "::ffff:1.2.3.4" is reported as a 4-byte address by netip
+	// but carries colons, so the Cut below leaves it unparsable as a v4 host.
+	lit, port, _ := strings.Cut(host, ":")
+	addr, err := netip.ParseAddr(lit)
+	if err != nil || !addr.Is4() || addr.Zone() != "" {
+		return invalid
+	}
+	if strings.Contains(host, ":") && !catalogRegistryPortFullRE.MatchString(":"+port) {
+		return invalid
+	}
+	return nil
+}
+
+const defaultCatalogRegistry = "ghcr.io"
+
 // The catalog is public. This client has no dependency on the product GitHub
 // integration or its credentials. The anonymous pull token lives for one fetch.
 type catalogRegistry struct {
 	transport http.RoundTripper
+	// host overrides the registry host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY,
+	// a mirror serving the same repository path, validated by
+	// ValidateCatalogRegistryHost); "" is the default ghcr.io.
+	host string
+}
+
+func (r catalogRegistry) base() string {
+	if r.host != "" {
+		return "https://" + r.host
+	}
+	return "https://" + defaultCatalogRegistry
 }
 
 func (r catalogRegistry) read(ctx context.Context, path, token, accept string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ghcr.io"+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base()+path, nil)
 	if err != nil {
 		return nil, errors.New("catalog_invalid_request")
 	}
@@ -42,11 +131,11 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("catalog_unreachable")
+		return nil, errCatalogUnreachable
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, errors.New("catalog_unreachable")
+		return nil, errCatalogUnreachable
 	}
 	if res.ContentLength > limit {
 		return nil, errors.New("catalog_invalid_size")
@@ -63,37 +152,64 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 
 func catalogDigest(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
+// errCatalogUnreachable: a registry request that failed, answered non-200 or
+// hung up. Named so the mirror's no-token retry (fetch) can tell it apart
+// from a content refusal; its text stays "catalog_unreachable".
+var errCatalogUnreachable = errors.New("catalog_unreachable")
+
 func (r catalogRegistry) fetch(ctx context.Context, ref string) (catalogBytes, error) {
-	var raw catalogBytes
 	if ref != "v1" && !digestRE.MatchString(ref) {
-		return raw, errors.New("catalog_invalid_reference")
+		return catalogBytes{}, errors.New("catalog_invalid_reference")
 	}
-	q := url.Values{"scope": {"repository:" + catalogRepository + ":pull"}, "service": {"ghcr.io"}}
+	q := url.Values{"scope": {"repository:" + catalogRepository + ":pull"}, "service": {r.hostOr("ghcr.io")}}
 	auth, err := r.read(ctx, "/token?"+q.Encode(), "", "application/json", 16<<10)
 	if err != nil {
-		return raw, err
+		// A mirror that needs no token serves the API anonymously: retry the
+		// fetches without a bearer instead of refusing the whole site.
+		if errors.Is(err, errCatalogUnreachable) {
+			return r.fetchWithToken(ctx, ref, "")
+		}
+		return catalogBytes{}, err
 	}
 	var response struct {
 		Token string `json:"token"`
 	}
 	if json.Unmarshal(auth, &response) != nil || response.Token == "" || len(response.Token) > maxPullTokenBytes || strings.ContainsAny(response.Token, " \t\r\n") {
-		return raw, errors.New("catalog_invalid_token_response")
+		return catalogBytes{}, errors.New("catalog_invalid_token_response")
+	}
+	return r.fetchWithToken(ctx, ref, response.Token)
+}
+
+func (r catalogRegistry) hostOr(fallback string) string {
+	if r.host != "" {
+		return r.host
+	}
+	return fallback
+}
+
+func (r catalogRegistry) fetchWithToken(ctx context.Context, ref, token string) (catalogBytes, error) {
+	var (
+		raw catalogBytes
+		err error
+	)
+	if ref != "v1" && !digestRE.MatchString(ref) {
+		return raw, errors.New("catalog_invalid_reference")
 	}
 	manifest := func(reference string) ([]byte, error) {
 		path := "/v2/" + catalogRepository + "/manifests/"
 		if !digestRE.MatchString(reference) {
-			pointer, err := r.read(ctx, path+reference, response.Token, MediaOCIManifest, catalogManifestLimit)
+			pointer, err := r.read(ctx, path+reference, token, MediaOCIManifest, catalogManifestLimit)
 			if err != nil {
 				return nil, err
 			}
 			reference = catalogDigest(pointer)
 		}
-		b, err := r.read(ctx, path+reference, response.Token, MediaOCIManifest, catalogManifestLimit)
+		b, err := r.read(ctx, path+reference, token, MediaOCIManifest, catalogManifestLimit)
 		if err != nil {
 			return nil, err
 		}
-		if catalogDigest(b) != reference {
-			return nil, errors.New("catalog_digest_mismatch")
+		if err := checkCatalogManifest(b, reference); err != nil {
+			return nil, err
 		}
 		return b, nil
 	}
@@ -102,7 +218,7 @@ func (r catalogRegistry) fetch(ctx context.Context, ref string) (catalogBytes, e
 		if err != nil {
 			return nil, err
 		}
-		b, err := r.read(ctx, "/v2/"+catalogRepository+"/blobs/"+d.Digest, response.Token, "application/octet-stream", d.Size)
+		b, err := r.read(ctx, "/v2/"+catalogRepository+"/blobs/"+d.Digest, token, "application/octet-stream", d.Size)
 		if err != nil {
 			return nil, err
 		}

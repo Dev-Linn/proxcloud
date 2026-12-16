@@ -521,9 +521,16 @@ class ComposeFileTests(unittest.TestCase):
                          ["${TEMPLATE_UPDATES_CATALOG:-follow}"])
         self.assertEqual(re.findall(r"(?m)^      PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST: (.+)$", self.text),
                          ["${TEMPLATE_UPDATES_CATALOG_DIGEST:-}"])
+        # v0.15.3: the catalog mirror host, default ghcr.io.
+        self.assertEqual(re.findall(r"(?m)^      PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY: (.+)$", self.text),
+                         ["${TEMPLATE_UPDATES_CATALOG_REGISTRY:-}"])
         script = (COMPOSE / SCRIPT).read_text()
-        for key in ("TEMPLATE_UPDATES_CATALOG", "TEMPLATE_UPDATES_CATALOG_DIGEST"):
-            self.assertIn("-u %s " % key if key.endswith("CATALOG") else "-u %s)" % key, script)
+        # All three keys join the drop list that shields the model from the calling shell's
+        # environment. The pattern must not match the CATALOG keys by accident (a plain
+        # "-u TEMPLATE_UPDATES_CATALOG" is a prefix of the other two): assert each entry as
+        # written, the last one of the line.
+        self.assertIn("-u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key",
+                      script)
         # Still not configurable here: they keep the API's own default (off).
         for variable in ("PROXCLOUD_JOBS_DEBUG_TRIGGERS", "PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED"):
             self.assertNotIn(variable, self.text)
@@ -747,6 +754,7 @@ class ScriptDryRunTests(unittest.TestCase):
             self.assertEqual(api[variable], "false")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], "follow")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"], "")
+        self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"], "")
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
         config = services["keycloak-config"]["environment"]
         self.assertEqual(config["PROXCLOUD_SELF_ADMIN_BASE_URL"], "https://admin.cloud.example.com")
@@ -1208,7 +1216,7 @@ class ScriptRealRunTests(unittest.TestCase):
         return install
 
     def test_the_vm_catalog_mode_comes_from_env(self):
-        # The two optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.
+        # The three optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.
         install = self.installed()
         if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
             if os.environ.get("CI"):
@@ -1216,13 +1224,15 @@ class ScriptRealRunTests(unittest.TestCase):
             self.skipTest("no Docker Compose plugin")
         env = install.dir / ".env"
         pin = "sha256:" + "a" * 64
-        env.write_text(env.read_text() + "TEMPLATE_UPDATES_CATALOG=pinned\nTEMPLATE_UPDATES_CATALOG_DIGEST=%s\n" % pin)
+        env.write_text(env.read_text() + "TEMPLATE_UPDATES_CATALOG=pinned\nTEMPLATE_UPDATES_CATALOG_DIGEST=%s\n"
+                       "TEMPLATE_UPDATES_CATALOG_REGISTRY=mirror.internal:5000\n" % pin)
         shell = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_", "TEMPLATE_"))}
         result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
                                 cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
         self.assertEqual(result.returncode, 0, result.stderr)
         api = json.loads(result.stdout)["services"]["api"]["environment"]
-        self.assertEqual((api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"]), ("pinned", pin))
+        self.assertEqual((api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"],
+                          api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"]), ("pinned", pin, "mirror.internal:5000"))
 
     def test_a_failed_first_run_does_not_disarm_the_project_guard(self):
         install = Install(self)

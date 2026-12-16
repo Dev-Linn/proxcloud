@@ -258,9 +258,12 @@ services:
       PROXCLOUD_JOBS_SCHEDULER_ENABLED: ${JOBS_SCHEDULER_ENABLED:-false}
       PROXCLOUD_PLATFORM_ENABLED: ${PLATFORM_ENABLED:-false}
       # The signed VM catalog (docs/template-updates.md, 2a): follow (default), pinned (with the digest) or off.
-      # Two optional .env keys, read when the API starts; an air-gapped site sets TEMPLATE_UPDATES_CATALOG=off.
+      # Optional .env keys, read when the API starts; an air-gapped site sets TEMPLATE_UPDATES_CATALOG=off.
       PROXCLOUD_TEMPLATE_UPDATES_CATALOG: ${TEMPLATE_UPDATES_CATALOG:-follow}
       PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST: ${TEMPLATE_UPDATES_CATALOG_DIGEST:-}
+      # v0.15.3: a mirror host serving the same catalog repository path (host[:port], no scheme);
+      # default ghcr.io. Catalog and bundle fetches go to it; anonymous pull keeps working.
+      PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY: ${TEMPLATE_UPDATES_CATALOG_REGISTRY:-}
       # Off: an upgrade run of the platform checks for a machine rollout before the cluster chart syncs
       # (docs/managed-services.md, "Upgrade between BOMs").
       PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE: ${PLATFORM_SKIP_ROLLOUT_GATE:-false}

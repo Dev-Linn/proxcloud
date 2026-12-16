@@ -350,13 +350,19 @@ was down.
 
 Since v0.15.2 the API reads the signed VM catalog on `ghcr.io` (`follow`, the default), from which the operator
 console shows the VM template lines ([template updates](../../docs/template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)).
-Two optional `.env` keys choose another mode; the API reads them when it starts, so after an edit run
+Optional `.env` keys choose another mode or a mirror; the API reads them when it starts, so after an edit run
 `./proxcloud-up.sh upgrade <the release in .env>` (or `docker compose up -d api`):
 
 ```sh
 TEMPLATE_UPDATES_CATALOG=off            # no catalog request: a site without access to ghcr.io and the Sigstore TUF CDN
 TEMPLATE_UPDATES_CATALOG=pinned         # exactly one catalog, never the v1 pointer, with:
 TEMPLATE_UPDATES_CATALOG_DIGEST=sha256:<64 hex>
+TEMPLATE_UPDATES_CATALOG_REGISTRY=      # v0.15.3: a mirror host serving the same repository path
+                                        # (host[:port] — DNS name or IP literal; no scheme, no path, no
+                                        # credentials); default ghcr.io. An air-gapped site either copies
+                                        # the tags with `oras copy` into the mirror and sets this, or
+                                        # uploads catalog.json + manifest.json + bundle.json on the
+                                        # Template updates page (verified offline; see the link above).
 ```
 
 With `proxcloud-up.sh`, an exported shell variable of the same name does not reach Compose: only `.env` decides.
@@ -524,7 +530,7 @@ Written by the script; change them by re-running `install` with flags.
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
-| `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent) and the pin of `pinned` |
+| `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |

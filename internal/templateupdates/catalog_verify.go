@@ -113,6 +113,48 @@ func catalogLayer(raw []byte, artifactType, title, media string, limit int64) (D
 	return Descriptor{Digest: layer["digest"].(string), Size: size, MediaType: media}, nil
 }
 
+// checkCatalogManifest is the registry fetch path's manifest read: the bytes
+// must hash to the reference they were fetched under (a tag pointer or an
+// explicit digest) and be bounded like any other manifest read. The offline
+// upload reuses it instead of re-implementing the check.
+func checkCatalogManifest(raw []byte, reference string) error {
+	if len(raw) == 0 || len(raw) > catalogManifestLimit {
+		return errors.New("catalog_invalid_size")
+	}
+	if catalogDigest(raw) != reference {
+		return errors.New("catalog_digest_mismatch")
+	}
+	return nil
+}
+
+// catalogLayerShape is the fetch path's manifest read for an upload whose
+// manifest IS the reference: the bytes must be the bounded catalog manifest
+// shape (the checkCatalogManifest bounds, then the manifest's own shape via
+// catalogLayer) so a malformed upload keeps the shared checks' own refusal
+// code instead of the binding's generic one.
+func catalogLayerShape(manifest []byte) error {
+	if len(manifest) == 0 || len(manifest) > catalogManifestLimit {
+		return errors.New("catalog_invalid_size")
+	}
+	_, err := catalogLayer(manifest, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes)
+	return err
+}
+
+// checkCatalogLayer binds one of the two artifacts to its blob: the single
+// titled layer of the given artifact type, with the blob's digest and size
+// equal to the bytes the path actually holds (a registry blob response or an
+// uploaded catalog.json).
+func checkCatalogLayer(manifest, blob []byte, artifactType, title, media string, limit int64) error {
+	d, err := catalogLayer(manifest, artifactType, title, media, limit)
+	if err != nil {
+		return err
+	}
+	if d.Size != int64(len(blob)) || d.Digest != catalogDigest(blob) {
+		return errors.New("catalog_document_mismatch")
+	}
+	return nil
+}
+
 func checkCatalogCertificate(c *certificate.Summary, doc *catalogDocument) error {
 	if c == nil || c.Issuer != catalogIssuer || c.SubjectAlternativeName != catalogIdentity || c.BuildSignerURI != catalogIdentity || c.BuildConfigURI != catalogIdentity ||
 		c.SourceRepositoryURI != catalogRepoURL || c.SourceRepositoryRef != catalogRef || c.SourceRepositoryIdentifier != "1429848902" || c.SourceRepositoryOwnerIdentifier != "341487370" ||
@@ -203,12 +245,8 @@ func (v *signedCatalogVerifier) verifyCatalog(ctx context.Context, raw catalogBy
 	if err != nil || result == nil || result.Signature == nil || result.Statement == nil || result.VerifiedIdentity == nil {
 		return nil, times, errors.New("catalog_signature_invalid")
 	}
-	layer, err := catalogLayer(raw.Manifest, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes)
-	if err != nil {
+	if err := checkCatalogLayer(raw.Manifest, raw.Document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err != nil {
 		return nil, times, err
-	}
-	if layer.Size != int64(len(raw.Document)) || layer.Digest != fmt.Sprintf("sha256:%x", sha256.Sum256(raw.Document)) {
-		return nil, times, errors.New("catalog_document_mismatch")
 	}
 	doc, err := parseCatalogDocument(raw.Document)
 	if err != nil {

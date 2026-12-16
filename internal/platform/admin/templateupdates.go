@@ -2,6 +2,7 @@ package admin
 
 // templateupdates.go — the admin "Template updates" surface (docs/template-updates.md):
 //
+//	POST /admin/template-updates/catalog/upload     air-gapped catalog upload, offline verification (admin:service:manage; templatecatalog.go)
 //	POST /admin/template-updates/catalog/serial/reset   audited return to a verified catalog (admin:service:manage; templatecatalog.go)
 //	POST /admin/template-updates/catalog/entries/{package}/approve|reject|reset   the approval decision (admin:service:manage; templatecatalog.go)
 //	GET  /admin/template-updates/status      GitHub integration state   (admin:service:read)
@@ -54,6 +55,7 @@ func (h *Handler) SetTemplateUpdates(s *templateupdates.Service) { h.templateUpd
 func (h *Handler) routeTemplateUpdates(r chi.Router) {
 	r.Get("/template-updates", h.templateUpdatesDiscover)
 	r.Get("/template-updates/catalog", h.templateUpdatesCatalog)
+	r.Post("/template-updates/catalog/upload", h.templateUpdatesCatalogUpload)
 	r.Post("/template-updates/catalog/serial/reset", h.templateUpdatesCatalogSerialReset)
 	for _, action := range []string{"approve", "reject", "reset"} {
 		r.Post("/template-updates/catalog/entries/{package}/"+action, h.templateUpdatesCatalogDecision(action))

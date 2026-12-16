@@ -158,6 +158,10 @@ api:
   #   extraEnv:
   #     - name: PROXCLOUD_MAIL_BUSINESS_NAME
   #       value: Example Cloud
+  #     # The signed VM catalog (docs/template-updates.md 2a): the mode
+  #     # PROXCLOUD_TEMPLATE_UPDATES_CATALOG (follow|pinned|off), the pin of
+  #     # pinned (..._CATALOG_DIGEST) and, since v0.15.3, the catalog mirror
+  #     # host ..._CATALOG_REGISTRY (host[:port], no scheme; default ghcr.io).
   extraEnv: []
 
   # Extra volumes / mounts on the api container. Use these to trust a private CA

@@ -530,7 +530,7 @@ func TestPGCatalogRecovery(t *testing.T) {
 	}
 	q := catalogRecovery{Highest: currentMark, ConfirmSerial: "20261212110000",
 		TargetDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(target.Manifest)), Reason: " restore the verified snapshot "}
-	event, err := s.resetSerial(ctx, "operator", q, target)
+	event, err := s.resetSerial(ctx, "operator", q, target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestPGCatalogRecoveryRollbackAndRace(t *testing.T) {
 		TargetDigest: fmt.Sprintf("sha256:%x", sha256.Sum256(target.Manifest)), Reason: "restore"}
 	stop := errors.New("rollback fixture")
 	err := s.db.WithTx(ctx, func(tc context.Context) error {
-		if _, err := s.resetSerial(tc, "operator", q, target); err != nil {
+		if _, err := s.resetSerial(tc, "operator", q, target, false); err != nil {
 			return err
 		}
 		return stop
@@ -610,7 +610,7 @@ func TestPGCatalogRecoveryRollbackAndRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := raced.resetSerial(ctx, "operator", q, target); !errors.Is(err, errCatalogChanged) {
+	if _, err := raced.resetSerial(ctx, "operator", q, target, false); !errors.Is(err, errCatalogChanged) {
 		t.Fatal(err)
 	}
 	state, _ = s.read(ctx)
