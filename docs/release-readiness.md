@@ -1,10 +1,10 @@
 # Current support boundaries and first-release readiness
 
-Status snapshot: **2026-12-16**, the release candidate `v0.15.2-rc.1` tagged on `64db9ed8` as a non-latest
-prerelease on top of `v0.15.1` (tag 2026-12-12, published as Latest 2026-12-15), on the release branch `release/v0.15`. This is an evidence summary, not a release announcement or a production SLA.
+Status snapshot: **2026-12-16**, the patch `v0.15.2` tagged on `dbba52fe` and published as Latest, from its unchanged
+candidate `v0.15.2-rc.1` (tagged on `64db9ed8` as a non-latest prerelease), on top of `v0.15.1` (tag 2026-12-12, published as Latest 2026-12-15), on the release branch `release/v0.15`. This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)
 as the first stable release, `v0.5.0` (tag 2026-11-13) as the second, the patches `v0.5.1` and `v0.5.2` and the
-stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases, and the stable `v0.12.0` (tag 2026-11-29), and `v0.13.0-rc.1` (tag 2026-11-30) and `v0.13.0-rc.2` (tag 2026-12-02) as non-latest prereleases, and the stable `v0.13.0` (tag 2026-12-03), and `v0.14.0-rc.1` as a non-latest prerelease and the stable `v0.14.0` (tags 2026-12-04), and `v0.14.1-rc.1` (tag 2026-12-05) as a non-latest prerelease, and the stable `v0.14.1` (tag 2026-12-06), and the stable `v0.14.2` (tag 2026-12-07), and the stable `v0.14.3` (tag 2026-12-10), and `v0.15.0-rc.1` (tag 2026-12-10) and `v0.15.0-rc.2` (tag 2026-12-11) as non-latest prereleases, the stable `v0.15.0` (tag 2026-12-12) and the patch `v0.15.1` (tag 2026-12-12), and `v0.15.2-rc.1` (tag 2026-12-16) as a non-latest prerelease. The next tag on the release branch `release/v0.15` is the final `v0.15.2` from this unchanged candidate, or a new candidate. `v0.5.1` to `v0.15.1` have no breaking API change against
+stable `v0.6.0` (tags 2026-11-14), and `v0.7.0-rc.1` as a non-latest prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17), the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and `v0.9.0-rc.1` and `v0.9.0-rc.2` as non-latest prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19), and `v0.10.0-rc.1` as a non-latest prerelease, the stable `v0.10.0`, and `v0.10.1-rc.1` and `v0.10.1-rc.2` as non-latest prereleases (tags 2026-11-20), and the stable `v0.10.1`, `v0.10.2-rc.1` as a non-latest prerelease, the stable `v0.10.2` and `v0.11.0-rc.1` as a non-latest prerelease (tags 2026-11-21), and `v0.11.0-rc.2` as a non-latest prerelease and the stable `v0.11.0` (tags 2026-11-22), and `v0.11.1-rc.1` (tag 2026-11-23), `v0.11.1-rc.2` and `v0.11.1-rc.3` (tags 2026-11-24) and `v0.11.1-rc.4` and `v0.11.1-rc.5` (tags 2026-11-25) as non-latest prereleases, and the stable `v0.11.1` and `v0.12.0-rc.1` (tags 2026-11-26), `v0.12.0-rc.2` (tag 2026-11-27) and `v0.12.0-rc.3` (tag 2026-11-29) as non-latest prereleases, and the stable `v0.12.0` (tag 2026-11-29), and `v0.13.0-rc.1` (tag 2026-11-30) and `v0.13.0-rc.2` (tag 2026-12-02) as non-latest prereleases, and the stable `v0.13.0` (tag 2026-12-03), and `v0.14.0-rc.1` as a non-latest prerelease and the stable `v0.14.0` (tags 2026-12-04), and `v0.14.1-rc.1` (tag 2026-12-05) as a non-latest prerelease, and the stable `v0.14.1` (tag 2026-12-06), and the stable `v0.14.2` (tag 2026-12-07), and the stable `v0.14.3` (tag 2026-12-10), and `v0.15.0-rc.1` (tag 2026-12-10) and `v0.15.0-rc.2` (tag 2026-12-11) as non-latest prereleases, the stable `v0.15.0` (tag 2026-12-12) and the patch `v0.15.1` (tag 2026-12-12), and `v0.15.2-rc.1` (tag 2026-12-16) as a non-latest prerelease. `v0.15.2` (tag 2026-12-16) took Latest. The next tag on the release branch `release/v0.15` is a candidate or the patch of `v0.15.3`. `v0.5.1` to `v0.15.1` have no breaking API change against
 `v0.5.0` (`v0.6.0` changes the VM image size contract; `v0.7.0` stops serving the management port job triggers with
 only the scheduler on and refuses a new problem in a Proxmox provider's network block on save; `v0.8.0` ignores a
 node group's `imageId`, answers a VLAN-zone tenant network without DHCP and SNAT, and changes the Proxmox grant
@@ -22,9 +22,9 @@ commit.
 ## What is available now
 
 - Source on `main`, public development container images on GHCR, the
-  `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1` and `v0.15.0-rc.2` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
-  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0` and `v0.15.1` (images and app charts of the same versions). The
-  app chart `0.15.1`, appVersion and installer BOM `v0.15.1` and the platform BOM `0.15.1` name the current stable release; its tag publishes those artifacts.
+  `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2` and `v0.15.2-rc.1` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
+  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1` and `v0.15.2` (images and app charts of the same versions). The
+  app chart `0.15.2`, appVersion and installer BOM `v0.15.2` and the platform BOM `0.15.2` name the current stable release; its tag publishes those artifacts.
   Verify they are pullable before using `images.build: false`; a source pin is not proof that a registry artifact exists.
 - The installer defaults to `images.build: true`, building the API and two
   consoles plus app chart from the checkout. A source/local-registry installation
@@ -352,6 +352,12 @@ the two fixes (never tagged): it found #984 (the catalog status digest in `pinne
 could not choose the catalog mode). It was tagged on `64db9ed8` on 2026-12-16 after both passed. The lists are in the
 [release notes of v0.15.2-rc.1](releases/v0.15.2-rc.1.md).
 
+`v0.15.2` is the patch from that unchanged candidate: since the candidate's tag the branch took only the pull request
+after it (#990), and its release commit moves the version lines and the BOM's release to `0.15.2`. It was tagged on
+`dbba52fe` on 2026-12-16 after the push checks and the hand-started nightly run at that commit, and took Latest; its
+lab round is the candidate's.
+See the [release notes of v0.15.2](releases/v0.15.2.md).
+
 ## Intentional safety holds and operational defaults
 
 - **Managed sandbox saved lifecycle is held.** Pause, saved resume, paused
@@ -388,7 +394,7 @@ The owner decided on 2026-11-12 to release `v0.4.0` as stable, and on 2026-11-13
 that the next release is the stable `v0.5.0`, each with a narrowly scoped core and
 explicitly held features; neither need claim every managed service. Those decisions
 are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2` and `v0.6.0` (2026-11-14),
-`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12) and `v0.15.1` follow the same gate. For every release:
+`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12), `v0.15.1` (2026-12-15) and `v0.15.2` follow the same gate. For every release:
 
 1. Review the exact release commit for the release and its supported core surface
    and explicit experimental/held features. The version is not published until

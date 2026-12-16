@@ -7,6 +7,142 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-16
+
+The second patch of `v0.15`, on `release/v0.15`, prepared by one release candidate, `v0.15.2-rc.1`, whose section below
+is kept. Everything it held is in this section, and the code is that of `v0.15.2-rc.1`: `git diff v0.15.2-rc.1` over the
+product's files (everything but `docs`, this file, `deploy/platform/previous` and
+`internal/platformlife/testdata/previous`) shows the version lines of this release and the test lines that the kept BOM
+of `0.15.2-rc.1` needed (#990), and nothing else. Everything it holds is in template updates: the VM lines come from a
+table of OS families, the portal reads the signed VM catalog read-only (`follow` by default, `pinned` and `off`, set in
+`.env` on a Compose install), and the portal checks the two Ubuntu desktop lines. One new public egress host in the
+fetching modes: `tuf-repo-cdn.sigstore.dev`. The platform BOM changes only its `release` line: from `0.15.1` and
+`0.15.2-rc.1` the plan has one record-only row, with or without sandboxes. The app chart, installer and Compose image
+defaults move to `v0.15.2`. No managed chart moves. `docs/releases/v0.15.2.md` lists the upgrade steps.
+
+### Upgrade notes
+
+- The signed catalog is **read-only in v0.15.2**: nothing becomes importable from it, and the existing
+  discovery, import, smoke and publish flows are unchanged (`off` mode restores the v0.15.1 behaviour exactly).
+  New public egress host: `tuf-repo-cdn.sigstore.dev` (the Sigstore TUF CDN; only in `follow`/`pinned`, once a
+  day, `ghcr.io` was already contacted). The release prep sets the compiled serial floor (`catalogSerialFloor`); a
+  build that still carries the placeholder floor fetches nothing and reports `catalog_floor_not_set`, and the API
+  starts. A reader built without its database refuses with `catalog_store_unavailable` (#980) instead of failing.
+
+### Added
+
+- **Template updates: a signed VM catalog, read-only** (#974, `internal/templateupdates/catalog_*.go`,
+  [docs/template-updates.md](template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)). The portal reads the
+  catalog `vm-catalog.yml` publishes on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` and verifies it against the
+  Sigstore public-good trusted root embedded at build time, accepting exactly one signer identity
+  (`vm-catalog.yml@refs/heads/main` of this repository, GitHub-hosted, first run attempt, one verified tlog entry
+  and timestamp), then the strict schema, the family table and the serial rules (never below the compiled floor,
+  never beyond the verified signing time; no downgrade, no equivocation — every refusal audited and shown).
+  Mode via `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` (`follow` default, `pinned` with
+  `..._CATALOG_DIGEST`, `off` = exactly v0.15.1); unreachable falls back to the last accepted catalog and then to
+  the built-in list. `GET /admin/template-updates/catalog` (`admin:service:read`) and a read-only *Catalog* panel
+  on **System → Template updates** show mode, source, serial, signed time, commit and run, the verification
+  result or the refusal, and the entries. Equivocation and downgrade refusals are audited with a distinct
+  `alert` field and shown as their own badge, so the tamper/rollback alarms filter apart from ordinary
+  refresh failures; a failed daily trusted-root refresh shows as `trustedRoot: "trusted_root_outdated"`. Discovery of
+  the built-in lines now takes its offered digests from the
+  verified catalog; a catalog-only entry is shown (*new*) but **not importable** — the approval flow, the
+  serial-reset action and the air-gapped upload are later releases.
+
+- **Template updates: the Ubuntu desktop lines, portal side** (#976, port of #887,
+  `internal/templateupdates/family.go`, `docs/template-updates.md`). The portal now checks the built-in packages
+  `proxcloud-vm-ubuntu-2404-desktop` and `proxcloud-vm-ubuntu-2604-desktop` beside the server lines, so the signed
+  catalog and the discovery can surface them and the import smoke test maps each to its Ubuntu release. A desktop
+  has no Kubernetes line: the artifact contract and the tag parser refuse that variant for it, and `pve.DefaultUserOf`
+  keeps `ubuntu` for the slug. The packages appear only after the images are built and published from `main`.
+
+### Changed
+
+- **The build carries the BOM of `0.15.1`** (#965, `deploy/platform/previous/0.15.1.yaml`, sha256
+  `a862301ba59aab15cb10851c23635e74a54ac30537226311b51dabde4f1be7c1`, the file of the tag byte for byte): a platform
+  that `0.15.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only, whether or not a run built sandboxes: no `workload/sandbox` row, no seed part, no machine
+  replaced. It pins tenant cluster chart 0.1.21 and sandbox chart 0.2.5, so a platform on it is taken `spec.sandbox`
+  in both placements (`TestSandboxIsOffered`) and `spec.sandbox.functions` with placement `shared`
+  (`TestFunctionsNeedTheChartThisBuildPins`). The branch moves to `0.15.2-dev` with the same pins. No move to that BOM
+  and no apply on such a platform was run on a lab by this change.
+- **The `v0.15.1` release notes name the lab round and a known issue found in it** (#965,
+  `docs/releases/v0.15.1.md`, `docs/release-readiness.md`). They add what two labs verified on CI's images of `fb4498aa`
+  (the portal upgrade from `v0.15.0`, new-tab sign-in, the operator console, the Admin API with a SigV4 key and a
+  provider connection), what rests on CI alone, and #959: on an uncached server-paged list of the admin console the
+  first click on **Next** shows page one again. The GitHub Release of `v0.15.1` keeps the notes of the tag. The section
+  `0.15.1` of `CHANGELOG.md` is corrected in the next release pull request.
+
+- **Template updates: the VM lines come from a table of OS families** (`internal/templateupdates/family.go`). The
+  families `ubuntu`, `debian` and `cachyos` each own their slug grammar, the os-release the smoke test expects
+  (CachyOS: rolling, `BUILD_ID=rolling` and no `VERSION_ID`), the login user, whether a Kubernetes node image exists
+  (Ubuntu server slugs only), the provenance URL hosts and the template's hardware caps. The package list and
+  the OSes the artifact contract accepts come from that table, including both new Ubuntu desktop lines; a template
+  still gets 2 vCPU and 2048 MiB. Tags parse for any slug of a known family, so job payloads decode without the
+  list; the contract still accepts the built-in OSes only. No behaviour changes for the existing lines.
+- **Release tags check the portal version** (`.github/scripts/release_policy.py line`): the new constant
+  `templateupdates.PortalVersion` (`0.15.2-dev` on `release/v0.15`, `0.16.0-dev` on `main`, always the next patch of
+  the branch with `-dev`) must have the tag's `X.Y.Z` core, or the tag's runs refuse it
+  ([docs/ci-release.md](docs/ci-release.md#the-release-procedure-on-a-release-branch)).
+
+- **The build carries the BOM of `0.15.2-rc.1`** (#990, `deploy/platform/previous/0.15.2-rc.1.yaml`, sha256
+  `926d9008c259195060cc269ec3b8f5fcb4fec31d583058094397573fec0a3e5f`, the file of the tag byte for byte): a platform
+  that `0.15.2-rc.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the
+  file is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only. The branch moves back to `0.15.2-dev` with the same pins. No move to or from that BOM ran on a
+  lab.
+
+### Fixed
+
+- **The catalog status reports the digest of the catalog it shows** (#985, #984, `internal/templateupdates`): in
+  `pinned` mode, a pin below the serial a previous `follow` run stored keeps the high-water mark, and
+  `GET /api/v1/admin/template-updates/catalog` paired the pinned serial with that other catalog's digest. The verified
+  document now carries its own manifest digest; the registry and the last-good answers report it.
+
+- **A Compose install can choose the VM catalog mode** (#987, #986, `deploy/compose`): `compose.yaml` did not pass
+  `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` or its digest to the API, so every Compose install ran `follow`. The optional
+  `.env` keys `TEMPLATE_UPDATES_CATALOG` (`follow`, `pinned`, `off`) and `TEMPLATE_UPDATES_CATALOG_DIGEST` now reach
+  it, an exported shell variable of either name does not, and the README says how (Helm: `api.extraEnv`).
+
+### Verified on a lab
+
+The code of `v0.15.2` is that of `v0.15.2-rc.1` (above). On 2026-12-16 two labs, each of three Proxmox VE 9.3 nodes, ran
+the Docker Compose portal on CI's images of the candidate's commit `64db9ed8`, with the scheduler off, template updates
+off and no managed-services platform; the portals reached `ghcr.io` and `tuf-repo-cdn.sigstore.dev` over HTTPS only. The
+owner set the scope: the portal upgrade and the catalog reader, read-only. A first round on the untagged `c26a85ae`
+found #984 and #986, fixed before the candidate's tag.
+
+- **The portal upgrade.** From `v0.15.1` on one lab and from `c26a85ae` on the other, `proxcloud-up.sh upgrade` took its
+  backup first and ended in about 70 s. All eight services came back with no restart, the five endpoints answered as
+  before, and no application table changed beyond the new catalog table.
+- **The catalog reader.** In `follow` it verified the real catalog `v1` (serial `20261216020216`, ten entries with both
+  Ubuntu desktop lines) against the real Sigstore public-good trusted root. A pin to the floor catalog `20261215154507`,
+  set in `.env`, was verified and reported with its own digest, also below a serial that `follow` had stored. A wrong
+  pin was refused and the built-in list stayed; `off` made no request. With the registry unreachable the reader kept the
+  last verified catalog.
+- **CI.** The candidate's push checks, the hand-started nightly run at its commit (twenty rounds of the guest tests) and
+  its tag's runs succeeded on their first attempt.
+
+### Not verified
+
+- This release's own tag and published images before they exist: the tag's runs gate again and publish them. The code is
+  the candidate's (above).
+- A sign-in to the consoles and the Catalog panel in a browser, a platform move to `0.15.2`, the Helm chart's
+  `api.extraEnv` for the catalog mode, the discovery taking its digests from a verified catalog on a site with template
+  updates on, and both Ubuntu desktop lines end to end (their images are published from `main`; no import ran on a lab).
+
+### Known issues
+
+- **The catalog is read-only** in `v0.15.2`: a catalog-only entry is shown (*new*) but not importable; there is no
+  approval API and no serial-reset endpoint.
+- **Next page can show page one again** (#959) on an uncached server-paged list of the operator console. The fix #960 is
+  on `main` and not on this branch.
+- **A server created with username `root` cannot log in over SSH with its password** (#969): sshd on every Proxmox OS
+  line defaults to `PermitRootLogin prohibit-password`. Use the image's default user, or an SSH key.
+- The other known issues of `0.15.1` still apply (#891, #922, #923, #857–#860, #824); see that section and the [release
+  notes](docs/releases/v0.15.2.md).
+
 ## [0.15.2-rc.1] - 2026-12-16
 
 The first release candidate of 0.15.2, published as a prerelease and never as `latest`. It is not the release: `v0.15.1`
