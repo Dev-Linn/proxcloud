@@ -271,9 +271,9 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 			out.AgeSeconds = int64(now().Sub(t).Seconds())
 			out.CatalogAgeDays = now().Sub(t).Hours() / 24
 		}
-		if state, err := r.store.read(ctx); err == nil {
-			out.Digest = state.Highest.Digest
-		}
+		// The digest of the document shown, not the high-water mark: in pinned
+		// mode a pin below the stored follow serial keeps the mark unchanged.
+		out.Digest = doc.Digest
 		for _, plan := range catalogLinePlans(doc, PortalVersion) {
 			e := CatalogEntry{
 				Package: plan.entry.Package, DisplayName: plan.entry.DisplayName, Family: plan.entry.Family,

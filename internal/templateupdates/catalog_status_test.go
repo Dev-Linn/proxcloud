@@ -381,3 +381,41 @@ func TestCatalogReaderWithoutDatabaseRefusesInsteadOfPanicking(t *testing.T) {
 		t.Fatalf("lastGood: %v", err)
 	}
 }
+
+// The status reports the digest of the catalog it shows. A pinned reader whose
+// pin is below the stored follow serial keeps the high-water mark (nextMark),
+// so the mark's digest is another catalog's: the status must not report it.
+func TestCatalogStatusDigestIsTheShownCatalog(t *testing.T) {
+	db, _ := pgFixture(t)
+	const floor = "20261212090000"
+	older, olderMark := catalogExample(t, floor)
+	newer, newerMark := catalogExample(t, "20261213090000")
+	follow := catalogStore{db: db, policy: catalogPolicy{mode: catalogFollow, floor: floor}, verifier: catalogTestVerifier{}}
+	if err := follow.ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := follow.acceptWithTimes(t.Context(), newer); err != nil {
+		t.Fatal(err)
+	}
+	pinned := catalogStore{db: db, policy: catalogPolicy{mode: catalogPinned, pin: olderMark.Digest, floor: floor}, verifier: catalogTestVerifier{}}
+	r := &CatalogReader{store: pinned, now: time.Now,
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) { return older, nil })}
+	st, err := r.CatalogStatus(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode != "pinned" || st.Source != "registry" || st.Serial != olderMark.Serial || st.Digest != olderMark.Digest {
+		t.Fatalf("pinned status %+v, want serial %s digest %s", st, olderMark.Serial, olderMark.Digest)
+	}
+	state, err := pinned.read(t.Context())
+	if err != nil || state.Highest != newerMark {
+		t.Fatalf("the pinned read moved the high-water mark: %+v %v", state.Highest, err)
+	}
+	// The unreachable fallback reports the last-good bytes' own digest too.
+	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{}, errors.New("catalog_unreachable")
+	})
+	if st, err = r.CatalogStatus(t.Context(), true); err != nil || st.Source != "last_good" || st.Digest != olderMark.Digest {
+		t.Fatalf("last-good status %+v %v", st, err)
+	}
+}

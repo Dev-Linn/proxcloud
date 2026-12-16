@@ -132,6 +132,10 @@ is no approval API, and no serial-reset endpoint — those ship with the approva
 | `PROXCLOUD_TEMPLATE_UPDATES_CATALOG` | `follow` (default) \| `pinned` \| `off` | `follow` tracks the `v1` pointer; `pinned` reads exactly the digest in `..._CATALOG_DIGEST` and never the pointer; `off` issues no catalog request at all (exactly the v0.15.1 behaviour). |
 | `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST` | `sha256:<64hex>` | Required for `pinned`, refused in the other modes. |
 
+Where to set them: on a Compose install, the `.env` keys `TEMPLATE_UPDATES_CATALOG` and
+`TEMPLATE_UPDATES_CATALOG_DIGEST` ([deploy/compose/README.md](../deploy/compose/README.md#vm-catalog-mode));
+with the Helm chart, `api.extraEnv`.
+
 A fetching mode refuses to start while the compiled serial floor (`catalogSerialFloor`,
 `internal/templateupdates/catalog_floor.go`) still carries its release placeholder; the release prep
 replaces it with the serial of the first published catalog (`python3 images/vm_catalog.py floor`).

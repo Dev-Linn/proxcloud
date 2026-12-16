@@ -162,6 +162,7 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 	if err != nil {
 		return nil, catalogSigningTimes{}, err
 	}
+	doc.Digest = candidate.Digest
 	return doc, times, nil
 }
 

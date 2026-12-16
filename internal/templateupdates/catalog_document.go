@@ -33,7 +33,10 @@ var (
 )
 
 type catalogDocument struct {
-	Serial         string
+	Serial string
+	// Digest is the manifest digest of the verified bytes this document was
+	// read from (set by catalogStore.verifyAndCheck), never the high-water mark.
+	Digest         string
 	GeneratedAt    time.Time
 	Commit, RunRef string
 	Entries        []catalogEntry
