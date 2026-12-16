@@ -263,7 +263,7 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 // 0.10.0 to 0.10.2 is refused by the same gate. 0.10.2 itself has these pins too and is taken the same way, for the
 // same reason, and so are 0.11.0-rc.1, 0.11.0-rc.2, 0.11.0, 0.11.1-rc.1, 0.11.1-rc.2, 0.11.1-rc.3, 0.11.1-rc.4,
 // 0.11.1-rc.5, 0.11.1, 0.12.0-rc.1, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0,
-// 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0 and 0.15.1.
+// 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1 and 0.15.2-rc.1.
 func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 	cur, err := Current()
 	if err != nil {

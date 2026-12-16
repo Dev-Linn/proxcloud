@@ -3262,6 +3262,11 @@ The BOM of the candidate `v0.15.2-rc.1` (`0.15.2-rc.1`) has the pins of `0.15.1`
 platform machine and no chart. The phrase is `upgrade <name> to 0.15.2-rc.1`. No move to 0.15.2-rc.1 had run on a lab
 when the candidate's pull request was opened ([ci-release.md](ci-release.md#release-candidates)).
 
+After its tag the branch keeps `0.15.2-rc.1` as a previous BOM and goes back to `0.15.2-dev` with the same pins: from
+0.15.2-rc.1 the plan to it has one row, the release, record only, and a platform on it is taken `spec.sandbox` in both
+placements and `spec.sandbox.functions` with placement `shared`. The phrase is `upgrade <name> to 0.15.2-dev`. The
+candidate's lab round had no managed-services platform: no move to or from 0.15.2-rc.1 has run on a lab.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is

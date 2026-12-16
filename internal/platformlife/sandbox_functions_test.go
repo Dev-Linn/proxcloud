@@ -103,7 +103,7 @@ func (p *platform) newApply(id string) {
 // of them the save refuses the block, and under 0.12.0 it names the upgrade to this release. The kept BOM of
 // 0.13.0-rc.1 pins 0.2.1, which has functions too, those of 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1,
 // 0.14.1 and 0.14.2 pin 0.2.2, that of 0.14.3 pins 0.2.3, that of 0.15.0-rc.1 pins 0.2.4, and those of 0.15.0-rc.2,
-// 0.15.0 and 0.15.1 pin this build's 0.2.5. These thirteen kept BOMs accept the functions block.
+// 0.15.0, 0.15.1 and 0.15.2-rc.1 pin this build's 0.2.5. These fourteen kept BOMs accept the functions block.
 // Without the tick the block changes nothing of what a BOM takes.
 func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 	for v, want := range map[string]bool{"0.1.0": false, "0.1.99": false, "0.2.0": true, "0.2.1": true, "0.10.0": true, "1.0.0": true, "": false, "0.2": false, "v": false, "0.2.0-rc.1": false} {
@@ -127,7 +127,7 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
-	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true}
+	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true}
 	for release, sha := range previousSHA256 {
 		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
 		if probs := in.SandboxProblems(); (len(probs) == 0) != takes[release] {
