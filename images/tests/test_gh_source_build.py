@@ -51,8 +51,8 @@ class GhSourceBuildTests(unittest.TestCase):
 
     def test_minimal_dependency_change_fails_closed_not_a_downgrade(self):
         original = 'test "$(go list -m -f \'{{.Version}}\' golang.org/x/net)" = v0.60.0'
-        edit = "go mod edit -require=golang.org/x/net@v0.62.0"
-        fixed = 'test "$(go list -m -f \'{{.Version}}\' golang.org/x/net)" = v0.62.0'
+        edit = "go mod edit -require=golang.org/x/net@v0.64.0"
+        fixed = 'test "$(go list -m -f \'{{.Version}}\' golang.org/x/net)" = v0.64.0'
         for expected in (original, edit, "go mod tidy", fixed, "go mod verify",
                          "GOPROXY=https://proxy.golang.org", "GOSUMDB=sum.golang.org"):
             self.assertIn(expected, self.commands)
@@ -71,7 +71,7 @@ class GhSourceBuildTests(unittest.TestCase):
         self.assertIn("-X github.com/cli/cli/v2/internal/build.Version=2.103.3+proxcloud1", self.commands)
         self.assertIn("-o /out/gh ./cmd/gh", self.commands)
         self.assertIn("go version -m /out/gh > /out/go-buildinfo.txt", self.commands)
-        self.assertIn('$2 == "golang.org/x/net" && $3 == "v0.62.0"', self.commands)
+        self.assertIn('$2 == "golang.org/x/net" && $3 == "v0.64.0"', self.commands)
         self.assertIn("END { exit !found }", self.commands)
         self.assertIn("HOME=/tmp/gh-empty-home GH_CONFIG_DIR=/tmp/gh-empty-home", self.commands)
         self.assertIn("/out/gh --version > /out/gh-version.txt", self.commands)

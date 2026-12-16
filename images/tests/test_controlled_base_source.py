@@ -75,13 +75,13 @@ class ControlledBaseSourceTests(unittest.TestCase):
                      "git checkout --detach 63837fb778d6a39f02be0ce76ff89f2bc8d74bdc",
                      'test "$(git rev-parse HEAD)" = 63837fb778d6a39f02be0ce76ff89f2bc8d74bdc',
                      "db11ba3547fe6420c763b5fb208bb5e41a44598895f94481be01ea967fc421e2 go.mod",
-                     "sha256sum -c -", "= v0.60.0;", "= v0.62.0;",
-                     "go mod edit -require=golang.org/x/net@v0.62.0", "go mod tidy;",
+                     "sha256sum -c -", "= v0.60.0;", "= v0.64.0;",
+                     "go mod edit -require=golang.org/x/net@v0.64.0", "go mod tidy;",
                      "go mod verify > /out/module-verification.txt",
                      "go test -mod=readonly ./internal/build ./internal/ghrepo golang.org/x/net/html",
                      "go build -mod=readonly -trimpath -buildvcs=false",
                      "build.Version=2.103.3+proxcloud1", "go version -m /out/gh",
-                     '$2 == "golang.org/x/net" && $3 == "v0.62.0"',
+                     '$2 == "golang.org/x/net" && $3 == "v0.64.0"',
                      "cp LICENSE /out/LICENSE", "SOURCE_BUILD_NOTICE.txt > SHA256SUMS"):
             self.assertIn(gate, controlled_stage)
 

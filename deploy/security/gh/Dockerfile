@@ -9,8 +9,10 @@
 # https://api.github.com/repos/cli/cli/git/ref/tags/v2.103.3
 # https://raw.githubusercontent.com/cli/cli/63837fb778d6a39f02be0ce76ff89f2bc8d74bdc/go.mod
 # Source: go 1.27.0, toolchain go1.27.3, x/net v0.60.0 (indirect).
-# x/net v0.62.0 requires the SAME crypto/sys/term/text versions as this source.
-# https://raw.githubusercontent.com/golang/net/v0.62.0/go.mod
+# x/net v0.64.0 (GO-2026-7051, GO-2026-7052) raises crypto/sys/term/text to
+# v0.60.0/v0.50.0/v0.48.0/v0.44.0; tidy then adds x/crypto/openpgp
+# v0.1.0-deprecated, split out of x/crypto v0.60.0 (sigstore imports it).
+# https://raw.githubusercontent.com/golang/net/v0.64.0/go.mod
 # CLI source already includes the v2.93.0 CVE-2026-48501 vendor fix.
 # This local dependency rebuild is NOT the official v2.103.3 release binary.
 FROM golang:1.27.5-alpine AS builder
@@ -42,9 +44,9 @@ WORKDIR /src/cli
 # downgrade/change a different source graph. MVS changes remain in the diff.
 RUN set -eu; \
     test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = v0.60.0; \
-    go mod edit -require=golang.org/x/net@v0.62.0; \
+    go mod edit -require=golang.org/x/net@v0.64.0; \
     go mod tidy; \
-    test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = v0.62.0; \
+    test "$(go list -m -f '{{.Version}}' golang.org/x/net)" = v0.64.0; \
     go mod verify > /out/module-verification.txt; \
     cp go.mod go.sum /out/modified/; \
     git diff --exit-code -- . ':!go.mod' ':!go.sum'; \
@@ -60,7 +62,7 @@ RUN set -eu; \
         -ldflags='-s -w -X github.com/cli/cli/v2/internal/build.Version=2.103.3+proxcloud1' \
         -o /out/gh ./cmd/gh; \
     go version -m /out/gh > /out/go-buildinfo.txt; \
-    awk '$1 == "dep" && $2 == "golang.org/x/net" && $3 == "v0.62.0" { found=1 } END { exit !found }' \
+    awk '$1 == "dep" && $2 == "golang.org/x/net" && $3 == "v0.64.0" { found=1 } END { exit !found }' \
         /out/go-buildinfo.txt; \
     mkdir -p /tmp/gh-empty-home; \
     HOME=/tmp/gh-empty-home GH_CONFIG_DIR=/tmp/gh-empty-home GH_NO_UPDATE_NOTIFIER=1 \
@@ -75,7 +77,7 @@ RUN set -eu; \
         'Upstream: https://github.com/cli/cli.git' \
         'Commit: 63837fb778d6a39f02be0ce76ff89f2bc8d74bdc (v2.103.3)' \
         'Local version: 2.103.3+proxcloud1; not the official release binary.' \
-        'Modification: x/net v0.60.0 -> v0.62.0, followed by go mod tidy.' \
+        'Modification: x/net v0.60.0 -> v0.64.0, followed by go mod tidy.' \
         'Review source-dependency-diff.patch for all resulting module changes.' \
         'Upstream MIT LICENSE retained. Module/license inventory review required.' \
         'modules.json is a module inventory, NOT a complete SPDX/CycloneDX SBOM.' \
