@@ -257,8 +257,37 @@ and run, digest, the verification result or the refusal reason, the compiled flo
 mark of the serial reset, and the entries with their approval state (`builtin`, `new`, `approved`,
 `changed`, `rejected`, `unsupported`, `gone`), the trust hash, the row `revision` the decision
 routes take, and the approval's actor and time. The *Catalog* panel above the VM tabs on
-**Admin → System → Template updates** shows the same; the action buttons ship with the admin UI
-release (the endpoints above already work).
+**Admin → System → Template updates** shows the same, and carries the decisions for
+`admin:service:manage` (v0.15.3, `web/admin/src/components/TemplateCatalogPanel.tsx`):
+
+- **Approve / Reject / Reset decision** per row (`new` and `changed` offer Approve and Reject;
+  `approved`, `rejected` and `gone` — approved earlier, the catalog no longer lists it — offer
+  Reset). The dialog shows package, slug, family, variant,
+  stability, the catalog serial and the trust hash; a `preview` entry needs the checkbox
+  "runtime acceptance is owed; I will smoke-test before publishing", which sends
+  `acknowledgePreview`. Every decision posts the snapshot the panel displayed
+  (`serial` + the shown catalog's `digest`) and the row's `revision`. A refusal (for example
+  `catalog_snapshot_changed` after a refresh) toasts the backend's message and code and closes
+  the dialog — the catalog is re-read and the decision is reopened from the refreshed row, so
+  the dialog never posts a mix of the old and the new snapshot.
+- **Reset serial…** in the panel header, only while the status carries `recovery`
+  (§6.3): confirm the stored high-water mark, name the older immutable catalog digest and a
+  reason, then `POST …/catalog/serial/reset`.
+- **Publish preview acknowledgement.** The Publish dialog (and Publish on all nodes, before
+  its first advance) offers the acknowledgement checkbox when the current catalog lists the
+  package as `preview`; a 409 `preview_not_acknowledged` at Publish (the cached catalog was
+  stale or the entry flipped to `preview`) keeps the dialog open with the checkbox, and
+  resending carries `acknowledgePreview`. Publish on all nodes halts on that refusal with the
+  checkbox in the stopped state and **Try again** disabled until it is ticked. Any other
+  refusal at Publish (for example `digest_withdrawn_upstream`) reads with its code and the
+  publisher's reason, since and advisory.
+- **Upstream withdrawals.** The panel lists the catalog's `withdrawn[]` (reason, since, advisory
+  link) and a template row whose digest is on that list gets a banner next to its existing
+  **Withdraw** action. Nothing withdraws by itself. A `digest_withdrawn_upstream` refusal is
+  shown with its code and the publisher's reason and advisory (import toast, Publish on all
+  nodes dialog).
+- The **Platform setup** step 5 (OS templates) links to the panel while the catalog holds
+  undecided entries; a `preview` entry is never preselected there.
 
 ## 3. VM import job
 
