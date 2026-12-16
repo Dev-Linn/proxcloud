@@ -48,6 +48,9 @@ type PublishAllInput struct {
 	Package       string
 	Digest        string
 	ConfirmDigest string
+	// AcknowledgePreview is the preview acknowledgement of design 7, needed
+	// while the current catalog lists the package as preview.
+	AcknowledgePreview bool
 	// Nodes are the cluster's nodes; Options their active storages (PlacementOptions).
 	Nodes   []pve.Node
 	Options []PlacementOption
@@ -139,6 +142,10 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 		return nil, ErrBlocklisted
 	}
 	if act {
+		// The preview gate before any node is touched (design 7).
+		if err := s.previewGate(ctx, in.Package, in.AcknowledgePreview); err != nil {
+			return nil, err
+		}
 		release, ok, err := s.DB.TryAdvisoryLock(ctx, "templateupdate-publish-all:"+in.ServiceID)
 		if err != nil {
 			return nil, err
@@ -175,7 +182,7 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 			if n.State != NodeReadyToPublish {
 				continue
 			}
-			if _, err := s.Publish(ctx, pv, n.importID, in.Digest, actor); err != nil {
+			if _, err := s.PublishPreview(ctx, pv, n.importID, in.Digest, actor, in.AcknowledgePreview); err != nil {
 				n.State, n.Code, n.Message = NodePublishFailed, "publish_failed", err.Error()
 				var le *LifecycleError
 				if errors.As(err, &le) {

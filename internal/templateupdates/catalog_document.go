@@ -19,6 +19,13 @@ import (
 
 const maxCatalogBytes = 256 << 10
 
+// The family hardware caps every family declares today (family.go). A payload's template minimum
+// is bounded by them, and templateHardware clamps whatever a family carries to its own caps.
+const (
+	maxCatalogVCPU   = 8
+	maxCatalogMemMiB = 16384
+)
+
 var (
 	catalogSlug          = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	catalogPackage       = regexp.MustCompile(`^proxcloud-vm-[a-z0-9-]{1,64}$`)

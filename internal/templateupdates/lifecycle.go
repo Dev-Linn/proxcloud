@@ -808,6 +808,18 @@ func (s *Service) lockDigest(ctx context.Context, digest string) (func(), error)
 // that template VMID + digest passed and the digest is not withdrawn. Idempotent: an already
 // published template answers Unchanged.
 func (s *Service) Publish(ctx context.Context, pv LifecyclePVE, id, confirmDigest, actor string) (*LifecycleResult, error) {
+	return s.publishCatalog(ctx, pv, id, confirmDigest, actor, false)
+}
+
+// PublishPreview publishes with the preview acknowledgement of design 7: an
+// entry the current catalog lists as preview needs the explicit
+// acknowledgePreview of THIS call, or Publish answers 409 preview_not_acknowledged.
+// The package always comes from the stored receipt, never a client label.
+func (s *Service) PublishPreview(ctx context.Context, pv LifecyclePVE, id, confirmDigest, actor string, acknowledgePreview bool) (*LifecycleResult, error) {
+	return s.publishCatalog(ctx, pv, id, confirmDigest, actor, acknowledgePreview)
+}
+
+func (s *Service) publishCatalog(ctx context.Context, pv LifecyclePVE, id, confirmDigest, actor string, acknowledgePreview bool) (*LifecycleResult, error) {
 	if !s.VMEnabled {
 		return nil, errVMDisabled
 	}
@@ -828,6 +840,12 @@ func (s *Service) Publish(ctx context.Context, pv LifecyclePVE, id, confirmDiges
 		return nil, err
 	} else if b != nil {
 		return nil, ErrBlocklisted
+	}
+	// Publish is where tenants start to see the template: a preview entry
+	// (of any package the current verified catalog lists as preview) asks the
+	// acknowledgement here, not at approval (design 7).
+	if err := s.previewGate(ctx, p.Package, acknowledgePreview); err != nil {
+		return nil, err
 	}
 	smoke, err := s.Smokes.Latest(ctx, p.ServiceID, p.Node, rec.VMID, p.Digest)
 	if err != nil {

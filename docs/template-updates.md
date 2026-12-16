@@ -16,7 +16,7 @@ publishing never does.
 | VM import job (download by digest → verify → new **staged** template) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true`) until lab-verified |
 | Lifecycle: smoke test → Publish → Withdraw + digest blocklist (§4) | done, behind the same flag, **not lab-verified** |
 | Sandbox mirror → prepull → pin switch from the portal (+ rollback) | done, **off by default** (`PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED=true`) until cluster-verified (§5) |
-| Signed VM catalog reader, read-only (§2a) | done, **`follow` by default**; catalog-only entries are shown but not importable until the approval release |
+| Signed VM catalog reader and operator approval (§2a) | done, **`follow` by default**; a catalog-only entry is importable only after an admin approves it |
 
 Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 [`internal/platform/admin/templateupdates.go`](../internal/platform/admin/templateupdates.go), page
@@ -114,14 +114,65 @@ manifest with an image config, or an index with a `linux/amd64` image; artifacts
 templates whose image's last path segment is `sandbox-<name>` (the ghcr source or the
 `<registry>/library/` mirror), compared by digest. The page offers the exact `images.yaml` pin line.
 
-## 2a. The signed VM catalog (read-only, v0.15.2)
+## 2a. The signed VM catalog and operator approval (v0.15.2, v0.15.3)
 
 Since v0.15.2 the portal also reads the **signed VM catalog** the `vm-catalog.yml` workflow publishes
 on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` (pointer `v1`, immutable `v1-<serial>`, detached
 Sigstore bundle `v1-<serial>-bundle`; the format is specified on `main` in `docs/vm-catalog.md`).
-In v0.15.2 the catalog is **read-only**: it decides which digests of the *built-in* lines are
-offered, and nothing else. A catalog-only entry is shown (state *new*) but is not importable, there
-is no approval API, and no serial-reset endpoint — those ship with the approval release.
+v0.15.2 read it **read-only**: it decided which digests of the *built-in* lines were offered, and a
+catalog-only entry (state *new*) was shown but not importable. Since v0.15.3 the catalog drives the
+**approval**: an operator approves, rejects or resets each catalog-only entry, approved entries are
+offered in discovery and become importable, and the serial can be reset back to a verified catalog.
+
+### Approval (§7 of the catalog design)
+
+Each entry (keyed by `package`) is in one of the states *builtin*, *new*, *approved*, *changed*,
+*rejected*, *unsupported*, *gone*; the states live in the new `templateCatalogEntry` collection
+(plus the insert-only history `templateCatalogEntryHistory`), created at startup like the other
+template-update tables. Nothing imports or publishes on its own: an entry needs an explicit approval
+by an admin (`admin:service:manage`, audited with package, trust hash and serial) before its
+images can be imported, and every image still goes import → smoke test → Publish as today.
+
+- **Trust hash.** The approval is bound to exactly what a template becomes: the SHA-256 of the
+  canonical JSON (keys sorted) of `package`, `slug`, `family`, `variant`, `os_release`,
+  `default_user`, `rolling` and `min_resources` — the fields that decide what is imported, which
+  account receives keys and passwords, what the smoke test expects and the hardware.
+  `display_name`, `stability`, `deprecated`, `min_portal` and `images` are **not** in the hash and
+  change without re-approval. An approved entry whose trust hash moves in a later catalog shows as
+  *changed* and is not importable until approved again; `display_name`, `deprecated` and
+  `stability` are shown as the current catalog says (preview → stable needs nothing; stable →
+  preview keeps the approval but Publish of its images asks the preview acknowledgement).
+- **Import gate.** `POST /api/v1/admin/template-updates/vm` answers **409
+  `catalog_entry_not_approved`** for a package that is not built-in and not approved in the current
+  verified catalog; a digest the catalog does not list for that package answers 409
+  `catalog_image_missing`. With no reader (`off`) or no verified catalog, imports work exactly as
+  in v0.15.1 for the built-in packages and every other package is refused the same way.
+- **Preview acknowledgement at Publish.** Publish (and Publish on all nodes) of an image whose entry
+  the current catalog lists as `preview` needs `"acknowledgePreview": true` in the request body, or
+  it answers **409 `preview_not_acknowledged`**. The acknowledgement sits at Publish — where
+  tenants start to see the template — not at a re-approval.
+- **Hardware.** An approved entry's import gives the template `cores`/`memory` = max(the family
+  default 2 vCPU / 2048 MiB, the entry's minimum), clamped to the family caps; a built-in import
+  keeps 2/2048 as today.
+
+| Action | Route (all `admin:service:manage`, audited) | Body |
+|---|---|---|
+| Approve / reject / reset one entry | `POST …/catalog/entries/{package}/approve`, `…/reject`, `…/reset` | `{serial, digest, trustHash?, revision?, acknowledgePreview?}` — the snapshot `GET catalog` showed (`serial`+`digest` bind the decision to it; `revision` from the entry row; `trustHash` for approve/reject, omitted for reset; `acknowledgePreview` required to approve a `preview` entry) |
+| Reset the serial back to a verified catalog (§6.3) | `POST …/catalog/serial/reset` | `{highest: {serial, digest}, confirmSerial, digest, reason}` — `highest`/`confirmSerial` confirm the stored high-water mark (shown as `recovery` on the status); `digest` is the immutable catalog to return to. It fetches exactly that digest, verifies it with the full policy (floor, signing-time bound, revocation list — every rule except the downgrade refusal, which is the point), retires the old digest on the local revocation list `templateCatalogRevoked` (refused afterwards as `catalog_revoked_locally` from the pointer, a pin and a mirror) and stores the target as the new last-good. There is no way to raise the serial by hand. |
+
+Approvals survive a serial reset when the entry's trust hash is unchanged; a rejected entry can be
+reset (undone) and decided again. The admin UI for these actions ships separately; the endpoints and
+`GET catalog` (which now reports the states, the approval's who/when and the `recovery` mark) are the
+contract.
+
+**Not in this release — ships in the next pull request (E2).** The refusal of digests the catalog
+lists as **withdrawn upstream** — import, smoke and publish answering 409
+`digest_withdrawn_upstream`, and a template already published from such a digest kept with a banner
+and the existing Withdraw action — and the audit event `template_catalog.entry_display_changed` (an
+approved entry's `display_name`, `deprecated` or `stability` moving without re-approval) are **not**
+implemented yet; nothing in this release enforces or audits them. Discovery already skips a
+withdrawn digest with the reason `digest_withdrawn_upstream` (it never offers the bytes), but the
+import, smoke and publish gates do not refuse it yet.
 
 ### Modes (environment, read at start, shown on the page)
 
@@ -178,9 +229,12 @@ serves); the anonymous pull token is never passed there.
 
 `GET /api/v1/admin/template-updates/catalog` (`admin:service:read`, `?refresh=1` forces a pointer
 read; no GitHub integration needed) returns mode, source, serial, signed time, age, source commit
-and run, digest, the verification result or the refusal reason, the compiled floor and the entries
-(read-only). The *Catalog* panel above the VM tabs on **Admin → System → Template updates** shows
-the same; it has no actions.
+and run, digest, the verification result or the refusal reason, the compiled floor, the `recovery`
+mark of the serial reset, and the entries with their approval state (`builtin`, `new`, `approved`,
+`changed`, `rejected`, `unsupported`, `gone`), the trust hash, the row `revision` the decision
+routes take, and the approval's actor and time. The *Catalog* panel above the VM tabs on
+**Admin → System → Template updates** shows the same; the action buttons ship with the admin UI
+release (the endpoints above already work).
 
 ## 3. VM import job
 
@@ -196,7 +250,10 @@ Every import lands **staged** (§4). The former `"publish"` field is still parse
 compatibility: absent or `false` is ignored, **`true` is refused with HTTP 400**
 (`errors.details.code = "publish_at_import_removed"`) before any provider or GitHub call — a client
 that asked for publish-at-import gets a clear error instead of a silently staged template. A digest
-on the blocklist (§4) is refused with 409 (`digest_withdrawn`).
+on the blocklist (§4) is refused with 409 (`digest_withdrawn`). With a catalog in a fetching mode,
+a package that is not built-in and not **approved** in the current verified catalog is refused with
+409 `catalog_entry_not_approved` before any registry read, and a digest the catalog does not list
+for that package with 409 `catalog_image_missing` (§2a).
 
 **Inputs that the code cannot know are explicit and fail closed**: the provider, node, import
 storage and template disk storage are chosen by the admin from
@@ -1031,6 +1088,7 @@ hand-over = first install: nothing to read.
 |---|---|---|
 | See the page, discovery, placement, history, template states, blocklist, the publish-on-all-nodes report | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
 | Start a VM import, run a smoke test, publish, publish on all nodes, withdraw, delete a withdrawn template | `admin:service:manage` | SUPER_ADMIN, ADMIN |
+| Approve / reject / reset a catalog entry, reset the catalog serial (§2a) | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Start a sandbox mirror or rollback, delete a sandbox pin | `admin:service:manage` | SUPER_ADMIN, ADMIN |
 | Sandbox state, pin list (installer stage 55) | `admin:service:read` | SUPER_ADMIN, ADMIN, SUPPORT |
 | Save the GitHub integration | `admin:integration:manage` | SUPER_ADMIN, ADMIN |

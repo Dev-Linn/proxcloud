@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +61,10 @@ type discoveryCache struct {
 	vm      []VMLine
 	sandbox []SandboxRow
 	names   string
+	// fromCatalog marks rows built from a verified catalog: the catalog's
+	// decisions can change what is offered, so such a row is never reused
+	// without re-reading the catalog state.
+	fromCatalog bool
 }
 
 // SetRegistryFactory replaces the GitHub/GHCR client with another Registry built from the token (integration tests
@@ -183,14 +188,25 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	s.mu.Lock()
 	c := s.cache
 	s.mu.Unlock()
-	if c != nil && !refresh && now().Sub(c.at) < cacheTTL && c.names == key {
+	// The catalog state (and with it the offered lines of an approved entry)
+	// is resolved even on a cache hit: a decision written by another replica
+	// must not hide behind this cache. With no verified catalog the read is a
+	// cheap local check, the cache still saves the registry calls.
+	var sel catalogSelection
+	if s.Catalog != nil {
+		var err error
+		if sel, err = s.Catalog.read(ctx, refresh); err != nil {
+			return nil, err
+		}
+	}
+	if c != nil && !refresh && now().Sub(c.at) < cacheTTL && c.names == key && (s.Catalog == nil || sel.document == nil || !c.fromCatalog) {
 		vm, sb, checkedAt = cloneVM(c.vm), cloneSB(c.sandbox), c.at
 	} else {
 		reg, client, err := s.registry(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if vm, err = s.discoverVM(ctx, reg); err != nil {
+		if vm, err = sel.discoverVM(ctx, reg, PortalVersion); err != nil {
 			return nil, err
 		}
 		if sb, err = DiscoverSandbox(ctx, reg, sandboxNames); err != nil {
@@ -201,7 +217,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		}
 		checkedAt = now()
 		s.mu.Lock()
-		s.cache = &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), names: key}
+		s.cache = &discoveryCache{at: checkedAt, vm: cloneVM(vm), sandbox: cloneSB(sb), names: key, fromCatalog: sel.document != nil}
 		s.mu.Unlock()
 	}
 	out := &Discovery{VM: vm, Sandbox: sb, CheckedAt: checkedAt.UTC(), RateLimit: rl, Providers: []ProviderStatus{}}
@@ -219,19 +235,73 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	return out, nil
 }
 
-// discoverVM reads the catalog reader's state (it coalesces its own refresh
-// and carries the 2-minute cache into the last-good fallback) and offers the
-// built-in lines' images from the verified catalog; with no verified catalog
-// it is exactly the v0.15.1 DiscoverVM path.
-func (s *Service) discoverVM(ctx context.Context, reg Registry) ([]VMLine, error) {
+// refuseNonBuiltin answers 409 catalog_entry_not_approved for a package that
+// is not compiled in, nil for a built-in one.
+func refuseNonBuiltin(pkg string) error {
+	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
+		return lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
+	}
+	return nil
+}
+
+// catalogGate is the import gate of design 7: a catalog in a fetching mode
+// decides which packages may be imported. It resolves the current verified
+// snapshot (its own read coalesces the refresh) and the stored decisions
+// together, so an approval and a rejection cannot mix with an old document.
+func (s *Service) catalogGate(ctx context.Context, pkg string) (catalogMark, bool, *catalogEntry, error) {
+	// No reader (mode off) or no reference (off, placeholder floor): there is
+	// no catalog and so no approval. Only a compiled-in package may import,
+	// exactly as in v0.15.1; the artifact contract accepts any slug of a known
+	// family, so this gate is what keeps a catalog-only package out.
 	if s.Catalog == nil {
-		return DiscoverVM(ctx, reg)
+		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
+	}
+	if _, enabled := s.Catalog.store.policy.reference(); !enabled {
+		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
 	}
 	sel, err := s.Catalog.read(ctx, false)
 	if err != nil {
-		return nil, err
+		return catalogMark{}, false, nil, err
 	}
-	return sel.discoverVM(ctx, reg, PortalVersion)
+	// No verified catalog (unreachable with no last-good, off, refused): the
+	// v0.15.1 path — only the compiled-in packages are importable. A
+	// catalog-only package is refused like an unapproved one (nothing
+	// non-built-in may be imported without a verified catalog and an
+	// approval); a built-in package falls through to the legacy listing.
+	if sel.document == nil || sel.store.db == nil {
+		if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
+			return catalogMark{}, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
+		}
+		return catalogMark{}, false, nil, nil
+	}
+	items, active, err := sel.store.inventory(ctx, PortalVersion)
+	if err != nil {
+		return catalogMark{}, false, nil, err
+	}
+	for _, item := range items {
+		if item.entry.Package != pkg {
+			continue
+		}
+		if item.state != stateBuiltin && item.state != stateApproved {
+			return active, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved",
+				"Review and approve this package in the VM catalog before importing it")
+		}
+		e := item.entry
+		if item.state == stateBuiltin {
+			// The catalog may only add images to a built-in; the import keeps
+			// the legacy listing path exactly as before.
+			return active, true, nil, nil
+		}
+		return active, true, &e, nil
+	}
+	// Not in the verified catalog at all: only a compiled-in package may fall
+	// back to the legacy listing (a package that exists nowhere is refused,
+	// and an approved entry that left the catalog is gone, not importable).
+	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
+		return active, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved",
+			"Review and approve this package in the VM catalog before importing it")
+	}
+	return active, true, nil, nil
 }
 
 // CatalogStatus is the read-only catalog state for the admin page
@@ -480,6 +550,26 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	} else if b != nil {
 		return nil, ErrBlocklisted
 	}
+	// The catalog gate first (design 7): a non-approved, non-built-in package
+	// is refused before any registry read.
+	_, _, entry, err := s.catalogGate(ctx, req.Package)
+	if err != nil {
+		return nil, err
+	}
+	var minimum *catalogEntry
+	if entry != nil {
+		found := false
+		for _, img := range entry.Images {
+			if img.Digest == req.Digest {
+				found = true
+			}
+		}
+		if !found {
+			return nil, lcErr(http.StatusConflict, "catalog_image_missing",
+				"This digest is not offered by the current catalog for this package; refresh the template list")
+		}
+		minimum = entry
+	}
 	reg, _, err := s.registry(ctx)
 	if err != nil {
 		return nil, err
@@ -507,6 +597,11 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	p := VMPayload{Version: 1, Package: v.Package, Tag: v.Tag, Digest: v.Digest, DiskDigest: v.DiskDigest, DiskBytes: v.DiskBytes,
 		VirtualSizeBytes: v.Manifest.Disk.VirtualSizeBytes, OS: v.Manifest.OS, Variant: v.Manifest.Variant, KubernetesVersion: v.Manifest.KubernetesVersion,
 		BuildVersion: v.Manifest.BuildVersion, ServiceID: req.ServiceID, Node: req.Node, ImportStorage: req.ImportStorage, DiskStorage: req.DiskStorage}
+	// An approved catalog entry's minimum resources reach the template (design
+	// 7); a built-in import keeps the family default 2/2048.
+	if minimum != nil {
+		p.MinVCPU, p.MinMemoryMiB = minimum.MinVCPU, minimum.MinMemoryMiB
+	}
 	if err := p.Validate(); err != nil {
 		return nil, refusal(err.Error())
 	}

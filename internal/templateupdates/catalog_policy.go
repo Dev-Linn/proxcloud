@@ -167,4 +167,7 @@ func (p catalogPolicy) nextMark(highest, candidate catalogMark, times catalogSig
 var (
 	errCatalogEquivocation = errors.New("catalog_equivocation")
 	errCatalogDowngrade    = errors.New("catalog_downgrade")
+	// errCatalogRevokedLocally: this digest was retired by an audited serial
+	// reset (design 6.3); it is refused from the pointer, a pin and a mirror.
+	errCatalogRevokedLocally = errors.New("catalog_revoked_locally")
 )
