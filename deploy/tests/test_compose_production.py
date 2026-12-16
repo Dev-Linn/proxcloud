@@ -516,6 +516,14 @@ class ComposeFileTests(unittest.TestCase):
         for key, variable in FEATURES.values():
             with self.subTest(variable=variable):
                 self.assertEqual(re.findall(r"(?m)^      %s: (.+)$" % variable, self.text), ["${%s:-false}" % key])
+        # The VM catalog mode: optional .env keys, the API's default when absent (follow, no pin).
+        self.assertEqual(re.findall(r"(?m)^      PROXCLOUD_TEMPLATE_UPDATES_CATALOG: (.+)$", self.text),
+                         ["${TEMPLATE_UPDATES_CATALOG:-follow}"])
+        self.assertEqual(re.findall(r"(?m)^      PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST: (.+)$", self.text),
+                         ["${TEMPLATE_UPDATES_CATALOG_DIGEST:-}"])
+        script = (COMPOSE / SCRIPT).read_text()
+        for key in ("TEMPLATE_UPDATES_CATALOG", "TEMPLATE_UPDATES_CATALOG_DIGEST"):
+            self.assertIn("-u %s " % key if key.endswith("CATALOG") else "-u %s)" % key, script)
         # Still not configurable here: they keep the API's own default (off).
         for variable in ("PROXCLOUD_JOBS_DEBUG_TRIGGERS", "PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED"):
             self.assertNotIn(variable, self.text)
@@ -737,6 +745,8 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual(api["PROXCLOUD_ENCRYPTION_DEFAULT_KEY"], values["ENCRYPTION_KEY"])
         for _, variable in FEATURES.values():
             self.assertEqual(api[variable], "false")
+        self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], "follow")
+        self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"], "")
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
         config = services["keycloak-config"]["environment"]
         self.assertEqual(config["PROXCLOUD_SELF_ADMIN_BASE_URL"], "https://admin.cloud.example.com")
@@ -1196,6 +1206,23 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ENCRYPTION_KEY", result.stderr)  # the back-it-up warning, once
         return install
+
+    def test_the_vm_catalog_mode_comes_from_env(self):
+        # The two optional .env keys reach the API (docs/template-updates.md, 2a); a shell variable does not.
+        install = self.installed()
+        if not shutil.which("docker") or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
+            if os.environ.get("CI"):
+                self.fail("the Docker Compose plugin is required in CI")
+            self.skipTest("no Docker Compose plugin")
+        env = install.dir / ".env"
+        pin = "sha256:" + "a" * 64
+        env.write_text(env.read_text() + "TEMPLATE_UPDATES_CATALOG=pinned\nTEMPLATE_UPDATES_CATALOG_DIGEST=%s\n" % pin)
+        shell = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PROXCLOUD_", "TEMPLATE_"))}
+        result = subprocess.run(["docker", "compose", "--env-file", ".env", "--profile", "internal", "config", "--format", "json"],
+                                cwd=install.dir, capture_output=True, text=True, timeout=60, env=shell)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        api = json.loads(result.stdout)["services"]["api"]["environment"]
+        self.assertEqual((api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"]), ("pinned", pin))
 
     def test_a_failed_first_run_does_not_disarm_the_project_guard(self):
         install = Install(self)
