@@ -6,6 +6,7 @@ import { ApiError } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
 import { mockPlatform, publishAllState } from "./platform"
+import { oneShot } from "../oneshot"
 import {
   detectedStorages, importedTemplates, proposedProfiles, seedFlavors, seedPricePlan, seedQuota, setupChecks, templateDiscovery, templatePlacement,
 } from "../fixtures/setup"
@@ -226,26 +227,152 @@ on("GET /admin/template-updates/status", () => ({
     vmUpdatesEnabled: mockSetup.templateFlag, sandboxMirrorEnabled: false,
   },
 }))
-on("GET /admin/template-updates", () => ({ data: templateDiscovery }))
-// The signed catalog panel in the follow default (docs/template-updates.md): mode, source, the
-// verified header and the built-in entries with one catalog-only row. Read-only, no actions.
-on("GET /admin/template-updates/catalog", () => ({
-  data: {
-    mode: "follow", source: "last_good", serial: "20261212093000", signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
+on("GET /admin/template-updates", () => ({ data: mocked("GET /admin/template-updates", () => templateDiscovery) }))
+// The signed catalog panel in the follow default (docs/template-updates.md §2a): mode, source, the
+// verified header, the entries with their approval state and the withdrawal list. The decision
+// handlers below change the stored decisions like the server (the snapshot serial + digest and the
+// row's revision are checked; decisions are not repeated on builtin/unsupported rows).
+let catalogRev = 0
+const catalogSnapshot = {
+  serial: "20261212093000",
+  digest: "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+}
+const catalogEntries: Doc[] = [
+  { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", newest: "ubuntu-2404-os-20261110-aabbccddeeff", images: 2 },
+  { package: "proxcloud-vm-cachyos-desktop", displayName: "CachyOS Desktop", family: "cachyos", slug: "cachyos-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "bb", newest: "cachyos-desktop-os-rolling-ccddeeffaabb", images: 1 },
+  { package: "proxcloud-vm-ubuntu-2404-desktop", displayName: "Ubuntu 24.04 Desktop", family: "ubuntu", slug: "ubuntu-2404-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "new", trustHash: "cc", newest: "ubuntu-2404-desktop-os-20261110-ddeeffaabbcc", images: 1 },
+  { package: "proxcloud-vm-ubuntu-2404-minimal", displayName: "Ubuntu 24.04 Minimal", family: "ubuntu", slug: "ubuntu-2404-minimal", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "gone", trustHash: "dd", revision: "r-gone-1", images: 0, approvedBy: "admin@example.com", approvedAt: "2026-11-20T10:00:00Z" },
+]
+const catalogWithdrawn: Doc[] = [{ package: "proxcloud-vm-ubuntu-2604", digest: "sha256:1234", since: "2026-12-01", reason: "orphan files (known issue)" }]
+// The stored high-water mark the serial reset confirms (the shown catalog may differ from it).
+const catalogRecovery: Doc = { serial: "20261212093000", digest: "sha256:9999999999999999999999999999999999999999999999999999999999999999" }
+// The one immutable digest the mock accepts as reset target (the "verified" catalog).
+const catalogTargetDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+// The accepted upload's proof (air-gapped upload, design 6.5): while set the
+// status reports the source as "uploaded"; an accepted upload or an uploaded
+// serial reset re-marks it, a fetched one clears it (as the server does).
+let catalogLastUpload: Doc | undefined
+// The accepted upload's catalog serial (the server's high-water mark never goes back).
+const catalogUploadSerial = "20261213120000"
+function catalogStatus() {
+  // oneShot.flip: the catalog "flipped" after the page read it — this read says preview
+  // where the cached one said stable (docs §2a: the preview gate reads the current catalog).
+  const u = catalogEntries.find((e) => e.package === "proxcloud-vm-ubuntu-2404")
+  return {
+    mode: "follow", source: catalogLastUpload ? "uploaded" : "last_good", serial: catalogSnapshot.serial, signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
     ageSeconds: 86400, sourceCommit: "0123456789abcdef0123456789abcdef01234567", runRef: "https://github.com/mutex-solutions/proxcloud/actions/runs/123456",
-    digest: "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", verification: "verified",
+    digest: catalogSnapshot.digest, verification: "verified",
     verificationNote: "Signed by vm-catalog.yml on main", floor: "20261210000000", catalogAgeDays: 1,
-    entries: [
-      { package: "proxcloud-vm-ubuntu-2404", displayName: "Ubuntu 24.04", family: "ubuntu", slug: "ubuntu-2404", variant: "server", stability: "stable", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "aa", newest: "ubuntu-2404-os-20261110-aabbccddeeff", images: 2 },
-      { package: "proxcloud-vm-cachyos-desktop", displayName: "CachyOS Desktop", family: "cachyos", slug: "cachyos-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "builtin", trustHash: "bb", newest: "cachyos-desktop-os-rolling-ccddeeffaabb", images: 1 },
-      { package: "proxcloud-vm-ubuntu-2404-desktop", displayName: "Ubuntu 24.04 Desktop", family: "ubuntu", slug: "ubuntu-2404-desktop", variant: "desktop", stability: "preview", minPortal: "0.15.2", deprecated: false, state: "new", trustHash: "cc", newest: "ubuntu-2404-desktop-os-20261110-ddeeffaabbcc", images: 1 },
-    ],
-    withdrawn: [{ package: "proxcloud-vm-ubuntu-2604", digest: "sha256:1234", since: "2026-12-01", reason: "orphan files (known issue)" }],
-  },
-}))
+    registry: "mirror.internal:5000",
+    lastUpload: catalogLastUpload,
+    recovery: catalogRecovery,
+    entries: catalogEntries.map((e) => ({ ...e, stability: oneShot.flip && e === u ? "preview" : e.stability, revision: e.revision ?? undefined })),
+    withdrawn: catalogWithdrawn,
+  }
+}
+// State a spec may override in full through recordCalls (a map of override keys, e.g. the
+// catalog GET or the template publish POST): with an entry the mock's own handler serves
+// the spec's object verbatim instead of its fixture/state. The mutable catalog fixtures
+// (decisions, the serial reset) keep their server-like behaviour when there is no entry.
+export const mockCatalog = { override: {} as Record<string, unknown> }
+const mocked = <T>(key: string, make: () => T): T => (key in mockCatalog.override ? (mockCatalog.override[key] as T) : make())
+on("GET /admin/template-updates/catalog", () => ({ data: mocked("GET /admin/template-updates/catalog", catalogStatus) }))
+for (const action of ["approve", "reject", "reset"]) {
+  on(`POST /admin/template-updates/catalog/entries/:pkg/${action}`, ({ params, opts }) => {
+    // One-shot refusals: a spec sets the shared counter (mocks/oneshot) through recordCalls.
+    if (oneShot.n > 0) {
+      oneShot.n--
+      throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_snapshot_changed" })
+    }
+    const e = catalogEntries.find((x) => x.package === params.pkg)
+    if (!e) throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_entry_missing" })
+    const b = (opts.body ?? {}) as Doc
+    // The decision is bound to the snapshot the panel displayed and the row's revision.
+    if (b.serial !== catalogSnapshot.serial || b.digest !== catalogSnapshot.digest) {
+      throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_snapshot_changed" })
+    }
+    if ((b.revision ?? "") !== (e.revision ?? "")) {
+      throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_decision_changed" })
+    }
+    if (e.state === "builtin" || e.state === "unsupported") {
+      throw new ApiError(409, 409, "This entry is not eligible for a catalog decision.", { code: "catalog_builtin" })
+    }
+    if (action !== "reset" && b.trustHash !== e.trustHash) {
+      throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_entry_changed" })
+    }
+    if (action === "reset") {
+      // A gone entry keeps its stored decision row (and its revision) until it is reset.
+      if (e.state === "new") throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
+      if (!e.revision || b.revision !== e.revision) throw new ApiError(409, 409, "The catalog or decision has changed. Reload the catalog and review the entry again.", { code: "catalog_no_decision" })
+      e.revision = undefined
+      delete e.approvedBy
+      delete e.approvedAt
+      e.state = "new"
+    } else {
+      // Only an approve of a preview entry needs the acknowledgement (catalog_action.go).
+      if (action === "approve" && e.stability === "preview" && !b.acknowledgePreview) {
+        throw new ApiError(409, 409, "Acknowledge the preview before approving this entry.", { code: "preview_not_acknowledged" })
+      }
+      e.revision = String(++catalogRev).padStart(24, "0")
+      e.state = action === "approve" ? "approved" : "rejected"
+      e.approvedBy = "admin@example.com"
+      e.approvedAt = new Date().toISOString()
+    }
+    return { data: { package: e.package, action, serial: catalogSnapshot.serial } }
+  })
+}
+// The air-gapped upload (design 6.5): {catalog, manifest, bundle} base64, verified
+// offline. The mock checks the three fields are present non-empty base64 and
+// accepts, moving the source to "uploaded" (the refreshed GET catalog proves
+// the page re-read it). __uploadRefuse arms one refusal through recordCalls.
+on("POST /admin/template-updates/catalog/upload", ({ opts }) => {
+  if (oneShot.uploadRefuse > 0) {
+    oneShot.uploadRefuse--
+    throw new ApiError(409, 409, "The catalog did not pass verification or the site's catalog policy.", { code: "catalog_signature_invalid" })
+  }
+  const b = (opts.body ?? {}) as Doc
+  for (const k of ["catalog", "manifest", "bundle"]) {
+    if (!b[k] || !/^[A-Za-z0-9+/]+={0,2}$/.test(String(b[k]))) {
+      throw new ApiError(400, 400, "The uploaded catalog.json, manifest.json and bundle.json are malformed or out of bounds.", { code: "catalog_invalid_upload" })
+    }
+  }
+  catalogLastUpload = { actor: "admin@example.com", at: "2026-12-15T08:00:00Z" }
+  return { data: { serial: catalogUploadSerial, digest: catalogTargetDigest } }
+})
+on("POST /admin/template-updates/catalog/serial/reset", ({ opts }) => {
+  const b = (opts.body ?? {}) as Doc
+  const h = b.highest ?? {}
+  if (!h.serial || !h.digest || b.confirmSerial !== h.serial || h.serial !== catalogRecovery.serial || h.digest !== catalogRecovery.digest) {
+    throw new ApiError(400, 400, "Confirm the stored serial, supply a different target digest and give a reason.", { code: "catalog_confirmation_required" })
+  }
+  if (!/^sha256:[0-9a-f]{64}$/.test(String(b.digest ?? "")) || b.digest === catalogRecovery.digest) {
+    throw new ApiError(409, 409, "The verified target must have an older serial.", { code: "catalog_invalid_recovery_target" })
+  }
+  // The full policy runs offline: a wrong or unverifiable digest answers catalog_check_failed.
+  if (b.digest !== catalogTargetDigest) {
+    throw new ApiError(503, 503, "Could not confirm catalog recovery. Reload the catalog status before trying again.", { code: "catalog_check_failed" })
+  }
+  if (!String(b.reason ?? "").trim()) {
+    throw new ApiError(400, 400, "Confirm the stored serial, supply a different target digest and give a reason.", { code: "catalog_invalid_recovery_request" })
+  }
+  // An uploaded target (design 6.5): all three files or none, each non-empty
+  // base64, nothing fetched; the target digest is the uploaded manifest's digest.
+  const uploaded = ["catalog", "manifest", "bundle"].map((k) => b[k])
+  if (uploaded.some((v) => v !== undefined)) {
+    if (uploaded.some((v) => !v || !/^[A-Za-z0-9+/]+={0,2}$/.test(String(v)))) {
+      throw new ApiError(400, 400, "An uploaded target needs the catalog.json, the manifest.json and the bundle.", { code: "catalog_invalid_upload" })
+    }
+    catalogLastUpload = { actor: "admin@example.com", at: "2026-12-15T08:00:00Z" }
+  } else {
+    catalogLastUpload = undefined // a fetched reset clears the upload proof
+  }
+  catalogRecovery.serial = "20261211080000"
+  catalogRecovery.digest = b.digest
+  return { data: { serial: catalogRecovery.serial, digest: catalogRecovery.digest } }
+})
 on("GET /admin/template-updates/history", () => ({ data: { items: [], jobs: {} } }))
 on("GET /admin/template-updates/placement/:serviceId", () => ({ data: templatePlacement }))
-on("GET /admin/template-updates/templates", () => ({ data: { items: templates, smokes: [], vmUpdatesEnabled: mockSetup.templateFlag } }))
+on("GET /admin/template-updates/templates", () => ({ data: mocked("GET /admin/template-updates/templates", () => ({ items: templates, smokes: [], vmUpdatesEnabled: mockSetup.templateFlag })) }))
 
 on("POST /admin/template-updates/vm", ({ opts }) => {
   const b = (opts.body ?? {}) as Doc
@@ -262,10 +389,22 @@ on("POST /admin/template-updates/vm", ({ opts }) => {
 })
 
 on("POST /admin/template-updates/templates/:id/publish", ({ params, opts }) => {
+  if ("POST /admin/template-updates/templates/:id/publish" in mockCatalog.override) {
+    // A spec drives this call itself (for example the preview acknowledgement refusal).
+    const o = mockCatalog.override["POST /admin/template-updates/templates/:id/publish"] as { apiError?: { status: number; message: string; details?: Record<string, unknown> } }
+    if (o?.apiError) throw new ApiError(o.apiError.status, o.apiError.status, o.apiError.message, o.apiError.details)
+    return { data: o }
+  }
   const t = templates.find((x: Doc) => x.id === params.id)
   if (!t) throw new ApiError(404, 404, "Template not found")
   if ((opts.body as Doc | undefined)?.confirmDigest !== t.digest) throw new ApiError(400, 400, "confirmDigest must repeat the template's digest")
   if (!t.actions.publish) throw new ApiError(409, 409, "Publish needs a passing smoke test of this template")
+  // The preview gate of the current catalog (docs §2a): an image of a preview entry publishes only
+  // with the explicit acknowledgement.
+  const entry = catalogEntries.find((e) => e.package === t.package)
+  if (entry?.stability === "preview" && !(opts.body as Doc | undefined)?.acknowledgePreview) {
+    throw new ApiError(409, 409, "This entry is preview: runtime acceptance of the image is owed; smoke-test it, then acknowledge to publish", { code: "preview_not_acknowledged" })
+  }
   t.state = "published_default"
   t.actions = { ...t.actions, publish: false, withdraw: true }
   return { data: { complete: true, providers: [] } }
@@ -297,9 +436,25 @@ function publishAllReport(serviceId: string, digest: string, act: boolean) {
 }
 on("GET /admin/template-updates/publish-all", ({ query }) => ({ data: publishAllReport(query.get("serviceId") ?? "", query.get("digest") ?? "", false) }))
 on("POST /admin/template-updates/publish-all", ({ opts }) => {
+  if ("POST /admin/template-updates/publish-all" in mockCatalog.override) {
+    const o = mockCatalog.override["POST /admin/template-updates/publish-all"] as { apiError?: { status: number; message: string; details?: Record<string, unknown> } }
+    if (o?.apiError) throw new ApiError(o.apiError.status, o.apiError.status, o.apiError.message, o.apiError.details)
+    return { data: o }
+  }
   const b = (opts.body ?? {}) as Doc
   if (!mockSetup.templateFlag) throw new ApiError(409, 409, "vm_updates_disabled")
   if (b.confirmDigest !== b.digest) throw new ApiError(400, 400, "Confirm the exact digest to publish")
+  // The withdrawal and preview gates run before any node is touched (docs §2a); the list is
+  // the current catalog's (a spec's catalog override replaces it).
+  const withdrawnNow = (mocked("GET /admin/template-updates/catalog", catalogStatus).withdrawn ?? catalogWithdrawn) as Doc[]
+  const up = withdrawnNow.find((w) => w.digest === b.digest)
+  if (up) {
+    throw new ApiError(409, 409, `The publisher withdrew this digest upstream (${up.reason}); choose another image`, { code: "digest_withdrawn_upstream", reason: up.reason, since: up.since })
+  }
+  const entry = catalogEntries.find((e) => e.package === b.package)
+  if (entry?.stability === "preview" && !b.acknowledgePreview) {
+    throw new ApiError(409, 409, "This entry is preview: runtime acceptance of the image is owed; smoke-test it, then acknowledge to publish", { code: "preview_not_acknowledged" })
+  }
   return { data: publishAllReport(b.serviceId, b.digest, true) }
 })
 

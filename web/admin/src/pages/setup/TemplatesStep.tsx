@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { integrationChanged } from "@/lib/integration-cache"
+import { type CatalogStatus } from "@/lib/useTemplateCatalog"
 import { STATE, type Placement, type Status, type TemplateState, type Templates, type VMLine } from "@/pages/system/TemplateUpdatesPage"
 import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard, errMsg, useClusterInfo, useInvalidateSetup, type SetupStep } from "./common"
 
@@ -252,8 +253,10 @@ function SmokeForm({ serviceId, stored }: { serviceId: string; stored: Record<st
 
 function ImportForm({ serviceId, onQueued }: { serviceId: string; onQueued: () => void }) {
   const disc = useQuery({ queryKey: ["tu-discovery", 0], queryFn: () => apiFetch<{ vm: VMLine[] }>(BASE), retry: false })
+  const catalog = useQuery({ queryKey: ["tu-catalog", 0], queryFn: () => apiFetch<CatalogStatus>(`${BASE}/catalog`), retry: false })
   const placement = useQuery({ queryKey: ["tu-placement", serviceId], queryFn: () => apiFetch<Placement>(`${BASE}/placement/${encodeURIComponent(serviceId)}`) })
   const lines = (disc.data?.vm ?? []).filter((l) => l.variant === "os" && l.latest && !l.latestWithdrawn)
+  const newCatalog = (catalog.data?.entries ?? []).filter((e) => e.state === "new").length
   const nodeOpts = placement.data?.nodes ?? []
   const [picked, setPicked] = useState<string[]>([])
   const [nodes, setNodes] = useState<string[]>([])
@@ -289,6 +292,13 @@ function ImportForm({ serviceId, onQueued }: { serviceId: string; onQueued: () =
             <span className="font-mono text-xs text-muted-foreground">{l.latest!.tag} @{short(l.latest!.digest)}</span>
           </label>
         )) : <p className="text-sm text-muted-foreground">No published OS image was found.</p>}
+        {newCatalog > 0 && (
+          <p className="text-sm text-muted-foreground">
+            {newCatalog} catalog-only image{newCatalog > 1 ? "s" : ""} in the signed catalog:{" "}
+            <Link to="/system/template-updates" className={`${LINK} underline underline-offset-4`}>review in Template updates</Link>{" "}
+            (an admin approves them before they can be imported; preview entries are never preselected here).
+          </p>
+        )}
       </fieldset>
       <fieldset className="grid gap-2">
         <legend className="mb-1 text-sm font-medium">Nodes</legend>

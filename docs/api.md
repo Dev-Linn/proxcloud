@@ -1010,6 +1010,39 @@ name is the name of its server in the project, and `node_groups[].progress.machi
 machines that need attention. [managed-k8s.md](managed-k8s.md#a-worker-that-does-not-join) has the
 limits.
 
+Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/catalog/upload`
+(`admin:service:manage`, audited `template_catalog.uploaded` with the actor and the before/after marks)
+with `{"catalog": "<base64 catalog.json>", "manifest": "<base64 manifest.json>", "bundle": "<base64 bundle.json>"}`
+— the artifact's three exact files, `manifest.json` being what `oras manifest fetch …@<digest>` prints —
+each field bounded after decoding (256 KiB, 64 KiB, 64 KiB; the JSON body is bounded to the three
+fields as base64 plus the envelope, and the serial reset with the same fields shares that bound). The three files are bound together before
+verification exactly as the registry fetch path binds its responses (the manifest's sha256 is the
+accepted digest, its `catalog.json` layer must name the uploaded document, the bundle's statement
+subject must be that manifest digest) and the bytes are verified offline with the embedded Sigstore
+trusted root — no TUF refresh, no registry request — with the same identity policy, serial rules and
+acceptance path as a fetched catalog, in one transaction under the catalog lock. `200`
+`{"serial": "20261212100000", "digest": "sha256:…"}`. `GET /api/v1/admin/template-updates/catalog`
+then reports the source as `uploaded` (with `lastUpload`, naming the actor of the acceptance
+that produced the stored last-good) while that upload is its origin — an accepted registry read
+clears it — and `registry` when a mirror host is configured; an uploaded serial reset re-marks
+the proof on its own actor and a fetched one clears it. A refusal carries the same fixed codes as a fetched candidate in `errors.details.code`
+(`catalog_wrong_identity`, `catalog_downgrade`, `catalog_below_floor`, `catalog_serial_future`,
+`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`), `400` for a malformed
+or unbounded body/upload field (`catalog_invalid_upload`, `catalog_invalid_size`,
+`catalog_invalid_manifest`), `409` for any policy or verification refusal of the candidate (the
+serial reset's own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at
+`409`; its request checks before anything is fetched answer `400`), `503` `catalog_check_failed`
+only when the site cannot answer (database, registry or verifier unavailable) — one mapping both
+routes share — and `409` `catalog_disabled` when the catalog mode is `off`. A refused upload is audited as one FAILURE `template_catalog.uploaded` operator event, and a
+refused serial reset as one FAILURE `template_catalog.serial_reset` operator event
+(`resourceMetadata.source` `uploaded` or `registry` by where the target came from): the real actor,
+the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
+once the document verified — never the uploaded bytes; a refusal of a malformed body records no
+candidate. The request checks before any candidate is read (a malformed HTTP body, the
+confirmation, a stale state, the pin) and a site whose database cannot be reached write no event. The same `catalog`/`manifest`/`bundle` fields
+on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
+the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
+
 Deleting a withdrawn template: `DELETE /api/v1/admin/template-updates/templates/{importId}` (`admin:service:manage`,
 no body) destroys the template VM of that import with the disks its config names and frees the import receipt. It
 answers `{"action":"delete","changed":[<vmid>],"complete":true}`, or `"unchanged": true` when the template was already

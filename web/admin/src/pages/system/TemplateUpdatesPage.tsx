@@ -2,7 +2,7 @@
 // Backed by /admin/template-updates (docs/template-updates.md). Every GitHub call uses the token of
 // the GitHub integration; without it the page asks for one instead of listing anonymously.
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -23,7 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch } from "@/lib/api"
 import { TemplateCatalogPanel } from "@/components/TemplateCatalogPanel"
-import { useTemplateCatalog } from "@/lib/useTemplateCatalog"
+import { useTemplateCatalog, type CatalogStatus } from "@/lib/useTemplateCatalog"
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useTabParam } from "@/lib/hooks"
@@ -162,6 +162,20 @@ const BASE = "/admin/template-updates"
 const short = (d?: string) => (d ? d.replace("sha256:", "").slice(0, 12) : "")
 const gib = (b: number) => `${(b / 2 ** 30).toFixed(b < 2 ** 30 ? 2 : 1)} GiB`
 
+// A refusal in plain words: the server's message with its error code, and the
+// publisher's withdrawal reason and advisory when the refusal names them
+// (digest_withdrawn_upstream carries reason/since/advisory in details).
+export function apiErrText(e: unknown): string {
+  if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e)
+  const d = e.details ?? {}
+  let text = d.code ? `${e.message} (${d.code})` : e.message
+  if (d.code === "digest_withdrawn_upstream") {
+    text += ` — withdrawn upstream${d.since ? ` since ${d.since}` : ""}${d.reason ? `: ${d.reason}` : ""}`
+    if (typeof d.advisory === "string" && d.advisory) text += ` Advisory: ${d.advisory}`
+  }
+  return text
+}
+
 function RateLimitNote({ rl }: { rl?: RateLimit }) {
   if (!rl) return null
   return (
@@ -230,7 +244,7 @@ export default function TemplateUpdatesPage() {
 
       <GitHubCard status={status.data} loading={status.isLoading} />
 
-      <TemplateCatalogPanel data={catalog.data} loading={catalog.isLoading} error={catalog.error} />
+      <TemplateCatalogPanel data={catalog.data} loading={catalog.isLoading} error={catalog.error} canManage={canManage} />
 
       {configured && (
         <Tabs value={tab} onValueChange={setTab} className="mt-4">
@@ -256,7 +270,7 @@ export default function TemplateUpdatesPage() {
             <VMTab rows={disc.data?.vm} loading={disc.isLoading} canManage={canManage} enabled={!!status.data?.vmUpdatesEnabled} onUpdate={setTarget} onPublishAll={setPublishAll} />
           </TabsContent>
           <TabsContent value="imported">
-            <ImportedTab data={templates.data} loading={templates.isLoading} canManage={canManage} onAction={(kind, t) => setAction({ kind, t })} />
+            <ImportedTab data={templates.data} loading={templates.isLoading} canManage={canManage} catalog={catalog.data} onAction={(kind, t) => setAction({ kind, t })} />
           </TabsContent>
           <TabsContent value="sandbox">
             <SandboxTab rows={disc.data?.sandbox} loading={disc.isLoading} state={sbx.data} enabled={sbxEnabled} canManage={canManage}
@@ -296,7 +310,7 @@ export default function TemplateUpdatesPage() {
       )}
 
       {publishAll && (
-        <PublishAllDialog line={publishAll} onClose={() => {
+        <PublishAllDialog line={publishAll} catalog={catalog.data} onClose={() => {
           setPublishAll(null)
           void qc.invalidateQueries({ queryKey: ["tu-templates"] })
           void qc.invalidateQueries({ queryKey: ["tu-discovery"] })
@@ -308,6 +322,7 @@ export default function TemplateUpdatesPage() {
         <LifecycleDialog
           kind={action.kind}
           t={action.t}
+          catalog={catalog.data}
           onClose={() => setAction(null)}
           onDone={() => {
             setAction(null)
@@ -486,7 +501,7 @@ function VMUpdateDialog({ line, onClose, onQueued }: { line: VMLine; onClose: ()
       toast.success("Import queued")
       onQueued()
     },
-    onError: (e) => toast.error(e instanceof ApiError || e instanceof Error ? e.message : String(e)),
+    onError: (e) => toast.error(apiErrText(e)),
   })
   const ready = serviceId && node && importStorage && diskStorage && confirm.trim() === latest.digest
 
@@ -602,7 +617,7 @@ export const NODE_STATE: Record<string, { label: string; variant: "default" | "s
 // PublishAllDialog drives one digest to published on every node of a provider. The server does one step per POST
 // (publish what passed, then start at most one import or smoke test); the dialog reads the report every 15 s and
 // posts again while the report says "advance". Closing it pauses: nothing runs in the background.
-function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void }) {
+function PublishAllDialog({ line, catalog, onClose }: { line: VMLine; catalog?: CatalogStatus; onClose: () => void }) {
   const latest = line.latest!
   const providers = useQuery({ queryKey: ["tu-providers"], queryFn: () => apiFetch<Provider[]>("/admin/service") })
   const pve = useMemo(() => (providers.data ?? []).filter((p) => p.config?.provider === "proxmox" && p.status !== "DISABLED"), [providers.data])
@@ -613,6 +628,11 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
   // tries again. stepError is the failure of an advance that had already published a node: the report came with it.
   const [halted, setHalted] = useState(false)
   const [stepError, setStepError] = useState("")
+  // The current catalog lists this package as preview: every publish of the advance needs the
+  // acknowledgement, which the operator gives here before the first advance (the gate reads
+  // the catalog again at publish time; a 409 preview_not_acknowledged stops the advance readably).
+  const preview = !!catalog?.entries.some((e) => e.package === line.package && e.stability === "preview")
+  const [ackPreview, setAckPreview] = useState(false)
   const fromPost = useRef(false)
   const qc = useQueryClient()
   const key = ["tu-publish-all", serviceId, latest.digest]
@@ -629,7 +649,7 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
   })
   const advance = useMutation({
     mutationFn: () => apiFetch<PublishAllReport>(`${BASE}/publish-all`, {
-      method: "POST", body: { serviceId, package: latest.package, digest: latest.digest, confirmDigest: confirm.trim() },
+      method: "POST", body: { serviceId, package: latest.package, digest: latest.digest, confirmDigest: confirm.trim(), ...(ackPreview ? { acknowledgePreview: true } : {}) },
     }),
     onSuccess: (r) => {
       fromPost.current = true
@@ -637,7 +657,15 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
       setStepError(r.error ? `${r.error.message} (${r.error.code})` : "")
       if (r.error || r.nodes.some((n) => n.state === "publish_failed")) setHalted(true)
     },
-    onError: () => setHalted(true),
+    onError: (e) => {
+      setHalted(true)
+      // A refusal that stopped the advance (for example digest_withdrawn_upstream)
+      // is read in the dialog, not only in a toast. A preview gate the cached
+      // catalog did not foresee (the entry flipped to preview, or the cache was
+      // stale) refreshes the catalog so the checkbox and the rows go on.
+      if (e instanceof ApiError && e.details?.code === "preview_not_acknowledged") void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
+      setStepError(apiErrText(e))
+    },
   })
   const { mutate, isPending } = advance
   const next = report.data?.next
@@ -647,7 +675,12 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
   }, [started, halted, isPending, next, stamp, mutate])
 
   const r = report.data
-  const err = advance.error ?? report.error ?? (stepError ? new Error(stepError) : null)
+  // The API error of an advance is shown through apiErrText: its code and (for a
+  // withdrawal) the publisher's reason, since and advisory ride along.
+  const err = advance.error ? new Error(apiErrText(advance.error)) : report.error ?? (stepError ? new Error(stepError) : null)
+  // A preview gate the cached catalog did not foresee: the halted state offers the
+  // acknowledgement, and Try again carries it only once the operator ticked it.
+  const previewAsked = preview || (advance.error instanceof ApiError && advance.error.details?.code === "preview_not_acknowledged")
   const down = (r?.nodes ?? []).filter((n) => n.code === "node_down").map((n) => n.node)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -676,6 +709,15 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
                 <Label htmlFor="tu-pa-confirm">Type or paste the exact digest to confirm</Label>
                 <Input id="tu-pa-confirm" className="font-mono text-xs" placeholder={latest.digest} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
               </div>
+              {preview && (
+                <div className="flex items-start gap-2">
+                  <Checkbox id="tu-pa-ack" checked={ackPreview} onCheckedChange={(v) => setAckPreview(v === true)} />
+                  <Label htmlFor="tu-pa-ack">
+                    This entry is <b>preview</b> in the current catalog: runtime acceptance of its image is owed. I will smoke-test
+                    before tenants see it; every publish of this advance carries the acknowledgement.
+                  </Label>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -709,6 +751,15 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
                   {halted ? (stepError || advance.error ? "Stopped: the next step could not be started." : "Stopped: a publish was refused.") : r.next === "blocked" ? "Blocked: a step failed on a node and is not repeated here. Its Detail says what to do; the state is read again every 15 s and the dialog goes on when it changed." : r.next === "done" ? "Nothing more to do." : r.next === "wait" ? "Waiting for the running job; checked every 15 s." : "Advancing…"}
                 </p>
               )}
+              {halted && previewAsked && (
+                <div className="flex items-start gap-2">
+                  <Checkbox id="tu-pa-ack2" checked={ackPreview} onCheckedChange={(v) => setAckPreview(v === true)} />
+                  <Label htmlFor="tu-pa-ack2">
+                    This entry is <b>preview</b>: runtime acceptance of its image is owed. I will smoke-test
+                    before tenants see it; every publish of this advance carries the acknowledgement.
+                  </Label>
+                </div>
+              )}
               {r && !r.complete && r.versionsLine && (
                 <Alert>
                   <AlertTitle>This version does not cover every node yet</AlertTitle>
@@ -736,9 +787,9 @@ function PublishAllDialog({ line, onClose }: { line: VMLine; onClose: () => void
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Close</Button>
           {!started ? (
-            <Button disabled={!serviceId || confirm.trim() !== latest.digest} onClick={() => setStarted(true)}>Start</Button>
+            <Button disabled={!serviceId || confirm.trim() !== latest.digest || (preview && !ackPreview)} onClick={() => setStarted(true)}>Start</Button>
           ) : halted ? (
-            <Button onClick={() => { advance.reset(); setStepError(""); setHalted(false); void report.refetch() }}>Try again</Button>
+            <Button disabled={previewAsked && !ackPreview} onClick={() => { advance.reset(); setStepError(""); setHalted(false); void report.refetch() }}>Try again</Button>
           ) : null}
         </DialogFooter>
       </DialogContent>
@@ -1077,11 +1128,14 @@ export const STATE: Record<string, { label: string; variant: "default" | "second
   unknown: { label: "Unknown (cluster unreadable)", variant: "outline" },
 }
 
-function ImportedTab({ data, loading, canManage, onAction }: {
-  data?: Templates; loading: boolean; canManage: boolean; onAction: (kind: "smoke" | "publish" | "withdraw" | "delete", t: TemplateState) => void
+function ImportedTab({ data, loading, canManage, catalog, onAction }: {
+  data?: Templates; loading: boolean; canManage: boolean; catalog?: CatalogStatus; onAction: (kind: "smoke" | "publish" | "withdraw" | "delete", t: TemplateState) => void
 }) {
   const enabled = !!data?.vmUpdatesEnabled
   const why = !enabled ? "Not enabled on this site (PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED)" : !canManage ? "Needs admin:service:manage" : undefined
+  // The publisher's withdrawal list of the current verified catalog (docs §2a, D5): a template
+  // whose digest it names is never changed automatically, only flagged.
+  const withdrawnByDigest = useMemo(() => new Map((catalog?.withdrawn ?? []).map((w) => [w.digest, w])), [catalog])
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
@@ -1109,8 +1163,10 @@ function ImportedTab({ data, loading, canManage, onAction }: {
             ) : (
               data.items.map((t) => {
                 const st = STATE[t.state] ?? { label: t.state, variant: "outline" as const }
+                const up = withdrawnByDigest.get(t.digest)
                 return (
-                  <TableRow key={t.id}>
+                  <Fragment key={t.id}>
+                  <TableRow>
                     <TableCell>
                       <div className="font-medium">{t.slug}</div>
                       <div className="font-mono text-xs">{t.tag}</div>
@@ -1161,6 +1217,18 @@ function ImportedTab({ data, loading, canManage, onAction }: {
                       {t.actions.delete && <Button size="sm" variant="destructive" disabled={!canManage} title={why} onClick={() => onAction("delete", t)}>Delete…</Button>}
                     </TableCell>
                   </TableRow>
+                  {up && (
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-1 text-xs text-destructive">
+                        {t.tag} was withdrawn upstream{up.since ? ` since ${up.since}` : ""}: {up.reason}
+                        {up.advisory ? (
+                          <> <a className="underline" href={up.advisory} target="_blank" rel="noreferrer">advisory</a></>
+                        ) : null}
+                        . Nothing here changes automatically: publish and import of this digest are refused; use <b>Withdraw</b> above to take this copy out of the catalog.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  </Fragment>
                 )
               })
             )}
@@ -1174,12 +1242,21 @@ function ImportedTab({ data, loading, canManage, onAction }: {
 type ProviderOutcome = { serviceId: string; status: string; changed: number[]; remaining: number[]; nodesLosingLast?: string[]; versionsMapLine?: string; warnings?: string[] }
 type LifecycleResult = { complete?: boolean; warnings?: string[]; providers?: ProviderOutcome[]; unchanged?: boolean }
 
-function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publish" | "withdraw" | "delete"; t: TemplateState; onClose: () => void; onDone: () => void }) {
+function LifecycleDialog({ kind, t, catalog, onClose, onDone }: { kind: "smoke" | "publish" | "withdraw" | "delete"; t: TemplateState; catalog?: CatalogStatus; onClose: () => void; onDone: () => void }) {
+  const qc = useQueryClient()
   const [confirm, setConfirm] = useState("")
   const [reason, setReason] = useState("")
   const [force, setForce] = useState(false)
   const [confirmLast, setConfirmLast] = useState("")
   const [confirmNodeLoss, setConfirmNodeLoss] = useState(false)
+  const [ackPreview, setAckPreview] = useState(false)
+  // Whether the current catalog lists this package as preview (the publish gate reads the
+  // catalog at Publish time, so a 409 preview_not_acknowledged may still come without it).
+  const preview = kind === "publish" && !!catalog?.entries.some((e) => e.package === t.package && e.stability === "preview")
+  // The cached catalog may be stale (the gate reads the catalog at Publish time): a
+  // preview_not_acknowledged 409 sets this so the checkbox appears even when the read
+  // said stable.
+  const previewRef = useRef(preview)
   const [result, setResult] = useState<LifecycleResult | null>(null)
   const last = kind === "withdraw" && t.actions.lastPublished
   const nodeLoss = kind === "withdraw" ? t.actions.nodesLosingLast ?? [] : []
@@ -1188,7 +1265,7 @@ function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publis
       if (kind === "delete") return apiFetch<LifecycleResult>(`${BASE}/templates/${encodeURIComponent(t.id)}`, { method: "DELETE" })
       const path = `${BASE}/templates/${encodeURIComponent(t.id)}/${kind}`
       if (kind === "smoke") return apiFetch<LifecycleResult>(path, { method: "POST" })
-      if (kind === "publish") return apiFetch<LifecycleResult>(path, { method: "POST", body: { confirmDigest: confirm.trim() } })
+      if (kind === "publish") return apiFetch<LifecycleResult>(path, { method: "POST", body: { confirmDigest: confirm.trim(), ...(ackPreview ? { acknowledgePreview: true } : {}) } })
       return apiFetch<LifecycleResult>(path, {
         method: "POST",
         body: { reason: reason.trim(), confirmDigest: confirm.trim(), force: last && force, confirmLast: last && force ? confirmLast.trim() : "", confirmNodeLoss: nodeLoss.length > 0 && confirmNodeLoss },
@@ -1206,9 +1283,24 @@ function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publis
       onDone()
     },
     // A refused delete stays in the dialog: its message names what still uses the template.
-    onError: (e) => { if (kind !== "delete") toast.error(e instanceof ApiError || e instanceof Error ? e.message : String(e)) },
+    // Every other refusal reads with its code (and, for a withdrawal, the publisher's
+    // reason, since and advisory) — including one the cached catalog cannot foresee: a
+    // 409 preview_not_acknowledged below.
+    onError: (e) => {
+      if (kind === "publish" && e instanceof ApiError && e.details?.code === "preview_not_acknowledged") {
+        // The catalog moved since it was cached: refresh it, the refreshed row then
+        // lists the entry preview and offers the acknowledgement again.
+        void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
+        previewRef.current = true
+      }
+      toast.error(apiErrText(e))
+    },
   })
   const digestOK = kind === "smoke" || kind === "delete" || confirm.trim() === t.digest
+  // A refusal for the preview acknowledgement also offers it again: tick the box and Publish
+  // again; the body then carries acknowledgePreview.
+  const previewAsked = preview || previewRef.current
+  const previewOK = !previewAsked || ackPreview
   const reasonOK = kind !== "withdraw" || (reason.trim().length >= 8 && reason.trim().length <= 500)
   const lastOK = !last || (force && confirmLast.trim() === t.slug)
   const nodeLossOK = nodeLoss.length === 0 || confirmNodeLoss
@@ -1313,6 +1405,18 @@ function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publis
               <AlertDescription>{run.error.message}</AlertDescription>
             </Alert>
           )}
+          {previewAsked && (
+            <Alert>
+              <AlertTitle>This entry is preview in the current catalog</AlertTitle>
+              <AlertDescription className="space-y-2">
+                <p>Runtime acceptance of its image is owed. Smoke-test it, then publish with the acknowledgement.</p>
+                <div className="flex items-center gap-2">
+                  <Checkbox id="tu-ack-preview" checked={ackPreview} onCheckedChange={(v) => setAckPreview(v === true)} />
+                  <Label htmlFor="tu-ack-preview">I accept the preview state of this image and will smoke-test before tenants see it</Label>
+                </div>
+              </AlertDescription>
+            </Alert>
+          )}
           {kind !== "smoke" && kind !== "delete" && (
             <div className="space-y-1">
               <Label htmlFor="tu-lc-confirm">Type or paste the exact digest to confirm</Label>
@@ -1322,7 +1426,7 @@ function LifecycleDialog({ kind, t, onClose, onDone }: { kind: "smoke" | "publis
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button variant={kind === "withdraw" || kind === "delete" ? "destructive" : "default"} disabled={!digestOK || !reasonOK || !lastOK || !nodeLossOK || run.isPending} onClick={() => run.mutate()}>
+          <Button variant={kind === "withdraw" || kind === "delete" ? "destructive" : "default"} disabled={!digestOK || !reasonOK || !lastOK || !nodeLossOK || !previewOK || run.isPending} onClick={() => run.mutate()}>
             {run.isPending ? "Working…" : title}
           </Button>
         </DialogFooter>

@@ -1063,9 +1063,11 @@ func run() error {
 		SandboxEnabled: cfg.Jobs.TemplateUpdatesSandbox, Sandbox: templateupdates.PGSandbox{DB: pg},
 	}
 	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
-	// read once at start; "off" builds no reader and issues no catalog request at all.
+	// read once at start; "off" builds no reader and issues no catalog request at all. A bad mirror
+	// host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY) is a start error, like the mode or the pin.
 	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
-		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest, DB: pg,
+		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest,
+		Registry: cfg.Jobs.TemplateUpdatesCatalogRegistry, DB: pg,
 		Audit: func(st templateupdates.CatalogStatus) {
 			ev := audit.SystemEvent()
 			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"

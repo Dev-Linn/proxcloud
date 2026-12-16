@@ -12,7 +12,8 @@ import (
 )
 
 // Synthetic offline verifier for storage tests only. The manifest and bundle
-// here deliberately aren't real OCI/Sigstore artifacts.
+// here deliberately aren't real OCI/Sigstore artifacts: the fixture manifest
+// is the hash label of the document and the bundle is a fixed string.
 type catalogTestVerifier struct{}
 
 func (catalogTestVerifier) verifyCatalog(_ context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, error) {

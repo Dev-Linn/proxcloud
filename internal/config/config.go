@@ -147,6 +147,9 @@ type Config struct {
 		// TemplateUpdatesCatalogDigest is the sha256:<64hex> manifest the "pinned" mode reads and never the
 		// pointer. Required for "pinned", refused in the other modes.
 		TemplateUpdatesCatalogDigest string
+		// TemplateUpdatesCatalogRegistry is a mirror host (host[:port], no scheme/path/credentials) serving the
+		// same catalog repository path; the catalog and bundle fetches go to it instead of ghcr.io. "" = ghcr.io.
+		TemplateUpdatesCatalogRegistry string
 		// PlatformEnabled turns on the managed-services platform's installation routes (docs/adr/0009): its records,
 		// credentials, preflight, plan and runs. Its runner starts only with TemplateUpdatesVM on too. OFF by default until
 		// the in-platform path has run on a lab.
@@ -303,6 +306,7 @@ func Load() (*Config, error) {
 	c.Jobs.TemplateUpdatesSandbox = boolEnv("PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED") || k.Bool("proxcloud.template-updates.sandbox-enabled")
 	c.Jobs.TemplateUpdatesCatalogMode = envOr("PROXCLOUD_TEMPLATE_UPDATES_CATALOG", "follow")
 	c.Jobs.TemplateUpdatesCatalogDigest = os.Getenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST")
+	c.Jobs.TemplateUpdatesCatalogRegistry = os.Getenv("PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY")
 	c.Jobs.PlatformEnabled = boolEnv("PROXCLOUD_PLATFORM_ENABLED") || k.Bool("proxcloud.platform.enabled")
 	c.Jobs.PlatformSkipRolloutGate = boolEnv("PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE")
 	c.Jobs.WorkerConcurrency = 2

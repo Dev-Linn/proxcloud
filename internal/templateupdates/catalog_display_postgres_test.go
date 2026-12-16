@@ -163,7 +163,7 @@ func TestPGCatalogDisplayRollbackRewritesOnce(t *testing.T) {
 		TargetDigest: catalogDigest(older.Manifest), Reason: "restore"}
 	stop := errors.New("test rollback")
 	err = s.db.WithTx(ctx, func(tc context.Context) error {
-		if _, err := s.resetSerial(tc, "admin2", q, older); err != nil {
+		if _, err := s.resetSerial(tc, "admin2", q, older, false); err != nil {
 			return err
 		}
 		return stop
@@ -178,7 +178,7 @@ func TestPGCatalogDisplayRollbackRewritesOnce(t *testing.T) {
 		t.Fatalf("a rolled-back reset wrote an event: %d", len(events))
 	}
 	// The same reset, committed: the reverse event lands.
-	if _, err := s.resetSerial(ctx, "admin2", q, older); err != nil {
+	if _, err := s.resetSerial(ctx, "admin2", q, older, false); err != nil {
 		t.Fatal(err)
 	}
 	events := displayEvents(t, s)
@@ -229,7 +229,7 @@ func TestPGCatalogDisplayResetToAuditedSerial(t *testing.T) {
 	}
 	q := catalogRecovery{Highest: state.Highest, ConfirmSerial: state.Highest.Serial,
 		TargetDigest: catalogDigest(target.Manifest), Reason: "restore"}
-	if _, err := s.resetSerial(ctx, "admin2", q, target); err != nil {
+	if _, err := s.resetSerial(ctx, "admin2", q, target, false); err != nil {
 		t.Fatalf("reset to an audited serial: %v", err)
 	}
 	events := displayEvents(t, s)

@@ -28,14 +28,7 @@
   take `"acknowledgePreview": true`, or answer 409 `preview_not_acknowledged`; the acknowledgement
   is at Publish, never a re-approval. `GET /admin/template-updates/catalog` now reports the states,
   the approval's actor and time, the row `revision` the decision routes take, and the `recovery`
-  mark of the serial reset. The admin UI for the actions ships in a later pull request.
-- **Not in this release (ships with the next pull request, E2):** the refusal of digests the catalog
-  lists as withdrawn upstream — 409 `digest_withdrawn_upstream` at import, smoke and publish — and
-  the audit event `template_catalog.entry_display_changed` (a renamed, deprecated or
-  stability-moved approved entry) are **not** implemented here; nothing in this release enforces or
-  audits them. Discovery already skips a withdrawn digest with the reason
-  `digest_withdrawn_upstream` (it never offers the bytes), but the import, smoke and publish gates
-  do not refuse it yet.
+  mark of the serial reset.
 
 ### Upgrade notes
 

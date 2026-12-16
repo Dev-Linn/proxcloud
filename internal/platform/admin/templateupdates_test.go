@@ -44,6 +44,7 @@ func TestTemplateUpdatesPermissionGates(t *testing.T) {
 		{"POST", "/admin/template-updates/catalog/entries/proxcloud-vm-debian-14/reject"},
 		{"POST", "/admin/template-updates/catalog/entries/proxcloud-vm-debian-14/reset"},
 		{"POST", "/admin/template-updates/catalog/serial/reset"},
+		{"POST", "/admin/template-updates/catalog/upload"},
 		{"GET", "/admin/template-updates/placement/svc"}, {"POST", "/admin/template-updates/vm"}, {"POST", "/admin/template-updates/sandbox"},
 		{"POST", "/admin/template-updates/sandbox/rollback"}, {"GET", "/admin/template-updates/sandbox/state"}, {"GET", "/admin/template-updates/sandbox/pins"},
 		{"GET", "/admin/template-updates/templates"}, {"GET", "/admin/template-updates/blocklist"},
