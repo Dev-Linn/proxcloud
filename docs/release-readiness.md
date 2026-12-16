@@ -16,7 +16,7 @@ settings of a Kubernetes provider on save; `v0.9.1` changes no answer of the API
 `v0.5.0` contains breaking API changes against `v0.4.0`; see the [changelog](../CHANGELOG.md). This source change publishes
 nothing and performs no live acceptance; the [lab acceptance of Platform setup](#platform-setup-lab-acceptance)
 was run on `v0.7.0-rc.1`, and the [managed services lab rounds](#managed-services-lab-rounds) on builds of
-`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only; `v0.13.0` on its two release candidates, `shared` only; `v0.14.0` on its release candidate `v0.14.0-rc.1`; `v0.14.1` on its release candidate `v0.14.1-rc.1`; `v0.14.2`, which had no candidate, in a short round on CI's images of its release commit before the tag; `v0.14.3`, which had no candidate, in a short round on CI's images of its release commit `c7475537`, before the two pull requests (#825 docs, #830 template source) that its tag's commit adds; `v0.15.0-rc.1` in two rounds, on CI's images of its commit before its tag and on its published images; `v0.15.0-rc.2`, which adds the Go 1.27.5 security fix to that code and to the sandbox chart (0.2.5), in a focused round on CI's images of its commit before its tag and a round on its published images, and on the owner's site from the published `v0.14.3`; `v0.15.0` on those two candidates; `v0.15.1` on two labs on CI's images of its tagged commit before its tag; `v0.15.2-rc.1` is to have its lab round on CI's images of its commit before its tag. Check GitHub's Releases/Actions pages before choosing a deployment
+`main` before `v0.8.0`, for `v0.8.1` and `v0.8.2` on the released `v0.8.0` followed by a build of `main`, and for `v0.9.0` on a build of `main` and on its two release candidates; the fixes of `v0.9.1` were not run on a lab; `v0.10.0` on its release candidate `v0.10.0-rc.1`; `v0.10.1` on its two release candidates, without the fixes merged after the second; `v0.10.2` on its release candidate `v0.10.2-rc.1`; `v0.11.0` on its two release candidates; `v0.11.1` on its five release candidates; `v0.12.0` on its three release candidates, `separate` up to `register` only; `v0.13.0` on its two release candidates, `shared` only; `v0.14.0` on its release candidate `v0.14.0-rc.1`; `v0.14.1` on its release candidate `v0.14.1-rc.1`; `v0.14.2`, which had no candidate, in a short round on CI's images of its release commit before the tag; `v0.14.3`, which had no candidate, in a short round on CI's images of its release commit `c7475537`, before the two pull requests (#825 docs, #830 template source) that its tag's commit adds; `v0.15.0-rc.1` in two rounds, on CI's images of its commit before its tag and on its published images; `v0.15.0-rc.2`, which adds the Go 1.27.5 security fix to that code and to the sandbox chart (0.2.5), in a focused round on CI's images of its commit before its tag and a round on its published images, and on the owner's site from the published `v0.14.3`; `v0.15.0` on those two candidates; `v0.15.1` on two labs on CI's images of its tagged commit before its tag; `v0.15.2-rc.1` is to have its lab round on CI's images of its commit before its tag (a first round on the untagged `c26a85ae` found #984 and #986). Check GitHub's Releases/Actions pages before choosing a deployment
 commit.
 
 ## What is available now
@@ -340,15 +340,16 @@ labs. Offline discovery of both
 published CachyOS packages on the backport tree checked metadata, not an import or a boot. See the
 [release notes of v0.15.1](releases/v0.15.1.md) for the upgrade precautions and limits.
 
-`v0.15.2-rc.1` is the first candidate of `v0.15.2`, on `release/v0.15`. Everything it holds is in template updates:
-the OS families table (#949), the read-only signed VM catalog reader (#974; one new egress host,
-`tuf-repo-cdn.sigstore.dev`, in the fetching modes) and the Ubuntu desktop lines on the portal side (#976; their
-images are built from `main` only). Its platform BOM moves `0.15.1` to `0.15.2-rc.1` with no pin change, and its
-compiled catalog serial floor is the serial of the published, attestation-verified catalog v1. The app chart, the
-installer's pin and the Compose default stay on `v0.15.1`. Before its tag, the hand-started nightly run of
-`test.yml` runs on its commit and a lab round runs on CI's images of that commit, with the tag pushed only if both
-pass; nothing of it had run on a lab when its pull request was opened. The lists are in the
-[release notes of v0.15.2-rc.1](releases/v0.15.2-rc.1.md).
+`v0.15.2-rc.1` is the first candidate of `v0.15.2`, on `release/v0.15`. Everything it holds is in template updates: the
+OS families table (#949), the read-only signed VM catalog reader (#974; one new egress host,
+`tuf-repo-cdn.sigstore.dev`, in the fetching modes), the Ubuntu desktop lines on the portal side (#976; their images are
+built from `main` only) and two fixes of the reader's surfaces (#985, #987). Its platform BOM moves `0.15.1` to
+`0.15.2-rc.1` with no pin change, and its compiled catalog serial floor is the serial of the published,
+attestation-verified catalog v1. The app chart, the installer's pin and the Compose default stay on `v0.15.1`. Before
+its tag, the hand-started nightly run of `test.yml` runs on its commit and a lab round runs on CI's images of that
+commit, with the tag pushed only if both pass. A first round ran on CI's images of `c26a85ae`, the release commit before
+the two fixes (never tagged): it found #984 (the catalog status digest in `pinned` mode) and #986 (a Compose install
+could not choose the catalog mode). The lists are in the [release notes of v0.15.2-rc.1](releases/v0.15.2-rc.1.md).
 
 ## Intentional safety holds and operational defaults
 

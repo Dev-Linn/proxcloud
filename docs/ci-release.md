@@ -2072,8 +2072,9 @@ checks its `0.15.2` core). The app chart, the installer's ProxCloud pin and `DEF
 and no chart of the product differs from its newest tag, so no chart tag is owed. Its
 `## [0.15.2-rc.1]` section of `CHANGELOG.md` and `docs/releases/v0.15.2-rc.1.md` are written from the fragments,
 and the fragments stay for the final of `v0.15.2`. Before its tag, the hand-started nightly run of `test.yml` runs
-on its commit and a lab round runs on CI's images of that commit, with the tag pushed only if both pass; nothing of
-it had run on a lab when its pull request was opened. The pull request after its tag adds
+on its commit and a lab round runs on CI's images of that commit, with the tag pushed only if both pass. The first
+release commit, `c26a85ae`, was never tagged: its lab round found #984 and #986, and the candidate's release pull
+request was made again on top of their fixes (#985, #987). The pull request after its tag adds
 `deploy/platform/previous/0.15.2-rc.1.yaml` and keeps the branch at `0.15.2-dev` (after a candidate a patch of the
 same release, the pull request after the tag keeps the value; the final of `v0.15.2` takes `0.15.2`).
 
