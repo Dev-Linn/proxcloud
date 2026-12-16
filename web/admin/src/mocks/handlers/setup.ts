@@ -248,15 +248,23 @@ const catalogWithdrawn: Doc[] = [{ package: "proxcloud-vm-ubuntu-2604", digest: 
 const catalogRecovery: Doc = { serial: "20261212093000", digest: "sha256:9999999999999999999999999999999999999999999999999999999999999999" }
 // The one immutable digest the mock accepts as reset target (the "verified" catalog).
 const catalogTargetDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+// The accepted upload's proof (air-gapped upload, design 6.5): while set the
+// status reports the source as "uploaded"; an accepted upload or an uploaded
+// serial reset re-marks it, a fetched one clears it (as the server does).
+let catalogLastUpload: Doc | undefined
+// The accepted upload's catalog serial (the server's high-water mark never goes back).
+const catalogUploadSerial = "20261213120000"
 function catalogStatus() {
   // oneShot.flip: the catalog "flipped" after the page read it — this read says preview
   // where the cached one said stable (docs §2a: the preview gate reads the current catalog).
   const u = catalogEntries.find((e) => e.package === "proxcloud-vm-ubuntu-2404")
   return {
-    mode: "follow", source: "last_good", serial: catalogSnapshot.serial, signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
+    mode: "follow", source: catalogLastUpload ? "uploaded" : "last_good", serial: catalogSnapshot.serial, signedAt: "2026-12-12T09:32:10Z", generatedAt: "2026-12-12T09:30:00Z",
     ageSeconds: 86400, sourceCommit: "0123456789abcdef0123456789abcdef01234567", runRef: "https://github.com/mutex-solutions/proxcloud/actions/runs/123456",
     digest: catalogSnapshot.digest, verification: "verified",
     verificationNote: "Signed by vm-catalog.yml on main", floor: "20261210000000", catalogAgeDays: 1,
+    registry: "mirror.internal:5000",
+    lastUpload: catalogLastUpload,
     recovery: catalogRecovery,
     entries: catalogEntries.map((e) => ({ ...e, stability: oneShot.flip && e === u ? "preview" : e.stability, revision: e.revision ?? undefined })),
     withdrawn: catalogWithdrawn,
@@ -313,6 +321,24 @@ for (const action of ["approve", "reject", "reset"]) {
     return { data: { package: e.package, action, serial: catalogSnapshot.serial } }
   })
 }
+// The air-gapped upload (design 6.5): {catalog, manifest, bundle} base64, verified
+// offline. The mock checks the three fields are present non-empty base64 and
+// accepts, moving the source to "uploaded" (the refreshed GET catalog proves
+// the page re-read it). __uploadRefuse arms one refusal through recordCalls.
+on("POST /admin/template-updates/catalog/upload", ({ opts }) => {
+  if (oneShot.uploadRefuse > 0) {
+    oneShot.uploadRefuse--
+    throw new ApiError(409, 409, "The catalog did not pass verification or the site's catalog policy.", { code: "catalog_signature_invalid" })
+  }
+  const b = (opts.body ?? {}) as Doc
+  for (const k of ["catalog", "manifest", "bundle"]) {
+    if (!b[k] || !/^[A-Za-z0-9+/]+={0,2}$/.test(String(b[k]))) {
+      throw new ApiError(400, 400, "The uploaded catalog.json, manifest.json and bundle.json are malformed or out of bounds.", { code: "catalog_invalid_upload" })
+    }
+  }
+  catalogLastUpload = { actor: "admin@example.com", at: "2026-12-15T08:00:00Z" }
+  return { data: { serial: catalogUploadSerial, digest: catalogTargetDigest } }
+})
 on("POST /admin/template-updates/catalog/serial/reset", ({ opts }) => {
   const b = (opts.body ?? {}) as Doc
   const h = b.highest ?? {}
@@ -328,6 +354,17 @@ on("POST /admin/template-updates/catalog/serial/reset", ({ opts }) => {
   }
   if (!String(b.reason ?? "").trim()) {
     throw new ApiError(400, 400, "Confirm the stored serial, supply a different target digest and give a reason.", { code: "catalog_invalid_recovery_request" })
+  }
+  // An uploaded target (design 6.5): all three files or none, each non-empty
+  // base64, nothing fetched; the target digest is the uploaded manifest's digest.
+  const uploaded = ["catalog", "manifest", "bundle"].map((k) => b[k])
+  if (uploaded.some((v) => v !== undefined)) {
+    if (uploaded.some((v) => !v || !/^[A-Za-z0-9+/]+={0,2}$/.test(String(v)))) {
+      throw new ApiError(400, 400, "An uploaded target needs the catalog.json, the manifest.json and the bundle.", { code: "catalog_invalid_upload" })
+    }
+    catalogLastUpload = { actor: "admin@example.com", at: "2026-12-15T08:00:00Z" }
+  } else {
+    catalogLastUpload = undefined // a fetched reset clears the upload proof
   }
   catalogRecovery.serial = "20261211080000"
   catalogRecovery.digest = b.digest

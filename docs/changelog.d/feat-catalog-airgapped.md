@@ -47,6 +47,16 @@
     `POST …/catalog/serial/reset` supply the target's three artifact files instead of fetching the
     digest (an air-gapped site), verified with the full policy except the downgrade rule; without
     them the fetch behaviour is unchanged.
+  - The admin console (the VM catalog panel on Template updates) gains the air-gapped actions: an
+    **Upload catalog…** dialog with the three artifact file inputs (`catalog.json`, `manifest.json`,
+    `bundle.json`, each labelled with the `oras` command that produces it), base64-encoded in the
+    browser, the backend's decoded size bounds (256 KiB / 64 KiB / 64 KiB) checked client-side before
+    any POST, the refusal shown with its code and message and the catalog status re-read after
+    success or refusal, and offered only when the site has a catalog reader (`mode` not `off`); the
+    **Reset serial…** dialog gains an optional *use uploaded files* section sending the same three
+    fields with the reset body (the target digest must equal the uploaded manifest's digest). The
+    panel header shows the source `uploaded` with `lastUpload` (actor and time) and the mirror
+    registry when `GET catalog` reports one.
 
 ### Upgrade notes
 

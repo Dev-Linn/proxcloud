@@ -55,6 +55,10 @@ export type CatalogStatus = {
   recovery?: { serial: string; digest: string }
   checkedAt?: string
   catalogAgeDays?: number
+  /** The host catalog fetches go to: the configured mirror when set, else ghcr.io. */
+  registry?: string
+  /** The actor and time of the most recent accepted upload; while it is the origin, source is "uploaded". */
+  lastUpload?: { actor: string; at: string }
   floor: string
   entries: CatalogEntry[]
   withdrawn?: { package: string; digest: string; since: string; reason: string; advisory?: string }[]

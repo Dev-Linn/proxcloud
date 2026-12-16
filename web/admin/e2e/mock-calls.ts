@@ -15,14 +15,17 @@ export async function recordCalls(page: Page, overrides: Record<string, unknown>
     // One-shot refusals and catalog flips: __oneShot / __flip set the shared counters the
     // mock's own handlers read (src/mocks/oneshot.ts, plain data — a closure would not
     // survive page.evaluate; the specifier is runtime-only so tsc does not resolve it).
-    const oneShot: { n: number; flip: boolean } | undefined = await import(/* @vite-ignore */ ("/src/mocks/" + "oneshot.ts")).then((m) => m.oneShot).catch(() => undefined)
+    const oneShot: { n: number; flip: boolean; uploadRefuse?: number } | undefined = await import(/* @vite-ignore */ ("/src/mocks/" + "oneshot.ts")).then((m) => m.oneShot).catch(() => undefined)
     // Every recordCalls replaces the previous one's state, like its override map.
     if (oneShot) {
       oneShot.n = typeof ov["__oneShot"] === "number" ? (ov["__oneShot"] as number) : 0
       oneShot.flip = ov["__flip"] === true
+      // __uploadRefuse arms the catalog-upload mock handler to refuse that many calls.
+      if ("uploadRefuse" in oneShot) oneShot.uploadRefuse = typeof ov["__uploadRefuse"] === "number" ? (ov["__uploadRefuse"] as number) : 0
     }
     delete ov["__oneShot"]
     delete ov["__flip"]
+    delete ov["__uploadRefuse"]
     // The signed-catalog mock keeps mutable state (the decisions, the serial reset); a spec
     // that overrides GET catalog needs its own data on the refetch after a decision too, so
     // the override object is handed to the mock's own handler, which serves it verbatim.

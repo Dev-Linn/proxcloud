@@ -23,6 +23,82 @@ import type { CatalogEntry, CatalogStatus } from "@/lib/useTemplateCatalog"
 
 const BASE = "/admin/template-updates"
 
+// The three air-gapped artifact files of the upload (design 6.5): each field is
+// the file's exact bytes base64; the bounds match the backend's decoded limits
+// (catalog_document.go / catalog_store.go) so a too-big file is refused here,
+// before any POST.
+const UPLOAD_FIELDS = [
+  { key: "catalog", label: "catalog.json", limit: 256 * 1024, produce: "oras pull ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-<serial>" },
+  { key: "manifest", label: "manifest.json", limit: 64 * 1024, produce: "oras manifest fetch ghcr.io/mutex-solutions/proxcloud-vm-catalog@sha256:<digest>" },
+  { key: "bundle", label: "bundle.json", limit: 64 * 1024, produce: "oras pull ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-<serial>-bundle" },
+] as const
+
+type UploadChoice = { catalog: File; manifest: File; bundle: File }
+
+const b64 = (f: File) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve(String(r.result).split(",")[1])
+    r.onerror = () => reject(new Error(`Could not read ${f.name}`))
+    r.readAsDataURL(f)
+  })
+
+// uploadBody base64-encodes the three files, refusing any over the backend's
+// decoded bound (the same check the API runs after decoding).
+async function uploadBody(c: UploadChoice): Promise<Record<string, string>> {
+  for (const f of UPLOAD_FIELDS) {
+    const file = c[f.key]
+    if (file.size === 0 || file.size > f.limit) {
+      throw new Error(`${f.label} must be between 1 byte and ${f.limit / 1024} KiB (the server refuses anything larger).`)
+    }
+  }
+  const out: Record<string, string> = {}
+  for (const f of UPLOAD_FIELDS) out[f.key] = await b64(c[f.key])
+  return out
+}
+
+// UploadFileInputs — the three artifact files with the oras command that
+// produces each (docs/template-updates.md §2a); shared by the upload dialog
+// and the serial reset's "use uploaded files" section.
+function UploadFileInputs({ id, files, onFiles, idPrefix }: {
+  id: string
+  files: Partial<Record<"catalog" | "manifest" | "bundle", File | undefined>>
+  onFiles: (f: "catalog" | "manifest" | "bundle", file: File | undefined) => void
+  idPrefix: string
+}) {
+  return (
+    <div className="grid gap-2" role="group" aria-labelledby={id}>
+      <p id={id} className="text-xs text-muted-foreground">
+        On a connected machine, export the catalog the registry names <code>v1-&lt;serial&gt;</code>:
+      </p>
+      <ul className="space-y-1 text-xs text-muted-foreground">
+        {UPLOAD_FIELDS.map((f) => (
+          <li key={f.key}>
+            <b>{f.label}</b>: <code className="break-all">{f.produce}</code>
+          </li>
+        ))}
+      </ul>
+      {UPLOAD_FIELDS.map((f) => (
+        <div key={f.key} className="space-y-1">
+          {/* The label alone does not name the input (its "Choose file" button does);
+              the aria-label carries the visible label text (WCAG 2.5.3) and the bound. */}
+          <Label htmlFor={`${idPrefix}-${f.key}`}>{f.label} (max {f.limit / 1024} KiB)</Label>
+          <Input
+            id={`${idPrefix}-${f.key}`}
+            type="file"
+            aria-label={`${f.label} (max ${f.limit / 1024} KiB) file`}
+            className="h-auto py-1 text-xs"
+            onChange={(e) => onFiles(f.key, e.target.files?.[0])}
+          />
+          {files[f.key] ? (
+            <p className="text-xs text-muted-foreground">{files[f.key]!.name} · {(files[f.key]!.size / 1024).toFixed(1)} KiB</p>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 const stateLabel: Record<string, string> = {
   builtin: "Built-in",
   new: "New (not importable yet)",
@@ -54,6 +130,7 @@ const errText = (e: unknown) => (e instanceof ApiError ? `${e.message}${e.detail
 export function TemplateCatalogPanel({ data, loading, error, canManage }: { data?: CatalogStatus; loading: boolean; error: unknown; canManage?: boolean }) {
   const [decision, setDecision] = useState<{ entry: CatalogEntry; action: "approve" | "reject" | "reset" } | null>(null)
   const [serialReset, setSerialReset] = useState(false)
+  const [uploadOpen, setUploadOpen] = useState(false)
   if (loading) return null
   if (error || !data) {
     return (
@@ -76,6 +153,12 @@ export function TemplateCatalogPanel({ data, loading, error, canManage }: { data
             {data.serial ? <> · serial {data.serial}</> : null}
             {data.generatedAt ? <> · signed {fmtDateTime(data.signedAt ?? data.generatedAt)} ({timeAgo(data.generatedAt)})</> : null}
             {data.digest ? <span className="text-muted-foreground"> · {data.digest.replace("sha256:", "").slice(0, 12)}</span> : null}
+            {data.source === "uploaded" && data.lastUpload ? (
+              <span className="text-muted-foreground">
+                {" "}· uploaded {fmtDateTime(data.lastUpload.at)} by {data.lastUpload.actor}
+              </span>
+            ) : null}
+            {data.registry ? <span className="text-muted-foreground"> · registry {data.registry}</span> : null}
           </span>
           {data.verification === "verified" ? (
             <Badge>{data.verificationNote ?? "Verified"}</Badge>
@@ -97,6 +180,11 @@ export function TemplateCatalogPanel({ data, loading, error, canManage }: { data
           {data.recovery ? (
             <Button size="sm" variant="outline" disabled={!canManage} title={canManage ? "Return the site to an older verified catalog" : "Needs admin:service:manage"} onClick={() => setSerialReset(true)}>
               Reset serial…
+            </Button>
+          ) : null}
+          {canManage && data.mode !== "off" ? (
+            <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)} title="Upload the catalog files on an air-gapped site (verified offline)">
+              Upload catalog…
             </Button>
           ) : null}
         </div>
@@ -207,6 +295,7 @@ export function TemplateCatalogPanel({ data, loading, error, canManage }: { data
       </CardContent>
       {decision && <CatalogDecisionDialog entry={decision.entry} action={decision.action} status={data} onClose={() => setDecision(null)} />}
       {serialReset && <SerialResetDialog data={data} onClose={() => setSerialReset(false)} />}
+      {uploadOpen && <CatalogUploadDialog onClose={() => setUploadOpen(false)} />}
     </Card>
   )
 }
@@ -292,6 +381,77 @@ function CatalogDecisionDialog({ entry, action, status, onClose }: { entry: Cata
   )
 }
 
+// The air-gapped upload (design 6.5, v0.15.3): the three artifact files are
+// verified OFFLINE against the same policy as a fetch. A refusal closes the
+// dialog like the entry decisions (the refusal's toast keeps the code) and the
+// catalog query is refreshed either way. Double-submit is guarded by the
+// mutation's pending state.
+function CatalogUploadDialog({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient()
+  const [files, setFiles] = useState<Partial<Record<"catalog" | "manifest" | "bundle", File>>>({})
+  const [local, setLocal] = useState<string | null>(null)
+  const run = useMutation({
+    mutationFn: async () => {
+      const missing = UPLOAD_FIELDS.filter((f) => !files[f.key])
+      if (missing.length) throw new Error(`Choose ${missing.map((f) => f.label).join(", ")}.`)
+      return apiFetch<{ serial: string; digest: string }>(`${BASE}/catalog/upload`, { method: "POST", body: await uploadBody(files as UploadChoice) })
+    },
+    onSuccess: (r) => {
+      toast.success(`Catalog serial ${r.serial} accepted (verified offline)`)
+      void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
+      onClose()
+    },
+    onError: (e) => {
+      toast.error(errText(e))
+      void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
+      if (e instanceof ApiError) onClose() // a server refusal: like the decisions, no stale retry
+    },
+  })
+  const ready = UPLOAD_FIELDS.every((f) => files[f.key])
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Upload a catalog</DialogTitle>
+          <DialogDescription>
+            For an air-gapped site: the three catalog artifact files, verified <b>offline</b> with the embedded
+            trusted root (no registry request at all) under the same identity policy and serial rules as a fetched
+            catalog, and audited. On a pinned site the upload must be the configured pin — moving a pinned site is
+            the serial reset's job.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 text-sm">
+          <UploadFileInputs id="tu-upload-files" idPrefix="tu-upload" files={files} onFiles={(k, f) => { setLocal(null); setFiles((s) => ({ ...s, [k]: f })) }} />
+          {(local ?? (run.error ? errText(run.error) : null)) && (
+            <Alert variant="destructive">
+              <AlertTitle>The upload was not sent</AlertTitle>
+              <AlertDescription>{local ?? errText(run.error)}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button
+            disabled={!ready || run.isPending}
+            onClick={() => {
+              setLocal(null)
+              // Client-side bounds check before any POST (mirrors uploadBody).
+              const big = UPLOAD_FIELDS.find((f) => files[f.key] && (files[f.key]!.size === 0 || files[f.key]!.size > f.limit))
+              if (big) {
+                setLocal(`${big.label} must be between 1 byte and ${big.limit / 1024} KiB (the server refuses anything larger).`)
+                return
+              }
+              run.mutate()
+            }}
+          >
+            {run.isPending ? "Verifying…" : "Upload catalog"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // The serial reset (design 6.3): return the site to an older verified catalog.
 // The dialog confirms the stored high-water mark, names the target digest and
 // takes a reason; the API fetches exactly that digest and re-verifies it.
@@ -299,9 +459,11 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
   const qc = useQueryClient()
   const [target, setTarget] = useState("")
   const [reason, setReason] = useState("")
+  const [useUpload, setUseUpload] = useState(false)
+  const [files, setFiles] = useState<Partial<Record<"catalog" | "manifest" | "bundle", File>>>({})
   const recovery = data.recovery!
   const run = useMutation({
-    mutationFn: () =>
+    mutationFn: async () =>
       apiFetch(`${BASE}/catalog/serial/reset`, {
         method: "POST",
         body: {
@@ -309,6 +471,9 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
           confirmSerial: recovery.serial,
           digest: target.trim(),
           reason: reason.trim(),
+          // An uploaded target (design 6.5): the three files instead of a fetch;
+          // the digest above must be the digest of the uploaded manifest.json.
+          ...(useUpload ? { ...(await uploadBody(files as UploadChoice)) } : {}),
         },
       }),
     onSuccess: () => {
@@ -318,7 +483,8 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
     },
     onError: (e) => toast.error(errText(e)),
   })
-  const ready = target.trim().startsWith("sha256:") && target.trim() !== recovery.digest && reason.trim().length > 0
+  const ready =
+    target.trim().startsWith("sha256:") && target.trim() !== recovery.digest && reason.trim().length > 0 && (!useUpload || UPLOAD_FIELDS.every((f) => files[f.key]))
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-xl">
@@ -331,7 +497,8 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
             a pin and a mirror. Approvals survive when their trust hash is unchanged. There is no way to raise the serial by hand.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 text-sm">
+        {/* The optional upload section makes this dialog tall: scroll the body, keep the footer in view. */}
+        <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1 text-sm">
           <dl className="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1">
             <dt className="text-muted-foreground">Stored serial</dt><dd className="font-mono text-xs">{recovery.serial}</dd>
             <dt className="text-muted-foreground">Stored digest</dt><dd className="font-mono text-xs break-all">{recovery.digest}</dd>
@@ -344,6 +511,14 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
             <Label htmlFor="tu-serial-reason">Reason (required, recorded with the reset and in the audit log)</Label>
             <Textarea id="tu-serial-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. the accepted catalog dropped a supported package" />
           </div>
+          <div className="flex items-start gap-2">
+            <Checkbox id="tu-serial-use-upload" checked={useUpload} onCheckedChange={(v) => setUseUpload(v === true)} />
+            <Label htmlFor="tu-serial-use-upload">
+              Use uploaded files (air-gapped site): supply the target's catalog.json, manifest.json and bundle.json
+              instead of fetching the digest. The target digest must equal the digest of the uploaded manifest.json.
+            </Label>
+          </div>
+          {useUpload && <UploadFileInputs id="tu-reset-files" idPrefix="tu-reset" files={files} onFiles={(k, f) => setFiles((s) => ({ ...s, [k]: f }))} />}
           {run.error && (
             <Alert variant="destructive">
               <AlertTitle>The reset was refused</AlertTitle>

@@ -221,6 +221,19 @@ Two ways to run without `ghcr.io`:
 - **Mirror registry.** Copy both tags into an internal registry (`oras copy ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-<serial> <mirror>/mutex-solutions/proxcloud-vm-catalog:v1-<serial>` and the same for `v1-<serial>-bundle` — plain tags, so no referrers support is needed), set `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY` to its `host[:port]`, and the reader fetches the same repository path from it. Anonymous pull keeps working against the mirror: the pull-token request goes to the mirror's own `/token` (service = the mirror host), and a mirror that needs no token is served anonymously. Every byte is verified exactly as from `ghcr.io` (the trusted root is embedded; the Sigstore TUF CDN is still the only other egress host, and an offline site keeps it uncontacted). `GET catalog` reports the mirror in `registry`.
 - **Upload.** `POST /api/v1/admin/template-updates/catalog/upload` (`admin:service:manage`, audited as `template_catalog.uploaded` with the actor and the before/after marks) takes `{"catalog": "<base64 catalog.json>", "manifest": "<base64 manifest.json>", "bundle": "<base64 bundle.json>"}`, bounded after decoding (256 KiB, 64 KiB, 64 KiB). The three files are the artifact's exact bytes — the `manifest.json` is what `oras manifest fetch ghcr.io/mutex-solutions/proxcloud-vm-catalog@<digest>` prints, created annotation and all — and they are bound together before verification exactly as the registry fetch path binds its responses: the manifest's sha256 is the accepted digest, its single `catalog.json` layer must name the uploaded document by digest and size, and the bundle's statement subject must be that same manifest digest. Nothing is recomputed from the `catalog.json` (the real manifest carries a push-time `org.opencontainers.image.created` annotation no derivation could reproduce). It is verified **offline** with the embedded trusted root — no TUF refresh, no registry request at all — with the same identity policy, the same serial rules and the same acceptance path as a fetched catalog, in one transaction under the catalog lock: approvals, withdrawals and the display audit behave exactly as for a fetch. The response is the accepted `{serial, digest}`; `GET catalog` reports the source as `uploaded` (with `lastUpload`, which names the actor of the acceptance that produced the stored last-good) while that upload is its origin — an accepted registry read supersedes it (a cached or last-good read of a registry-accepted catalog reports `registry` or `last_good`, never `uploaded`); an uploaded serial reset re-marks the proof on its own actor, and a fetched one clears it (a reset's last-good reads `registry` or `last_good`, never `uploaded`).
 
+The admin console (the **VM catalog** panel on Template updates, `admin:service:manage`) offers
+these as an **Upload catalog…** action: three file inputs — `catalog.json`, `manifest.json` and
+`bundle.json` — each labelled with the `oras` command that produces it, encoded base64 in the
+browser and posted to the upload endpoint above. The same byte bounds the API enforces after
+decoding (256 KiB / 64 KiB / 64 KiB) are checked client-side first, so an oversized file never
+reaches the server; a refusal shows the endpoint's code and message and re-reads the catalog
+status, which then reports the new origin — source `uploaded` with `lastUpload` (who, when) and
+the `registry` (the mirror) in the panel header. The action appears only when the site has a
+catalog reader (`mode` is not `off`). The **Reset serial…** dialog carries an optional *use
+uploaded files* section with the same three inputs: they are sent as the `catalog`, `manifest`
+and `bundle` fields of the reset body, and the target digest must be named and must equal the
+digest of the uploaded `manifest.json`.
+
 Exporting the three files on a connected machine, for the catalog the registry names `v1-<serial>`
 (the digest the push recorded):
 
