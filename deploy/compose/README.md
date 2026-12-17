@@ -349,7 +349,7 @@ was down.
 ### VM catalog mode
 
 Since v0.15.2 the API reads the signed VM catalog on `ghcr.io` (`follow`, the default), from which the operator
-console shows the VM template lines ([template updates](../../docs/template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)).
+console shows the VM template lines ([template updates](../../docs/template-updates.md#2a-the-signed-vm-catalog-and-operator-approval-v0152-v0153)).
 Optional `.env` keys choose another mode or a mirror; the API reads them when it starts, so after an edit run
 `./proxcloud-up.sh upgrade <the release in .env>` (or `docker compose up -d api`):
 
