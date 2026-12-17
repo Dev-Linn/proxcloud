@@ -3289,6 +3289,10 @@ The BOM of `v0.15.3` (`0.15.3`) has the same pins. From 0.15.2 and from 0.15.3-r
 record only, with or without sandboxes built; the confirmation is `upgrade <name> to 0.15.3`. For older versions use the
 plan for `0.15.2` above with `0.15.3` as the release. No move to 0.15.3 has run on a lab.
 
+After the tag `v0.15.3` the branch keeps `0.15.3` as a previous BOM and moves to `0.15.4-dev` with the same pins: from
+0.15.3 the plan to it has one row, the release, record only, and the phrase is `upgrade <name> to 0.15.4-dev`. No move
+to or from 0.15.3 has run on a lab.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is

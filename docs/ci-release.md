@@ -6,7 +6,7 @@ the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04), and the first candidate of `v0.14.1`, `v0.14.1-rc.1`, a prerelease, on the release branch `release/v0.14` (tag 2026-12-05), and the stable `v0.14.1`, on that branch (tag 2026-12-06), and the stable `v0.14.2`, on that branch (tag 2026-12-07), and the stable `v0.14.3`, on that branch (tag 2026-12-10), and the first candidate of `v0.15.0`, `v0.15.0-rc.1`, a prerelease, on the release branch `release/v0.15` (tag 2026-12-10), and its second candidate, `v0.15.0-rc.2`, a prerelease, on that branch (tag 2026-12-11), and the stable `v0.15.0`, on that branch (tag 2026-12-12), and the patch `v0.15.1`, on that branch (tag 2026-12-12), and the first candidate of `v0.15.2`, `v0.15.2-rc.1`, a prerelease, on that branch (tag 2026-12-16), and the patch `v0.15.2`, on that branch (tag 2026-12-16). The first candidate of `v0.15.3`, `v0.15.3-rc.1`, a prerelease, on that branch (tag 2026-12-17). The next tag is the patch `v0.15.3`, from that unchanged candidate, on that branch; pushing it runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04), and the first candidate of `v0.14.1`, `v0.14.1-rc.1`, a prerelease, on the release branch `release/v0.14` (tag 2026-12-05), and the stable `v0.14.1`, on that branch (tag 2026-12-06), and the stable `v0.14.2`, on that branch (tag 2026-12-07), and the stable `v0.14.3`, on that branch (tag 2026-12-10), and the first candidate of `v0.15.0`, `v0.15.0-rc.1`, a prerelease, on the release branch `release/v0.15` (tag 2026-12-10), and its second candidate, `v0.15.0-rc.2`, a prerelease, on that branch (tag 2026-12-11), and the stable `v0.15.0`, on that branch (tag 2026-12-12), and the patch `v0.15.1`, on that branch (tag 2026-12-12), and the first candidate of `v0.15.2`, `v0.15.2-rc.1`, a prerelease, on that branch (tag 2026-12-16), and the patch `v0.15.2`, on that branch (tag 2026-12-16). The first candidate of `v0.15.3`, `v0.15.3-rc.1`, a prerelease, on that branch (tag 2026-12-17), and the patch `v0.15.3`, on that branch (tag 2026-12-18). The next tag on that branch is a candidate or the patch of `v0.15.4`; pushing a tag runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -2121,6 +2121,12 @@ each audited); it ran no template import or smoke and had no managed-services pl
 is #1008.
 The `v0.15.3` release pull request, cut from that unchanged candidate, joins the fragments, moves the version lines and
 the BOM's release from `0.15.3-dev` to `0.15.3`, and keeps all 43 previous BOMs; its code is the candidate's.
+The tag `v0.15.3` is on `1509d295` (2026-12-18) and took Latest. Its push checks and the nightly run at the commit
+(50118787908) succeeded on their first attempt; of the tag's runs, Docker (50139664124) succeeded on its first attempt
+and Helm (50139664511) on its second, after its first stopped on a registry error while tagging the chart (`failed to
+perform "Tag" on destination: ... not found`; the chart's manifest was there, its tag was not), as on `v0.15.2`. The
+pull request after the tag adds `deploy/platform/previous/0.15.3.yaml` and sets the branch and `PortalVersion` to
+`0.15.4-dev` (#1010).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -2205,7 +2211,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0`, `0.15.1`, `0.15.2-rc.1`, `0.15.2` and `0.15.3-rc.1`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0`, `0.15.1`, `0.15.2-rc.1`, `0.15.2`, `0.15.3-rc.1` and `0.15.3`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -2736,6 +2742,15 @@ label alone. It takes `spec.sandbox` in both placements and `spec.sandbox.functi
 `all pins match` on it before the tag, and on the forty-two previous BOMs, on 2026-12-17. A platform installed by
 `v0.15.3-rc.1` or moved to its BOM records it, so a later build needs this file to go on with that platform (#1008).
 
+`0.15.3` has the pins of `0.15.3-rc.1` but for the release line (sha256
+`900610710ac97a376d96c0f0d3075d36a27c419daf8718840d2b86cc18a04c91`). It was copied from the tag `v0.15.3` (`1509d295`,
+on `release/v0.15`), after the tag existed: `git show v0.15.3:deploy/platform/platform-bom.yaml | sha256sum` gives that
+hash. Its goldens equal the files at the tag and differ from the 0.15.3-rc.1 ones in the release label alone. It takes
+`spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`, as on `0.15.3-rc.1`, bringing
+the number of kept BOMs that take functions to seventeen. `bom_verify.py --release` printed `all pins match` on it before
+the tag, and on the forty-three previous BOMs, on 2026-12-18. A platform installed by `v0.15.3` or moved to its BOM
+records it, so a later build needs this file to go on with that platform (#1010).
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
 is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` or `0.14.3`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
@@ -2885,6 +2900,14 @@ On `release/v0.15` the `0.15.1` BOM has the same 39 pairs as `0.15.1-dev` after 
 only the release record changes. The other 38 plans are the ones below, with `0.15.1` in place of `0.15.0`. The lab move from
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
+
+The pairs of the BOM on `release/v0.15` after the release `v0.15.3` (the forty-three below and 0.15.3 to it). The
+branch has the pins of the release, so the pair from 0.15.3 differs in the release line alone: `Classify` gives one
+change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no
+machine replaced, whether or not a run built sandboxes, phrase `upgrade <name> to 0.15.4-dev`. The forty-three older
+pairs are the ones of the next paragraphs and below, with `0.15.4-dev` in place of the release.
+`TestUpgradeRollsNoMachine`, `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveCertManager` pass with it
+(2026-12-18, #1010).
 
 The pairs of the BOM of the candidate `v0.15.3-rc.1`, on `release/v0.15` (the forty-one below and 0.15.2 to it).
 It has the pins of `0.15.2` but for the release line, so from 0.15.2 `Classify` gives one change, the release,
