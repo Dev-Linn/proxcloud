@@ -7,6 +7,405 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-17
+
+The third patch of `v0.15`, on `release/v0.15`, prepared by one release candidate, `v0.15.3-rc.1`, whose section below
+is kept. Everything it held is in this section, and the code is that of `v0.15.3-rc.1`: `git diff v0.15.3-rc.1` over the
+product's files (everything but `docs`, this file, `deploy/platform/previous` and
+`internal/platformlife/testdata/previous`) shows the version lines of this release, the BOM carry of `0.15.3-rc.1`
+(#1008) and the test lines they needed, and nothing else. The signed VM catalog stops being read-only: an operator
+approves, rejects or resets each catalog entry and approved entries become importable (#995), a digest the catalog
+lists as withdrawn upstream is refused everywhere new work would start and the display changes of approved entries
+are audited (#998), the admin console carries the decisions and the preview acknowledgement at Publish (#1001), and an
+air-gapped site can upload the catalog's three artifact files or fetch them from a mirror registry (#1002, #1004).
+The compiled catalog serial floor rose to `20261216020216`, the serial of the current published, attestation-verified
+catalog v1 (set in the candidate): every catalog below it is refused in both fetching modes, and a site pinned below it finds
+its pin refused `catalog_below_floor` (`follow` falls back to a fresh fetch, `pinned` to the built-in list). The
+source-built gh and the policy test module build with golang.org/x/net v0.64.0 (#996, #999). The platform BOM changes
+only its `release` line: from `0.15.2` and `0.15.3-rc.1` the plan has one record-only row, with or without sandboxes.
+The app chart, installer and Compose image defaults move to `v0.15.3`. No managed chart moves.
+`docs/releases/v0.15.3.md` lists the upgrade steps.
+
+### Upgrade notes
+
+- On upgrade the new tables are created at startup; no data migration, and the existing receipts,
+  blocklist and templates are unchanged. With the catalog in `off` mode nothing changes at all. In
+  `follow`/`pinned`, catalog-only entries stay non-importable (state `new`) until an admin approves
+  each one; built-in lines are unaffected. A site that accepted a bad catalog with a too-high serial
+  can use `POST /admin/template-updates/catalog/serial/reset` (confirm the stored serial, name the
+  verified digest to return to, give a reason) instead of waiting for a newer catalog.
+
+- On upgrade the new table is created at startup; nothing else changes. With the catalog `off` the withdrawal
+  gate is inert and no event is ever written.
+
+- Nothing to migrate: no new table or column that an older binary would refuse (the upload mark is
+  a field of the existing `templateCatalog` state row). A site that does not set
+  `TEMPLATE_UPDATES_CATALOG_REGISTRY` behaves exactly as before, on `ghcr.io`. An air-gapped site
+  either `oras copy`s the `v1-<serial>` and `v1-<serial>-bundle` tags into a mirror and points the
+  env key at it, or uploads each catalog's three files on the Template updates page (export on a
+  connected machine: `oras pull` of `v1-<serial>` for `catalog.json`, `oras manifest fetch` of the
+  same digest for `manifest.json`, `oras pull` of `v1-<serial>-bundle` for `bundle.json`).
+  Verifying an upload or an uploaded reset target makes no network call (the bundle carries the
+  Rekor proof and the signed timestamp, and the trusted root is embedded); the reader's daily
+  refresh of that root from the Sigstore TUF CDN is still attempted in `follow` and `pinned`, and a
+  failed refresh only keeps the embedded root.
+
+### Added
+
+- **Operator approval of the signed VM catalog** (#995, `internal/templateupdates/catalog_decisions.go`,
+  `catalog_action.go`, `catalog_recovery.go`, `internal/platform/admin/templatecatalog.go`): one new
+  collection `templateCatalogEntry` (the decision per package, created at startup like the other
+  template-update tables) plus its insert-only history. The states are `builtin`, `new`,
+  `approved`, `changed` (a trust-hash field moved), `rejected`, `unsupported` and `gone`; the trust
+  hash covers exactly `package`, `slug`, `family`, `variant`, `os_release`, `default_user`,
+  `rolling` and `min_resources`, so `display_name`, `stability`, `deprecated`, `min_portal` and
+  `images` change without re-approval. New admin routes, all `admin:service:manage` and audited
+  with the actor, the package, the trust hash and the serial:
+  `POST /admin/template-updates/catalog/entries/{package}/approve` (a `preview` entry needs
+  `acknowledgePreview`), `.../reject`, `.../reset`, and `POST /admin/template-updates/catalog/serial/reset`
+  — a confirmed return to a verified, older catalog that retires the bad digest on the new local
+  revocation list `templateCatalogRevoked` (refused afterwards as `catalog_revoked_locally`); the
+  serial cannot be raised by hand.
+- **The import gate and the preview acknowledgement** (#995, `internal/templateupdates/service.go`,
+  `lifecycle.go`, `publishall.go`, `internal/platform/admin/templatelifecycle.go`,
+  `templatepublishall.go`): importing a package that is neither built-in nor approved in the current
+  verified catalog answers 409 `catalog_entry_not_approved` before any registry read, and a digest
+  the catalog does not list for that package answers 409 `catalog_image_missing`. Approved entries
+  are offered in discovery beside the built-in lines, and the artifact contract accepts any slug of
+  a known family (design 5): a new family member such as `debian-14` is a catalog change only, and
+  the approval gate stays the sole authority on whether it may be imported. An approved entry's
+  `min_resources` rides the job payload to the template: `cores`/`memory` = max(the family default
+  2 vCPU / 2048 MiB, the entry's minimum), clamped to the family caps; built-in imports keep 2/2048.
+  Publish and Publish on all nodes of an image whose entry the current catalog lists as `preview`
+  take `"acknowledgePreview": true`, or answer 409 `preview_not_acknowledged`; the acknowledgement
+  is at Publish, never a re-approval. `GET /admin/template-updates/catalog` now reports the states,
+  the approval's actor and time, the row `revision` the decision routes take, and the `recovery`
+  mark of the serial reset.
+
+- **Upstream withdrawals refuse new work and the display changes are audited** (#998,
+  `internal/templateupdates/catalog_withdrawal.go`, `catalog_display.go`): a digest the current verified catalog
+  lists in `withdrawn` is refused with 409 `digest_withdrawn_upstream` (`errors.details` carries the publisher's
+  `reason`, `since` and `advisory`) at import — before any registry read — at the smoke enqueue, at Publish and at
+  the advancing Publish on all nodes. A smoke test or an import job already queued when the digest is withdrawn
+  fails with the same code before any provider change (an import only while it has not started its upload). The refusal reads the current verified catalog (the pin selects it in
+  `pinned` mode) and does nothing with the catalog `off`, pinned elsewhere or no verified catalog: exactly the
+  v0.15.1 behaviour. This is the publisher's list and stays distinct from the local blocklist
+  (`digest_withdrawn`). A template already published from such a digest is never changed automatically (D5):
+  `GET /admin/template-updates/catalog` keeps reporting the `withdrawn` list (package, digest, since, reason,
+  advisory) for the admin UI's banner next to the existing Withdraw action, and
+  `GET /admin/template-updates/templates` stays a pure listing.
+- **The audit event `template_catalog.entry_display_changed`** (#998,
+  `internal/templateupdates/catalog_display.go`): when a newly accepted catalog moves the `display_name` or the
+  `deprecated` of an entry that is approved, one system audit event per entry records the package, the old and new
+  values and the catalog serials (`resourceMetadata.serial` and `previousSerial`). It is written in the same
+  transaction as the acceptance — and of a serial reset — together with the entry's new baseline: once per
+  change, never on a read, and never for an entry that is not approved under the accepted catalog. An approved
+  entry without a baseline (the first acceptance after the upgrade) is compared with its approval's values.
+  `stability` moves stay outside the event.
+
+- **The catalog decisions in the admin console** (#1001, `web/admin/src/components/TemplateCatalogPanel.tsx`,
+  `src/pages/system/TemplateUpdatesPage.tsx`, `src/pages/setup/TemplatesStep.tsx`): the *Catalog* panel on
+  Admin → System → Template updates decides the signed VM catalog for `admin:service:manage` — Approve,
+  Reject and Reset decision per entry (the dialog shows package, family, variant, stability, the catalog
+  serial and the trust hash; a `preview` entry needs the acknowledgement checkbox and posts
+  `acknowledgePreview`; every decision posts the displayed snapshot — `serial`, the catalog `digest` and
+  the row's `revision`; `gone` entries (approved earlier, the catalog no longer lists them) offer Reset,
+  and a refusal toasts the backend's message and code and closes the dialog so it is reopened from
+  the refreshed row), and **Reset serial…**
+  (only while the status carries `recovery`) confirms the stored high-water mark, names the older
+  verified digest and a reason for `POST …/catalog/serial/reset`. A decision or an upload refreshes
+  the catalog query on success and on a refusal; the serial reset refreshes it on success.
+- **The preview acknowledgement at Publish** (#1001): the Publish dialog and Publish on all nodes
+  offer the acknowledgement checkbox when the current catalog lists the package as `preview`; a
+  409 `preview_not_acknowledged` (a stale cached catalog, or the entry flipped to `preview`)
+  keeps the Publish dialog open with the checkbox — in Publish on all nodes the halted state
+  offers it and **Try again** stays disabled until it is ticked — and the resend carries
+  `acknowledgePreview`. Every other Publish refusal reads with its code and the publisher's
+  reason, since and advisory.
+- **The upstream-withdrawal banners** (#1001): the panel lists the catalog's `withdrawn[]`
+  (reason, since, advisory link) and a template row whose digest is on that list gets a banner
+  with the reason and the advisory next to its existing **Withdraw** action — nothing withdraws
+  automatically (decision D5). A `digest_withdrawn_upstream` refusal reads with its code and the
+  publisher's reason, since and advisory (import, Publish on all nodes). The Platform setup step 5
+  links to the catalog panel while the catalog holds undecided entries.
+
+- **Air-gapped signed VM catalog: offline upload and registry mirror** (v0.15.3,
+  `internal/templateupdates/catalog_upload.go`, `catalog_fetch.go`, `catalog_store.go`,
+  `catalog_recovery.go`, `catalog_reader.go`, `internal/platform/admin/templatecatalog.go`):
+  - `POST /admin/template-updates/catalog/upload` (`admin:service:manage`) takes the artifact's
+    three exact files — `catalog`, the `catalog.json` bytes, `manifest`, the signed `manifest.json`
+    bytes (what `oras manifest fetch ghcr.io/mutex-solutions/proxcloud-vm-catalog@<digest>` prints),
+    and `bundle`, the `bundle.json` bytes — base64, bounded after decoding (256 KiB / 64 KiB /
+    64 KiB; the JSON body, and the serial reset carrying the same fields, is bounded to the three
+    fields as base64 plus the envelope). They are bound together before verification exactly as the registry fetch path binds
+    its responses (the manifest's sha256 is the accepted digest, its single `catalog.json` layer
+    must name the uploaded document by digest and size, and the bundle's statement subject must be
+    that same manifest digest — nothing is recomputed from the `catalog.json`, whose real manifest
+    carries a push-time created annotation) and verified **offline** with the embedded Sigstore
+    trusted root — no TUF refresh, no registry request at all (a test counts zero network calls) —
+    with the same identity policy, the same serial rules (floor, signing-time bound, downgrade,
+    equivocation, the local revocation list) and the same acceptance path as a fetched catalog, in
+    one transaction under the catalog lock: approvals, withdrawals and the display audit behave
+    exactly as for a fetch. Audited `template_catalog.uploaded` with the actor and the before/after
+    marks; `GET catalog` reports the source as `uploaded` (`lastUpload` carries the actor and time
+    of the acceptance that produced the stored last-good) while that upload is its origin — an
+    accepted registry read supersedes it (never mislabelling a cached or last-good read); an
+    uploaded serial reset re-marks the proof on its own actor, a fetched one clears it. Refusals
+    keep the documented fixed codes — one mapping both routes share: `400`
+    `catalog_invalid_upload`/`catalog_invalid_size`/`catalog_invalid_manifest` for a malformed
+    body/upload field, `409` for any policy or verification refusal of the candidate (the reset's
+    own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at `409`),
+    `503` `catalog_check_failed` only when the site cannot answer (database, registry or verifier
+    unavailable) — and a refused upload is one FAILURE `template_catalog.uploaded` operator event, a
+    refused serial reset one FAILURE `template_catalog.serial_reset` event (source `uploaded` or
+    `registry`), with the real actor, the fixed code, the candidate's manifest digest once read and
+    its serial once verified, never raw bytes (request checks before any candidate is read are
+    not audited). A pinned upload of an older pin never lowers the stored
+    high-water mark. In `pinned` mode the pin rule still applies (an
+    upload must be the pin; moving a pinned site is the serial reset's job); in `off` mode the
+    endpoint stays inert (409 `catalog_disabled`).
+  - `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY`: a mirror host (`host[:port]` — a DNS name or an
+    IP literal — dotted-quad IPv4 or bracketed IPv6, both parsed with net/netip: no octet over
+    255, no IPv4 in the brackets, no zone, no mapped v6; no scheme, path, credentials, bare IPv6,
+    empty host or whitespace; a bad value refuses the API start) serving the same repository path. The catalog
+    and bundle fetches go to it instead of `ghcr.io`, the pull-token service is the mirror itself,
+    and a mirror that needs no token is served anonymously. `GET catalog` reports it as `registry`.
+    Compose: the `.env` key `TEMPLATE_UPDATES_CATALOG_REGISTRY` (like the other catalog keys, read
+    when the API starts); Helm: `api.extraEnv`.
+  - The serial reset accepts an uploaded target: the `catalog`/`manifest`/`bundle` fields on
+    `POST …/catalog/serial/reset` supply the target's three artifact files instead of fetching the
+    digest (an air-gapped site), verified with the full policy except the downgrade rule; without
+    them the fetch behaviour is unchanged.
+  - The admin console (the VM catalog panel on Template updates) gains the air-gapped actions: an
+    **Upload catalog…** dialog with the three artifact file inputs (`catalog.json`, `manifest.json`,
+    `bundle.json`, each labelled with the `oras` command that produces it), base64-encoded in the
+    browser, the backend's decoded size bounds (256 KiB / 64 KiB / 64 KiB) checked client-side before
+    any POST, the refusal shown with its code and message and the catalog status re-read after
+    success or refusal, and offered only when the site has a catalog reader (`mode` not `off`); the
+    **Reset serial…** dialog gains an optional *use uploaded files* section sending the same three
+    fields with the reset body (the target digest must equal the uploaded manifest's digest). The
+    panel header shows the source `uploaded` with `lastUpload` (actor and time) and the mirror
+    registry when `GET catalog` reports one.
+
+### Changed
+
+- **The build carries the BOM of `0.15.2`** (#993, `deploy/platform/previous/0.15.2.yaml`, sha256
+  `0dc27420fe01bb3ff2b60ae013f5dc45d6e098520b5427afcf252334ec42f75d`, the file of the tag byte for byte): a platform
+  that `0.15.2` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only. The branch moves to `0.15.3-dev` with the same pins, and `templateupdates.PortalVersion` to
+  `0.15.3-dev`. No move to or from that BOM ran on a lab.
+
+- **The catalog tables gained `templateCatalogDisplay`** (#998, created at startup like the others): the last
+  accepted catalog's display fields per entry, the baseline the event diffs. The serial reset now runs the same
+  display bookkeeping as an ordinary acceptance, so a rollback that renames an approved entry back is audited
+  like any other acceptance.
+
+- **The build carries the BOM of `0.15.3-rc.1`** (#1008, `deploy/platform/previous/0.15.3-rc.1.yaml`, sha256
+  `991d6d62b908a3f98ee62739b7dbbbcfdc12298c41dc8e3880b29c7f20ee77b9`, the file of the tag byte for byte): a platform
+  that `0.15.3-rc.1` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the
+  file is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only. The branch moves back to `0.15.3-dev` with the same pins. No move to or from that BOM ran on a
+  lab.
+
+### Security
+
+- **The policy test module builds with `golang.org/x/net` v0.64.0** (#996, `test/policy/go.mod`): CVE-2026-97044 and
+  CVE-2026-97047 (HIGH) were reported in v0.62.0 by the filesystem scan of `release/v0.15`. `main` and the root module
+  already use v0.64.0; the module is a test harness and is not shipped in an image.
+
+- **golang.org/x/net v0.64.0 in the source-built gh** (was v0.62.0; `deploy/security/gh/Dockerfile` and
+  `deploy/templates/base/Dockerfile.controlled`). Fixes GO-2026-7051 (CVE-2026-97044) and GO-2026-7052 (CVE-2026-97047)
+  in the copy of x/net these images build, as #867 did for the product. `go mod tidy` raises x/crypto v0.60.0, x/sys
+  v0.50.0, x/term v0.48.0 and x/text v0.44.0 with it, and gh gains `golang.org/x/crypto/openpgp` v0.1.0-deprecated, split
+  out of x/crypto. The images get the fix with their next build.
+
+## [0.15.3-rc.1] - 2026-12-17
+
+The first release candidate of 0.15.3, published as a prerelease and never as `latest`. It is not the release: `v0.15.2`
+stays the current stable release, and the chart, the installer's ProxCloud pin and the Compose default still name it.
+The candidate holds the seven pull requests of the 0.15.3 development on `release/v0.15` (#995, #996, #998, #999,
+#1001, #1002, #1004) — the signed VM catalog stops being read-only — plus the release prep: the platform BOM's release
+line `0.15.3-dev` to `0.15.3-rc.1` with the pins of the branch, and the compiled catalog serial floor raised from
+`20261215154507` to `20261216020216`, the serial of the current published, attestation-verified catalog v1. Its entries
+are the fragments of `docs/changelog.d/` and `docs/architecture/c4/changelog.d/` (a candidate keeps them, and the
+release pull request of 0.15.3 joins them). In short: an operator approves, rejects or resets each catalog-only entry
+of the signed VM catalog and approved entries become importable, a digest the catalog lists as withdrawn upstream is
+refused everywhere new work would start and the display changes of approved entries are audited, the admin console
+carries the decisions and the preview acknowledgement at Publish, an air-gapped site can upload the catalog's three
+artifact files or fetch them from a mirror registry (`PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY`, the `.env` key
+`TEMPLATE_UPDATES_CATALOG_REGISTRY`, Helm `api.extraEnv`), and the source-built gh and the policy test module build
+with golang.org/x/net v0.64.0 (CVE-2026-97044, CVE-2026-97047). `docs/releases/v0.15.3-rc.1.md` lists the upgrade
+steps and the candidate's limits. Not for a production site.
+
+### Added
+
+- **Operator approval of the signed VM catalog** (#995, `internal/templateupdates/catalog_decisions.go`,
+  `catalog_action.go`, `catalog_recovery.go`, `internal/platform/admin/templatecatalog.go`): one new
+  collection `templateCatalogEntry` (the decision per package, created at startup like the other
+  template-update tables) plus its insert-only history. The states are `builtin`, `new`,
+  `approved`, `changed` (a trust-hash field moved), `rejected`, `unsupported` and `gone`; the trust
+  hash covers exactly `package`, `slug`, `family`, `variant`, `os_release`, `default_user`,
+  `rolling` and `min_resources`, so `display_name`, `stability`, `deprecated`, `min_portal` and
+  `images` change without re-approval. New admin routes, all `admin:service:manage` and audited
+  with the actor, the package, the trust hash and the serial:
+  `POST /admin/template-updates/catalog/entries/{package}/approve` (a `preview` entry needs
+  `acknowledgePreview`), `.../reject`, `.../reset`, and `POST /admin/template-updates/catalog/serial/reset`
+  — a confirmed return to a verified, older catalog that retires the bad digest on the new local
+  revocation list `templateCatalogRevoked` (refused afterwards as `catalog_revoked_locally`); the
+  serial cannot be raised by hand.
+- **The import gate and the preview acknowledgement** (#995, `internal/templateupdates/service.go`,
+  `lifecycle.go`, `publishall.go`, `internal/platform/admin/templatelifecycle.go`,
+  `templatepublishall.go`): importing a package that is neither built-in nor approved in the current
+  verified catalog answers 409 `catalog_entry_not_approved` before any registry read, and a digest
+  the catalog does not list for that package answers 409 `catalog_image_missing`. Approved entries
+  are offered in discovery beside the built-in lines, and the artifact contract accepts any slug of
+  a known family (design 5): a new family member such as `debian-14` is a catalog change only, and
+  the approval gate stays the sole authority on whether it may be imported. An approved entry's
+  `min_resources` rides the job payload to the template: `cores`/`memory` = max(the family default
+  2 vCPU / 2048 MiB, the entry's minimum), clamped to the family caps; built-in imports keep 2/2048.
+  Publish and Publish on all nodes of an image whose entry the current catalog lists as `preview`
+  take `"acknowledgePreview": true`, or answer 409 `preview_not_acknowledged`; the acknowledgement
+  is at Publish, never a re-approval. `GET /admin/template-updates/catalog` now reports the states,
+  the approval's actor and time, the row `revision` the decision routes take, and the `recovery`
+  mark of the serial reset.
+- **Upstream withdrawals refuse new work and the display changes are audited** (#998,
+  `internal/templateupdates/catalog_withdrawal.go`, `catalog_display.go`): a digest the current verified catalog
+  lists in `withdrawn` is refused with 409 `digest_withdrawn_upstream` (`errors.details` carries the publisher's
+  `reason`, `since` and `advisory`) at import — before any registry read — at the smoke enqueue, at Publish and at
+  the advancing Publish on all nodes. A smoke test or an import job already queued when the digest is withdrawn
+  fails with the same code before any provider change (an import only while it has not started its upload). The refusal reads the current verified catalog (the pin selects it in
+  `pinned` mode) and does nothing with the catalog `off`, pinned elsewhere or no verified catalog: exactly the
+  v0.15.1 behaviour. This is the publisher's list and stays distinct from the local blocklist
+  (`digest_withdrawn`). A template already published from such a digest is never changed automatically (D5):
+  `GET /admin/template-updates/catalog` keeps reporting the `withdrawn` list (package, digest, since, reason,
+  advisory) for the admin UI's banner next to the existing Withdraw action, and
+  `GET /admin/template-updates/templates` stays a pure listing.
+- **The audit event `template_catalog.entry_display_changed`** (#998,
+  `internal/templateupdates/catalog_display.go`): when a newly accepted catalog moves the `display_name` or the
+  `deprecated` of an entry that is approved, one system audit event per entry records the package, the old and new
+  values and the catalog serials (`resourceMetadata.serial` and `previousSerial`). It is written in the same
+  transaction as the acceptance — and of a serial reset — together with the entry's new baseline: once per
+  change, never on a read, and never for an entry that is not approved under the accepted catalog. An approved
+  entry without a baseline (the first acceptance after the upgrade) is compared with its approval's values.
+  `stability` moves stay outside the event.
+- **The catalog tables gained `templateCatalogDisplay`** (#998, created at startup like the others): the last
+  accepted catalog's display fields per entry, the baseline the event diffs. The serial reset now runs the same
+  display bookkeeping as an ordinary acceptance, so a rollback that renames an approved entry back is audited
+  like any other acceptance.
+- **The catalog decisions in the admin console** (#1001, `web/admin/src/components/TemplateCatalogPanel.tsx`,
+  `src/pages/system/TemplateUpdatesPage.tsx`, `src/pages/setup/TemplatesStep.tsx`): the *Catalog* panel on
+  Admin → System → Template updates decides the signed VM catalog for `admin:service:manage` — Approve,
+  Reject and Reset decision per entry (the dialog shows package, family, variant, stability, the catalog
+  serial and the trust hash; a `preview` entry needs the acknowledgement checkbox and posts
+  `acknowledgePreview`; every decision posts the displayed snapshot — `serial`, the catalog `digest` and
+  the row's `revision`; `gone` entries (approved earlier, the catalog no longer lists them) offer Reset,
+  and a refusal toasts the backend's message and code and closes the dialog so it is reopened from
+  the refreshed row), and **Reset serial…**
+  (only while the status carries `recovery`) confirms the stored high-water mark, names the older
+  verified digest and a reason for `POST …/catalog/serial/reset`. A decision or an upload refreshes
+  the catalog query on success and on a refusal; the serial reset refreshes it on success.
+- **The preview acknowledgement at Publish** (#1001): the Publish dialog and Publish on all nodes
+  offer the acknowledgement checkbox when the current catalog lists the package as `preview`; a
+  409 `preview_not_acknowledged` (a stale cached catalog, or the entry flipped to `preview`)
+  keeps the Publish dialog open with the checkbox — in Publish on all nodes the halted state
+  offers it and **Try again** stays disabled until it is ticked — and the resend carries
+  `acknowledgePreview`. Every other Publish refusal reads with its code and the publisher's
+  reason, since and advisory.
+- **The upstream-withdrawal banners** (#1001): the panel lists the catalog's `withdrawn[]`
+  (reason, since, advisory link) and a template row whose digest is on that list gets a banner
+  with the reason and the advisory next to its existing **Withdraw** action — nothing withdraws
+  automatically (decision D5). A `digest_withdrawn_upstream` refusal reads with its code and the
+  publisher's reason, since and advisory (import, Publish on all nodes). The Platform setup step 5
+  links to the catalog panel while the catalog holds undecided entries.
+- **Air-gapped signed VM catalog: offline upload and registry mirror** (v0.15.3,
+  `internal/templateupdates/catalog_upload.go`, `catalog_fetch.go`, `catalog_store.go`,
+  `catalog_recovery.go`, `catalog_reader.go`, `internal/platform/admin/templatecatalog.go`):
+  `POST /admin/template-updates/catalog/upload` (`admin:service:manage`) takes the artifact's
+  three exact files — `catalog`, `manifest` and `bundle`, the `catalog.json`, `manifest.json` and
+  `bundle.json` bytes base64, bounded after decoding (256 KiB / 64 KiB / 64 KiB) — bound together
+  before verification exactly as the registry fetch path binds its responses, and verified
+  **offline** with the embedded Sigstore trusted root (no TUF refresh, no registry request) with
+  the same identity policy, the same serial rules and the same acceptance path as a fetched
+  catalog; `GET catalog` reports the source as `uploaded` (`lastUpload` carries the actor and time)
+  while that upload is its origin. `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY` serves the
+  catalog and bundle fetches from a mirror host (`host[:port]`, validated; a bad value refuses the
+  API start) instead of `ghcr.io`; Compose reads the `.env` key
+  `TEMPLATE_UPDATES_CATALOG_REGISTRY`, Helm takes `api.extraEnv`. The serial reset accepts an
+  uploaded target (the `catalog`/`manifest`/`bundle` fields, verified with the full policy except
+  the downgrade rule). The admin console gains the **Upload catalog…** dialog and the uploaded
+  section of **Reset serial…**. Refusals keep the documented fixed codes (`400`
+  `catalog_invalid_upload`/`catalog_invalid_size`/`catalog_invalid_manifest`, `409` for any policy
+  or verification refusal, `503` `catalog_check_failed` only when the site cannot answer) and a
+  refused upload or reset is one FAILURE operator event with the real actor, the fixed code, the
+  candidate's manifest digest once read and its serial once verified — never the raw bytes. In
+  `pinned` mode the pin rule still applies; in `off` mode the endpoint stays inert (409
+  `catalog_disabled`).
+
+### Changed
+
+- **The platform BOM's release is `0.15.3-rc.1`** (`deploy/platform/platform-bom.yaml`), with the pins of the
+  branch; against `0.15.2` the release line alone differs. It is a release BOM: `bom-verify.yml` compares it with
+  `--release`. The two goldens that carry the release label (`render-secrets`, `render-seed-argocd`) follow.
+- **The compiled catalog serial floor is raised to `20261216020216`**, the serial of the current published,
+  attestation-verified catalog v1 (`internal/templateupdates/catalog_floor.go`, `python3 images/vm_catalog.py floor`
+  on `main`): every catalog with a lower serial is refused in every mode (`catalog_below_floor`). A site pinned
+  below the new floor finds its pin refused — `follow` falls back to a fresh fetch of the current catalog, and
+  `pinned` falls back to the built-in list until a newer digest is pinned; a fresh or reset site cannot be fed a
+  signed catalog older than its own release. `PortalVersion` stays `0.15.3-dev` (the tag gate checks its `0.15.3`
+  core).
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.15.2`.
+
+### Security
+
+- **golang.org/x/net v0.64.0 in the source-built gh** (was v0.62.0; `deploy/security/gh/Dockerfile` and
+  `deploy/templates/base/Dockerfile.controlled`). Fixes GO-2026-7051 (CVE-2026-97044) and GO-2026-7052 (CVE-2026-97047)
+  in the copy of x/net these images build, as #867 did for the product. `go mod tidy` raises x/crypto v0.60.0, x/sys
+  v0.50.0, x/term v0.48.0 and x/text v0.44.0 with it, and gh gains `golang.org/x/crypto/openpgp` v0.1.0-deprecated, split
+  out of x/crypto. The images get the fix with their next build.
+- **The policy test module builds with `golang.org/x/net` v0.64.0** (#996, `test/policy/go.mod`): CVE-2026-97044 and
+  CVE-2026-97047 (HIGH) were reported in v0.62.0 by the filesystem scan of `release/v0.15`. `main` and the root module
+  already use v0.64.0; the module is a test harness and is not shipped in an image.
+
+### Upgrade notes
+
+- On upgrade the new tables (`templateCatalogEntry`, `templateCatalogDisplay`) are created at startup; no data
+  migration, and the existing receipts, blocklist and templates are unchanged. With the catalog in `off` mode
+  nothing changes at all: catalog-only entries stay non-importable, the withdrawal gate is inert and no event is
+  written. In `follow`/`pinned`, catalog-only entries stay non-importable (state `new`) until an admin approves
+  each one; built-in lines are unaffected. A site that accepted a bad catalog with a too-high serial can use
+  `POST /admin/template-updates/catalog/serial/reset` (confirm the stored serial, name the verified digest to
+  return to, give a reason) instead of waiting for a newer catalog.
+- Nothing to migrate for the air-gapped paths: a site that does not set
+  `TEMPLATE_UPDATES_CATALOG_REGISTRY` behaves exactly as before, on `ghcr.io`. An air-gapped site either
+  `oras copy`s the `v1-<serial>` and `v1-<serial>-bundle` tags into a mirror and points the env key at it, or
+  uploads each catalog's three files on the Template updates page. Verifying an upload or an uploaded reset
+  target makes no network call (the bundle carries the Rekor proof and the signed timestamp, and the trusted
+  root is embedded); the reader's daily refresh of that root from the Sigstore TUF CDN is still attempted in
+  `follow` and `pinned`, and a failed refresh only keeps the embedded root.
+- The floor rose from `20261215154507` to `20261216020216` (above): on a site pinned to the floor catalog
+  `20261215154507`, the pin is now refused `catalog_below_floor` — `follow` falls back to a fresh fetch and
+  `pinned` falls back to the built-in list until a newer digest is pinned.
+
+### Not verified
+
+- This candidate on a lab or a site, at the time of writing: it is part of the commit the tag sits on, and the lab
+  round runs on CI's images of that commit before the tag is pushed.
+- The approval flow, the withdrawal gate, the admin console decisions, the air-gapped upload and the mirror
+  registry against the real catalog and the real Sigstore trusted root: they rest on CI and their tests until the
+  lab round.
+- This candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- The signed catalog was read-only in v0.15.2; the approval, the withdrawal gate, the admin decisions and the
+  air-gapped paths are the new work of this candidate and rest on CI and their tests until the lab round.
+- Of the `v0.15.2` list, #959 (the admin console's first **Next** on an uncached server-paged list shows page
+  one; the fix #960 is on `main` and not yet on this branch) and #969 (a server created with username `root`
+  refuses SSH password login) remain; `docs/releases/v0.15.3-rc.1.md` lists them.
+- The known issues of `v0.15.2` that are still true; `docs/releases/v0.15.3-rc.1.md` lists those of this candidate.
+
 ## [0.15.2] - 2026-12-16
 
 The second patch of `v0.15`, on `release/v0.15`, prepared by one release candidate, `v0.15.2-rc.1`, whose section below

@@ -133,7 +133,7 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // 0.14.1-rc.1, 0.14.1, 0.14.2 and 0.14.3 have every other pin of this build's BOM, platform chart 0.1.4 among them: the
 // release, the tenant chart and the sandbox row. 0.15.0-rc.1 has every other pin of this build's BOM, tenant chart 0.1.21
 // among them: the release and the sandbox row (0.2.4 to 0.2.5, the two images built with Go 1.27.5). 0.15.0-rc.2,
-// 0.15.0, 0.15.1, 0.15.2-rc.1 and 0.15.2 have every pin of this build's BOM: the release alone.
+// 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1 and 0.15.3 have every pin of this build's BOM: the release alone.
 // Every BOM on Kubernetes 1.35.10 is refused by the pair gate on both cert-manager rows, because that
 // pair also moves k3s, Kubernetes and the node image. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveCertManager(t *testing.T) {
@@ -158,6 +158,8 @@ func TestPreviousBOMsMoveCertManager(t *testing.T) {
 		"0.15.1":      {"/release"},
 		"0.15.2-rc.1": {"/release"},
 		"0.15.2":      {"/release"},
+		"0.15.3-rc.1": {"/release"},
+		"0.15.3":      {"/release"},
 	}
 	gate := "not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes " +
 		"version or node image, and this one also changes kubernetes.version, kubernetes.nodeImage, seed.k3s. First finish an " +
