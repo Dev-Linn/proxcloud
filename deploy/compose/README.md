@@ -17,7 +17,7 @@ the stack, creates the first operator and prints the URLs.
 | Customer console | `ghcr.io/mutex-solutions/proxcloud-web` | |
 | Operator console | `ghcr.io/mutex-solutions/proxcloud-admin` | |
 | Keycloak | `quay.io/keycloak/keycloak:26.8.2` | Production mode, behind Traefik. Realm `clients` for customers, `master` for operators. The ProxCloud login theme, from the chart |
-| PostgreSQL | `postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73` | Databases `proxcloud` and `keycloak` |
+| PostgreSQL | `postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67` | Databases `proxcloud` and `keycloak` |
 | keycloak-config, seed | one-shot | Realm settings (the same the Helm chart derives) and the first-run documents |
 
 The three ProxCloud images run at one release tag: the pinned release of this checkout, unless
@@ -456,7 +456,7 @@ To go back to the previous release, restore the backup the upgrade took, with it
 
 Traefik, Keycloak and PostgreSQL are pinned to a version in `compose.yaml`; they move with the
 checkout. PostgreSQL is pinned to its minor release and to one build of it, by digest
-(`postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73`): the
+(`postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67`): the
 publisher rebuilds a version's tag, and by the tag alone a container made later would be another
 build than the one that ran. An upgrade restarts the database only when the release changes that
 line, and then it does: `upgrade` recreates the PostgreSQL container, after the backup it always
