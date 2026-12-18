@@ -1239,7 +1239,7 @@ class ReleaseContractTests(unittest.TestCase):
     def test_managed_chart_versions_stay_independent(self):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.5.3")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.21")
-        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.5")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.6")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.

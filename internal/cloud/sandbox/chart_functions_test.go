@@ -18,10 +18,12 @@ import (
 // test/policy.
 
 // chart010 is the chart's render at tag proxcloud-sandbox-v0.1.0 (sha256 of testdata/chart-<mode>.golden.yaml as that
-// tag has it), and the proxy image line of that render.
+// tag has it), and the proxy image line of that render. The hashes below were re-pinned on purpose in chart 0.2.6:
+// the only render change since 0.2.5 is the warming deny-all's two empty rules ([] -> [{}], #857), which Cilium needs
+// to accept the policy; no image, script, mount or other object moved.
 var chart010 = map[string]string{
-	"shared":   "12390ffa014745b2d3f8d31531b700fafe791eb1693919a63c7e1bd170b85003",
-	"separate": "73e687754a7730d515ac115535defabd0dbb97c529a979b1733a3a68a30ec93c",
+	"shared":   "ad78f9c48608af36562629b2707498b98b150fa646f24819f4f6f52f84bafcc0",
+	"separate": "568233543142a866752bc96bcaf06854a1ea338728a4bfb013d4b12149a61bf3",
 }
 
 const proxyImage010 = "image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:v0.11.0-rc.1@sha256:afc0e6e53262ce517d341c428093f7e81106272dda9af0dda6297498bca0e37e"

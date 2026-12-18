@@ -231,6 +231,36 @@ func TestSandboxChartEqualsTheInstallerFiles(t *testing.T) {
 	}
 }
 
+// A Cilium policy whose only rules are empty lists is rejected: "rule must have at least one of Ingress, IngressDeny,
+// Egress, EgressDeny". Cilium then leaves the warming policy VALID False and the warming pods un-fenced while the
+// namespace looks configured. The deny-all must carry one empty rule per direction: selecting the pods puts them in
+// default-deny, and the empty rule admits nothing, so a warming pod has no pod-network ingress or egress (#857).
+// Empty lists, or a rule carrying an allow entry, both fail this check.
+func TestSandboxWarmingDenyAllHasRules(t *testing.T) {
+	emptyRule := func(t *testing.T, spec map[string]any, direction string) {
+		t.Helper()
+		rules, ok := spec[direction].([]any)
+		if !ok || len(rules) != 1 {
+			t.Fatalf("%s is not one rule: %#v (want one empty %s rule)", direction, spec[direction], direction)
+		}
+		rule, ok := rules[0].(map[string]any)
+		if !ok || len(rule) != 0 {
+			t.Errorf("%s rule is not empty: %#v (an allow entry would reopen warming pods)", direction, rules[0])
+		}
+	}
+	check := func(t *testing.T, spec map[string]any) {
+		t.Helper()
+		emptyRule(t, spec, "ingress")
+		emptyRule(t, spec, "egress")
+	}
+	for _, mode := range []string{"shared", "separate"} {
+		docs := yamlDocs(t, renderSandboxChart(t, mode))
+		check(t, find(t, docs, "CiliumNetworkPolicy", "sandbox-warming-deny-all")["spec"].(map[string]any))
+	}
+	inst := readSCL(t, "network-policy.yaml")
+	check(t, find(t, inst, "CiliumNetworkPolicy", "sandbox-warming-deny-all")["spec"].(map[string]any))
+}
+
 // Placement and mode: in shared mode every node-side DaemonSet runs on the sandbox group alone (node-setup installs runsc
 // and restarts containerd, which no platform node may get), the system side on the system group, the RuntimeClass
 // places gVisor pods on the sandbox group with exactly one toleration (never proxcloud.io/unsecured), and the

@@ -78,5 +78,10 @@ spec:
   endpointSelector:
     matchLabels:
       proxcloud.io/sandbox-warm: "true"
-  ingress: []
-  egress: []
+  # A policy selects these pods; Cilium rejects a rule with no ingress/egress/deny entries and would
+  # otherwise leave VALID False, so give it one empty rule per direction. With no allow entry the
+  # selected pods enter default-deny on both directions and get no pod-network traffic at all.
+  ingress:
+  - {}
+  egress:
+  - {}

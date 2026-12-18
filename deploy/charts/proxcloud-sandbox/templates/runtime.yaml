@@ -101,8 +101,13 @@ spec:
   endpointSelector:
     matchLabels:
       proxcloud.io/sandbox-warm: "true"
-  ingress: []
-  egress: []
+  {{- /* Cilium rejects a rule with no ingress/egress/deny entries, leaving this VALID False and the warming pods
+  un-fenced. One empty rule per direction keeps the render minimal (the functions-off chart must still equal 0.1.0
+  but for its allowlist), selects the pods into default-deny, and admits no pod-network traffic at all (#857). */}}
+  ingress:
+  - {}
+  egress:
+  - {}
 {{- if .Values.functions.enabled }}
 ---
 {{- /* Functions reach the internet: the guardrail above gives a tenant pod DNS alone, and a sandbox gets the rest from

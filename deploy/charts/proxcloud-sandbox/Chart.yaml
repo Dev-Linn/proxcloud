@@ -18,4 +18,6 @@ type: application
 # 0.2.4: the runtime image only (values.yaml images.runtime): sandbox-init kills a command at its exec timeout (#674).
 # 0.2.5: the proxy and runtime images only (values.yaml images.proxy, images.runtime): the builds of a87bff35, Go 1.27.5
 # and golang.org/x/net v0.64.0 (GO-2026-7051, GO-2026-7052).
-version: 0.2.5
+# 0.2.6: the warming deny-all carries one empty ingress/egress rule so Cilium accepts it (#857); the installer's
+# deploy/sandbox-cluster/network-policy.yaml changed the same way. The rendered policy differs only in those two blocks.
+version: 0.2.6

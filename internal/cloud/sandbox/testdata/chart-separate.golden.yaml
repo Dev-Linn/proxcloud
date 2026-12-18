@@ -574,8 +574,10 @@ spec:
   endpointSelector:
     matchLabels:
       proxcloud.io/sandbox-warm: "true"
-  ingress: []
-  egress: []
+  ingress:
+  - {}
+  egress:
+  - {}
 ---
 # Source: proxcloud-sandbox/templates/runtime.yaml
 apiVersion: cilium.io/v2
