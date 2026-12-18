@@ -714,7 +714,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	cur = withCurrentBOM(t, func(b *platformlife.BOM) {
 		b.Release = "0.9.0"
 		b.Kubernetes, b.Seed.K3s, b.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
-		b.Images.CAPMOX = old.Images.CAPMOX // 0.8.0 names no provider image: no provider image row either
+		b.Images.CAPMOX, b.Images.Clusterctl = old.Images.CAPMOX, old.Images.Clusterctl // and 0.8.0's provider images: no provider image row
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
 	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 10 || len(upgrade["blocking"].([]any)) != 0 {

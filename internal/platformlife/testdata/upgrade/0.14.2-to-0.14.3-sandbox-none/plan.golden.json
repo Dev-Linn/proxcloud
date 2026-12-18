@@ -18,6 +18,13 @@
       "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
     },
     {
+      "name": "images.clusterctl",
+      "from": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-1@sha256:4658fe52b66e5e402f0ae9d8db6e7e89378055fea584799fa14788fecc3e2c96",
+      "to": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-2@sha256:2f5383b1a7e3e3430104e3d0d45a2493cfbf723cac3792573f1dfd91fe220548",
+      "class": "provider image",
+      "impact": "The clusterctl hook Job of the chart proxcloud-platform runs with this image the next time ArgoCD runs it, on the seed and on the platform cluster. It finds every provider at its version and installs nothing: the provider versions do not change. No provider pod and no pod of a tenant restarts for it."
+    },
+    {
       "name": "images.capmox",
       "to": "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69",
       "class": "provider image",

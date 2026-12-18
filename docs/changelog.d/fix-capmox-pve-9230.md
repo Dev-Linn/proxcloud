@@ -27,8 +27,9 @@
   - **Published** by the tag `proxcloud-capmox-v0.9.2-pc.1` (provenance attested) as
     `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69`,
     pinned in `images.capmox`, the installer's `capmox_image` and `CAPMOX_IMAGE` in `deploy/clusterctl/Dockerfile`.
-    The BOM pins `proxcloud-clusterctl:v1.14.4-1` until the clusterctl image with the rewritten manifest is published
-    and pinned; until then a new install's hook installs the upstream image and the run swaps it.
+    The BOM pins `proxcloud-clusterctl:v1.14.4-2@sha256:2f5383b1a7e3e3430104e3d0d45a2493cfbf723cac3792573f1dfd91fe220548`
+    (tag `proxcloud-clusterctl-v1.14.4-2`), whose CAPMOX manifest names that image and whose busybox is 1.38.0-r13
+    (CVE-2026-124747), so a new install's hook installs the patched provider from the start.
   - **Not drilled on a lab**: the upgrade with the new row, a machine replaced and a tenant cluster deleted on
     pve-manager 9.3.1, and a provider image that cannot be pulled.
   - **Still by hand**: a platform on an earlier release, and a Remove of a platform that never ran this image

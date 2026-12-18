@@ -135,7 +135,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := []string{"/release", "/kubernetes.version", "/kubernetes.nodeImage", "/seed.k3s", "/seed-k3s-job",
-		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.capmox"}
+		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.clusterctl", "/images.capmox"}
 	platform, sandbox := "/tenantCharts.kubernetes", "workload/sandbox"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{}
