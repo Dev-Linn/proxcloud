@@ -24,12 +24,11 @@
     `provider image` row too and no longer refuses an upgrade: the hook finds every provider at its version and
     installs nothing. A change of a provider version (`capi.*`) is still refused.
   - **The installer path** (`mode: split`) sets the same image on the mgmt and the services cluster in stage 50.
-  - **Not published yet.** The three pins of the image (`images.capmox`, `capmox_image` in the installer's
-    `versions.yml`, `CAPMOX_IMAGE` in `deploy/clusterctl/Dockerfile`) hold `pending` until a tag
-    `proxcloud-capmox-v0.9.2-pc.1` has published it and a reviewed change pins its digest. Until then a run sets no
-    image, the installer keeps the upstream one, the clusterctl manifest keeps the upstream line and
-    `clusterctl.yml` publishes no image; a release tag refuses a `pending` pin. The BOM still pins
-    `proxcloud-clusterctl:v1.14.4-1`, whose manifest names the upstream image.
+  - **Published** by the tag `proxcloud-capmox-v0.9.2-pc.1` (provenance attested) as
+    `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69`,
+    pinned in `images.capmox`, the installer's `capmox_image` and `CAPMOX_IMAGE` in `deploy/clusterctl/Dockerfile`.
+    The BOM pins `proxcloud-clusterctl:v1.14.4-1` until the clusterctl image with the rewritten manifest is published
+    and pinned; until then a new install's hook installs the upstream image and the run swaps it.
   - **Not drilled on a lab**: the upgrade with the new row, a machine replaced and a tenant cluster deleted on
     pve-manager 9.3.1, and a provider image that cannot be pulled.
   - **Still by hand**: a platform on an earlier release, and a Remove of a platform that never ran this image

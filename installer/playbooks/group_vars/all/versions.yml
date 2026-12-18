@@ -27,7 +27,7 @@ pc_versions:
   # The image the proxmox provider runs at that version: our build with go-proxmox v0.12.0 (deploy/capmox), because the
   # upstream v0.9.2 image deletes no machine on pve-manager 9.2.30 and later. Equal to images.capmox of the platform
   # BOM; `@pending` until its first tag is published, and stage 50 then leaves the upstream image.
-  capmox_image: ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@pending
+  capmox_image: ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69
   capi_ipam: v1.1.1
   capi_kamaji: v0.22.0
   caaph: v0.6.4
