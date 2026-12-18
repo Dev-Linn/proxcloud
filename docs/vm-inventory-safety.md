@@ -74,7 +74,8 @@ more) requires that **no guest in the whole cluster holds the row's VMID**:
 `GET /cluster/nextid?vmid=<id>` with the same configured provider credential.
 Only the answer Proxmox gives for a free id counts, a 2xx whose `data` is that
 id; null, an empty body or another value keeps the row, like any refusal other
-than `VM <id> already exists`.
+than the held-id answer: `VM <id> already exists`, or `guest ID <id> is already in use` from pve-manager
+9.2.30.
 Proxmox answers it from the cluster's guest list for any authenticated user,
 whatever the token may audit. It needs no grant and a filtered page cannot fool
 it: a VM that was moved out of the project pool, is hidden by an ACL, or sits in

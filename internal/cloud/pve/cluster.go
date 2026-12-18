@@ -118,14 +118,15 @@ func (c *Client) NextID(ctx context.Context) (int, error) {
 
 // VMIDFree reports whether no guest in the cluster holds vmid. /cluster/nextid?vmid= reads the cluster's
 // whole guest list, so unlike /cluster/resources it also sees guests this token has no VM.Audit on; any
-// user may call it. PVE answers 400 "VM <id> already exists" for a held id and echoes a free id back.
+// user may call it. PVE answers 400 with a vmid error for a held id and echoes a free id back: "VM <id> already exists"
+// up to pve-manager 9.2.29, "guest ID <id> is already in use" from 9.2.30 (seen on 9.3.1).
 // Any other refusal, and any 2xx that does not carry that id (null, an empty body, another number), is an
 // error: callers delete on "free", so only the documented answer may count as one.
 func (c *Client) VMIDFree(ctx context.Context, vmid int) (bool, error) {
 	var raw json.RawMessage
 	err := c.get(ctx, "/cluster/nextid", formVals{"vmid": strconv.Itoa(vmid)}.values(), &raw)
 	var ae *APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && strings.Contains(ae.Errors["vmid"], "already exists") {
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && vmidHeld(ae.Errors["vmid"]) {
 		return false, nil
 	}
 	if err != nil {
@@ -418,4 +419,10 @@ func (c *Client) NodesWithoutPackage(ctx context.Context, pkg string) ([]string,
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// vmidHeld reads the vmid error of /cluster/nextid?vmid= for a held id, in the wording of either pve-manager line.
+// Nothing else counts: VMIDFree's callers delete on "free" and keep on "held", so an unknown error stays an error.
+func vmidHeld(msg string) bool {
+	return strings.Contains(msg, "already exists") || strings.Contains(msg, "is already in use")
 }
