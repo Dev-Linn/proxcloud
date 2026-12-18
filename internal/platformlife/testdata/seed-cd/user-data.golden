@@ -2,12 +2,12 @@
 {
   "runcmd": [
     "set -eu",
-    "curl -fsSL --retry 5 -o /usr/local/bin/k3s 'https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/k3s'",
-    "printf '%s  %s\\n' '66ceb8e67edfa547195135d74783bfadc2ecc04a91059e90ae5f70a3dbc98c15' /usr/local/bin/k3s | sha256sum -c -",
+    "curl -fsSL --retry 5 -o /usr/local/bin/k3s 'https://github.com/k3s-io/k3s/releases/download/v1.36.8%2Bk3s1/k3s'",
+    "printf '%s  %s\\n' '6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8' /usr/local/bin/k3s | sha256sum -c -",
     "chmod 0755 /usr/local/bin/k3s",
-    "curl -fsSL --retry 5 -o /run/proxcloud/install.sh 'https://raw.githubusercontent.com/k3s-io/k3s/v1.36.6%2Bk3s1/install.sh'",
+    "curl -fsSL --retry 5 -o /run/proxcloud/install.sh 'https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh'",
     "printf '%s  %s\\n' '46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad' /run/proxcloud/install.sh | sha256sum -c -",
-    "INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION='v1.36.6+k3s1' sh /run/proxcloud/install.sh",
+    "INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION='v1.36.8+k3s1' sh /run/proxcloud/install.sh",
     "timeout 600 sh -c 'until k3s kubectl get --raw /readyz >/dev/null 2>&1; do sleep 5; done'",
     "k3s kubectl apply -f /run/proxcloud/bootstrap.yaml",
     "rm -f /run/proxcloud/bootstrap.yaml /run/proxcloud/install.sh",

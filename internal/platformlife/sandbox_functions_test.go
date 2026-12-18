@@ -42,15 +42,42 @@ func functionsBOM(t *testing.T) Embedded {
 	return cur
 }
 
+// syncOldWithCurrentKubernetes returns an own copy of old that takes this build's Kubernetes pins, k3s, kube-vip and
+// cert-manager pin, keeping the sandbox chart's own pin and moving it alone: a chart-move test renders old's chart
+// with the same values (kubernetesVersion among them) as this build's, and the pair gate refuses a move that replaces
+// machines beside a third-party chart. When old is an embedded previous BOM the copy is what Previous() and Lookup()
+// answer for the rest of the test (overridePrevious).
+func syncOldWithCurrentKubernetes(t *testing.T, old, cur Embedded) Embedded {
+	t.Helper()
+	own := Embedded{SHA256: old.SHA256, BOM: copyBOM(old.BOM)}
+	own.Kubernetes, own.Seed.K3s, own.Images.KubeVip = cur.Kubernetes, cur.Seed.K3s, cur.Images.KubeVip
+	for i := range own.Components {
+		if c := &own.Components[i]; c.Name == "cert-manager" {
+			now := comp(t, cur.BOM, c.Cluster, "cert-manager")
+			c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = now.Chart.Version, now.Chart.Digest, nil
+		}
+	}
+	if prev, err := Previous(); err == nil && slices.ContainsFunc(prev, func(b Embedded) bool { return b.Release == old.Release && b.SHA256 == old.SHA256 }) {
+		overridePrevious(t, old.Release, own)
+	}
+	return own
+}
+
 // bom0120 is the BOM of 0.12.0, the release a site runs before this one: it pins sandbox chart 0.1.0, the last without
-// functions.
+// functions. It is an own copy (syncOldWithCurrentKubernetes, bom0120's reason): the 0.12.0 of the rounds below takes
+// this build's Kubernetes pins, k3s, kube-vip and cert-manager pin, and keeps its sandbox chart's 0.1.0, which moves
+// alone.
 func bom0120(t *testing.T) Embedded {
 	t.Helper()
 	old, ok := Lookup(previousSHA256["0.12.0"])
 	if !ok || old.Feature(FeatureSandbox) == nil || old.Feature(FeatureSandbox).Chart.Version != "0.1.0" {
 		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
 	}
-	return old
+	// The pair gate: a move that replaces machines plans no third-party chart, and kube-vip moves only with a node
+	// image. This build's BOM moves Kubernetes, kube-vip and cert-manager at once, so the only plan these tests can
+	// make of 0.12.0 moves nothing else: 0.12.0 toward this build's BOM with this build's Kubernetes pins, k3s and
+	// kube-vip, and its cert-manager pin (v1.21.3, already the same). The chart moves alone beside that.
+	return syncOldWithCurrentKubernetes(t, old, functionsBOM(t))
 }
 
 func withFunctions(sb *SandboxSpec, url string) *SandboxSpec {
@@ -944,14 +971,17 @@ func TestFunctionsPlanRows(t *testing.T) {
 // after it; with shared it is refused under 0.12.0 (chart 0.1.0 has no functions) and taken under the others.
 // `go test ./internal/platformlife -run TestSandboxChartMovePlansByPlacement -update` rewrites the files.
 func TestSandboxChartMovePlansByPlacement(t *testing.T) {
+	target := functionsBOM(t) // the pair: an old takes the target's Kubernetes pins (syncOldWithCurrentKubernetes)
 	rc1, ok := Lookup(previousSHA256["0.13.0-rc.1"])
 	if !ok || rc1.Feature(FeatureSandbox) == nil || rc1.Feature(FeatureSandbox).Chart.Version != "0.2.1" {
 		t.Fatal("this build does not embed the 0.13.0-rc.1 BOM with sandbox chart 0.2.1")
 	}
+	rc1 = syncOldWithCurrentKubernetes(t, rc1, target)
 	last, ok := Lookup(previousSHA256["0.14.2"])
 	if !ok || last.Feature(FeatureSandbox) == nil || last.Feature(FeatureSandbox).Chart.Version != "0.2.2" {
 		t.Fatal("this build does not embed the 0.14.2 BOM with sandbox chart 0.2.2")
 	}
+	last = syncOldWithCurrentKubernetes(t, last, target)
 	for _, old := range []Embedded{bom0120(t), rc1} {
 		t.Run(old.Release, func(t *testing.T) { sandboxChartMovePlans(t, old, "0.13.0") })
 	}
@@ -960,6 +990,7 @@ func TestSandboxChartMovePlansByPlacement(t *testing.T) {
 	if !ok || v0143.Feature(FeatureSandbox) == nil || v0143.Feature(FeatureSandbox).Chart.Version != "0.2.3" {
 		t.Fatal("this build does not embed the 0.14.3 BOM with sandbox chart 0.2.3")
 	}
+	v0143 = syncOldWithCurrentKubernetes(t, v0143, target)
 	t.Run(v0143.Release, func(t *testing.T) { sandboxChartMovePlans(t, v0143, "0.15.0") })
 }
 
@@ -1342,6 +1373,9 @@ func TestSandboxChartMoveFromTheCandidateChangesOnlyTheProxyImage(t *testing.T) 
 	}
 	old, ok := Lookup(previousSHA256["0.13.0-rc.1"])
 	cur := functionsBOM(t)
+	if ok {
+		old = syncOldWithCurrentKubernetes(t, old, cur) // the pair gate (bom0120)
+	}
 	oldChart, newChart := old.Feature(FeatureSandbox).Chart, cur.Feature(FeatureSandbox).Chart
 	if !ok || oldChart.Version != "0.2.1" || !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, oldChart.Version) {
 		t.Fatalf("this build does not embed the 0.13.0-rc.1 BOM with sandbox chart 0.2.1, or does not move from it: %+v", cur.Feature(FeatureSandbox))
@@ -1418,8 +1452,7 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	addon := maps.Clone(dig(newV, "addons", "sandbox", "values").(map[string]any))
 	addon["mode"] = SandboxSeparate
 	// The BOM of 0.15.0-rc.1: this build's with sandbox chart 0.2.4.
-	rc1 := *cur.BOM
-	rc1.Components = slices.Clone(cur.Components)
+	rc1 := copyBOM(cur.BOM)
 	rc1.Feature(FeatureSandbox).Chart = chart024
 	images := []string{"DaemonSet/node-setup", "Deployment/sandbox-proxy"}
 	for release, want := range map[string]struct {
@@ -1428,11 +1461,12 @@ func TestSandboxChartMoveFrom022To024ChangesOnlyTheImages(t *testing.T) {
 	}{"0.14.2": {"0.2.2", prepullRead}, "0.14.3": {"0.2.3", nil}, "0.15.0-rc.1": {"0.2.4", nil}} {
 		old, ok := Lookup(previousSHA256[release])
 		if release == "0.15.0-rc.1" {
-			old, ok = Embedded{BOM: &rc1}, true
+			old, ok = Embedded{BOM: rc1}, true
 		}
 		if !ok || old.Feature(FeatureSandbox).Chart.Version != want.chart {
 			t.Fatalf("this build does not embed the %s BOM with sandbox chart %s", release, want.chart)
 		}
+		old = syncOldWithCurrentKubernetes(t, old, cur) // the pair gate (bom0120)
 		oldChart := old.Feature(FeatureSandbox).Chart
 		if !slices.Contains(cur.Feature(FeatureSandbox).UpgradeFrom, oldChart.Version) {
 			t.Errorf("this build's BOM does not move from sandbox chart %s", oldChart.Version)

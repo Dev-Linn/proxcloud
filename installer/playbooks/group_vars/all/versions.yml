@@ -1,7 +1,7 @@
 # Release BOM: `make upgrade` moves the platform to whatever is pinned here.
 # Every key the platform BOM also pins must equal deploy/platform/platform-bom.yaml (internal/platformlife/bom_test.go),
 # but k3s here and services.k8s_version in defaults.yml: they may stay one minor behind the BOM and are never ahead of
-# it. Both stay at 1.35.10 while the BOM names 1.36.6: `make upgrade` reinstalls k3s in place on every server of the
+# it. Both stay at 1.35.10 while the BOM names 1.36.8: `make upgrade` reinstalls k3s in place on every server of the
 # management cluster (which runs Traefik) and lets Cluster API roll the services and sandbox clusters, with none of the
 # gates of the console's upgrade, so this path moves a minor in a release of its own.
 pc_versions:
@@ -27,7 +27,7 @@ pc_versions:
   capi_ipam: v1.1.1
   capi_kamaji: v0.22.0
   caaph: v0.6.4
-  kube_vip: v0.8.9
+  kube_vip: v0.8.9                   # the services-cluster static pod's image (compared with the chart's default, TestChartKubeadmControlPlaneMatchesTheInstaller); the platform's kube-vip v1.3.2 moves only with the console's upgrade, whose render passes the BOM's image
   cilium_chart: 1.18.16
   metallb_chart: 0.16.2        # https://metallb.github.io/metallb
   proxmox_csi_chart: 0.5.15    # oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin

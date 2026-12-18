@@ -160,7 +160,7 @@ An export run from a commit without this fix is affected too, whatever its date.
 | `ubuntu-2604-k8s-1.36.6-20261116194043-72f0eaa3d0d4` | `proxcloud-vm-ubuntu-2604-k8s@sha256:53740d320b09de54fc3bae4a4ed68068a3ca9c7a45cf97e632dc771f5a3d738a` |
 | `ubuntu-2604-k8s-1.37.2-20261116210716-72f0eaa3d0d4` | `proxcloud-vm-ubuntu-2604-k8s@sha256:bfed11a6831cff9e1dfeab20664796ff1ea73cf8ca5b3baa2153d6907e956210` |
 
-On each published disk every ext4 partition was read as a raw file: `orphan_file` off, `s_orphan_file_inum` 0, `e2fsck -fn` clean, inode 12 free. `deploy/platform/platform-bom.yaml` pins the first two (`seed.image` and `kubernetes.nodeImage`). No VM was booted from the published images outside the export's own cold boot of two clones.
+On each published disk every ext4 partition was read as a raw file: `orphan_file` off, `s_orphan_file_inum` 0, `e2fsck -fn` clean, inode 12 free. `deploy/platform/platform-bom.yaml` pins the native OS image of 2026-11-16 (`seed.image`) and, as `kubernetes.nodeImage`, the 1.36.8 node image of 2026-12-16 exported after the fix from commit `6d27c72c` ([vm-artifact-publishing.md](vm-artifact-publishing.md#published-images)). No VM was booted from the published images outside the export's own cold boot of two clones.
 
 **What the operator of an existing portal does.** For each Ubuntu 26.04 template in use: import the fixed tag, let its smoke test pass, publish it, then withdraw every affected digest that was imported, so no new VM is cloned from one ([template-updates.md](template-updates.md#known-issue-ubuntu-2604-images-exported-before-the-orphan-file-fix)). A withdraw does not change VMs that already exist: test and repair those as described there.
 

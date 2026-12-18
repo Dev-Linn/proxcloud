@@ -129,18 +129,13 @@ func TestControlPlaneCountProblems(t *testing.T) {
 // withClusterChart sets the cluster chart version of this release's embedded BOM for the test.
 func withClusterChart(t *testing.T, version string) {
 	t.Helper()
-	cur, err := Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := *cur.BOM
-	t.Cleanup(func() { *cur.BOM = saved })
-	cur.Components = slices.Clone(cur.Components)
-	for i := range cur.Components {
-		if cur.Components[i].Name == ClusterName {
-			cur.Components[i].Chart.Version = version
+	withCurrentBOM(t, func(cur *BOM) {
+		for i := range cur.Components {
+			if cur.Components[i].Name == ClusterName {
+				cur.Components[i].Chart.Version = version
+			}
 		}
-	}
+	})
 }
 
 // A preset fills what the spec leaves out and nothing else; the result is a spec Validate takes.

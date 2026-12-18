@@ -403,11 +403,7 @@ func TestRemoveReadsTheInstalledBOM(t *testing.T) {
 
 // The nodes are waited for after the lowest wave, also when the BOM lists a component of a later wave first.
 func TestNodeWaitFollowsTheLowestWave(t *testing.T) {
-	cur, _ := Current()
-	order := slices.Clone(cur.BOM.Components)
-	t.Cleanup(func() { cur.BOM.Components = order })
-	cur.BOM.Components = slices.Clone(order)
-	slices.Reverse(cur.BOM.Components)
+	withCurrentBOM(t, func(cur *BOM) { slices.Reverse(cur.Components) })
 	p := newPlatform(t, RunApply)
 	p.only(stageWorkloadPlatform)
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}

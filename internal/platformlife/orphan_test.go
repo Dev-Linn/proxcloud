@@ -170,14 +170,22 @@ func TestNodesCheck(t *testing.T) {
 // unfinished target (the BOM this build had until now), and this build's BOM gets edit on top of it.
 func laterBuild(t *testing.T, edit func(*BOM)) (mid Embedded) {
 	t.Helper()
-	cur, _ := Current()
-	mid, _ = Lookup(previousSHA256["0.8.0"])
-	saved := *mid.BOM
-	t.Cleanup(func() { *mid.BOM = saved })
-	*mid.BOM = *cur.BOM
-	mid.Release, mid.Components = "0.9.0-rc.1", slices.Clone(cur.Components)
-	cur.Components = slices.Clone(cur.Components)
-	edit(cur.BOM)
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old080, ok := Lookup(previousSHA256["0.8.0"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.8.0 BOM")
+	}
+	mid = Embedded{SHA256: old080.SHA256, BOM: copyBOM(cur.BOM)}
+	mid.Release = "0.9.0-rc.1"
+	overridePrevious(t, "0.8.0", mid)
+	build := Embedded{SHA256: cur.SHA256, BOM: copyBOM(cur.BOM)}
+	if edit != nil {
+		edit(build.BOM)
+	}
+	overrideCurrent(t, build)
 	return mid
 }
 
@@ -238,8 +246,9 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 	}
 
 	// A later build that names another Kubernetes version again.
-	cur.Kubernetes.Version = "1.35.12"
-	cur.Kubernetes.NodeImage.Tag, cur.Kubernetes.NodeImage.Digest = strings.Replace(newTag, "1.35.11", "1.35.12", 1), "sha256:"+strings.Repeat("a", 64)
+	c, _ := Current()
+	c.Kubernetes.Version = "1.35.12"
+	c.Kubernetes.NodeImage.Tag, c.Kubernetes.NodeImage.Digest = strings.Replace(newTag, "1.35.11", "1.35.12", 1), "sha256:"+strings.Repeat("a", 64)
 	if to, up, err := move(rollingAt(2), ""); err != nil || to.SHA256 != mid.SHA256 || !up.Allowed || !up.InProgress || up.Carried != nil {
 		t.Fatalf("Retry under a build that replaces machines again: to %s, %+v %v", to.Release, up, err)
 	}
@@ -252,19 +261,11 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 }
 
 // The same with the files this build carries: an installation on 0.10.0 that stands after the first unit of the
-// replacement toward a kept BOM with this build's Kubernetes pins (0.10.1-rc.1, the lab's state after the first
-// drill, 0.10.1-rc.2 after a Retry on that candidate, or 0.10.1 after a Retry on the release). A Retry is never
-// refused. Under a release BOM that moves no third-party chart against 0.10.0 the kept one is carried to it; under the
-// development BOM of main, which carries nothing, and under a release BOM that moves cert-manager against 0.10.0 (the
-// move from 0.10.0 also replaces machines, so the pair gate refuses cert-manager's rows), the Retry goes on to the kept
-// one itself, which it can only do while its file is kept. 0.10.2-rc.1 has these pins too and is taken the same way,
-// although no build records it as the target of such a replacement: the move from 0.10.0 to it is refused by the pair
-// gate. Under 0.10.2 it is not carried either, although the two BOMs differ in the release line alone: the move from
-// 0.10.0 to 0.10.2 is refused by the same gate. 0.10.2 itself has these pins too and is taken the same way, for the
-// same reason, and so are 0.11.0-rc.1, 0.11.0-rc.2, 0.11.0, 0.11.1-rc.1, 0.11.1-rc.2, 0.11.1-rc.3, 0.11.1-rc.4,
-// 0.11.1-rc.5, 0.11.1, 0.12.0-rc.1, 0.12.0-rc.2, 0.12.0-rc.3, 0.12.0, 0.13.0-rc.1, 0.13.0-rc.2, 0.13.0,
-// 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1, 0.14.1, 0.14.2, 0.14.3, 0.15.0-rc.1, 0.15.0-rc.2, 0.15.0, 0.15.1, 0.15.2-rc.1,
-// 0.15.2, 0.15.3-rc.1 and 0.15.3.
+// replacement toward a kept BOM with this build's Kubernetes pins. Today no kept BOM has them (the last one on
+// 1.36.6 is 0.15.3, and 0.16.0 is the first on 1.36.8), so nothing is carried and the Retry goes on to the kept one
+// itself, which it can only do while its file is kept; under a release BOM that moves cert-manager against 0.10.0 (the
+// move from 0.10.0 also replaces machines, so the pair gate refuses cert-manager's rows) it goes on the same way. The
+// loop keeps its meaning once a later BOM keeps these pins again. A Retry is never refused.
 func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 	cur, err := Current()
 	if err != nil {
@@ -304,8 +305,59 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 			t.Errorf("0.10.0 in a roll toward %s under %s: to %s, carried %v, want carried to this build's", mid.Release, cur.Release, to.Release, up.Carried)
 		}
 	}
-	if cur.Kubernetes.Version == "1.36.6" && seen < 3 {
-		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.10.1-rc.1, 0.10.1-rc.2 and 0.10.1", seen)
+	if cur.Kubernetes.Version == "1.36.8" && seen != 0 {
+		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want none until a release keeps 1.36.8", seen)
+	}
+}
+
+// The carry branch of TestRollTowardAKeptCandidateGoesOn, which no kept BOM exercises while none has this build's
+// Kubernetes pins (the last kept one on 1.36.6 is 0.15.3): a kept later BOM (0.16.0-rc.1, this build's pins kept in
+// place of 0.15.3-rc.1) and a release of this BOM (0.16.0) whose move from 0.10.0 moves no cert-manager row (0.10.0
+// here pins v1.21.3 already). An installation of 0.10.0 in a roll toward the kept later BOM is carried to this build.
+func TestRollTowardALaterKeptBOMCarriesToThisBuild(t *testing.T) {
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(prev, func(b Embedded) bool { return b.Release == "0.10.0" })
+	if i < 0 {
+		t.Fatal("no previous BOM 0.10.0")
+	}
+	fromB := copyBOM(prev[i].BOM)
+	curCM := comp(t, cur.BOM, ClusterSeed, "cert-manager").Chart
+	for k := range fromB.Components {
+		if fromB.Components[k].Name == "cert-manager" {
+			fromB.Components[k].Chart = curCM
+			fromB.Components[k].UpgradeFrom = []string{"v1.20.2"}
+		}
+	}
+	from := Embedded{SHA256: prev[i].SHA256, BOM: fromB}
+	overridePrevious(t, "0.10.0", from)
+	midB := copyBOM(cur.BOM)
+	midB.Release = "0.16.0-rc.1"
+	mid := Embedded{SHA256: "later-kept-bom", BOM: midB}
+	overridePrevious(t, "0.15.3-rc.1", mid)
+	release := Embedded{SHA256: "this-release", BOM: copyBOM(cur.BOM)}
+	release.Release = "0.16.0"
+	overrideCurrent(t, release)
+	if slices.ContainsFunc(Classify(from.BOM, release.BOM), func(c PlanChange) bool { return c.Name == "cert-manager" && c.Blocking != "" }) {
+		t.Fatal("the pair from 0.10.0 to this release blocks cert-manager; it is meant to move no cert-manager row")
+	}
+	_, site, _ := newPlatform(t, RunApply).state.snapshot()
+	fromRef, midRef := refOf(from), refOf(mid)
+	in := installed(&fromRef)
+	in.Spec = site.Spec
+	in.Spec.NodeImage.Mode = ImageBOM
+	in.Status.TargetBOM = &midRef
+	in.Status.Clusters = []ClusterStatus{{Name: ClusterName, Roll: &RollStatus{Step: 1}}}
+	to, up, err := move(in, "")
+	if err != nil || !up.Allowed || !up.InProgress || up.Confirm != "" || len(up.Blocking) != 0 || to.SHA256 != release.SHA256 || up.Carried == nil || *up.Carried != midRef {
+		t.Fatalf("0.10.0 in a roll toward %s under %s: to %s, carried %v, allowed %v, in progress %v, blocking %v, %v",
+			mid.Release, release.Release, to.Release, up != nil && up.Carried != nil, up != nil && up.Allowed, up != nil && up.InProgress, up, err)
 	}
 }
 

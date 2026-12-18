@@ -1637,7 +1637,7 @@ chart 0.1.19 for new tenant clusters from v0.11.1 (`tenantCharts.kubernetes`, di
 `proxmox-kamaji-cluster-v0.1.19`; the platform cluster `pc-platform` stays on 0.1.16, so no machine of the platform
 moves). On an installed platform the move is **record only** from every previous BOM the build carries: the upgrade
 run writes the version on the Kubernetes provider and touches no cluster, VM or balancer
-(`TestPreviousBOMsMoveCertManager` names the rows: from 0.11.0 and its two candidates the release and
+(`TestPreviousBOMsMoveWithTheKubernetesBump`, named `TestPreviousBOMsMoveCertManager` before the 1.36.8 BOM, names the rows: from 0.11.0 and its two candidates the release and
 `tenantCharts.kubernetes` 0.1.17 to 0.1.19, nothing else). What follows from it:
 
 - **A cluster created after the upgrade** is on 0.1.19 with the portal's own controller image

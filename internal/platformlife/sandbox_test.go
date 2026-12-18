@@ -31,20 +31,18 @@ func sandboxBOM(t *testing.T) Embedded {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := *cur.BOM
-	t.Cleanup(func() { *cur.BOM = saved })
-	cur.Components = slices.Clone(cur.Components) // a test may edit a pin
-	if cur.Feature(FeatureSandbox) == nil || !kamaji.ChartHasGroupPool(ClusterChartVersion(cur.BOM)) || !kamaji.ChartHasGroupPool(cur.TenantCharts.Kubernetes.Version) {
+	own := withCurrentBOM(t, nil) // a test may edit a pin: it gets a copy of this build's BOM
+	if own.Feature(FeatureSandbox) == nil || !kamaji.ChartHasGroupPool(ClusterChartVersion(own.BOM)) || !kamaji.ChartHasGroupPool(own.TenantCharts.Kubernetes.Version) {
 		t.Fatalf("release %s offers no sandboxes: its BOM needs the sandbox chart and cluster charts %s or newer", cur.Release, kamaji.GroupPoolChartVersion)
 	}
 	// Placement separate needs a tenant cluster chart under which Cilium's operator starts on the sandbox cluster's
 	// tainted nodes (kamaji.OperatorTolerationsChartVersion). main's BOM cannot name that chart before its tag has
 	// published it; a release must name it, or it ships a placement that is refused at the save.
-	if v := cur.TenantCharts.Kubernetes.Version; !kamaji.ChartHasOperatorTolerations(v) && !strings.HasSuffix(cur.Release, "-dev") {
+	if v := own.TenantCharts.Kubernetes.Version; !kamaji.ChartHasOperatorTolerations(v) && !strings.HasSuffix(own.Release, "-dev") {
 		t.Fatalf("release %s names tenant cluster chart %s, under which placement separate is refused: publish chart %s (tag proxmox-kamaji-cluster-v%s) and pin it in tenantCharts.kubernetes",
-			cur.Release, v, kamaji.OperatorTolerationsChartVersion, kamaji.OperatorTolerationsChartVersion)
+			own.Release, v, kamaji.OperatorTolerationsChartVersion, kamaji.OperatorTolerationsChartVersion)
 	}
-	return cur
+	return own
 }
 
 // separateChart is sandboxBOM for a test of placement separate: until main's BOM names the tenant cluster chart that

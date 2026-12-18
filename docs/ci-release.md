@@ -2903,6 +2903,19 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
 
+The pairs of the BOM of `main` (`0.16.0-dev`) after the Kubernetes bump (k3s `v1.36.8+k3s1`, Kubernetes 1.36.8 with
+its node image, kube-vip v1.3.2; the release `v0.15.3` is the last on 1.36.6). Every kept BOM names 1.36.6 or
+1.35.10. The 32 kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) form allowed pairs: each has the
+`machines` and `seed.k3s` rows, and cert-manager stays where it is because the pair gate lets no third-party chart
+move with a pair that replaces machines. The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their
+candidates) are refused by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`):
+`PlanFor` gives `allowed` false and an apply answers `409 upgrade_refused`; they upgrade to a release that pins
+v1.21.3 first, then to this one ([managed-services.md](managed-services.md#upgrade-to-kubernetes-1368) gives the
+steps). `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` in the dated paragraphs
+below, that describe the pins of their own BOM) holds each pair's rows. A lab drill of 2026-12-18
+moved a platform from the 0.15.3-rc.1 BOM to it; its gaps are in
+[managed-services.md](managed-services.md#upgrade-to-kubernetes-1368).
+
 The pairs of the BOM on `release/v0.15` after the release `v0.15.3` (the forty-three below and 0.15.3 to it). The
 branch has the pins of the release, so the pair from 0.15.3 differs in the release line alone: `Classify` gives one
 change, the release, record only, with no `workload/sandbox` row, no `/tenantCharts.kubernetes` row, no seed part and no
@@ -3460,7 +3473,7 @@ goes on to that target with a Retry, by the kept file (`TestRollTowardAKeptCandi
 The pairs of the BOM on `main` before the candidate (the thirteen below and 0.10.2 to it). After the `v0.10.2` tag
 `main` had the pins of that release, so the pair from 0.10.2 differed in the release line alone; #418 then moved
 `tenantCharts.kubernetes` to 0.1.17, which added that record-only row to the pairs from 0.10.1-rc.2 to 0.10.2
-(`TestPreviousBOMsMoveCertManager`). A development BOM carries nothing: on a build of `main`, an installation on 0.10.0
+(`TestPreviousBOMsMoveCertManager`, the test now named `TestPreviousBOMsMoveWithTheKubernetesBump`). A development BOM carries nothing: on a build of `main`, an installation on 0.10.0
 that stands in the replacement of its machines toward 0.10.1-rc.1, 0.10.1-rc.2 or 0.10.1 goes on to that target with
 a Retry, by the kept file, with nothing to confirm (`TestRollTowardAKeptCandidateGoesOn`). On `main` the release gate
 refuses `-dev` alone.

@@ -299,14 +299,13 @@ func TestAdminPlatformInstallations(t *testing.T) {
 		}
 	}
 	// With a release that builds three: 1 to 3 is saved, and goes back to 1 for as long as no run built three.
-	savedBOM := *cur.BOM
-	defer func() { *cur.BOM = savedBOM }()
-	cur.Components = slices.Clone(cur.Components)
-	for i := range cur.Components {
-		if cur.Components[i].Name == platformlife.ClusterName {
-			cur.Components[i].Chart.Version = kamaji.ControlPlaneReplicasChartVersion
+	withCurrentBOM(t, func(b *platformlife.BOM) {
+		for i := range b.Components {
+			if b.Components[i].Name == platformlife.ClusterName {
+				b.Components[i].Chart.Version = kamaji.ControlPlaneReplicasChartVersion
+			}
 		}
-	}
+	})
 	if a := call("admin-sub", http.MethodPut, one, replicas(3, 3), http.StatusOK); !strings.Contains(string(a.Data), `"replicas":3`) {
 		t.Fatalf("1 to 3 after install: %s", a.Data)
 	}
@@ -694,9 +693,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	// 0.8.0 has the seed.k3s row and the machines rows. This installation is bare (no settings, no seed, no cluster),
 	// which no platform a release installed is: the rows are read here, the two parts and their runs are
 	// TestPlatformUpgradeNeedsASeedBackup's and the test of the parts.
-	saved := *cur.BOM
-	defer func() { *cur.BOM = saved }()
-	cur.Release = "0.9.0"
+	cur = withCurrentBOM(t, func(b *platformlife.BOM) { b.Release = "0.9.0" })
 	upgrade, _ := call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
 	classes := map[string]any{}
 	for _, c := range upgrade["changes"].([]any) {
@@ -707,14 +704,17 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	}
 
 	// The rest is the move that replaces nothing, which main's BOM was until it named Kubernetes 1.36: this build with
-	// the k3s and the Kubernetes of 0.8.0. 0.8.0 and it differ in the release line, the product's own charts and
-	// cert-manager (v1.20.2 to v1.21.3), each of which lists the installed version in upgradeFrom, so the move is
-	// allowed: the release, both tenantCharts, the charts of capi, pc-platform, capi-tenant and platform, and both
-	// cert-manager entries, and the sandbox chart, the one component a move adds (class added: nothing of it is synced
-	// until the settings ask for sandboxes). It wants the typed confirmation, records the target on the installation
-	// and where it comes from on the run.
+	// the k3s, the Kubernetes and the kube-vip of 0.8.0. 0.8.0 and it differ in the release line, the product's own
+	// charts and cert-manager (v1.20.2 to v1.21.3), each of which lists the installed version in upgradeFrom, so the
+	// move is allowed: the release, both tenantCharts, the charts of capi, pc-platform, capi-tenant and platform, and
+	// both cert-manager entries, and the sandbox chart, the one component a move adds (class added: nothing of it is
+	// synced until the settings ask for sandboxes). It wants the typed confirmation, records the target on the
+	// installation and where it comes from on the run.
 	old := bom080(t)
-	cur.Kubernetes, cur.Seed.K3s = old.Kubernetes, old.Seed.K3s
+	cur = withCurrentBOM(t, func(b *platformlife.BOM) {
+		b.Release = "0.9.0"
+		b.Kubernetes, b.Seed.K3s, b.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
+	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
 	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 10 || len(upgrade["blocking"].([]any)) != 0 {
 		t.Fatalf("the plan of the move: %v", upgrade)
@@ -1353,16 +1353,11 @@ func TestPlatformUpgradeNeedsASeedBackup(t *testing.T) {
 
 	// This build as a release whose BOM is that of 0.8.0 with a newer k3s: the only kind of pair that
 	// replaces the seed's k3s (no BOM on main names another k3s yet).
-	cur, err := platformlife.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
 	old := bom080(t)
-	saved := *cur.BOM
-	defer func() { *cur.BOM = saved }()
-	*cur.BOM = *old.BOM
-	cur.Release = "0.99.0"
-	cur.Seed.K3s.Version = "v1.35.11+k3s1"
+	cur := oldBOMEdit(t, "0.8.0", func(b *platformlife.BOM) {
+		b.Release = "0.99.0"
+		b.Seed.K3s.Version = "v1.35.11+k3s1"
+	})
 	installed := func(service string) string {
 		t.Helper()
 		in := &platformlife.Installation{Name: "lab", ServiceID: service}
@@ -1491,23 +1486,18 @@ func TestPlatformUpgradeThatReplacesMachines(t *testing.T) {
 
 	// This build as a release whose BOM is that of 0.8.0 with the next Kubernetes patch, its node image and a
 	// cluster chart that can order a rollout: no BOM on main names another Kubernetes yet.
-	cur, err := platformlife.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
 	old := bom080(t)
-	saved := *cur.BOM
-	defer func() { *cur.BOM = saved }()
-	*cur.BOM = *old.BOM
-	cur.Release, cur.Components = "0.99.0", slices.Clone(old.Components)
-	cur.Kubernetes.Version = "1.35.11"
-	cur.Kubernetes.NodeImage.Tag, cur.Kubernetes.NodeImage.Digest = "ubuntu-2604-k8s-1.35.11-20270101000000-000000000000", "sha256:"+strings.Repeat("e", 64)
-	for i := range cur.Components {
-		if c := &cur.Components[i]; c.Chart.Name == "proxmox-kamaji-cluster" {
-			c.UpgradeFrom = []string{c.Chart.Version}
-			c.Chart.Version, c.Chart.Digest = "0.1.15", "sha256:"+strings.Repeat("d", 64)
+	cur := oldBOMEdit(t, "0.8.0", func(b *platformlife.BOM) {
+		b.Release = "0.99.0"
+		b.Kubernetes.Version = "1.35.11"
+		b.Kubernetes.NodeImage.Tag, b.Kubernetes.NodeImage.Digest = "ubuntu-2604-k8s-1.35.11-20270101000000-000000000000", "sha256:"+strings.Repeat("e", 64)
+		for i := range b.Components {
+			if c := &b.Components[i]; c.Chart.Name == "proxmox-kamaji-cluster" {
+				c.UpgradeFrom = []string{c.Chart.Version}
+				c.Chart.Version, c.Chart.Digest = "0.1.15", "sha256:"+strings.Repeat("d", 64)
+			}
 		}
-	}
+	})
 	in := &platformlife.Installation{Name: "lab", ServiceID: "svc-pve"}
 	if err := store.Create(ctx, in); err != nil {
 		t.Fatal(err)
@@ -1555,6 +1545,103 @@ func TestPlatformUpgradeThatReplacesMachines(t *testing.T) {
 	if err != nil || run.Part != platformlife.PartSeed || len(run.Stages) != 7 || run.Stages[6].ID != "seed-platform" {
 		t.Fatalf("the seed part's run: %+v %v", run, err)
 	}
+}
+
+// withCurrentBOM makes this build answer a copy of its own BOM edited by edit, for the rest of the test. Current() is
+// one parsed BOM shared by the whole binary: a test never edits it in place, and the embedded BOM stays as shipped.
+func withCurrentBOM(t *testing.T, edit func(*platformlife.BOM)) platformlife.Embedded {
+	t.Helper()
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := *cur.BOM
+	b.Components = make([]platformlife.Component, len(cur.BOM.Components))
+	for i, c := range cur.BOM.Components {
+		c.UpgradeFrom = slices.Clone(c.UpgradeFrom)
+		c.Values = cloneValues(c.Values)
+		b.Components[i] = c
+	}
+	if edit != nil {
+		edit(&b)
+	}
+	overrideCurrent(t, platformlife.Embedded{SHA256: cur.SHA256, BOM: &b})
+	return platformlife.Embedded{SHA256: cur.SHA256, BOM: &b}
+}
+
+// cloneValues is v with its own maps and slices at every level: a component's nested Helm values are shared otherwise.
+func cloneValues(v map[string]any) map[string]any {
+	if v == nil {
+		return nil
+	}
+	out := make(map[string]any, len(v))
+	for k, x := range v {
+		out[k] = cloneValue(x)
+	}
+	return out
+}
+
+func cloneValue(x any) any {
+	switch t := x.(type) {
+	case map[string]any:
+		return cloneValues(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = cloneValue(e)
+		}
+		return out
+	default:
+		return x
+	}
+}
+
+// overrideCurrent makes platformlife.Current() answer b for the rest of the test, restoring the embedded one afterwards.
+func overrideCurrent(t *testing.T, b platformlife.Embedded) {
+	t.Helper()
+	saved := platformlife.Current
+	platformlife.Current = func() (platformlife.Embedded, error) { return b, nil }
+	t.Cleanup(func() { platformlife.Current = saved })
+}
+
+// oldBOMEdit makes this build answer a copy of the embedded BOM of release, edited by edit, for the rest of the test:
+// a release whose pins start from an earlier BOM.
+func oldBOMEdit(t *testing.T, release string, edit func(*platformlife.BOM)) platformlife.Embedded {
+	t.Helper()
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bomOf(t, release)
+	b := *old.BOM
+	b.Components = make([]platformlife.Component, len(old.BOM.Components))
+	for i, c := range old.BOM.Components {
+		c.UpgradeFrom = slices.Clone(c.UpgradeFrom)
+		c.Values = cloneValues(c.Values)
+		b.Components[i] = c
+	}
+	if edit != nil {
+		edit(&b)
+	}
+	out := platformlife.Embedded{SHA256: cur.SHA256, BOM: &b}
+	overrideCurrent(t, out)
+	return out
+}
+
+// bomOf is the previous BOM of release, by its release name.
+func bomOf(t *testing.T, release string) platformlife.Embedded {
+	t.Helper()
+	prev, err := platformlife.Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range prev {
+		if b.Release == release {
+			return b
+		}
+	}
+	t.Fatalf("this build does not embed the %s BOM", release)
+	return platformlife.Embedded{}
 }
 
 // bom080 is the previous BOM of 0.8.0, by its release: the files under previous/ are read in the order of their names,

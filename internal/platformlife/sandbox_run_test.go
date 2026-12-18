@@ -268,6 +268,9 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 	}
 	cur := sandboxBOM(t)
 	cur.Release = "0.12.0" // main's "-dev" BOM is no target of an upgrade; the pins are the ones under test
+	// The pair gate: this build's BOM moves Kubernetes and kube-vip, so 0.11.1 takes them, or no pair of these tests
+	// plans at all (bom0120 explains).
+	cur.Kubernetes, cur.Seed.K3s, cur.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
 	from, to := refOf(old), refOf(cur)
 	p := newPlatform(t, RunApply)
 	p.mutate(func(run *Run, in *Installation, _ *Secrets) { run.BOM, in.Status.BOM = from, &from })
@@ -623,6 +626,8 @@ func TestFailedSeparateBuildOnAnOlderChartHasOneWayOut(t *testing.T) {
 	failed := func(t *testing.T) (p *platform, from, to BOMRef, confirm string) {
 		cur := separateChart(t)
 		cur.Release = "0.12.0" // main's "-dev" BOM is no target of an upgrade; the pins are the ones under test
+		// The pair gate: this build's BOM moves Kubernetes and kube-vip, so 0.12.0-rc.2 takes them (bom0120).
+		cur.Kubernetes, cur.Seed.K3s, cur.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
 		from, to = refOf(old), refOf(cur)
 		p = newPlatform(t, RunApply)
 		p.mutate(func(run *Run, in *Installation, _ *Secrets) { run.BOM, in.Status.BOM = from, &from })

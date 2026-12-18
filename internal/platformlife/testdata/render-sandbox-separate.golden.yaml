@@ -63,7 +63,7 @@ application:
             network:
               serviceType: LoadBalancer
             replicas: 1
-          kubernetesVersion: 1.36.6
+          kubernetesVersion: 1.36.8
           nodeGroups:
             - machineCores: 4
               machineCount: 2

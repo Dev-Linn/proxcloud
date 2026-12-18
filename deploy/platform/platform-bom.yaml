@@ -19,21 +19,21 @@
 #
 # internal/platformlife/bom_test.go keeps installer/playbooks/group_vars/all/versions.yml and the values of stage 40's
 # ArgoCD and cert-manager equal to this file, but the installer's k3s and pc_defaults.services.k8s_version: those two
-# may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.6 (the
+# may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.8 (the
 # installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
 schemaVersion: 1
 release: 0.16.0-dev                # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
 kubernetes:
-  version: 1.36.6
-  nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.6-20261116194043-72f0eaa3d0d4, digest: "sha256:53740d320b09de54fc3bae4a4ed68068a3ca9c7a45cf97e632dc771f5a3d738a"}
+  version: 1.36.8
+  nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094, digest: "sha256:38e39e9fa1d4f52d5e7227f7993bc4f1638299546e5d2f623652b5fb86ffee7e"}
 seed:
   image: {package: proxcloud-vm-ubuntu-2604, tag: ubuntu-2604-os-20261116170652-72f0eaa3d0d4, digest: "sha256:d598846a2422cc84b9334972493a26f3fa62144e0324a062f306db8d5d6ea8db"}
   k3s:
-    version: v1.36.6+k3s1
-    binary: {url: "https://github.com/k3s-io/k3s/releases/download/v1.36.6%2Bk3s1/k3s", sha256: 66ceb8e67edfa547195135d74783bfadc2ecc04a91059e90ae5f70a3dbc98c15}
-    installScript: {url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.6%2Bk3s1/install.sh", sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad}
+    version: v1.36.8+k3s1
+    binary: {url: "https://github.com/k3s-io/k3s/releases/download/v1.36.8%2Bk3s1/k3s", sha256: 6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8}
+    installScript: {url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh", sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad}
 images:
-  kubeVip: "ghcr.io/kube-vip/kube-vip:v0.8.9@sha256:717b8bef2758c10042d64ae7949201ef7f243d928fce265b04e488e844bf9528"
+  kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
   clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-1@sha256:4658fe52b66e5e402f0ae9d8db6e7e89378055fea584799fa14788fecc3e2c96"   # carries the provider YAMLs of capi.*
 capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
