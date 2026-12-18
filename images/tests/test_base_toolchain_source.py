@@ -51,11 +51,28 @@ class BaseToolchainTests(unittest.TestCase):
         for name, version in manifest["dependencies"].items():
             self.assertRegex(version, r"^\d+\.\d+\.\d+$")
             self.assertEqual(lock["packages"]["node_modules/" + name]["version"], version)
-        for name, version in manifest["overrides"].items():
-            found = [entry["version"] for path, entry in lock["packages"].items()
-                     if path.endswith("node_modules/" + name)]
-            self.assertTrue(found)
-            self.assertEqual(set(found), {version})
+        def copies(name, under=""):
+            return {path: entry["version"] for path, entry in lock["packages"].items()
+                    if path.endswith("node_modules/" + name) and under in path}
+        nested = {}  # the lock path of a package a nested override pins, and its version
+        for parent, pins in manifest["overrides"].items():
+            if isinstance(pins, dict):  # "<parent>": {"<name>": "<v>", "<child>": {"<name>": "<v>"}}
+                for name, version in pins.items():
+                    if isinstance(version, dict):
+                        for leaf, v in version.items():
+                            nested["node_modules/" + parent + "/node_modules/" + name + "/node_modules/" + leaf] = v
+                    else:
+                        nested["node_modules/" + parent + "/node_modules/" + name] = version
+        for path, version in nested.items():
+            self.assertEqual(lock["packages"][path]["version"], version, path)
+        for key, version in manifest["overrides"].items():
+            if isinstance(version, dict):
+                continue
+            name, _, floor = key.partition("@>=")  # "minimatch@>=7": only the copies from that major up
+            found = {path: v for path, v in copies(name).items() if path not in nested
+                     and (not floor or int(v.split(".")[0]) >= int(floor))}
+            self.assertTrue(found, key)
+            self.assertEqual(set(found.values()), {version}, key)
         for path, entry in lock["packages"].items():
             if path and not entry.get("inBundle"):  # a bundled package ships inside its parent's tarball
                 self.assertTrue(entry["resolved"].startswith("https://registry.npmjs.org/"), path)
@@ -63,9 +80,17 @@ class BaseToolchainTests(unittest.TestCase):
         self.assertIn("COPY mcp-gateway/package.json mcp-gateway/package-lock.json /opt/mcp/npm/lib/\n", self.mcp)
         self.assertIn("\nnpm ci --prefix /opt/mcp/npm/lib --install-strategy=shallow --omit=dev ", self.mcp)
         self.assertNotIn("npm install --prefix", self.mcp)
-        # The build's own check of the overrides names the same versions.
-        self.assertIn("const want = { %s };" % ", ".join(
-            '"%s": "%s"' % item for item in manifest["overrides"].items()), self.mcp)
+        # The build's own check of the overrides names the same versions (a range key counts under its package name;
+        # a nested override is an exception the check spells out next to it).
+        want = re.search(r"const want = (\{[^}]*\});", self.mcp)
+        self.assertIsNotNone(want)
+        self.assertEqual(json.loads(want.group(1)), {key.partition("@>=")[0]: version
+                                                     for key, version in manifest["overrides"].items()
+                                                     if isinstance(version, str)})
+        for path, version in nested.items():
+            if path.endswith("/node_modules/zod") and path.count("node_modules/") == 2:
+                self.assertIn('v === "%s" && f.endsWith("/%s/package.json")' % (version, path.split("node_modules/", 1)[1]),
+                              self.mcp)
         self.assertIn("-path '*/node_modules/unzipper/package.json'", self.mcp)
         self.assertEqual(manifest["overrides"]["unzipper"], "0.12.5")
 

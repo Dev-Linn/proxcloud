@@ -584,6 +584,10 @@ func connect(ctx context.Context, srv *mcp.Server, u upstream) error {
 		if t.InputSchema == nil {
 			t.InputSchema = map[string]any{"type": "object"}
 		}
+		if err := objectSchema(t.InputSchema); err != nil {
+			go func() { _ = cs.Close() }()
+			return fmt.Errorf("tool %s: %w", up, err) // AddTool would panic on it
+		}
 		srv.AddTool(&t, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return cs.CallTool(ctx, &mcp.CallToolParams{Name: up, Arguments: req.Params.Arguments})
 		})
@@ -651,6 +655,33 @@ func probe(e entry) error {
 		return err
 	}
 	defer cs.Close()
-	_, err = cs.ListTools(ctx, nil)
-	return err
+	lt, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, tool := range lt.Tools {
+		if tool.InputSchema == nil {
+			continue // serve gives it {"type":"object"}
+		}
+		if err := objectSchema(tool.InputSchema); err != nil {
+			return fmt.Errorf("tool %s: %w", tool.Name, err)
+		}
+	}
+	return nil
+}
+
+// objectSchema refuses a tool input schema whose type is not "object", which the SDK's AddTool panics on (a server
+// whose schema library does not understand the schemas it is given lists such tools).
+func objectSchema(s any) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	var v struct {
+		Type any `json:"type"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil || v.Type != "object" {
+		return fmt.Errorf("input schema must have type \"object\" (got %v)", v.Type)
+	}
+	return nil
 }

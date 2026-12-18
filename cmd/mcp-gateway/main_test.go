@@ -434,3 +434,18 @@ func TestRemoteServerThroughTheSDKTransport(t *testing.T) {
 		t.Fatalf("the other origin got %d requests", otherHits)
 	}
 }
+
+// TestObjectSchema: a schema without type "object" (zod-to-json-schema given a schema it cannot read lists only
+// {"$schema": ...}) is refused before AddTool, which would panic on it.
+func TestObjectSchema(t *testing.T) {
+	for _, ok := range []any{map[string]any{"type": "object"}, json.RawMessage(`{"type":"object","properties":{}}`)} {
+		if err := objectSchema(ok); err != nil {
+			t.Fatalf("%v: %v", ok, err)
+		}
+	}
+	for _, bad := range []any{map[string]any{"$schema": "http://json-schema.org/draft-07/schema#"}, map[string]any{"type": "string"}, "x"} {
+		if objectSchema(bad) == nil {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+}
