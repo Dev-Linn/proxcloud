@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="ProxCloud: keep Proxmox VE, give teams a self-service cloud">
+  <title>ProxCloud</title>
+  <defs>
+    <linearGradient id="pc-g" gradientUnits="userSpaceOnUse" x1="7" y1="12" x2="57" y2="52"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#6366F1"/></linearGradient>
+    <linearGradient id="pc-gu" gradientUnits="userSpaceOnUse" x1="112" y1="14" x2="253" y2="50"><stop offset="0" stop-color="#22D3EE"/><stop offset="1" stop-color="#6366F1"/></linearGradient>
+    <mask id="pc-m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><rect y="33" width="64" height="3" fill="#000"/><rect y="42" width="64" height="3" fill="#000"/></mask>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#18203D" stroke-width="1"/></pattern>
+    <radialGradient id="glow" cx="0.85" cy="0.2" r="0.7"><stop offset="0" stop-color="#3B3FBF" stop-opacity="0.45"/><stop offset="1" stop-color="#0B1020" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1280" height="640" fill="#0B1020"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g transform="translate(96 96) scale(2.1)">
+    <g fill="url(#pc-g)" mask="url(#pc-m)"><circle cx="20" cy="38" r="13"/><circle cx="35" cy="27" r="15"/><rect x="7" y="30" width="50" height="22" rx="11"/></g><g fill="#fff"><circle cx="47" cy="39.5" r="1.6"/><circle cx="47" cy="48.5" r="1.6"/></g>
+    <g transform="translate(80 0)" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#E6EDF7" d="M3 50V14H15A10 10 0 0 1 15 34H3M35 50V26M35 37A11 11 0 0 1 46 26H49M78 38A12 12 0 1 1 54 38A12 12 0 1 1 78 38M85 26L105 50M105 26L85 50"/>
+      <path stroke="url(#pc-gu)" d="M141.57 18.21A18 18 0 1 0 141.57 45.79M155 14V50M188 38A12 12 0 1 1 164 38A12 12 0 1 1 188 38M197 26V38A10 10 0 0 0 217 38M217 26V50M250 38A12 12 0 1 1 226 38A12 12 0 1 1 250 38M250 14V50"/>
+    </g>
+  </g>
+  <g font-family="'Noto Sans','Segoe UI','Helvetica Neue',Arial,sans-serif">
+    <text x="96" y="318" font-size="50" font-weight="700" fill="#E6EDF7">Keep Proxmox VE.</text>
+    <text x="96" y="380" font-size="50" font-weight="700" fill="#E6EDF7">Give teams a self-service cloud.</text>
+    <g font-size="22" fill="#C7D2FE">
+    <rect x="96" y="448" width="236" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="214.0" y="479" text-anchor="middle">Self-service VMs</text>
+    <rect x="346" y="448" width="276" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="484.0" y="479" text-anchor="middle">Managed Kubernetes</text>
+    <rect x="636" y="448" width="262" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="767.0" y="479" text-anchor="middle">Managed databases</text>
+    <rect x="96" y="510" width="322" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="257.0" y="541" text-anchor="middle">E2B-compatible sandboxes</text>
+    <rect x="432" y="510" width="262" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="563.0" y="541" text-anchor="middle">Serverless functions</text>
+    <rect x="708" y="510" width="192" height="48" rx="24" fill="#131A33" stroke="#2A3566"/><text x="804.0" y="541" text-anchor="middle">Usage billing</text>
+    </g>
+    <text x="96" y="604" font-size="22" fill="#7C89B5">Open source, Apache-2.0  ·  github.com/mutex-solutions/proxcloud</text>
+  </g>
+</svg>

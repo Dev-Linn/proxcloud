@@ -55,6 +55,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Area (changed files) | `test.yml` | `docker.yml` (build, no push) | `security-scan.yml` |
 |---|---|---|---|
 | Documentation: `docs/**/*.md`, root `*.md`, `LICENSE` | `rebrand-gate` | none | none |
+| Brand images: `docs/assets/brand/*.svg`, `docs/assets/brand/*.png` | `rebrand-gate` | none | none |
 | Documentation a test reads: `CHANGELOG.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md` | `go-test`, `rebrand-gate` | none | none |
