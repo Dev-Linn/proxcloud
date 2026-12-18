@@ -124,6 +124,7 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // settings ask for sandboxes) and class chart from 0.12.0-rc.1 on, kept only where sandboxes are built
 // (TestSandboxChartMovePlansByPlacement); and the three rows of the platform chart, moved from 0.1.3 to 0.1.4, from
 // 0.12.0-rc.1 through 0.14.0. Every BOM not named below is refused by the pair gate on both cert-manager rows, with
+// images.capmox is new in this BOM: class provider image from every kept BOM, none of which names one, and never refused.
 // the gate's sentence naming this BOM's pins: cert-manager plans class chart on both clusters (v1.20.2 to v1.21.3)
 // from a BOM on this build's Kubernetes pins only (0.16.0 onward); until then its upgrade waits for the BOM after
 // this one. A newly kept BOM needs its line.
@@ -134,7 +135,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := []string{"/release", "/kubernetes.version", "/kubernetes.nodeImage", "/seed.k3s", "/seed-k3s-job",
-		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip"}
+		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.capmox"}
 	platform, sandbox := "/tenantCharts.kubernetes", "workload/sandbox"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{}
@@ -179,6 +180,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				if c.Name != "cert-manager" || c.Blocking != gate {
 					t.Errorf("%s: %s refused with %q, want only cert-manager refused with the pair gate's sentence", b.Release, row, c.Blocking)
 				}
+			}
+			if c.Name == "images.capmox" && (c.Class != ClassProviderImage || c.From != "" || c.To != cur.Images.CAPMOX || c.Stage != stageCluster || c.Blocking != "") {
+				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want provider image from no image at stage cluster", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking)
 			}
 			if c.Name == "cert-manager" && (c.From != "v1.20.2" || c.To != "v1.21.3") {
 				t.Errorf("%s: %s moves %s to %s", b.Release, row, c.From, c.To)
@@ -426,12 +430,13 @@ func TestUpgradePlanGolden(t *testing.T) {
 // Every kind of entry this release does not move refuses the upgrade alone, with a reason that names the entry.
 func TestClassifyRefuses(t *testing.T) {
 	for name, edit := range map[string]func(*BOM){
-		"kubernetes.version":         func(b *BOM) { b.Kubernetes.Version = "1.36.1" },
-		"kubernetes.nodeImage":       func(b *BOM) { b.Kubernetes.NodeImage.Digest = "sha256:" + strings.Repeat("e", 64) },
-		"seed.image":                 func(b *BOM) { b.Seed.Image.Digest = "sha256:" + strings.Repeat("e", 64) },
-		"seed.k3s":                   func(b *BOM) { b.Seed.K3s.Binary.SHA256 = strings.Repeat("e", 64) },
-		"images.kubeVip":             func(b *BOM) { b.Images.KubeVip = "ghcr.io/kube-vip/kube-vip:v0.9.0@sha256:" + strings.Repeat("e", 64) },
-		"images.clusterctl":          func(b *BOM) { b.Images.Clusterctl += "0" },
+		"kubernetes.version":   func(b *BOM) { b.Kubernetes.Version = "1.36.1" },
+		"kubernetes.nodeImage": func(b *BOM) { b.Kubernetes.NodeImage.Digest = "sha256:" + strings.Repeat("e", 64) },
+		"seed.image":           func(b *BOM) { b.Seed.Image.Digest = "sha256:" + strings.Repeat("e", 64) },
+		"seed.k3s":             func(b *BOM) { b.Seed.K3s.Binary.SHA256 = strings.Repeat("e", 64) },
+		"images.kubeVip":       func(b *BOM) { b.Images.KubeVip = "ghcr.io/kube-vip/kube-vip:v0.9.0@sha256:" + strings.Repeat("e", 64) },
+		// A platform that runs our build of the proxmox provider does not move to a BOM without one.
+		"images.capmox":              func(b *BOM) { b.Images.CAPMOX = "" },
 		"capi.seed.infrastructure":   func(b *BOM) { b.CAPI.Seed.Infrastructure = "proxmox:v0.9.3" },
 		"capi.workload.controlPlane": func(b *BOM) { b.CAPI.Workload.ControlPlane = "kamaji:v0.23.0" },
 		"seed/argocd":                func(b *BOM) { comp(t, b, ClusterSeed, "argocd").Chart.Version = "10.14.1" },
@@ -468,6 +473,11 @@ func TestClassifyRefuses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			old := nextRelease(t, edit)
+			if name == "images.capmox" { // the pin is on the installed side
+				old.BOM = copyBOM(old.BOM)
+				old.BOM.Images.CAPMOX = capmoxPin
+				overridePrevious(t, old.Release, old)
+			}
 			cur, _ := Current()
 			var refused []PlanChange
 			for _, c := range Classify(old.BOM, cur.BOM) {
@@ -486,6 +496,61 @@ func TestClassifyRefuses(t *testing.T) {
 				t.Fatalf("move: %+v, %v", up, err)
 			}
 		})
+	}
+}
+
+// capmoxPin is an images.capmox as a release holds it: our build of the provider version every kept BOM names.
+const capmoxPin = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// The images of the Cluster API providers move at the provider versions the platform runs: images.capmox (the run
+// sets it on the provider's Deployment) and images.clusterctl (the hook's image, which installs nothing at equal
+// versions) are class provider image, block nothing, and the upgrade asks for its confirmation as any other. A
+// provider version is still refused beside them (TestClassifyRefuses holds each alone).
+func TestClassifyProviderImages(t *testing.T) {
+	old := nextRelease(t, func(b *BOM) {
+		b.Images.CAPMOX = capmoxPin
+		b.Images.Clusterctl = strings.Replace(b.Images.Clusterctl, "@sha256:", "-9@sha256:", 1)
+	})
+	cur, _ := Current()
+	rows := map[string]PlanChange{}
+	for _, c := range Classify(old.BOM, cur.BOM) {
+		rows[c.Name] = c
+	}
+	if len(rows) != 3 || rows["release"].Class != ClassRecordOnly {
+		t.Fatalf("rows: %+v", rows)
+	}
+	for _, name := range []string{"images.capmox", "images.clusterctl"} {
+		if c := rows[name]; c.Class != ClassProviderImage || c.Blocking != "" || c.Impact == "" || c.To == "" {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	c := rows["images.capmox"]
+	if c.From != "" || c.To != capmoxPin || c.Stage != stageCluster {
+		t.Errorf("images.capmox: %+v", c)
+	}
+	// The impact names what restarts, that the version stays, and the way back with the names of the manifest.
+	for _, want := range []string{"capmox-system/capmox-controller-manager", "The provider version stays v0.9.2", "pve-manager 9.2.30", "No pod of a tenant restarts",
+		"kubectl -n capmox-system set image deploy/capmox-controller-manager manager=ghcr.io/ionos-cloud/cluster-api-provider-proxmox:v0.9.2"} {
+		if !strings.Contains(c.Impact, want) {
+			t.Errorf("the impact of images.capmox does not say %q: %s", want, c.Impact)
+		}
+	}
+	ref := refOf(old)
+	if _, up, err := move(installed(&ref), cur.SHA256); err != nil || !up.Allowed || up.Confirm != "upgrade lab to 0.9.0" || len(up.Blocking) != 0 {
+		t.Fatalf("move: %+v, %v", up, err)
+	}
+
+	// An unfinished upgrade whose target had no provider image is carried by a build whose BOM adds one: the roll
+	// it began keeps its step. A provider version beside it is not carried.
+	mid := Embedded{SHA256: "mid", BOM: copyBOM(old.BOM)}
+	mid.BOM.Release = "0.8.2"
+	if !carries(old, mid, cur) {
+		t.Error("a BOM that only adds the provider images does not carry the unfinished upgrade")
+	}
+	other := Embedded{SHA256: "other", BOM: copyBOM(cur.BOM)}
+	other.BOM.CAPI.Seed.Infrastructure = "proxmox:v0.9.3"
+	if carries(old, mid, other) {
+		t.Error("a BOM that changes a provider version carries the unfinished upgrade")
 	}
 }
 

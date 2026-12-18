@@ -275,10 +275,66 @@ class PinTests(unittest.TestCase):
         # cert-manager is never baked: a missing one fails on this path instead of a GitHub download.
         self.assertFalse(any("cert-manager" in path for path in baked))
         # The url names the version the config states. That version may trail the chart pin (cert_manager_chart):
-        # clusterctl skips a cert-manager that answers, whatever its version, and the image follows at its next
-        # rebuild, since an upgrade refuses to change images.clusterctl.
+        # clusterctl skips a cert-manager that answers, whatever its version, and the image follows at its next rebuild.
         version = config["cert-manager"]["version"]
         self.assertEqual(config["cert-manager"]["url"], "/opt/clusterctl/repository/cert-manager/%s/cert-manager.yaml" % version)
+
+    def capmox_rewrite(self):
+        """(the CAPMOX_IMAGE of the Dockerfile, the shell of the RUN that follows it)."""
+        image, rest = DOCKERFILE.split("\nENV CAPMOX_IMAGE=", 1)[1].split("\nRUN ", 1)
+        return image, rest.split("\n\n", 1)[0].replace("\\\n", "\n")
+
+    def test_the_proxmox_manifest_names_the_bom_s_provider_image(self):
+        image, shell = self.capmox_rewrite()
+        bom = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
+        self.assertEqual(image, bom["images"]["capmox"])
+        self.assertEqual(image, VERSIONS["capmox_image"])
+        self.assertRegex(image, r"^ghcr\.io/mutex-solutions/proxcloud-capmox:%s-pc\.[0-9]+@(pending|sha256:[0-9a-f]{64})$"
+                         % re.escape(VERSIONS["capmox"]))
+        # In the stage that holds the downloads, after the manifest arrived and before the tree is copied out.
+        manifest = "/out/opt/clusterctl/repository/infrastructure-proxmox/%s/infrastructure-components.yaml" % VERSIONS["capmox"]
+        positions = [DOCKERFILE.index("/releases/download/%s/infrastructure-components.yaml " % VERSIONS["capmox"]),
+                     DOCKERFILE.index("\nENV CAPMOX_IMAGE="), DOCKERFILE.index("f=" + manifest),
+                     DOCKERFILE.index("\nCOPY clusterctl.yaml "), DOCKERFILE.rindex("\nFROM alpine@")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("metadata.yaml", shell)  # the provider version stays upstream's
+        # A tag publishes no image whose Dockerfile still says pending.
+        publish = WORKFLOW.split("\n  publish:\n", 1)[1]
+        guard = ("grep -Eqx 'ENV CAPMOX_IMAGE=ghcr\\.io/mutex-solutions/proxcloud-capmox:v[0-9]+\\.[0-9]+\\.[0-9]+-pc\\.[0-9]+"
+                 "@sha256:[0-9a-f]{64}' deploy/clusterctl/Dockerfile")
+        self.assertLess(publish.index(guard), publish.index("docker build --pull"))
+        pattern = guard.split("'")[1]
+        self.assertIsNone(re.fullmatch(pattern, "ENV CAPMOX_IMAGE=" + image.split("@")[0] + "@pending"))
+        self.assertIsNotNone(re.fullmatch(pattern, "ENV CAPMOX_IMAGE=" + image.split("@")[0] + "@sha256:" + "0" * 64))
+
+    def test_the_rewrite_changes_one_image_line_or_fails(self):
+        _, shell = self.capmox_rewrite()
+        upstream = "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:" + VERSIONS["capmox"]
+        ours = "ghcr.io/mutex-solutions/proxcloud-capmox:%s-pc.1" % VERSIONS["capmox"]
+        stub = "kind: Deployment\nspec:\n      containers:\n      - command:\n        - /manager\n        image: %s\n        name: manager\n"
+        tmp = tempfile.TemporaryDirectory(prefix="pc-clusterctl-test-")
+        self.addCleanup(tmp.cleanup)
+        manifest = Path(tmp.name) / "infrastructure-components.yaml"
+        shell = shell.replace("/out/opt/clusterctl/repository/infrastructure-proxmox/%s/infrastructure-components.yaml"
+                              % VERSIONS["capmox"], str(manifest))
+        self.assertIn(str(manifest), shell)
+        digest = "@sha256:" + "a" * 64
+        for name, text, image, code, after in (
+                ("a pinned image replaces the upstream line", stub % upstream, ours + digest, 0, stub % (ours + digest)),
+                ("pending keeps the upstream line", stub % upstream, ours + "@pending", 0, stub % upstream),
+                ("another image is refused", stub % upstream, "ghcr.io/example/capmox:v0.9.2-pc.1" + digest, 1, stub % upstream),
+                ("a tag alone is refused", stub % upstream, ours, 1, stub % upstream),
+                ("another provider version is refused", stub % upstream, ours.replace("-pc.1", "") + digest, 1, stub % upstream),
+                ("a manifest at another image fails", stub % (upstream + "-1"), ours + digest, 1, None),
+                ("a manifest without the image fails", stub % "example.org/other:v1", ours + digest, 1, None),
+                ("a manifest that names the image twice fails", stub % upstream + "# " + upstream + "\n", ours + digest, 1, None),
+                ("two containers at the image fail", stub % upstream + "        image: " + upstream + "\n", ours + digest, 1, None)):
+            with self.subTest(name):
+                manifest.write_text(text)
+                result = subprocess.run(["/bin/sh", "-c", shell], env={"PATH": "/usr/bin:/bin", "CAPMOX_IMAGE": image},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(manifest.read_text(), text if after is None else after)
 
     def test_runtime_is_offline_and_non_root(self):
         self.assertIn("\nUSER 65532:65532\n", DOCKERFILE)

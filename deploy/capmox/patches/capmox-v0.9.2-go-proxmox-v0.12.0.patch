@@ -1,0 +1,389 @@
+From b56b69007b7ed085c5af098f21fda42359f2b4c6 Mon Sep 17 00:00:00 2001
+From: Luther Monson <luther.monson@gmail.com>
+Date: Wed, 25 Nov 2026 16:03:38 -0700
+Subject: [PATCH 1/2] build(deps): bump github.com/luthermonson/go-proxmox to
+ v0.12.0
+
+ProxmoxMachine deletion hangs on PVE 9.2.31+ (upstream #972): DeleteVM asks
+go-proxmox's Cluster.CheckID whether the VMID is still taken before destroying
+the VM, and pve-manager 9.2.31 reworded the /cluster/nextid "vmid" error from
+"VM <id> already exists" to "guest ID <id> is already in use". The older
+go-proxmox only recognised the first wording, so a taken ID was surfaced as a
+hard error instead of "not free", and the delete never proceeded. go-proxmox
+v0.12.0 accepts both wordings (and reads the taken ID from the structured
+errors.vmid field), so CheckID again reports a taken ID as not-free.
+
+The jump from v0.8.2 also brings two behaviour changes that the test fixtures
+have to reflect:
+
+- every non-2xx response is now a typed *APIError whose Error() carries the
+  HTTP status, so the adapter's expected error strings gain ": 403 Forbidden"
+  and friends;
+- Task.Wait returns once the task reads as finished, so the ISO injector test's
+  task fixture is a completed Proxmox task ("stopped", exit status OK) returned
+  under the "data" envelope.
+
+The deprecated (&proxmox.Node{}).New(...) constructor is replaced by the
+Client.NodeRef(...) accessor in the adapter and its test.
+
+Tested: go build ./..., go vet ./..., and go test ./... pass except the
+envtest-backed TestAPIs suites (api/v1alpha1, api/v1alpha2, internal/controller,
+internal/webhook), which need KUBEBUILDER_ASSETS and do not run in this
+environment; they fail only in BeforeSuite starting the control plane, not from
+this change. The goproxmox adapter and inject package tests pass.
+
+Signed-off-by: Luther Monson <luther.monson@gmail.com>
+---
+ go.mod                                   |  2 +-
+ go.sum                                   |  4 ++--
+ internal/inject/inject_test.go           | 30 +++++++++++++-----------
+ pkg/proxmox/goproxmox/api_client.go      | 10 ++++----
+ pkg/proxmox/goproxmox/api_client_test.go | 21 +++++++++++------
+ 5 files changed, 38 insertions(+), 29 deletions(-)
+
+diff --git a/go.mod b/go.mod
+index bdd256acd..e6ab98da2 100644
+--- a/go.mod
++++ b/go.mod
+@@ -16,7 +16,7 @@ require (
+ 	github.com/google/go-cmp v0.7.0
+ 	github.com/google/uuid v1.6.0
+ 	github.com/jarcoal/httpmock v1.4.2
+-	github.com/luthermonson/go-proxmox v0.8.2
++	github.com/luthermonson/go-proxmox v0.12.0
+ 	github.com/onsi/ginkgo/v2 v2.32.2
+ 	github.com/onsi/gomega v1.43.0
+ 	github.com/pkg/errors v0.9.1
+diff --git a/go.sum b/go.sum
+index 64b8f01f4..a9cf665a3 100644
+--- a/go.sum
++++ b/go.sum
+@@ -522,8 +522,8 @@ github.com/leonklingele/grouper v1.1.2 h1:o1ARBDLOmmasUaNDesWqWCIFH3u7hoFlM84Yrj
+ github.com/leonklingele/grouper v1.1.2/go.mod h1:6D0M/HVkhs2yRKRFZUoGjeDy7EZTfFBE9gl4kjmIGkA=
+ github.com/lucasb-eyer/go-colorful v1.2.0 h1:1nnpGOrhyZZuNyfu1QjKiUICQ74+3FNCN69Aj6K7nkY=
+ github.com/lucasb-eyer/go-colorful v1.2.0/go.mod h1:R4dSotOR9KMtayYi1e77YzuveK+i7ruzyGqttikkLy0=
+-github.com/luthermonson/go-proxmox v0.8.2 h1:lh8FVu1cmF+zFfGM2sbf0QrUUJxAtcXbQsTQPNh0I00=
+-github.com/luthermonson/go-proxmox v0.8.2/go.mod h1:Q6ByFv9Zak9NvJwZJ36HMN5qwIZVj0isxf8u4YIk6lE=
++github.com/luthermonson/go-proxmox v0.12.0 h1:QpnkHpAOPLlRYHhcTegX78FhskYatmVIscSnaDEWKRU=
++github.com/luthermonson/go-proxmox v0.12.0/go.mod h1:Q6ByFv9Zak9NvJwZJ36HMN5qwIZVj0isxf8u4YIk6lE=
+ github.com/macabu/inamedparam v0.2.0 h1:VyPYpOc10nkhI2qeNUdh3Zket4fcZjEWe35poddBCpE=
+ github.com/macabu/inamedparam v0.2.0/go.mod h1:+Pee9/YfGe5LJ62pYXqB89lJ+0k5bsR8Wgz/C0Zlq3U=
+ github.com/magefile/mage v1.14.0 h1:6QDX3g6z1YvJ4olPhT1wksUcSa/V0a1B+pJb73fBjyo=
+diff --git a/internal/inject/inject_test.go b/internal/inject/inject_test.go
+index e1daf407b..b66245a39 100644
+--- a/internal/inject/inject_test.go
++++ b/internal/inject/inject_test.go
+@@ -127,19 +127,20 @@ func TestISOInjectorInjectCloudInit(t *testing.T) {
+ 		newJSONResponder(200, &proxmox.Storages{{Name: "iso", Content: "iso", Enabled: 1}}, 1))
+ 
+ 	ptask := &proxmox.Task{
+-		UPID:      "UPID:pve:003B4235:1DF4ABCA:667C1C45:vncproxy:103:root@pam:",
+-		Type:      "upload",
+-		User:      "foo",
+-		Status:    "completed",
+-		Node:      "pve",
+-		IsRunning: false,
++		UPID:       "UPID:pve:003B4235:1DF4ABCA:667C1C45:vncproxy:103:root@pam:",
++		Type:       "upload",
++		User:       "foo",
++		Status:     "stopped",
++		ExitStatus: "OK",
++		Node:       "pve",
++		IsRunning:  false,
+ 	}
+ 
+ 	httpmock.RegisterResponder(http.MethodPost, fmt.Sprintf(`=~/nodes/%s/storage/iso/upload`, "pve"),
+ 		newJSONResponder(200, ptask.UPID, 1))
+ 
+ 	httpmock.RegisterResponder(http.MethodGet, fmt.Sprintf(`=~/nodes/%s/tasks/%s/status`, "pve", string(ptask.UPID)),
+-		newJSONResponder(200, ptask, 4))
++		httpmock.NewJsonResponderOrPanic(200, map[string]any{"data": ptask}))
+ 
+ 	httpmock.RegisterResponder(http.MethodPost, fmt.Sprintf(`=~/nodes/%s/qemu/%d/config`, "pve", 100),
+ 		newJSONResponder(200, ptask.UPID, 2))
+@@ -305,19 +306,20 @@ func TestISOInjectorInjectIgnition(t *testing.T) {
+ 		newJSONResponder(200, &proxmox.Storages{{Name: "iso", Content: "iso", Enabled: 1}}, 1))
+ 
+ 	ptask := &proxmox.Task{
+-		UPID:      "UPID:pve:003B4235:1DF4ABCA:667C1C45:vncproxy:103:root@pam:",
+-		Type:      "upload",
+-		User:      "foo",
+-		Status:    "completed",
+-		Node:      "pve",
+-		IsRunning: false,
++		UPID:       "UPID:pve:003B4235:1DF4ABCA:667C1C45:vncproxy:103:root@pam:",
++		Type:       "upload",
++		User:       "foo",
++		Status:     "stopped",
++		ExitStatus: "OK",
++		Node:       "pve",
++		IsRunning:  false,
+ 	}
+ 
+ 	httpmock.RegisterResponder(http.MethodPost, fmt.Sprintf(`=~/nodes/%s/storage/iso/upload`, "pve"),
+ 		newJSONResponder(200, ptask.UPID, 1))
+ 
+ 	httpmock.RegisterResponder(http.MethodGet, fmt.Sprintf(`=~/nodes/%s/tasks/%s/status`, "pve", string(ptask.UPID)),
+-		newJSONResponder(200, ptask, 4))
++		httpmock.NewJsonResponderOrPanic(200, map[string]any{"data": ptask}))
+ 
+ 	httpmock.RegisterResponder(http.MethodPost, fmt.Sprintf(`=~/nodes/%s/qemu/%d/config`, "pve", 100),
+ 		newJSONResponder(200, ptask.UPID, 2))
+diff --git a/pkg/proxmox/goproxmox/api_client.go b/pkg/proxmox/goproxmox/api_client.go
+index 8d77c2e15..7b4c375f0 100644
+--- a/pkg/proxmox/goproxmox/api_client.go
++++ b/pkg/proxmox/goproxmox/api_client.go
+@@ -70,7 +70,7 @@ func NewAPIClient(ctx context.Context, logger logr.Logger, baseURL string, optio
+ // CloneVM clones a VM based on templateID and VMCloneRequest.
+ func (c *APIClient) CloneVM(ctx context.Context, templateID int, clone capmox.VMCloneRequest) (capmox.VMCloneResponse, error) {
+ 	// get the node
+-	node := (&proxmox.Node{}).New(c.Client, clone.Node)
++	node := c.Client.NodeRef(clone.Node)
+ 	if err := node.Status(ctx); err != nil {
+ 		return capmox.VMCloneResponse{}, fmt.Errorf("cannot find node with name %s: %w", clone.Node, err)
+ 	}
+@@ -111,7 +111,7 @@ func (c *APIClient) ConfigureVM(ctx context.Context, vm *proxmox.VirtualMachine,
+ 
+ // GetVM returns a VM based on nodeName and vmID.
+ func (c *APIClient) GetVM(ctx context.Context, nodeName string, vmID int64) (*proxmox.VirtualMachine, error) {
+-	node := (&proxmox.Node{}).New(c.Client, nodeName)
++	node := c.Client.NodeRef(nodeName)
+ 	if err := node.Status(ctx); err != nil {
+ 		return nil, fmt.Errorf("cannot find node with name %s: %w", nodeName, err)
+ 	}
+@@ -224,7 +224,7 @@ func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64) (
+ 		return nil, fmt.Errorf("vm with id %d does not exist", vmID)
+ 	}
+ 
+-	node := (&proxmox.Node{}).New(c.Client, nodeName)
++	node := c.Client.NodeRef(nodeName)
+ 	if err := node.Status(ctx); err != nil {
+ 		return nil, fmt.Errorf("cannot find node with name %s: %w", nodeName, err)
+ 	}
+@@ -283,7 +283,7 @@ func (c *APIClient) GetTask(ctx context.Context, upID string) (*proxmox.Task, er
+ 
+ // HasActiveTask checks whether any task is still running for the VM.
+ func (c *APIClient) HasActiveTask(ctx context.Context, vm *proxmox.VirtualMachine) (bool, error) {
+-	node := (&proxmox.Node{}).New(c.Client, vm.Node)
++	node := c.Client.NodeRef(vm.Node)
+ 
+ 	tasks, err := node.Tasks(ctx, &proxmox.NodeTasksOptions{Source: "active", VMID: int(vm.VMID)})
+ 	if err != nil {
+@@ -295,7 +295,7 @@ func (c *APIClient) HasActiveTask(ctx context.Context, vm *proxmox.VirtualMachin
+ 
+ // GetReservableMemoryBytes returns the memory that can be reserved by a new VM, in bytes.
+ func (c *APIClient) GetReservableMemoryBytes(ctx context.Context, nodeName string, nodeMemoryAdjustment int64) (uint64, error) {
+-	node := (&proxmox.Node{}).New(c.Client, nodeName)
++	node := c.Client.NodeRef(nodeName)
+ 
+ 	if err := node.Status(ctx); err != nil {
+ 		return 0, fmt.Errorf("cannot find node with name %s: %w", nodeName, err)
+diff --git a/pkg/proxmox/goproxmox/api_client_test.go b/pkg/proxmox/goproxmox/api_client_test.go
+index 563086ab7..5deddc519 100644
+--- a/pkg/proxmox/goproxmox/api_client_test.go
++++ b/pkg/proxmox/goproxmox/api_client_test.go
+@@ -162,7 +162,7 @@ func TestProxmoxAPIClient_GetReservableMemoryBytes(t *testing.T) {
+ 		require.Error(t, err)
+ 		require.Equal(t, uint64(0), reservable)
+ 		require.Equal(t,
+-			"cannot find node with name test: not authorized to access endpoint",
++			"cannot find node with name test: not authorized to access endpoint: 401 Unauthorized",
+ 			err.Error())
+ 	})
+ 
+@@ -176,7 +176,7 @@ func TestProxmoxAPIClient_GetReservableMemoryBytes(t *testing.T) {
+ 		require.Error(t, err)
+ 		require.Equal(t, uint64(0), reservable)
+ 		require.Equal(t,
+-			"cannot list vms for node test: not authorized to access endpoint",
++			"cannot list vms for node test: not authorized to access endpoint: 401 Unauthorized",
+ 			err.Error())
+ 	})
+ }
+@@ -191,7 +191,7 @@ func TestProxmoxAPIClient_CloneVM(t *testing.T) {
+ 		{name: "no node", http: []int{500, 200, 200, 200, 200, 200}, fails: true,
+ 			err: "cannot find node with name test: 500 Internal Server Error"},
+ 		{name: "no template", http: []int{200, 200, 403, 200, 200, 200}, fails: true,
+-			err: "unable to find vm template: not authorized to access endpoint"},
++			err: "unable to find vm template: not authorized to access endpoint: 403 Forbidden"},
+ 		{name: "clone fails", http: []int{200, 200, 200, 200, 500, 200}, fails: true,
+ 			err: "unable to create new vm: 500 Internal Server Error"},
+ 		{name: "no node", http: []int{200, 200, 200, 200, 200, 200}, fails: false,
+@@ -239,7 +239,7 @@ func TestProxmoxAPIClient_ConfigureVM(t *testing.T) {
+ 	}{
+ 		{name: "create conf task", fails: false, err: ""},
+ 		{name: "conf error", fails: true,
+-			err: "unable to configure vm: not authorized to access endpoint"},
++			err: "unable to configure vm: not authorized to access endpoint: 403 Forbidden"},
+ 	}
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
+@@ -260,7 +260,7 @@ func TestProxmoxAPIClient_ConfigureVM(t *testing.T) {
+ 				newJSONResponder(200,
+ 					proxmox.NodeStatuses{{Name: "test"}, {Name: "test2"}}))
+ 
+-			node := (&proxmox.Node{}).New(client.Client, "test")
++			node := client.Client.NodeRef("test")
+ 			err := node.Status(context.Background())
+ 			require.NoError(t, err)
+ 			vm, err := node.VirtualMachine(context.Background(), 101)
+@@ -560,7 +560,7 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 		{name: "node not found", node: "enoent", vmID: 101, fails: true,
+ 			err: "cannot find node with name enoent: 500 Internal Server Error"},
+ 		{name: "delete fails", node: "test", vmID: 102, fails: true,
+-			err: "cannot delete vm with id 102: not authorized to access endpoint"},
++			err: "cannot delete vm with id 102: not authorized to access endpoint: 403 Forbidden"},
+ 	}
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
+@@ -569,8 +569,15 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 			// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
+ 			upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+ 
++			// PVE returns the taken VMID in the "errors.vmid" field of a 400; go-proxmox's
++			// CheckID reads that field to tell a taken ID (free=false, no error) from a real
++			// failure. pve-manager 9.2.31 reworded it to "guest ID N is already in use", which
++			// the bumped go-proxmox also accepts (upstream #972).
+ 			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`,
+-				newJSONResponder(400, fmt.Sprintf("VM %d already exists", test.vmID)))
++				httpmock.NewJsonResponderOrPanic(400, map[string]any{
++					"data":   nil,
++					"errors": map[string]any{"vmid": fmt.Sprintf("VM %d already exists", test.vmID)},
++				}).Once())
+ 			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/status`,
+ 				newJSONResponder(200, proxmox.Node{Name: "test"}))
+ 			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/enoent/status`,
+
+From 26a50a4a41f823b2a5c77483cbc1c82b844621ec Mon Sep 17 00:00:00 2001
+From: Luther Monson <luther.monson@gmail.com>
+Date: Wed, 25 Nov 2026 16:43:27 -0700
+Subject: [PATCH 2/2] test(goproxmox): exercise the PVE 9.2.31+ VMID-in-use
+ wording on delete
+
+The DeleteVM deletion fixture only returned the legacy "VM N already
+exists" message on /cluster/nextid, so the successful-delete case would
+still pass if support for pve-manager 9.2.31's "guest ID N is already in
+use" wording regressed (upstream #972). Parameterize the test over both
+wordings so a regression in CheckID's taken-ID detection fails the
+delete path.
+
+Signed-off-by: Luther Monson <luther.monson@gmail.com>
+---
+ pkg/proxmox/goproxmox/api_client_test.go | 104 +++++++++++++----------
+ 1 file changed, 57 insertions(+), 47 deletions(-)
+
+diff --git a/pkg/proxmox/goproxmox/api_client_test.go b/pkg/proxmox/goproxmox/api_client_test.go
+index 5deddc519..2e507ed2b 100644
+--- a/pkg/proxmox/goproxmox/api_client_test.go
++++ b/pkg/proxmox/goproxmox/api_client_test.go
+@@ -562,53 +562,63 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 		{name: "delete fails", node: "test", vmID: 102, fails: true,
+ 			err: "cannot delete vm with id 102: not authorized to access endpoint: 403 Forbidden"},
+ 	}
+-	for _, test := range tests {
+-		t.Run(test.name, func(t *testing.T) {
+-			client := newTestClient(t)
+-
+-			// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
+-			upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
+-
+-			// PVE returns the taken VMID in the "errors.vmid" field of a 400; go-proxmox's
+-			// CheckID reads that field to tell a taken ID (free=false, no error) from a real
+-			// failure. pve-manager 9.2.31 reworded it to "guest ID N is already in use", which
+-			// the bumped go-proxmox also accepts (upstream #972).
+-			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`,
+-				httpmock.NewJsonResponderOrPanic(400, map[string]any{
+-					"data":   nil,
+-					"errors": map[string]any{"vmid": fmt.Sprintf("VM %d already exists", test.vmID)},
+-				}).Once())
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/status`,
+-				newJSONResponder(200, proxmox.Node{Name: "test"}))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/enoent/status`,
+-				newJSONResponder(500, nil))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/status/current`,
+-				newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 101}))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/status/current`,
+-				newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 102}))
+-			httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/101`,
+-				newJSONResponder(200, upid))
+-			httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/102`,
+-				newJSONResponder(403, nil))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/config`,
+-				newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/config`,
+-				newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
+-			httpmock.RegisterResponder(http.MethodGet, `=~/cluster/status`,
+-				newJSONResponder(200,
+-					proxmox.NodeStatuses{{Name: "test"}, {Name: "test2"}}))
+-
+-			task, err := client.DeleteVM(context.Background(), test.node, test.vmID)
+-
+-			if test.fails {
+-				require.Error(t, err)
+-				require.Equal(t, test.err, err.Error())
+-			} else {
+-				require.NoError(t, err)
+-				require.Equal(t, "qmdestroy", task.Type)
+-				require.Equal(t, "root@pam", task.User)
+-			}
+-		})
++	// DeleteVM only proceeds once CheckID reports the target VMID as taken. PVE returns the
++	// taken VMID in the "errors.vmid" field of a 400 on /cluster/nextid, and pve-manager
++	// 9.2.31 reworded that message from "VM N already exists" to "guest ID N is already in
++	// use" (upstream #972). Exercise both wordings so the delete path fails if support for
++	// the newer wording regresses.
++	wordings := []struct {
++		name   string
++		format string
++	}{
++		{name: "legacy wording", format: "VM %d already exists"},
++		{name: "pve 9.2.31 wording", format: "guest ID %d is already in use"},
++	}
++	for _, wording := range wordings {
++		for _, test := range tests {
++			t.Run(wording.name+"/"+test.name, func(t *testing.T) {
++				client := newTestClient(t)
++
++				// "UPID:$node:$pid:$pstart:$startime:$dtype:$id:$user"
++				upid := "UPID:test:000D6BDA:041E0A54:654A5A1D:qmdestroy:101:root@pam:"
++
++				httpmock.RegisterResponder(http.MethodGet, `=~/cluster/nextid`,
++					httpmock.NewJsonResponderOrPanic(400, map[string]any{
++						"data":   nil,
++						"errors": map[string]any{"vmid": fmt.Sprintf(wording.format, test.vmID)},
++					}).Once())
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/status`,
++					newJSONResponder(200, proxmox.Node{Name: "test"}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/enoent/status`,
++					newJSONResponder(500, nil))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/status/current`,
++					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 101}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/status/current`,
++					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 102}))
++				httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/101`,
++					newJSONResponder(200, upid))
++				httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/102`,
++					newJSONResponder(403, nil))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/101/config`,
++					newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/config`,
++					newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/cluster/status`,
++					newJSONResponder(200,
++						proxmox.NodeStatuses{{Name: "test"}, {Name: "test2"}}))
++
++				task, err := client.DeleteVM(context.Background(), test.node, test.vmID)
++
++				if test.fails {
++					require.Error(t, err)
++					require.Equal(t, test.err, err.Error())
++				} else {
++					require.NoError(t, err)
++					require.Equal(t, "qmdestroy", task.Type)
++					require.Equal(t, "root@pam", task.User)
++				}
++			})
++		}
+ 	}
+ }
+ 

@@ -245,6 +245,20 @@ class BomVerifyTest(unittest.TestCase):
         registry.files["https://charts.test/repo/index.yaml"] = INDEX.encode().replace(b"apiVersion: v2", b"description: \xff")
         self.assertEqual(run(registry=registry)[0], 0)
 
+    def test_an_image_of_ours_before_its_first_tag_is_read_as_a_pending_pin(self):
+        # images.capmox as a -dev BOM holds it: one more line under images, skipped on main, refused at a release.
+        line = '  kubeVip: "reg.test/kube-vip/kube-vip:v0.8.9@%s"\n' % B
+        text = BOM.replace(line, line + '  capmox: "reg.test/org/proxcloud-capmox:v0.9.2-pc.1@pending"   # a comment\n')
+        _, items = bv.parse_bom(text)
+        self.assertIn({"kind": "oci", "ref": "reg.test/org/proxcloud-capmox:v0.9.2-pc.1", "version": "v0.9.2-pc.1",
+                       "digest": "pending", "line": 10}, items)
+        failures, lines = run(text)
+        self.assertEqual((failures, [line for line in lines if line.startswith("skip ")]),
+                         (0, ["skip oci reg.test/org/proxcloud-capmox:v0.9.2-pc.1 (line 10): digest pending, nothing compared"]), lines)
+        failures, lines = run(text.replace("0.8.0-dev", "0.8.0"), release=True)
+        self.assertEqual(failures, 1, lines)
+        self.assertIn("digest pending is not allowed in a release", "\n".join(lines))
+
     def test_the_repository_bom_parses(self):
         release, items = bv.parse_bom((ROOT / bv.BOM).read_text(encoding="utf-8"))
         self.assertRegex(release, r"^\d+\.\d+\.\d+")

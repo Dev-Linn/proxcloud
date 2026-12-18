@@ -36,6 +36,16 @@
         --ipam in-cluster:{{ pc_ver.capi_ipam }} --wait-providers
       # Empty on purpose: a manager-level credential silently wins over every ProxmoxCluster.credentialsRef.
       environment: {PROXMOX_URL: "", PROXMOX_TOKEN: "", PROXMOX_SECRET: ""}
+    # The same provider version at this release's image (versions.yml, capmox_image). Every run: an older mgmt
+    # cluster gets it too, and an equal image changes nothing.
+    - name: Run the proxmox provider at this release's image
+      when: "'@sha256:' in pc_ver.capmox_image"
+      ansible.builtin.shell: |
+        set -eu
+        k3s kubectl -n capmox-system set image deploy/capmox-controller-manager "manager={{ pc_ver.capmox_image }}"
+        k3s kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s
+      register: pc_capmox_image
+      changed_when: "'image updated' in pc_capmox_image.stdout"
     - name: Apply the services cluster
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars:
@@ -128,6 +138,7 @@
         CNPG_VERSION: "{{ pc_ver.cnpg_chart }}"
         CAPI_VERSION: "{{ pc_ver.capi }}"
         CAPMOX_VERSION: "{{ pc_ver.capmox }}"
+        CAPMOX_IMAGE: "{{ pc_ver.capmox_image }}"
         IPAM_VERSION: "{{ pc_ver.capi_ipam }}"
         KAMAJI_CP_VERSION: "{{ pc_ver.capi_kamaji }}"
         CAAPH_VERSION: "{{ pc_ver.caaph }}"

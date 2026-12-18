@@ -24,6 +24,10 @@ pc_versions:
   # mode=split: Cluster API on the mgmt cluster, and the services cluster's platform.
   capi: v1.14.4
   capmox: v0.9.2
+  # The image the proxmox provider runs at that version: our build with go-proxmox v0.12.0 (deploy/capmox), because the
+  # upstream v0.9.2 image deletes no machine on pve-manager 9.2.30 and later. Equal to images.capmox of the platform
+  # BOM; `@pending` until its first tag is published, and stage 50 then leaves the upstream image.
+  capmox_image: ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@pending
   capi_ipam: v1.1.1
   capi_kamaji: v0.22.0
   caaph: v0.6.4

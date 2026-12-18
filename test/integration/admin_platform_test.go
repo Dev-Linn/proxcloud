@@ -704,7 +704,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	}
 
 	// The rest is the move that replaces nothing, which main's BOM was until it named Kubernetes 1.36: this build with
-	// the k3s, the Kubernetes and the kube-vip of 0.8.0. 0.8.0 and it differ in the release line, the product's own
+	// the k3s, the Kubernetes, the kube-vip and the (absent) provider image of 0.8.0. 0.8.0 and it differ in the release line, the product's own
 	// charts and cert-manager (v1.20.2 to v1.21.3), each of which lists the installed version in upgradeFrom, so the
 	// move is allowed: the release, both tenantCharts, the charts of capi, pc-platform, capi-tenant and platform, and
 	// both cert-manager entries, and the sandbox chart, the one component a move adds (class added: nothing of it is
@@ -714,6 +714,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	cur = withCurrentBOM(t, func(b *platformlife.BOM) {
 		b.Release = "0.9.0"
 		b.Kubernetes, b.Seed.K3s, b.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
+		b.Images.CAPMOX = old.Images.CAPMOX // 0.8.0 names no provider image: no provider image row either
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
 	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 10 || len(upgrade["blocking"].([]any)) != 0 {

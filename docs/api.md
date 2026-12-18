@@ -1593,7 +1593,8 @@ are several, `errors.details.problems`.
     ahead ("one minor at a time: go through 1.<n+1> first"), or the same version
     with another sha256 or URL. Everything else is refused: `kubernetes.version`,
     `kubernetes.nodeImage`, `seed.image`, `images.kubeVip`,
-    `images.clusterctl`, every `capi.*` provider, every third-party chart, and a
+    every `capi.*` provider (`images.capmox` and `images.clusterctl` are `provider
+    image` rows, allowed), every third-party chart, and a
     component that is added, removed or changed in anything but its chart
     version.
   - `confirm` is the phrase a run that starts the upgrade must carry, present

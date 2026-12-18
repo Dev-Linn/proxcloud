@@ -426,6 +426,7 @@ jobs:
           .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
           .venv/bin/python ../.github/scripts/tests/test_ci_outside.py
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
+          .venv/bin/python ../deploy/tests/test_capmox_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
           .venv/bin/python ../test/e2e/test_iaas_parity.py
           ANSIBLE_CONFIG=ansible.cfg .venv/bin/ansible-playbook -i inventory/example/hosts.yml -e pc_site_dir=/tmp/site -e pc_node=x --syntax-check \

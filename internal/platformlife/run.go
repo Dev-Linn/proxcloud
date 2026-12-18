@@ -53,6 +53,7 @@ const (
 	CodeCAPIInitFailed       = "capi_init_failed"
 	CodeMachineFailed        = "machine_failed"
 	CodeCAPMOXAuthFailed     = "capmox_auth_failed"
+	CodeCAPMOXSwapFailed     = "capmox_swap_failed"
 	CodeControlPlaneTimeout  = "control_plane_timeout"
 	CodeWorkloadUnreachable  = "workload_api_unreachable"
 	CodeNodesTimeout         = "nodes_timeout"

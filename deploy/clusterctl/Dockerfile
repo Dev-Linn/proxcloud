@@ -9,6 +9,10 @@
 # download. A version change means new checksums, new patches, the new tags' commits, build dates and gitMajor/gitMinor
 # in the two builds, a new image version below and a new tag.
 #
+# One manifest is not upstream's byte for byte: the proxmox provider's Deployment names our build of the same provider
+# version (CAPMOX_IMAGE below, deploy/capmox), because the upstream v0.9.2 image deletes no machine on pve-manager
+# 9.2.30 and later. metadata.yaml and the provider version stay upstream's.
+#
 # clusterctl and kubectl are built here from the upstream source of their release tags, not downloaded: the upstream
 # release binaries carry golang.org/x/net and golang.org/x/text versions with fixed HIGH CVEs, which the Trivy gate
 # refuses. patches/ changes only go.mod and go.sum (x/net, x/text and what they force); no Go source is changed.
@@ -103,11 +107,32 @@ ADD --checksum=sha256:a70f4eb77eac626231daca1e2a046b4b069bb84320efa327cc8c56a9c4
 ADD --checksum=sha256:d50a44ee0db2f0368699d15ff011b9b5a61d9969483de1c4f6e4e6046390530f \
     https://github.com/kubernetes-sigs/cluster-api-addon-provider-helm/releases/download/v0.6.4/metadata.yaml /out/opt/clusterctl/repository/addon-helm/v0.6.4/
 
+# images.capmox of the platform BOM (a test keeps them equal): the proxmox provider at the version above, built with
+# go-proxmox v0.12.0. The counts make a manifest that names its image otherwise fail the build instead of keeping the
+# upstream image unseen. `@pending` is the BOM's word for a build no tag has published yet: the manifest then keeps the
+# upstream image, and .github/workflows/clusterctl.yml publishes no image from such a Dockerfile.
+ENV CAPMOX_IMAGE=ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@pending
+RUN set -eu; f=/out/opt/clusterctl/repository/infrastructure-proxmox/v0.9.2/infrastructure-components.yaml; \
+    upstream='image: ghcr\.io/ionos-cloud/cluster-api-provider-proxmox:v0\.9\.2'; \
+    test "$(grep -cE "^ +$upstream\$" "$f")" = 1; test "$(grep -cF ionos-cloud/cluster-api-provider-proxmox "$f")" = 1; \
+    case "$CAPMOX_IMAGE" in \
+      ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.*@pending) echo "CAPMOX_IMAGE is pending: the upstream image stays" ;; \
+      ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.*@sha256:*) \
+        sed -i -E "s|^( +)$upstream\$|\\1image: $CAPMOX_IMAGE|" "$f"; \
+        test "$(grep -cF "image: $CAPMOX_IMAGE" "$f")" = 1; ! grep -qF ionos-cloud/cluster-api-provider-proxmox "$f" ;; \
+      *) echo "CAPMOX_IMAGE $CAPMOX_IMAGE is not proxcloud-capmox:v0.9.2-pc.N at a digest" >&2; exit 1 ;; \
+    esac
+
 COPY clusterctl.yaml /out/opt/clusterctl/clusterctl.yaml
 COPY clusterctl-init.sh /out/usr/local/bin/clusterctl-init
 RUN chmod -R u=rwX,go=rX /out && chmod 755 /out/usr/local/bin/*
 
 FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# busybox 1.38.0-r12 fixes CVE-2026-124747 (HIGH, busybox, busybox-binsh, ssl_client); no alpine 3.25 image carries it
+# yet (3.25.1 still has r9), so the final stage takes these three from the 3.25 repository and fails unless r12 or
+# later lands. Drop it once a pinned alpine image has the fix.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client \
+ && apk info -v | grep -Eq '^busybox-1\.38\.0-r(1[2-9]|[2-9][0-9])$'
 COPY --from=fetch /out/ /
 
 # Any non-root uid works: clusterctl and kubectl write only below HOME, and the version check would call GitHub.

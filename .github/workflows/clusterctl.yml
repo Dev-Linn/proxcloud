@@ -135,6 +135,8 @@ jobs:
           version="${GITHUB_REF_NAME#proxcloud-clusterctl-}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+          # A published image carries our build of the proxmox provider at its digest, never the `pending` word.
+          grep -Eqx 'ENV CAPMOX_IMAGE=ghcr\.io/mutex-solutions/proxcloud-capmox:v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+@sha256:[0-9a-f]{64}' deploy/clusterctl/Dockerfile
           printf 'IMAGE_TAG=%s\n' "$version" >> "$GITHUB_ENV"
 
       - name: Build the image locally without publishing

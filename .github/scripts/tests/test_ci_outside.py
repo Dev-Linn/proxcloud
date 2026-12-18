@@ -60,6 +60,8 @@ PINNED = re.compile(r"@[0-9a-f]{40}$")
 # condition with != is true there: it is refused in a workflow that starts on merge_group, and the condition named
 # for such a workflow must be false in the queue as well.
 KEPT_OFF = {
+    ("capmox.yml", "publish"): "github.event_name == 'push'",
+    ("capmox.yml", "attest"): "github.event_name == 'push'",
     ("charts-mirror.yml", "publish"): "github.event_name == 'push'",
     ("clusterctl.yml", "publish"): "github.event_name == 'push'",
     # The output is "a push of a tag": test_ci_gates.py holds it to the letter.

@@ -329,6 +329,23 @@ func TestValidate(t *testing.T) {
 		{"an image without digest", func(_ *testing.T, b *BOM) { b.Images.KubeVip = "ghcr.io/kube-vip/kube-vip:v0.8.9" }, []string{"images.kubeVip: digest \"\""}},
 		{"an image without tag", func(_ *testing.T, b *BOM) { b.Images.KubeVip = "ghcr.io/kube-vip/kube-vip@" + sha }, []string{"not <repo>:<tag>@<digest>"}},
 		{"an image at latest", func(_ *testing.T, b *BOM) { b.Images.KubeVip = "ghcr.io/kube-vip/kube-vip:latest@" + sha }, []string{"images.kubeVip tag"}},
+		// images.capmox: optional (the BOMs of earlier releases have none), and when set an image of our own at a
+		// digest whose tag is the provider version capi.* names.
+		{"no provider image", func(_ *testing.T, b *BOM) { b.Images.CAPMOX = "" }, nil},
+		{"a provider image before its first publication", func(_ *testing.T, b *BOM) { b.Images.CAPMOX = strings.Split(b.Images.CAPMOX, "@")[0] + "@pending" }, nil},
+		{"a pending provider image in a release", func(_ *testing.T, b *BOM) {
+			b.Release, b.Images.CAPMOX = "0.9.0", strings.Split(b.Images.CAPMOX, "@")[0]+"@pending"
+		}, []string{"images.capmox: digest pending is allowed only in a -dev release"}},
+		{"a provider image without digest", func(_ *testing.T, b *BOM) { b.Images.CAPMOX = strings.Split(b.Images.CAPMOX, "@")[0] }, []string{"images.capmox: digest \"\""}},
+		{"a provider image at a short digest", func(_ *testing.T, b *BOM) {
+			b.Images.CAPMOX = strings.Split(b.Images.CAPMOX, "@")[0] + "@sha256:96667a81"
+		}, []string{"images.capmox: digest", "not sha256:<64 hex>"}},
+		{"a provider image at latest", func(_ *testing.T, b *BOM) { b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:latest@" + sha }, []string{"images.capmox tag"}},
+		{"a provider image of another provider version", func(_ *testing.T, b *BOM) {
+			b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.3-pc.1@" + sha
+		}, []string{"images.capmox", "is not a build of proxmox:v0.9.2 (tag v0.9.2-pc.N)"}},
+		{"a provider version the image is not a build of", func(_ *testing.T, b *BOM) { b.CAPI.Workload.Infrastructure = "proxmox:v0.9.3" },
+			[]string{"is not a build of proxmox:v0.9.3"}},
 		{"a pending VM image", func(_ *testing.T, b *BOM) { b.Seed.Image.Digest = "pending" }, []string{"seed.image: digest"}},
 		{"a node image of another version", func(_ *testing.T, b *BOM) { b.Kubernetes.Version = "1.36.7" }, []string{"is not a 1.36.7 node image"}},
 		{"k3s downloads of another version", func(_ *testing.T, b *BOM) { b.Seed.K3s.Version = "v1.35.11+k3s1" },
@@ -368,6 +385,7 @@ func TestValidate(t *testing.T) {
 			// (it has no -dev at a release commit). The first case validates the file as it is.
 			if tc.name != "the embedded BOM" {
 				b.Release = "0.9.0-dev"
+				b.Images.CAPMOX = strings.Replace(b.Images.CAPMOX, "@pending", "@"+sha, 1) // each case states its own pending pins
 			}
 			tc.mutate(t, b)
 			err := b.Validate()
@@ -443,6 +461,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		{"capi", "capi.workload.bootstrap", ver(b.CAPI.Workload.Bootstrap)},
 		{"capmox", "capi.seed.infrastructure", ver(b.CAPI.Seed.Infrastructure)},
 		{"capmox", "capi.workload.infrastructure", ver(b.CAPI.Workload.Infrastructure)},
+		{"capmox_image", "images.capmox", b.Images.CAPMOX},
 		{"capi_ipam", "capi.seed.ipam", ver(b.CAPI.Seed.IPAM)},
 		{"capi_ipam", "capi.workload.ipam", ver(b.CAPI.Workload.IPAM)},
 		{"capi_kamaji", "capi.workload.controlPlane", ver(b.CAPI.Workload.ControlPlane)},

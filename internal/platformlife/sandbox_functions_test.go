@@ -1040,7 +1040,8 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	}
 	// The tenant chart's record (0.1.20 to 0.1.21) is in every plan; the three rows of the platform chart (0.1.3 to
 	// 0.1.4) are in every plan of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4).
-	platform := []string{"release (" + ClassRecordOnly + ")", "tenantCharts.kubernetes (" + ClassRecordOnly + ")"}
+	// images.capmox too: no kept BOM names a provider image.
+	platform := []string{"release (" + ClassRecordOnly + ")", "images.capmox (" + ClassProviderImage + ")", "tenantCharts.kubernetes (" + ClassRecordOnly + ")"}
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "seed/capi ("+ClassChart+")", "workload/capi-tenant ("+ClassChart+")", "workload/platform ("+ClassChart+")")
 	}

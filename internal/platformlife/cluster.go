@@ -964,6 +964,10 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Before anything of this stage can delete a machine: the provider that deletes it.
+	if err := x.ensureCAPMOXImage(ctx, seed, "the seed", CodeSeedAPIUnreachable, true); err != nil {
+		return err
+	}
 	in, c := x.renderInput(), x.in.Spec.platformCluster()
 	// The sandbox pool and what opens it, before the cluster's Application names the pool; and, when the settings
 	// switched sandboxes off, their Applications deleted before the group leaves the render.
@@ -1464,6 +1468,11 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The platform cluster's own provider, which deletes the machines of tenant clusters: before the waves on a
+	// platform that has it, and after them (below) on one whose clusterctl hook installs it in this run.
+	if err := x.ensureCAPMOXImage(ctx, wl, "the platform cluster", CodeWorkloadUnreachable, false); err != nil {
+		return err
+	}
 	stateful, first, argo := -1, apps[0].c.Wave, -1 // the CNI's wave is the lowest, wherever the BOM lists it
 	for _, a := range apps {
 		first = min(first, a.c.Wave)
@@ -1525,6 +1534,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols })
 	})
+	if err == nil {
+		err = x.ensureCAPMOXImage(ctx, wl, "the platform cluster", CodeWorkloadUnreachable, true)
+	}
 	if err == nil {
 		err = x.sandboxCluster(ctx, seed, wl)
 	}

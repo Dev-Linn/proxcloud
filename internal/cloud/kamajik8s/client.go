@@ -667,6 +667,16 @@ func (c *Client) SetScale(ctx context.Context, group, version, plural, ns, name 
 	return err
 }
 
+// SetContainerImage sets the image of one container of an apps/v1 Deployment, as `kubectl set image` does: a
+// strategic merge patch, which merges spec.template.spec.containers by name, so every other container and every other
+// field of this one stay. A Deployment that is not there answers NotFound.
+func (c *Client) SetContainerImage(ctx context.Context, ns, name, container, image string) error {
+	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+		"containers": []any{map[string]any{"name": container, "image": image}}}}}}
+	_, err := c.do(ctx, http.MethodPatch, crPath("apps", "v1", "deployments", ns)+"/"+url.PathEscape(name), nil, patch, "application/strategic-merge-patch+json")
+	return err
+}
+
 // ListCRsAllNamespaces lists a custom resource across every namespace, filtered by labelSelector.
 func (c *Client) ListCRsAllNamespaces(ctx context.Context, group, version, plural, labelSelector string) ([]map[string]any, error) {
 	return c.list(ctx, fmt.Sprintf("/apis/%s/%s/%s", group, version, plural), labelSelector)

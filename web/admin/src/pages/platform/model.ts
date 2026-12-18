@@ -154,7 +154,7 @@ export type Plan = {
 }
 export type PlanChange = {
   cluster?: string; name: string; from?: string; to?: string; blocking?: string
-  class?: "chart" | "record only" | "refused" | "site" | "seed" | "machines"; stage?: string; wave?: number; impact?: string
+  class?: "chart" | "record only" | "refused" | "site" | "seed" | "machines" | "added" | "provider image"; stage?: string; wave?: number; impact?: string
 }
 export type Upgrade = {
   from: BOMRef; to: BOMRef; allowed: boolean; inProgress?: boolean
@@ -736,6 +736,7 @@ const CODE_ACTION: Record<string, string> = {
   capi_init_failed: "The cluster manager did not start on the seed. The message names what its sync failed on. Download the seed kubeconfig to look closer, then Retry.",
   machine_failed: "Correct what the message names. The machine is not tried again on its own: download the seed kubeconfig, run the kubectl delete machine command of the message, then Retry. If the message says a VM's name does not match, do not delete the machine. If it names a node template, run its qm set command on that node, then Retry.",
   capmox_auth_failed: `Proxmox refused ${CAPI_TOKEN}, or the seed cannot reach the Proxmox API URL of the settings. Check the URL as the platform network reaches it and paste the token secret again, then Retry.`,
+  capmox_swap_failed: "The cluster manager's Proxmox provider did not start with this release's image before the time limit. No machine was replaced or deleted. Download the seed kubeconfig, look at kubectl -n capmox-system describe deploy/capmox-controller-manager (a pull that fails shows in the pod's events), correct what it names, then Retry. The upgrade plan's images.capmox row holds the way back.",
   workload_api_unreachable: "Add a route from the ProxCloud host to the API address, then Retry. When the message says the cluster's API refuses the credential: it does so for some seconds after it starts; if the run failed on it, Retry.",
   bom_unsupported: "The platform was installed by a ProxCloud whose platform release this one does not carry (a development build, or a release from before 0.8.0), and a platform moves only between releases this ProxCloud carries. Go back to the ProxCloud that installed it. Or, if no tenant cluster or database must be kept, delete them all, then remove managed services and install again: Remove deletes the platform cluster.",
   upgrade_refused: "This ProxCloud cannot move the platform to its own platform release: step 4 lists why. The platform stays on its release, and Apply this release keeps working.",

@@ -25,6 +25,9 @@ const (
 	ClassSeed       = "seed"        // the run replaces k3s on the running seed VM (stage seed-k3s)
 	ClassMachines   = "machines"    // the run replaces machines of the platform cluster, one unit at a time (stage cluster, roll.go)
 	ClassAdded      = "added"       // a component the target BOM adds, rendered only for settings that ask for its feature (Component.Feature)
+	// ClassProviderImage: the run gives the Deployment of a Cluster API provider the BOM's image at the provider
+	// version it already runs (capmox.go). The provider versions themselves (capi.*) never change in an upgrade.
+	ClassProviderImage = "provider image"
 )
 
 // PlanChange is one difference: a component (Cluster and Name), a top-level pin (Name only), or a control plane the
@@ -391,11 +394,23 @@ func carries(from, mid, cur Embedded) bool {
 		}
 	}
 	for _, c := range Classify(mid.BOM, cur.BOM) {
-		if c.Blocking != "" || (c.Class != ClassRecordOnly && c.Class != ClassChart && c.Class != ClassAdded) {
+		if c.Blocking != "" || (c.Class != ClassRecordOnly && c.Class != ClassChart && c.Class != ClassAdded && c.Class != ClassProviderImage) {
 			return false
 		}
 	}
 	return true
+}
+
+// capmoxSwapImpact is the impact of the images.capmox row.
+func capmoxSwapImpact(to *BOM) string {
+	_, v, _ := strings.Cut(to.CAPI.Seed.Infrastructure, ":")
+	return "The Deployment " + capmoxNamespace + "/" + capmoxDeploy + " (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage " +
+		stageCluster + " and on the platform cluster at the start of stage " + stageWorkloadPlatform + ". The provider version stays " + v + ": the image is that version " +
+		"built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream " + v + " image deletes none there). Each cluster starts " +
+		"one new provider pod and removes the old one when the new one is Ready; while they change, Cluster API creates, repairs and deletes no machine. " +
+		"No pod of a tenant restarts and no VM is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. " +
+		"The way back, by hand on each of the two clusters: kubectl -n " + capmoxNamespace + " set image deploy/" + capmoxDeploy + " " + capmoxContainer +
+		"=ghcr.io/ionos-cloud/cluster-api-provider-proxmox:" + v + ". Not tried on a lab."
 }
 
 // later ends the reason of every change this release does not make.
@@ -542,8 +557,17 @@ func Classify(from, to *BOM) []PlanChange {
 		kubeVipAlone = "kube-vip is in the control plane's machine spec, so the control plane machine would be replaced; kube-vip moves only together with a new node image, when the control plane is replaced anyway"
 	}
 	machines("images.kubeVip", from.Images.KubeVip, to.Images.KubeVip, kubeVipAlone)
-	pin("images.clusterctl", from.Images.Clusterctl, to.Images.Clusterctl, ClassRefused,
-		"the Cluster API providers are upgraded (clusterctl upgrade) only by a later release")
+	// The provider versions the image carries are capi.* (deploy/tests/test_clusterctl_image.py keeps them equal), and
+	// a change of one of those is refused below: another image at the same versions installs nothing.
+	pin("images.clusterctl", from.Images.Clusterctl, to.Images.Clusterctl, ClassProviderImage,
+		"The clusterctl hook Job of the chart proxcloud-platform runs with this image the next time ArgoCD runs it, on the seed and on the platform cluster. "+
+			"It finds every provider at its version and installs nothing: the provider versions do not change. No provider pod and no pod of a tenant restarts for it.")
+	// From "" is a BOM of the releases before the pin: the platform then runs the upstream image of the same version.
+	if f, t := from.Images.CAPMOX, to.Images.CAPMOX; f != t && t != "" {
+		out = append(out, PlanChange{Name: "images.capmox", From: f, To: t, Class: ClassProviderImage, Stage: stageCluster, Impact: capmoxSwapImpact(to)})
+	} else {
+		pin("images.capmox", f, t, ClassRefused, "a platform that runs this release's build of the proxmox provider does not go back to a BOM without one")
+	}
 	for _, side := range []struct {
 		name string
 		f, t Providers

@@ -6,7 +6,7 @@ set -euo pipefail
 : "${KUBECONFIG:?}" "${METALLB_RANGE:?}" "${PVE_API_URL:?}"
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
-: "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
+: "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
 : "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${BARMAN_PLUGIN_VERSION:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
@@ -81,6 +81,14 @@ if ! kubectl get deploy -n capi-system capi-controller-manager >/dev/null 2>&1; 
     --control-plane "kamaji:$KAMAJI_CP_VERSION" --infrastructure "proxmox:$CAPMOX_VERSION" \
     --ipam "in-cluster:$IPAM_VERSION" --addon "helm:$CAAPH_VERSION" --wait-providers
 fi
+# The same provider version at this release's image (versions.yml, capmox_image): the upstream v0.9.2 image deletes no
+# machine on pve-manager 9.2.30 and later. Outside the install above, so an older cluster gets it too; an equal image
+# changes nothing. A pending pin (no tag has published the build yet) leaves the upstream image.
+case "$CAPMOX_IMAGE" in
+  *@sha256:*)
+    kubectl -n capmox-system set image deploy/capmox-controller-manager "manager=$CAPMOX_IMAGE"
+    kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s ;;
+esac
 
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace

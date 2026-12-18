@@ -1235,6 +1235,26 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer(cur)
+	case r.Method == http.MethodPatch && r.Header.Get("Content-Type") == "application/strategic-merge-patch+json":
+		// `kubectl set image`: the containers merge by name, every other field stays, and the object gets a
+		// generation its controller has not observed yet.
+		cur := f.objs[path]
+		if cur == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		have, _ := dig(cur, "spec", "template", "spec", "containers").([]any)
+		patch, _ := dig(body, "spec", "template", "spec", "containers").([]any)
+		for _, p := range patch {
+			for _, h := range have {
+				if h.(map[string]any)["name"] == p.(map[string]any)["name"] {
+					maps.Copy(h.(map[string]any), p.(map[string]any))
+				}
+			}
+		}
+		m := cur["metadata"].(map[string]any)
+		m["generation"] = m["generation"].(float64) + 1
+		answer(cur)
 	case r.Method == http.MethodPatch:
 		cur := f.objs[path]
 		if cur == nil {

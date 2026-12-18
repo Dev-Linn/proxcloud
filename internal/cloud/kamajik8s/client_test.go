@@ -557,6 +557,31 @@ func TestSetScaleAndMergePatchCore(t *testing.T) {
 	}
 }
 
+// SetContainerImage is `kubectl set image`: one strategic merge patch of the Deployment that names the container and
+// its image and nothing else, so the API server keeps every other container and field. A missing one is NotFound.
+func TestSetContainerImage(t *testing.T) {
+	var got []string
+	status := http.StatusOK
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type")+" "+string(body))
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	})
+	if err := c.SetContainerImage(context.Background(), "capmox-system", "capmox-controller-manager", "manager", "example.org/capmox:v1@sha256:abc"); err != nil {
+		t.Fatal(err)
+	}
+	want := `PATCH /apis/apps/v1/namespaces/capmox-system/deployments/capmox-controller-manager application/strategic-merge-patch+json ` +
+		`{"spec":{"template":{"spec":{"containers":[{"image":"example.org/capmox:v1@sha256:abc","name":"manager"}]}}}}`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
+	}
+	status = http.StatusNotFound
+	if err := c.SetContainerImage(context.Background(), "capmox-system", "gone", "manager", "example.org/capmox:v1"); !NotFound(err) {
+		t.Fatalf("a missing Deployment: %v", err)
+	}
+}
+
 // GetSecret is one GET of one name, and answers what the API server does for a Secret: its type, its data decoded,
 // "not found" as no Secret and no error, and a forbidden read as an error with its status.
 func TestGetSecret(t *testing.T) {

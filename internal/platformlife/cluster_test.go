@@ -106,6 +106,9 @@ func newPlatform(t *testing.T, kind string) *platform {
 		map[string]any{"kind": "KubeadmConfigTemplate", "name": "pc-platform-system-pve1-0a1b2c3d", "status": "Synced"},
 	}}
 	p.seed.put("/apis/apps/v1/namespaces/argocd/deployments/argocd-repo-server", map[string]any{"status": map[string]any{"availableReplicas": 1}})
+	// The proxmox provider as the clusterctl image of this BOM installs it, on both clusters.
+	p.seed.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
+	p.wl.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
 	kc, err := kamajik8s.BuildKubeconfig("wl", p.wl.url, []byte(p.wl.caPEM()), wlAdmin)
 	if err != nil {
 		t.Fatal(err)

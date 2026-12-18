@@ -68,6 +68,9 @@ type Download struct {
 type Images struct {
 	KubeVip    string `yaml:"kubeVip" json:"kubeVip"`
 	Clusterctl string `yaml:"clusterctl" json:"clusterctl"`
+	// CAPMOX is the image the proxmox infrastructure provider runs at the version capi.*.infrastructure names: that
+	// version built with a newer go-proxmox (deploy/capmox). Empty in the BOMs of the releases before it existed.
+	CAPMOX string `yaml:"capmox,omitempty" json:"capmox,omitempty"`
 }
 
 // CAPI is the Cluster API providers of each cluster.
@@ -307,6 +310,15 @@ func (b *BOM) Validate() error {
 	}
 	image("images.kubeVip", b.Images.KubeVip)
 	image("images.clusterctl", b.Images.Clusterctl)
+	if b.Images.CAPMOX != "" {
+		image("images.capmox", b.Images.CAPMOX)
+		// The provider version leads the tag: the image is that version of the provider, never another one.
+		for _, p := range []string{b.CAPI.Seed.Infrastructure, b.CAPI.Workload.Infrastructure} {
+			if tag := strings.TrimPrefix(p, "proxmox:") + "-pc."; !strings.Contains(b.Images.CAPMOX, ":"+tag) {
+				bad("images.capmox: %q is not a build of %s (tag %sN)", b.Images.CAPMOX, p, tag)
+			}
+		}
+	}
 	providers("capi.seed", b.CAPI.Seed)
 	providers("capi.workload", b.CAPI.Workload)
 	chart("tenantCharts.kubernetes", b.TenantCharts.Kubernetes)

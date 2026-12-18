@@ -2236,6 +2236,7 @@ stage is still trying.
 | `capi_init_failed` | 6, 9 | clusterctl did not install the providers of the BOM; or a provider is installed at another version than the BOM names (provider upgrades are not in this release) | The same |
 | `machine_failed` | 7 | CAPMOX gave a machine up: its ProxmoxMachine's condition `VirtualMachineProvisioned` is `False` with `VMProvisionFailed` (not enough memory on the node for its scheduler, no free VMID, the template not found, a VMID held by another VM) or `TaskFailed` (a Proxmox task failed: a clone, a resize, a config change). The message has the machine's name, its VMID and CAPMOX's text. Also: a node template has a Proxmox cloud-init drive on another slot than `ide0` (the message has the command), or its config could not be read for another reason than a missing permission | Correct what CAPMOX's text names. CAPMOX does not try that machine again, and **Retry** alone finds it as it was: delete the Machine on the seed with the seed kubeconfig (`kubectl -n pc-platform delete machine <name>`, the command is in the message), Cluster API makes a new one, then **Retry**. Do not delete the Machine when the text says the VM's name does not match (`expected VM name to match`): the VMID in the ProxmoxMachine then belongs to another VM, and CAPMOX deletes the VM at that VMID when its token may. The message then has no delete command and says so: look in Proxmox whose VM it is, and delete the Machine only once its ProxmoxMachine no longer names that VMID. For the template: run the `qm set` command of the message on that node, then **Retry**. The template then has no cloud-init drive, which is fine for its machines and for its smoke test ([template-updates.md](template-updates.md#smoke-test-templateupdatesmokev1)) |
 | `capmox_auth_failed` | 7 | Proxmox refuses the CAPI token when CAPMOX uses it (a condition of the ProxmoxCluster or a ProxmoxMachine says so); or CAPMOX has set no condition on the ProxmoxCluster for 10 minutes, which is how a Proxmox API URL the seed cannot reach and a refused token both show, because CAPMOX opens the API before it writes anything | Check the Proxmox API URL as the platform network reaches it ([What no check reads](#what-no-check-reads)), paste the secret again, **Retry**. The Retry makes CAPMOX try at once (it updates the ProxmoxCluster), so a fix shows within its 10 minutes. CAPMOX's log on the seed says which it is: `kubectl -n capmox-system logs deploy/capmox-controller-manager` |
+| `capmox_swap_failed` | 7, 9 | The Cluster API provider for Proxmox did not come up with the BOM's image (`images.capmox`) before the stage's deadline: its Deployment `capmox-system/capmox-controller-manager` is missing, has no container `manager`, refused the change, or its new pod is not available (the image cannot be pulled from the cluster, or the pod does not start). Nothing of the stage ran after it: no machine was replaced or deleted | Look at the Deployment with the seed kubeconfig (`kubectl -n capmox-system describe deploy/capmox-controller-manager`, and the pod's events for a pull that fails), correct it, then **Retry**. The old pod keeps running until a new one is ready. The way back to the upstream image is in the plan's `images.capmox` row |
 | `control_plane_timeout` | 7 | Not every machine is Running or the control plane is not initialized in 60 minutes. The items and the message carry the step each machine is at and CAPMOX's last error | **Retry**; the time limit starts again. Look at the machines with the seed kubeconfig |
 | `workload_api_unreachable` | 8 to 10, Remove | The cluster's API does not answer from the API's host, or its kubeconfig or CA on the seed is not usable, or it refused the admin kubeconfig or the request with a `401` or `403` at five looks on end (as for `seed_api_unreachable`) | Add a route from the ProxCloud host to the API address, **Retry**. At Remove: restore the route and **Remove again**, or tick the option for a cluster that does not answer |
 | `nodes_timeout` | 7, 9 | Not every node is Ready with its group label, or the cluster has another number of nodes than machines: after the first wave of stage 9, and in stage 7 between two units of a replacement of the machines ([The platform cluster's machines](#the-platform-clusters-machines)). The message names every node that is not Ready, and all of them when only the count is off | **Retry**. A Node that is not Ready and that no Machine owns (Cluster API removed its machine and gave up deleting the Node object) is deleted by the run at its next look, and the stage's items name it (`node/<name>`, state `deleted`): a run that stood in this wait on 0.10.1-rc.1 gets out with one Retry. A node that a Machine owns is never deleted: look at that machine with the seed kubeconfig |
@@ -2921,6 +2922,8 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is the one component a move may add (a chart of our own marked `feature`); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
+| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every earlier BOM, next to whatever else the move has |
+| `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
 
 One more row can be in the plan that is not a difference of the two BOMs: `pve-api-rule`, kind
@@ -3434,7 +3437,8 @@ Every other difference refuses the whole upgrade, each with its own line in the 
 | `seed.k3s` more than one minor ahead | "one minor at a time: go through 1.<n+1> first" |
 | `seed.k3s` at the same version with another sha256 or URL | A published k3s version does not change |
 | `images.kubeVip` without a new node image | It is in the control plane's machine spec: the control plane machine would be replaced. kube-vip moves only together with a new node image, when the control plane is replaced anyway |
-| `images.clusterctl`, `capi.seed.*`, `capi.workload.*` | The Cluster API providers are upgraded (`clusterctl upgrade`) only by a later release |
+| `capi.seed.*`, `capi.workload.*` | The Cluster API providers are upgraded (`clusterctl upgrade`) only by a later release. The image of the Proxmox provider moves at its version (`images.capmox`, above) |
+| `images.capmox` from a BOM that names one to a BOM that names none | A platform that runs this release's build of the Proxmox provider does not go back to a BOM without one |
 | A third-party chart but cert-manager: `argocd`, `cilium`, `metallb`, `cnpg`, `proxmox-csi`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, even when its entry has `upgradeFrom` | Not in this release. Each restarts something tenants use (the CNI, the load balancer speaker, every database's operator, every tenant control plane's datastore), and none of those restarts has been measured |
 | `cert-manager` in an upgrade that also has a `seed.k3s` or `machines` row | "a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image" ([A cert-manager move](#a-cert-manager-move)) |
 | `cert-manager` at a version that does not list the installed one in `upgradeFrom`, or the same version with another digest | As for a chart of the product |
@@ -3464,8 +3468,10 @@ nodes), probed once a second from the portal host:
 | system, kamaji and dbaas machines | Platform API VIP: none |
 
 Every node ended Ready at v1.36.8 and the kube-vip static pod ran v1.3.2 at the pinned digest with no restart.
-The roll stalled at each old machine on that lab's Proxmox VE (pve-manager 9.3.1): see
-[Known issue: old machines are not deleted on pve-manager 9.2.30 and later](#known-issue-old-machines-are-not-deleted-on-pve-manager-9230-and-later).
+The roll stalled at each old machine on that lab's Proxmox VE (pve-manager 9.3.1), with the upstream provider
+image the drill build still ran: see
+[Known issue: old machines are not deleted on pve-manager 9.2.30 and later](#known-issue-old-machines-are-not-deleted-on-pve-manager-9230-and-later)
+and the provider image this release sets instead.
 1.36.8 is two patch levels
 up from 1.36.6 (1.36.6 to 1.36.8), within the `k8sStep` rule; the k3s move is a patch
 (`v1.36.6+k3s1` to `v1.36.8+k3s1`).
@@ -3473,7 +3479,8 @@ up from 1.36.6 (1.36.6 to 1.36.8), within the `k8sStep` rule; the k3s move is a 
 **What the BOM changes.** Four pins: `kubernetes.version` 1.36.6 to 1.36.8, `kubernetes.nodeImage`
 to the 1.36.8 image, `seed.k3s` to `v1.36.8+k3s1` (its binary's sha256 and the install script's,
 the last byte-identical to the 1.36.6 tag's) and `images.kubeVip` v0.8.9 to v1.3.2. Nothing else:
-no chart, no Cluster API provider, no clusterctl image, no seed image. kube-vip is a major-version
+no chart, no Cluster API provider version, no clusterctl image, no seed image. The BOM also names the image of
+the Proxmox provider since then (`images.capmox`, [The provider image](#the-provider-image)). kube-vip is a major-version
 jump with no upstream upgrade guide, and one upstream change (#1724) reworked how it reads its
 environment variables; the static pod's nine settings (`cp_enable`, `vip_interface`, `address`,
 `port`, `vip_arp`, `vip_leaderelection`, `vip_leaseduration`, `vip_renewdeadline`,
@@ -3486,7 +3493,8 @@ VIP holder was replaced (the table above).
 **The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
 (0.8.0 to 0.10.0 and their candidates). From the 32 kept BOMs that pin cert-manager v1.21.3
 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
-`seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, and the
+`seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
+`images.capmox` row (kind `provider image`), and the
 chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
 holds the rows per BOM); cert-manager stays where it is, since the pair gate lets no third-party
 chart move with a move that replaces machines. From the 12 kept BOMs that pin cert-manager v1.20.2
@@ -4218,22 +4226,56 @@ drill build must carry the BOM of the build before it
 
 ## Known issue: old machines are not deleted on pve-manager 9.2.30 and later
 
-**What happens.** A run that replaces machines stops at **cluster**: the new machine joins, and the old one
-stays `Deleting` with `WaitingForInfrastructureDeletion`. An upgrade that moves Kubernetes fails with
-`rollout_stalled` once no machine has moved for 30 minutes; an apply that changes a machine size fails with
-`control_plane_timeout` at the stage's 60-minute deadline. Cluster API Provider Proxmox (CAPMOX) v0.9.2, which this BOM ships, asks
-`GET /cluster/nextid?vmid=<id>` whether the VM is gone before it stops and destroys it, and its client reads only
+**What happens with the upstream provider image.** A run that replaces machines stops at **cluster**: the new
+machine joins, and the old one stays `Deleting` with `WaitingForInfrastructureDeletion`. An upgrade that moves
+Kubernetes fails with `rollout_stalled` once no machine has moved for 30 minutes; an apply that changes a machine
+size fails with `control_plane_timeout` at the stage's 60-minute deadline. Deleting a tenant cluster leaves its VMs
+the same way. Cluster API Provider Proxmox (CAPMOX) v0.9.2 asks `GET /cluster/nextid?vmid=<id>` whether the VM is
+gone before it stops and destroys it, and the go-proxmox client v0.8.2 inside the upstream v0.9.2 image reads only
 the old answer for a held id (`VM <id> already exists`). pve-manager 9.2.30 answers `guest ID <id> is already in
-use`, so the delete fails and is retried forever; the VM is never stopped. Seen on pve-manager 9.3.1. The portal's own
-check reads both answers (since this release); what fails is the copy inside the CAPMOX v0.9.2 controller. The
-fix is in the go-proxmox client v0.12.0, which no CAPMOX release carries yet.
+use`, so the delete fails and is retried forever; the VM is never stopped. Seen on pve-manager 9.3.1.
 
-**What to do until a release ships a fixed provider.** For each old machine that stays `Deleting`: check in
-Proxmox that its VM is the old machine (the name the run names, pool `proxcloud-system` or `proxcloud-sbx` for a
-shared sandbox group, the tag of the old Kubernetes version in dashed form, for example `pc-k8sver-1-36-6`) and that it holds no disk of another VM (a `vm-9999-pvc-…` volume of a database must
-have moved to the new machine first), then stop and destroy that VM. The provider's next try finds the id free
-and finishes the delete. Then **Retry** the run. Never remove the machine's finalizer instead: that leaves the VM
-running.
+### The provider image
+
+**This release ships a provider that deletes machines there.** go-proxmox v0.12.0 reads both answers, and no CAPMOX
+release carries it yet (upstream pull request 978 moves the provider to it). So the BOM names the image the
+provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1`, CAPMOX v0.9.2 built from the
+upstream source of its release tag with the two commits of that pull request and nothing else of the provider
+changed (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
+[ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
+`capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
+
+- **A new platform** gets the image from the clusterctl hook: the provider manifest inside the clusterctl image
+  names it.
+- **An installed platform** gets it with the upgrade to this release. The plan has the row `images.capmox`, kind
+  `provider image`; the run sets the image on the Deployment `capmox-system/capmox-controller-manager` of the seed
+  at the start of stage 7, before it replaces or deletes any machine, and on the platform cluster's in stage 9 (at
+  its start when the Deployment is there, and again once the stage's waves have synced), and waits each time until
+  the new pod is available. A provider that does not come up ends the stage with `capmox_swap_failed`; at the start
+  of stage 7 nothing of the stage has run then.
+- **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
+  stage 50, at every run.
+
+**What still applies.**
+
+- **A platform on an earlier release keeps the upstream image** until it is upgraded. On pve-manager 9.2.30 and
+  later, upgrade it to this release (the run sets the image before it replaces a machine), or remove each stuck
+  machine by hand as below.
+- **Remove of a platform that never ran this release's image** still needs the steps below for each machine:
+  a Remove sets no image.
+- **A machine that was already stuck** before the upgrade is deleted by the new provider on its next try; nothing
+  has to be done by hand for it.
+- **The fix is this build of v0.9.2 only.** It goes away when a CAPMOX release carries go-proxmox v0.12.0 or newer
+  and this product can move the provider version of an installed platform.
+- **Not drilled on a lab yet with the published image**: the upgrade with the row, a machine replaced and a tenant
+  cluster deleted on pve-manager 9.3.1, and a provider image that cannot be pulled.
+
+**By hand, where the upstream image still runs.** For each old machine that stays `Deleting`: check in Proxmox that
+its VM is the old machine (the name the run names, pool `proxcloud-system` or `proxcloud-sbx` for a shared sandbox
+group, the tag of the old Kubernetes version in dashed form, for example `pc-k8sver-1-36-6`) and that it holds no
+disk of another VM (a `vm-9999-pvc-…` volume of a database must have moved to the new machine first), then stop
+and destroy that VM. The provider's next try finds the id free and finishes the delete. Then **Retry** the run.
+Never remove the machine's finalizer instead: that leaves the VM running.
 
 ## Known issue: no PostgreSQL database on a node image built before 2026-11-16
 
