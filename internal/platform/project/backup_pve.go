@@ -29,6 +29,11 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	}
 	store := es.PVEBackupStorage()
 	if store == "" {
+		// Without a store no archive was ever taken: the list is empty, where taking, restoring or deleting one is refused.
+		if action == "LIST_BACKUPS" {
+			httpx.OK(w, map[string]any{"result": []any{}})
+			return true
+		}
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This provider has no backup storage configured"))
 		return true
 	}

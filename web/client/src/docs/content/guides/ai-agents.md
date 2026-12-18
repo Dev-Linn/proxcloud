@@ -42,6 +42,7 @@ The token acts as you. It needs the **full** scope: a read-only token is refused
 - Servers: create a server, power actions (soft/hard reboot, start, stop), back up, restore, snapshot and roll back, see whether the Protected add-on can run and turn it on or off, delete it (its data volumes are kept and still billed unless you ask for them to go too).
 - Volumes: create one on a server or as a standalone volume; detach one from its server and attach it again, to that server or another; delete a detached volume (an attached one must be detached first).
 - Kubernetes: create a cluster, change its node groups, upgrade it, fetch its kubeconfig, delete it.
+- Object storage: list buckets, create and delete empty buckets, create an additional S3 access key.
 - Databases: create one, get its connection details, set its databases and users and its settings, take and list backups, delete it.
 - DNS: create, replace and delete records; delete a zone with all its records.
 - Sandboxes: start one, run commands in it, read its output, get its access details, extend its timeout, delete it.
@@ -59,7 +60,7 @@ A couple of prompts to try once you're connected:
 
 - Destructive tools (deleting, restoring, rolling back, replacing DNS records or a database's databases and users) act on whatever resource id you hand them — the assistant shows you the id before it acts, so read it.
 - The delete tools for servers, volumes, Kubernetes clusters, databases, DNS zones and sandboxes refuse an id of another kind of resource, so a resource with no delete tool of its own (a network, a security group or a floating IP, for example) can no longer be deleted with these tools: delete it in the portal.
-- A kubeconfig, a sandbox's access tokens or a database password fetched by the assistant end up in your conversation with it. Treat that conversation like the credentials it holds.
+- A kubeconfig, a sandbox's access tokens, a database password or a new S3 access key's secret fetched by the assistant end up in your conversation with it. Treat that conversation like the credentials it holds; the S3 key's secret is returned once.
 - Creates are billed and count against your project's quota exactly as in the portal.
 - Sessions track your login token's lifetime; the client refreshes or re-prompts on its own.
 - Administrators get a separate admin toolset, documented in the admin materials.

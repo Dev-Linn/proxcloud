@@ -400,3 +400,149 @@ func TestBucketDeleteNonEmptyRefused(t *testing.T) {
 		t.Fatalf("calls = %d", calls)
 	}
 }
+
+// create_s3_key is the fourth object-store tool: it posts {name} to the project S3-key route, which checks
+// project:cloud_resource:api_access, suspension, name rules and ownership. The tool fixes nothing else: no
+// service, region or credentials are arguments. The route answers the new key once, secret included, and the
+// tool returns that answer untouched; it never lists keys or fetches a secret again.
+func TestClientCreateS3Key(t *testing.T) {
+	runToolCases(t, clientTools, []toolCase{
+		{"create_s3_key", map[string]any{"id": "p1", "name": "backup-app"},
+			sent{"POST", "/api/v1/project/p1/s3-keys", map[string]any{"name": "backup-app"}}},
+		{"create_s3_key", map[string]any{"id": "p1", "name": "backup-app", "serviceId": "s3"},
+			sent{"POST", "/api/v1/project/p1/s3-keys?serviceId=s3", map[string]any{"name": "backup-app"}}},
+	})
+	def := bucketTool(t, "create_s3_key")
+	if !def.strict {
+		t.Error("create_s3_key: want strict (no undeclared arguments)")
+	}
+	if slices.ContainsFunc(adminAllTools(), func(a toolDef) bool { return a.name == "create_s3_key" }) {
+		t.Error("create_s3_key: project tool in operator toolset")
+	}
+	if a := toolAnnotations(def); a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint {
+		t.Errorf("create_s3_key: want an explicit additive (non-destructive) write, got %+v", a)
+	}
+	if !strings.Contains(def.desc, "secretKey") || !strings.Contains(def.desc, "once") {
+		t.Error("create_s3_key: description must say the secret key is returned once")
+	}
+	// No tool lists S3 keys or reads their secret again: only the create route exists here.
+	for _, d := range clientTools {
+		if d.name != "create_s3_key" && strings.Contains(d.path, "s3-keys") {
+			t.Errorf("%s: only create_s3_key may call the S3-key routes", d.name)
+		}
+	}
+
+	// The route's answers reach the caller unchanged, secret included, with the caller's own credential.
+	h := testHandler()
+	root := chi.NewRouter()
+	calls := 0
+	root.Post("/api/v1/project/{id}/s3-keys", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if chi.URLParam(r, "id") != "p1" {
+			t.Errorf("project = %q", chi.URLParam(r, "id"))
+		}
+		if got := r.URL.Query().Get("serviceId"); got != "" && got != "s3" {
+			t.Errorf("serviceId = %q", got)
+		}
+		if r.Header.Get("Authorization") != "Bearer caller.jwt" {
+			t.Errorf("Authorization = %q, want the caller's credential", r.Header.Get("Authorization"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("body: %v", err)
+		}
+		if len(body) != 1 || body["name"] != "backup-app" {
+			t.Errorf("body = %v, want only name", body)
+		}
+		switch r.URL.Query().Get("serviceId") {
+		case "s3":
+			httpx.Err(w, http.StatusForbidden, 403, "You do not have permission to perform this action on this project: Full cloud resource access including API credential management")
+		default:
+			httpx.OK(w, map[string]any{"id": "p1_s3_backup-app", "name": "backup-app", "rgwUid": "pc-p1-backup-app",
+				"accessKey": "AKIAEXAMPLE", "secretKey": "SECRETSHOWNONCE"})
+		}
+	})
+	h.SetRoot(root)
+	ctx := context.WithValue(context.Background(), credKey{}, cred{jwt: "caller.jwt"})
+	status, body, err := h.dispatch(ctx, def, map[string]any{"id": "p1", "name": "backup-app"})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("status=%d err=%v body=%s", status, err, body)
+	}
+	var res httpx.Response[struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		RGWUID    string `json:"rgwUid"`
+		AccessKey string `json:"accessKey"`
+		SecretKey string `json:"secretKey"`
+	}]
+	if err := json.Unmarshal(body, &res); err != nil {
+		t.Fatalf("result: %v (%s)", err, body)
+	}
+	if res.Data == nil || res.Data.ID != "p1_s3_backup-app" || res.Data.RGWUID != "pc-p1-backup-app" ||
+		res.Data.AccessKey != "AKIAEXAMPLE" || res.Data.SecretKey != "SECRETSHOWNONCE" {
+		t.Fatalf("result lost data: %s", body)
+	}
+	// A caller without API access (a 403 from the route) gets that refusal unchanged.
+	status, body, err = h.dispatch(ctx, def, map[string]any{"id": "p1", "name": "backup-app", "serviceId": "s3"})
+	if err != nil || status != http.StatusForbidden || !strings.Contains(string(body), "API credential management") {
+		t.Fatalf("status=%d err=%v body=%s", status, err, body)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d", calls)
+	}
+}
+
+// An invalid key name or an extra argument is refused before any request is made, with the same name rule the
+// project API checks: 3-32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.
+func TestCreateS3KeyRefusals(t *testing.T) {
+	valid := map[string]any{"id": "p1", "name": "backup-app"}
+	cases := []struct {
+		name string
+		args map[string]any
+	}{
+		{"missing name", map[string]any{"id": "p1"}},
+		{"missing project", map[string]any{"name": "backup-app"}},
+		{"empty name", with(valid, "name", "")},
+		{"blank name", with(valid, "name", "   ")},
+		{"padded name", with(valid, "name", " backup-app")},
+		{"uppercase name", with(valid, "name", "Backup-App")},
+		{"short name", with(valid, "name", "ab")},
+		{"long name", with(valid, "name", strings.Repeat("a", 33))},
+		{"leading hyphen", with(valid, "name", "-backup")},
+		{"trailing hyphen", with(valid, "name", "backup-")},
+		{"underscore name", with(valid, "name", "backup_app")},
+		{"dot name", with(valid, "name", "backup.app")},
+		{"slash name", with(valid, "name", "a/b")},
+		{"space name", with(valid, "name", "backup app")},
+		{"non-string name", with(valid, "name", 7)},
+		{"null name", with(valid, "name", nil)},
+		{"empty service", with(valid, "serviceId", "")},
+		{"padded project", with(valid, "id", " p1")},
+		{"path project", with(valid, "id", "p1/x")},
+		{"force", with(valid, "force", true)},
+		{"null force", with(valid, "force", nil)},
+		{"type override", with(valid, "type", "BUCKET")},
+		{"raw data", with(valid, "data", map[string]any{"name": "backup-app"})},
+		{"resource id", with(valid, "resourceId", "k1")},
+	}
+	h := testHandler()
+	root := chi.NewRouter()
+	calls := 0
+	root.HandleFunc("/*", func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	})
+	h.SetRoot(root)
+	ctx := context.WithValue(context.Background(), credKey{}, cred{jwt: "x.y.z"})
+	def := bucketTool(t, "create_s3_key")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, _, err := h.dispatch(ctx, def, c.args); err == nil {
+				t.Fatal("refused input was accepted")
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("%d refused calls reached the router", calls)
+	}
+}

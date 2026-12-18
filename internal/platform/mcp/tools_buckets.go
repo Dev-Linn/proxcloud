@@ -8,11 +8,16 @@ import (
 	"strings"
 )
 
-// Match the project API's bucket-name validation. The project API remains authoritative.
-var bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+// Match the project API's bucket-name and S3 key-name validation. The project API remains authoritative.
+var (
+	bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	// Same rule as cephcred.ValidateKeyName: the name becomes part of the RGW/RustFS user id.
+	s3KeyNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$`)
+)
 
-func validateBucketWrite(d toolDef, args map[string]any) error {
-	// Unlike legacy strict tools, bucket mutations reject even null or fixed extra fields: a
+// validateObjectStoreWrite checks the bucket writes and create_s3_key before any request is made.
+func validateObjectStoreWrite(d toolDef, args map[string]any) error {
+	// Unlike legacy strict tools, these mutations reject even null or fixed extra fields: a
 	// null argument is "not set" everywhere else, but here dropping "force" or replacing "type"
 	// would let a caller sound as if it asked for something the tool never offers.
 	for name := range args {
@@ -37,6 +42,10 @@ func validateBucketWrite(d toolDef, args map[string]any) error {
 		case "bucketName":
 			if _, err := netip.ParseAddr(value); err == nil || !bucketNamePattern.MatchString(value) || strings.Contains(value, "..") {
 				return fmt.Errorf("argument %q must be a valid S3 bucket name", p.name)
+			}
+		case "name":
+			if !s3KeyNamePattern.MatchString(value) {
+				return fmt.Errorf("argument %q must be a valid S3 access key name: 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit", p.name)
 			}
 		case "id", "resourceId":
 			if value == "." || value == ".." || strings.ContainsAny(value, `/\%`) {

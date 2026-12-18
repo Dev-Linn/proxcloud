@@ -219,7 +219,7 @@ var clientComputeTools = []toolDef{
 	action("attach_volume", "Attach a detached volume to a server. Without data.serverId it goes back to the server it was detached from; a standalone volume needs one. To another server the disk moves and keeps its volume id and name. A volume on local storage attaches only to a server on its own node, and a volume that is still attached is refused (409 for both).", "ATTACH",
 		"Volume resource id (from list_volumes).", dataParam("{\"serverId\": string} (a server resource id from list_servers; omit it to attach the volume back to the server it was detached from).", false)),
 	// Backups: a server's backups (Proxmox vzdump archives) or a managed database's.
-	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty.", "LIST_BACKUPS",
+	action("list_backups", "List the backups of a server or a managed database. A server backup's id is what restore_server_backup and delete_server_backup take. A database has backups only where its database service reports databaseBackupConfigured: true in list_project_services; on another service the list is empty. A server on a compute provider with no backup storage has none: the list is empty.", "LIST_BACKUPS",
 		"Server or database resource id."),
 	action("create_backup", "Back up a server or a managed database now. Needs a provider with backup storage; a database engine must support backups. For a database, its database service must report databaseBackupConfigured: true in list_project_services; otherwise this call answers 400.", "CREATE_BACKUP",
 		"Server or database resource id."),
@@ -263,7 +263,7 @@ var clientManagedTools = []toolDef{
 		method:   "POST",
 		path:     "/api/v1/project/{id}/cloud",
 		strict:   true,
-		validate: validateBucketWrite,
+		validate: validateObjectStoreWrite,
 		params: []param{
 			projectID,
 			serviceIDParam("object-storage"),
@@ -277,11 +277,24 @@ var clientManagedTools = []toolDef{
 		method:   "DELETE",
 		path:     "/api/v1/project/{id}/cloud/{resourceId}",
 		strict:   true,
-		validate: validateBucketWrite,
+		validate: validateObjectStoreWrite,
 		params: []param{
 			projectID,
 			resourceID("Bucket resource id (the id from list_buckets)."),
 			{name: "type", in: "query", fixed: "BUCKET"},
+		},
+	},
+	{
+		name:     "create_s3_key",
+		desc:     "Create an additional S3 access key for the project: an access key and secret key pair for the AWS CLI or any S3 client. Ask the user to confirm the project and key name before creating. The key reaches no bucket until a bucket grants it one in the console. Returns the new key {id, name, rgwUid, accessKey, secretKey, createdAt}: the secret key is returned once and lands in this conversation, so handle it like a password; no MCP tool lists existing keys or returns a secret again. Requires project API access.",
+		method:   "POST",
+		path:     "/api/v1/project/{id}/s3-keys",
+		strict:   true,
+		validate: validateObjectStoreWrite,
+		params: []param{
+			projectID,
+			{name: "serviceId", typ: "string", desc: "Id of the project's object-storage service (from list_project_services) to create the key on. Omit for the project's default object store.", in: "query"},
+			{name: "name", typ: "string", desc: "Key name: 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit. It is part of the key's user id and policy ARNs; use a fresh name for each key.", in: "body", required: true},
 		},
 	},
 	listOf("list_kubernetes_clusters", "List the project's managed Kubernetes clusters with their status (refreshed on read).", "KUBERNETES_CLUSTER"),

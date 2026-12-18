@@ -458,8 +458,8 @@ The agent never:
 - hands you a root script it did not show you, or goes past a `STOP` line of one;
 - prints, echoes or pastes a secret: token secrets, the `PC-ENROLL` line, `.env`, the operator password, the Admin
   API key, personal access tokens, sandbox keys, kubeconfigs; and never calls `get_kubeconfig`,
-  `get_sandbox_access`, `get_database_connection` or `set_database_access`, which return credentials into the
-  conversation;
+  `get_sandbox_access`, `get_database_connection`, `set_database_access` or `create_s3_key`, which return
+  credentials into the conversation;
 - runs `docker compose down -v` or `./proxcloud-up.sh uninstall --purge`;
 - edits `/etc/pve`, the firewall or the SDN by hand, or touches a VM, template or token the product did not make;
 - switches the scheduler on before you confirmed the prices;

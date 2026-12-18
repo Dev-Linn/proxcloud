@@ -535,6 +535,9 @@ func TestMCPToolCallsPassTheWriteLimit(t *testing.T) {
 					if tool.Name == "create_bucket" && name == "bucketName" {
 						args[name] = "test-bucket" // The two-character string sample is not a valid bucket name.
 					}
+					if tool.Name == "create_s3_key" && name == "name" {
+						args[name] = "test-key" // The two-character string sample is not a valid S3 key name.
+					}
 				}
 				call := func() string {
 					var res struct{ Content []struct{ Text string } }
