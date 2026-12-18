@@ -1,7 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Page } from "@playwright/test"
 import {
-  emptyManagedS3Form, gatewayIPv4, gibNumber, managedS3FormToSpec, s3Host, specToManagedS3Form, validateManagedS3,
+  emptyManagedS3Form, gatewayIPv4, gibNumber, managedS3FormToSpec, s3Host, serverS3Problems, siteDomainFromUrl, specToManagedS3Form, validateManagedS3,
   type ManagedS3Form, type ManagedS3Spec, type S3Problem,
 } from "../src/pages/platform/managedS3Form.ts"
 
@@ -277,6 +277,18 @@ test("reject invalid sizes, addresses, certificate material and a programmatic s
   const f = { ...emptyManagedS3Form(), enabled: true, gatewayIP: "10.0.0.1", internalCapacityGiB: "50", tlsSecret: "-----BEGIN CERTIFICATE-----" }
   expect(validateManagedS3(f, "example.org").map((p) => p.field)).toEqual(["s3-tls"])
   expect(managedS3FormToSpec({ ...f, enabled: false, stored: { enabled: true } }, "example.org")).toBeUndefined()
+})
+
+test("the site domain comes from the site's public URL and server problems map onto the form fields", () => {
+  for (const [url, want] of [["https://api.helium.example.com", "helium.example.com"], ["https://app.example.org:8443/x", "example.org"], ["https://example.org", "example.org"],
+    ["https://10.90.0.10/api", ""], ["http://localhost:8080", ""], ["", ""], ["not a url", ""]] as const) expect(siteDomainFromUrl(url), url).toBe(want)
+  expect(serverS3Problems(["name \"x\": bad", "spec.objectStore.gatewayIP \"no\" is not an IPv4 address in the load balancer range",
+    "spec.objectStore.tlsSecretRef: reserved", "spec.objectStore.tenantSizeGiB: too small", "spec.objectStore.enabled: no"])).toEqual([
+    { field: "s3-gateway", message: "spec.objectStore.gatewayIP \"no\" is not an IPv4 address in the load balancer range" },
+    { field: "s3-tls", message: "spec.objectStore.tlsSecretRef: reserved" },
+    { field: "s3-tenant-size", message: "spec.objectStore.tenantSizeGiB: too small" },
+    { field: "s3-enabled", message: "spec.objectStore.enabled: no" },
+  ])
 })
 
 for (const dark of [false, true]) {

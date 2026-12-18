@@ -17,12 +17,14 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
-import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, useClusterInfo } from "@/pages/setup/common"
+import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
 import {
   CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
   STORE_ACTION, storeBlocked, type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
+import { ManagedS3Settings } from "./ManagedS3Settings"
+import { specToManagedS3Form, validateManagedS3, serverS3Problems, siteDomainFromUrl } from "./managedS3Form"
 
 const base = (id: string) => `/admin/platform/installations/${id}`
 const SITE_KEY = ["platform-site-changes"]
@@ -332,6 +334,11 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const cluster = useClusterInfo(serviceId)
   const stored = installation ? specToForm(installation.name, installation.spec) : emptyForm
   const [form, setFormState] = useState<Form>(stored)
+  const setup = useQuery(setupStatusQuery(serviceId, false))
+  // The site domain: from the public URL of this site the API answers in the setup status (seedUrl), else this page's own origin.
+  const siteDomain = siteDomainFromUrl(setup.data?.seedUrl) || (typeof window === "undefined" ? "" : siteDomainFromUrl(window.location.origin))
+  const s3Problems = validateManagedS3(form.s3, siteDomain)
+  const s3Dirty = JSON.stringify(form.s3) !== JSON.stringify(specToManagedS3Form(installation?.spec.objectStore))
   const [shown, setShown] = useState(false) // problems are shown after the first Save
   useEffect(() => onDirty(false), [onDirty]) // a form that just mounted shows what is stored
   const setForm = (f: Form) => {
@@ -343,6 +350,8 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const fixed = installed || !canManage // an input the API would refuse to change
   const all = validate(form)
   const problems = shown ? all : []
+  // The S3 form checks only while it was changed: an untouched form sends no objectStore and never blocks a save.
+  const s3Blocking = s3Dirty ? s3Problems : []
   const nodes = (cluster.data?.nodes ?? []).map((n) => n.node)
   const siteNodes = useSiteNodes(serviceId)
   // The release an install or apply runs with: the installed one for a platform that stays on it, else this ProxCloud's.
@@ -363,7 +372,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
   const attach = form.attach || attachDefault(projects)
-  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev)
+  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain)
 
   const save = useMutation({
     mutationFn: () => installation
@@ -384,6 +393,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
     },
   })
   const refused = errProblems(save.error)
+  const refusedS3 = serverS3Problems(refused)
   // What the last save changed on the provider, so that nobody has to (blocked networks, the tenant zone). Kept in
   // the query cache, not in state: the page mounts this step anew after every save.
   const site = useQuery<Installation["siteChanges"] | null>({ queryKey: SITE_KEY, queryFn: () => null, enabled: false, staleTime: Infinity }).data
@@ -568,6 +578,14 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
           hint="Where the two images are downloaded, not the boot store. Empty: the provider's import store." />
       </div>
 
+      <H3>Managed S3</H3>
+      <ManagedS3Settings value={form.s3} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage} />
+      {s3Blocking.length && !shown ? (
+        <Alert variant="destructive" role="alert">
+          <AlertTitle>{s3Blocking.length === 1 ? "One managed S3 setting needs correcting" : `${s3Blocking.length} managed S3 settings need correcting`}</AlertTitle>
+          <AlertDescription><ul className="list-disc pl-5">{s3Blocking.map((p) => <li key={p.field + p.message}>{p.message}</li>)}</ul></AlertDescription>
+        </Alert>
+      ) : null}
       {shown && all.length ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{all.length === 1 ? "One setting needs correcting" : `${all.length} settings need correcting`}</AlertTitle>
@@ -607,7 +625,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
           disabled={!canManage || save.isPending || !serviceId || locked}
           onClick={() => {
             setShown(true)
-            if (!all.length) save.mutate()
+            if (!all.length && !s3Blocking.length) save.mutate()
           }}
         >
           {save.isPending ? "Saving…" : installation ? "Save settings" : "Save draft"}

@@ -556,7 +556,7 @@ test("an upgrade that replaces the platform cluster's machines: two actions, wha
   await open(page, "upgradek8s")
   await recordCalls(page)
   await expect(page.getByRole("heading", { name: "Kubernetes upgrade to release 0.7.0" })).toBeVisible()
-  await expect(page.getByRole("note")).toContainText("There is no way back once the new control plane machine has joined")
+  await expect(page.getByRole("note").filter({ hasText: "There is no way back once the new control plane machine has joined" })).toBeVisible()
   const actions = page.getByRole("list", { name: "The two actions of the Kubernetes upgrade" })
   await expect(actions.locator('[data-part="platform"]')).toContainText('node_image_missing: node pve1 has no template of node image')
   await expect(actions.getByRole("button", { name: "Replace the machines" })).toBeDisabled()

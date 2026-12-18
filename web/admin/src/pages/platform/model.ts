@@ -3,7 +3,7 @@
 // Installation.Validate, and what the operator does for each failure code (design §4.7). The API validates again and
 // also checks what only it can read (the provider's networks), so this copy only saves a round trip.
 import { ApiError } from "@/lib/api"
-import type { ManagedS3Spec } from "./managedS3Form"
+import { emptyManagedS3Form, managedS3FormToSpec, specToManagedS3Form, type ManagedS3Form, type ManagedS3Spec } from "./managedS3Form"
 
 // replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
 export type Machine = { node: string; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
@@ -24,7 +24,7 @@ export type Spec = {
   // Optional: where sandboxes run (internal/platformlife/sandbox.go). A spec without it keeps what is stored; "off"
   // switches them off. Offered only by a release whose BOM has the sandbox chart (bomOffersSandboxes).
   sandbox?: SandboxSpec
-  objectStore?: ManagedS3Spec // read-only: omitting it on PUT keeps the server's saved pair, even on a draft
+  objectStore?: ManagedS3Spec // omitted on PUT when the S3 form is unchanged: the server keeps its saved pair
 }
 export type SandboxMachines = { nodes: string[]; count: number; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -208,6 +208,7 @@ export type Form = {
   attach: Attach | "" // "": not chosen yet; the settings step shows the default for the site
   argoAddress: string; argoSources: string // both empty: the platform cluster's ArgoCD gets no address
   sandbox: SandboxForm
+  s3: ManagedS3Form // spec.objectStore; saved only when the operator changed it (see s3Changed)
 }
 // What an uploaded certificate says (pve.LBCertificate): PUT /admin/platform/installations/{id}/certificates/{use}.
 export type OperatorCertificate = {
@@ -236,6 +237,7 @@ export const emptyForm: Form = {
   cpNode: "", cpReplicas: "1", cp: { cores: "2", memoryGiB: "4", diskGiB: "30" },
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
+  s3: emptyManagedS3Form(),
   sandbox: {
     placement: "", machines: { ...group("4", "8"), diskGiB: "40" }, system: { ...group("2", "4"), diskGiB: "30" },
     nodeRange: "", proxyAddress: "", domain: "", dns: "", accept: false, tlsMode: "selfsigned",
@@ -350,13 +352,19 @@ const machineForm = (m: { cores: number; memoryMiB: number; diskGiB: number }): 
 
 // What the form sends. The API fills the rest (seed mode and pool, cluster name and roles, node image mode); prev
 // keeps the values of a stored spec the form does not show.
-export function formToSpec(f: Form, prev?: Spec): Spec {
+// s3Changed: the managed S3 form differs from what the installation stores. An untouched form sends no
+// objectStore at all, so saving other settings never writes (or disturbs) the stored pair.
+export function s3Changed(f: Form, prev?: Spec): boolean {
+  return JSON.stringify(f.s3) !== JSON.stringify(specToManagedS3Form(prev?.objectStore))
+}
+
+export function formToSpec(f: Form, prev?: Spec, site = ""): Spec {
   const mtu = f.mtu.trim() ? num(f.mtu) : undefined
   // The mode is sent only when routed, and the tag only with a bridge: a spec stored before either field stays as it is.
   const routed = f.networkMode === "routed"
   const vlan = !routed && f.vlan.trim() ? num(f.vlan) : undefined
-  // Omit the whole read-only block, including fields unknown to this console.
-  // The API preserves its own copy; never mutate the cached response.
+  // Omit the whole block the form did not touch (also fields unknown to this console), so the server keeps its
+  // saved pair. When the S3 form was changed, send the spec it maps to (managedS3FormToSpec).
   const writable = { ...prev }
   delete writable.objectStore
   return {
@@ -377,6 +385,9 @@ export function formToSpec(f: Form, prev?: Spec): Spec {
     // Both empty clears the block (JSON drops the key), also one a stored spec had.
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
     sandbox: sandboxSpec(f.sandbox),
+    // Only a changed S3 form is sent: an untouched one leaves the stored pair to the server (and unknown fields too).
+    // An invalid form gives undefined: send no key rather than a null the server reads as "keep".
+    ...(s3Changed(f, prev) && managedS3FormToSpec(f.s3, site) ? { objectStore: managedS3FormToSpec(f.s3, site) } : {}),
   }
 }
 
@@ -420,6 +431,7 @@ export function specToForm(name: string, s: Spec): Form {
     attach: s.tenants?.attach ?? "none",
     argoAddress: s.access?.argocd?.address ?? "", argoSources: (s.access?.argocd?.sources ?? []).join(", "),
     sandbox: sandboxForm(s.sandbox),
+    s3: specToManagedS3Form(s.objectStore),
   }
 }
 

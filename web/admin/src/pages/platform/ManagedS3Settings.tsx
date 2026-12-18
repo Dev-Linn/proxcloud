@@ -1,5 +1,6 @@
-// ManagedS3Settings.tsx — controlled form for the managed S3 settings (v0.16.0). Not wired into any page or route yet:
-// the parent owns the value, shows the problems and decides when to save. No credentials and no API call here.
+// ManagedS3Settings.tsx — controlled form for the managed S3 settings (v0.16.0). Wired into the platform install settings
+// (InstallSteps.tsx SettingsStep): the parent owns the value, shows the problems and decides when to save. No credentials
+// and no API call here.
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"

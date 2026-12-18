@@ -74,6 +74,16 @@ const DNS1123 = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/
 const domain = (site: string) => site.trim().replace(/\.$/, "")
 export const s3Host = (site: string) => `s3.${domain(site)}`
+// The site domain from a public URL of the site (the API's base URL): the host without its first label, or the host
+// itself when it has two labels (as sso.ReservedFromURLs derives it). IP hosts and bare names yield nothing.
+export function siteDomainFromUrl(raw?: string): string {
+  if (!raw) return ""
+  let host: string
+  try { host = new URL(raw).hostname.toLowerCase() } catch { return "" }
+  if (!host || /^[0-9.]+$/.test(host) || !host.includes(".")) return ""
+  const labels = host.split(".")
+  return labels.length > 2 ? labels.slice(1).join(".") : host
+}
 // s3.<site> is a hostname the gateway chart must accept: at least two DNS labels ("example.org", not "example"),
 // every label at most 63 characters, and the whole name at most 253 characters (the site keeps 250 of them).
 const siteOK = (site: string) => {
@@ -104,6 +114,22 @@ export function validateManagedS3(f: ManagedS3Form, site: string): S3Problem[] {
   if (!gatewayIPv4(f.gatewayIP.trim())) bad("s3-gateway", "Gateway address: one IPv4 address such as 192.0.2.40, not 0.x, loopback or multicast.")
   if (!secretOK(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: the name of an existing Secret that holds the certificate for the s3 name. Paste no certificate or key here.")
   else if (RESERVED_TLS_SECRETS.has(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: this name is reserved for the stores' own root credentials. Choose a separate Secret name.")
+  return out
+}
+
+// Server problems of a save (errors.details.problems with the spec.objectStore prefix) on the form fields.
+const S3_FIELD: Record<string, string> = {
+  enabled: "s3-enabled", tenantSizeGiB: "s3-tenant-size", internalCapacityGiB: "s3-internal-capacity", storageProfile: "s3-profile",
+  gatewayIP: "s3-gateway", tlsSecretRef: "s3-tls", host: "s3-site", pathStyle: "s3-site",
+}
+export function serverS3Problems(problems: string[]): S3Problem[] {
+  const out: S3Problem[] = []
+  for (const p of problems) {
+    const prefix = "spec.objectStore"
+    if (!p.startsWith(prefix)) continue
+    const key = p.slice(prefix.length).replace(/^\./, "").split(/[\s:.]/)[0]
+    out.push({ field: S3_FIELD[key] ?? "s3-enabled", message: p })
+  }
   return out
 }
 
