@@ -30,12 +30,12 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # exceljs declares: remove that override once a released exceljs accepts unzipper ^0.12.4. zod, minimatch, glob and
 # uuid are lifted for open Dependabot advisories (GHSA-mrhx-c7xc-m3w5, GHSA-3924-r96c-gp9w, GHSA-c859-jr93-m5j4,
 # GHSA-g3hv-75wg-m249, GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4, GHSA-w5hq-g745-h8pq) and all land on one version each,
-# which the check below enforces: remove the override once every server's own range admits it. Two exceptions:
-# desktop-commander keeps zod 3.25.76 (its zod-to-json-schema 3.25 turns a zod 4 schema into one without a type, and
-# the gateway refuses such a tool; zod 3 has no fixed release, see docs/changelog.d/security-deps-golang-npm.md), and
-# minimatch is lifted only from 7 up, the versions the advisories name. chromium-bidi under desktop-commander keeps
-# zod 4.6.7. The pinned node:22 donor meets the engines of glob 14 and minimatch 11 (a server declaring a narrower range
-# only gets an EBADENGINE warning from npm).
+# which the check below enforces: remove the override once every server's own range admits it. One exception:
+# minimatch is lifted only from 7 up, the versions the advisories name. desktop-commander 0.3.1 declares zod 3 and builds
+# its tool schemas with zod-to-json-schema 3.25, which reads no zod 4 schema: patch-desktop-commander.mjs points both of
+# its zod 3 readers at zod 4's own JSON Schema writer (fail closed on the version and on every file's sha256), so the
+# tree holds no zod 3. The pinned node:22 donor meets the engines of glob 14 and minimatch 11 (a server declaring a
+# narrower range only gets an EBADENGINE warning from npm).
 # --install-strategy=shallow is the layout `-g` uses: each server at lib/node_modules/<name> with its own dependency
 # tree, and only the servers' own bins in lib/node_modules/.bin, which /opt/mcp/npm/bin links to (the gateway's PATH).
 # package.json and package-lock.json are committed next to this file and installed with `npm ci`, so every build gets
@@ -45,9 +45,12 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 #   npm install --package-lock-only --install-strategy=shallow --omit=dev --ignore-scripts
 # and commit both files. --fetch-retries=5 (npm's default is 2, 10 s to 60 s apart) is for network errors and 5xx.
 COPY mcp-gateway/package.json mcp-gateway/package-lock.json /opt/mcp/npm/lib/
+COPY mcp-gateway/patch-desktop-commander.mjs /opt/mcp/npm/
 RUN <<'EOF'
 set -eu
 npm ci --prefix /opt/mcp/npm/lib --install-strategy=shallow --omit=dev --no-audit --no-fund --fetch-retries=5
+/opt/mcp/node/bin/node /opt/mcp/npm/patch-desktop-commander.mjs /opt/mcp/npm/lib/node_modules/@wonderwhy-er/desktop-commander
+rm /opt/mcp/npm/patch-desktop-commander.mjs
 npm cache clean --force
 ln -s lib/node_modules/.bin /opt/mcp/npm/bin
 # Fail unless every installed copy has the overridden version (and each package is present at all).
@@ -58,11 +61,8 @@ find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/s
   | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
 const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3" };
-// The two exceptions package.json makes: desktop-commander keeps zod 3 (its zod-to-json-schema reads no zod 4
-// schema), and minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
-const allowed = (f, n, v) => v === want[n]
-  || (n === "zod" && v === "3.25.76" && f.endsWith("/@wonderwhy-er/desktop-commander/node_modules/zod/package.json"))
-  || (n === "minimatch" && Number(v.split(".")[0]) < 7);
+// The one exception package.json makes: minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
+const allowed = (f, n, v) => v === want[n] || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};
 for (const f of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
   const p = JSON.parse(fs.readFileSync(f, "utf8"));

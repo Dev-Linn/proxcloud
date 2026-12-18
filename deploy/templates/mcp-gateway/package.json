@@ -21,12 +21,6 @@
     "zod": "4.6.7",
     "glob": "14.0.9",
     "uuid": "14.0.3",
-    "minimatch@>=7": "11.0.10",
-    "@wonderwhy-er/desktop-commander": {
-      "zod": "3.25.76",
-      "chromium-bidi": {
-        "zod": "4.6.7"
-      }
-    }
+    "minimatch@>=7": "11.0.10"
   }
 }
