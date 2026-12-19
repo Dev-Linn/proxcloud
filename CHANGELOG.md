@@ -7,6 +7,173 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0-rc.1] - 2026-12-19
+
+The first release candidate of 0.16.0, published as a prerelease and never as `latest`. It is not the release:
+`v0.15.3` stays the current stable release, and the app chart, the installer's ProxCloud pin and the Compose default
+still name it. The candidate is the first pull request into the release branch `release/v0.16`, cut from `main` at
+`37d2f5ec`: `main` then moved on to `0.16.0-dev`. Its entries are the fragments of `docs/changelog.d/` (a candidate
+keeps them, and the release pull request of 0.16.0 joins them). In short: managed object storage (two RustFS 1.0.7
+stores on the workload cluster and a path-style S3 services gateway with TLS admin ports 9443 and 9444, certificate
+modes `internal`, `upload` and `acme-dns-cloudflare`, priced 0.02 per GB-month, per-project backups of managed
+PostgreSQL to the internal store through CloudNativePG's `barman-cloud` plugin); the platform BOM step 1 (Kubernetes
+1.36.8, k3s `v1.36.8+k3s1`, its node image and kube-vip v1.3.2) and the patched Cluster API provider for Proxmox VE
+(`proxcloud-capmox:v0.9.2-pc.1`), which deletes machines again on pve-manager 9.2.30 and later; a Proxmox server
+create that answers `202 Accepted` and builds in a durable job; per-function outbound rules; customer MCP tools for
+buckets and S3 keys; Ubuntu 24.04 and 26.04 desktop OS templates and CachyOS export; and fixes to databases, billing,
+the consoles, the sandbox chart and template updates. `docs/releases/v0.16.0-rc.1.md` lists the upgrade steps and the
+known issues. Not for a production site.
+
+### Upgrade notes
+
+- **The platform BOM pins sandbox chart 0.2.6** (#857). Component `sandbox` moves from 0.2.5 to `proxcloud-sandbox`
+  0.2.6 by the digest its tag `proxcloud-sandbox-v0.2.6` published, with `upgradeFrom` `0.1.0` and `0.2.1` to
+  `0.2.5`. A chart reaches a platform only through the BOM that pins it, so this pin is what brings the fixed
+  `sandbox-warming-deny-all` policy to a managed platform. Where a run built sandboxes the row `workload/sandbox`
+  ends at 0.2.6. From 0.2.5 the apply changes one object: the CiliumNetworkPolicy `sandbox-warming-deny-all` gains
+  one empty ingress and one empty egress rule in place of the empty lists Cilium rejects; ArgoCD updates it in
+  place, no pod restarts, no sandbox ends and no machine is replaced. Not run on a cluster.
+- **A server create on Proxmox answers `202 Accepted`** before the server exists (#642). A client that read the built
+  server from the create's answer reads the row until `data.server.status` leaves `BUILD`. Before going back to an
+  earlier release, let every server create end and delete the rows of failed creates. See `docs/api.md`.
+- **On pve-manager 9.2.30 and later** the upstream provider v0.9.2 stalls at each old machine (`rollout_stalled`,
+  `control_plane_timeout`). This release sets its own build `proxcloud-capmox:v0.9.2-pc.1` at the start of the
+  upgrade; a platform on an earlier release, or a Remove of one that never ran this image, still removes each old VM
+  by hand and then Retry (`docs/managed-services.md`).
+- **Check billing profile suspension overrides before upgrading** (#914). With the platform policy off an enabled
+  profile override now applies; an old card saved blank thresholds as zero, which is invalid and skipped. Disable an
+  override to exempt a profile, or clear it to inherit the platform policy. No data migration runs.
+- **The platform BOM moves Kubernetes 1.36.6 to 1.36.8** and kube-vip v0.8.9 to v1.3.2. Every upgrade from a kept BOM
+  replaces the platform cluster's machines and the seed's k3s; 12 kept BOMs that pin cert-manager v1.20.2 are refused
+  and first move to a BOM that pins v1.21.3. Measured on a lab from the 0.15.3-rc.1 BOM: seed API 2 s, platform API
+  VIP 57 s while its one control plane machine was replaced.
+
+### Added
+
+- **Managed object storage.** With `spec.objectStore` an apply renders two RustFS 1.0.7 stores, `objectstore` in
+  `store-tenant` and `objectstore-internal` in `store-internal`, and the `proxcloud-services-gateway` 0.3.0 chart in
+  `platform-edge`: two HAProxy replicas serving one path-style hostname `https://s3.<site>` over TLS, with the admin
+  path on TLS 9443 and 9444 restricted to the `adminSources`. Certificate modes `tls.mode` are `internal` (a
+  cert-manager SelfSigned chain, CA downloadable as `object-store-ca`), `upload` (the operator's certificate for the
+  exact host) and `acme-dns-cloudflare` (Let's Encrypt DNS-01 with a sealed, write-only Cloudflare token);
+  `acme-http` is refused. The pair has capacity on the `system` group, a no-copy-outside-the-host warning, a
+  dated claim journal with "delete the data" confirmation (`409 object_store_preserved`), install settings in the
+  admin console, Check rows, and an admin path to the internal store's `cnpg-backups` bucket. Object storage is
+  priced 0.0000274 per GB-hour (0.02 per GB-month over 730 hours), `size_gb` only. Limits: single-node RustFS, no
+  replication, path-style only. See `docs/managed-object-storage.md`.
+- **Database backups to the platform's internal object store.** With `spec.objectStore` enabled, each project gets
+  its own limited IAM user (`cnpg-backup-<projectId>`) on the internal store, sealed per project, and backups land
+  under `projects/<projectId>/<databaseId>`; the shared `cnpg-backup` user and `objectstore-backup` Secret are gone.
+  The BOM adds `database-cluster` 0.5.3 (path-style base restore) and the `barman-cloud` plugin 0.8.1 from the chart
+  mirror (`upgradeFrom` adds it to an installed platform as class added).
+- **Customer MCP `list_buckets`, `create_bucket`, `delete_bucket` and `create_s3_key`**. The S3 key is returned once
+  to the agent's conversation and no MCP tool lists keys. `list_backups` on a Proxmox provider without backup storage
+  answers an empty list.
+- **Functions: outbound rules per function** (`network {allowInternet, allowOut, denyOut}`), part of the deployment
+  and its rollback; a deny holds over the site-wide internet allow. Allow lists are refused until sandbox chart 0.3.0.
+- **Ubuntu 24.04 and 26.04 desktop OS templates** (`ubuntu-2404-desktop`, `ubuntu-2604-desktop`) and VM image export
+  for CachyOS and CachyOS Desktop; neither Ubuntu desktop slug has been built yet.
+- **VM catalog producer** (#899): a hosted workflow verifies and publishes the signed catalog `v1-<serial>` and its
+  Sigstore bundle to `ghcr.io/mutex-solutions/proxcloud-vm-catalog`, every six hours and after each export.
+- **Project overview S3 endpoint and signing region**, and the three December Kubernetes node versions (1.35.12,
+  1.36.8, 1.37.4) in the VM artifact export.
+
+### Changed
+
+- **The platform BOM's release is `0.16.0-rc.1`** (`deploy/platform/platform-bom.yaml`), with the pins of
+  `release/v0.16`. Against `0.15.3` it moves Kubernetes 1.36.6 to 1.36.8 and its node image
+  (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`), `seed.k3s` to `v1.36.8+k3s1`, `images.kubeVip` to v1.3.2,
+  `database-cluster` to 0.5.3, adds `images.capmox` (`proxcloud-capmox:v0.9.2-pc.1`), `images.clusterctl` moves to
+  `v1.14.4-2`, and the BOM adds `barman-cloud` 0.8.1, `objectstore` and `objectstore-internal` (chart `rustfs` 1.0.7
+  from its upstream repository, server image `ghcr.io/rustfs/rustfs:1.0.7` by digest) and `services-gateway` 0.3.0.
+  The sandbox chart moves from 0.2.5 to 0.2.6. The branch carries the BOMs of `0.8.0` to `0.15.3` (44) as previous
+  BOMs. It is a release BOM: `bom-verify.yml` compares it with `--release`. The two goldens that carry the release
+  label (`render-secrets`, `render-seed-argocd`) follow.
+- **The patched Proxmox provider** (`images.capmox`, `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1`):
+  Cluster API Provider Proxmox v0.9.2 built with go-proxmox v0.12.0, which reads both the old and the pve-manager
+  9.2.30 answer for a held VM id; a new plan row `images.capmox`, kind `provider image`, sets it on the seed and
+  platform clusters before machines are replaced; the clusterctl image `v1.14.4-2` names it for new installs.
+- **Twenty-three dependency updates** (#1014): Go modules (aws-sdk-go-v2 1.49.1, smithy-go 1.29.0, MCP Go SDK 1.9.1,
+  x/crypto 0.61.0, x/net 0.65.0), the Compose PostgreSQL digest (`69bacad2`) and the two consoles.
+- **`main` moved to `0.16.0-dev`** after the cut, and the branch carries the BOM of `0.15.3`.
+- **A candidate moves nothing a final moves.** The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+  stay on `v0.15.3`; `PortalVersion` remains `0.16.0-dev` (the tag gate checks its `0.16.0` core) and the compiled
+  catalog serial floor stays `20261216020216`.
+
+### Fixed
+
+- **Machines are deleted again on pve-manager 9.2.30 and later** through the patched provider image; the held-VMID
+  check reads both answers (`vmid: guest ID <id> is already in use`).
+- **Database restores:** PostgreSQL recovery checks the source's location, major version and settings; the restore
+  form keeps the source location and engine version; changing a backup schedule no longer replaces unlimited
+  retention with 30 days; path-style S3 restores pass `--addressing-style=path`; FerretDB recovery finds the
+  PostgreSQL backend's Barman server name. Backup credentials survive a store reset and a concurrent first create.
+- **Servers:** a server created with login user `root` logs in over SSH with its password (sshd drop-in in
+  vendor-data; the create form warns and no longer suggests `root`).
+- **OS templates:** Debian layout check resolves `PARTUUID=` rows; desktop exports include the two desktop checks in
+  evidence; `cachyos-desktop` build no longer stops at the KDE install and boots without zram swap; Omarchy builds
+  sync and upgrade to the `stable` channel first; the catalog names the 20 GiB desktop disk.
+- **Consoles and admin:** the first click on Next no longer returns to page one; Serial focuses when ready; template
+  updates use the current GitHub integration after a change; the operator billing pages (tax, savings plans,
+  invoicing, suspension) match the product.
+- **Barman restore**: `plugin-barman-cloud` and its Store CRD need `data.restoreAdditionalCommandArgs`; the pinned
+  chart 0.8.1 and `database-cluster` 0.5.3 cover it.
+- **Billing invoices print the tax the card is charged** (#891). Every selected tax rate prints a line named with its
+  percentage and the total rounds to the currency's charge precision, so the invoice equals the card charge; **GST
+  registered** now controls only the title, the GST number and the wording. A profile activated automatically by
+  saving its billing details now gets the configured sign-up credits, granted once per activation.
+- **Admin API and operator console guards** (#889, #890). The Admin API folds a billing profile's `currency` to
+  upper case and refuses an unknown code; deposits must be positive and a deposit request must not round to zero; the
+  payment scanner guards each record on its own; project, member and user forms refuse blank or invalid values; `413`
+  and `429` under `/admin-api/v1` answer in the Admin API's `error` shape.
+- **MCP admin tools that replace a stored document are destructive** (#892). Every write tool whose handler drops an
+  omitted field now carries `destructiveHint: true` and says so in its description, and the MCP reference page lists
+  them. `GET /api/v1/admin/service/{id}` for an unknown id answers HTTP `404` like its neighbouring reads.
+- **Sandbox warming deny-all policy** (#857, chart 0.2.6). The `sandbox-warming-deny-all` NetworkPolicy no longer
+  has empty `ingress`/`egress` lists that Cilium rejects; it denies with rules Cilium accepts.
+- **Sandbox docs: an exec timeout can answer about 5 s late** (#859). When a process that left the command's process
+  group keeps its output open, `EXEC` answers 504 at the timeout plus 5 s with no `errors.details`; the docs and the
+  MCP tool description now say so.
+
+### Security
+
+- **clusterctl and kubectl build with Go 1.26.12 and x/net v0.64.0** (GO-2026-7051, GO-2026-7052) in
+  `proxcloud-clusterctl:v1.14.4-2`.
+- **The otel Go modules move to v1.47.0 and cel-go to v0.30.0** (GHSA-q7gw-24fr-5p69, GHSA-8wmf-6v46-5gfg,
+  GHSA-gcjh-h69q-9w9g); **the mcp-gateway template's npm overrides** lift zod 4.6.7, minimatch 11.0.10, glob 14.0.9
+  and uuid 14.0.3, and mcp-gateway refuses a tool whose input schema is not an object.
+- **The Kubernetes node image review accepts cloud-init `26.2-0ubuntu1~26.04.3`** (CVE-2026-122155).
+
+### Verified on a lab
+
+- The platform BOM's Kubernetes move to 1.36.8 and kube-vip v1.3.2 was drilled on a three-node lab on 2026-12-18
+  from the 0.15.3-rc.1 BOM: seed API 2 s gap, platform API VIP 57 s while its one control plane machine was replaced,
+  system, kamaji and dbaas machines no VIP gap; every node Ready at v1.36.8 with kube-vip v1.3.2. The roll stalled at
+  each old machine on pve-manager 9.3.1 with the upstream image, which the patched provider this release sets fixes.
+- Nothing of the candidate itself had run on a lab when these notes were written: before the tag, the hand-started
+  nightly run of `test.yml` runs on its commit and a lab round runs on CI's images of that commit, and the tag is
+  pushed only if both pass.
+
+### Not verified
+
+- Everything of this candidate on a lab, at the time of writing, that the labels above do not claim: object storage
+  end to end (two stores, gateway, certificate modes, backups per project), the `images.capmox` row on an upgrade and
+  a tenant cluster delete on pve-manager 9.3.1, a 202 server create, the builder, and the new desktop templates.
+- The candidate's images and its tag's workflows: they do not exist before the tag.
+
+### Known issues
+
+- **The egress fence rule for the CNPG barman-cloud plugin server is kept** until a lab drill traces the path end to
+  end; it admits `cnpg-system` on 9090/TCP, and the database-pod rule is kept with it.
+- **Object storage is single-node RustFS**: no replication, single-node stores, path-style only and gateway request
+  caps; no-copy-outside-the-host warning applies.
+- **Function allow lists are refused until sandbox chart 0.3.0.**
+- **A server created with password login user `root`** is exposed to brute force over SSH; prefer a normal user with
+  `sudo`.
+- **On pve-manager 9.2.30 and later** a platform on an earlier release or a Remove of one that never ran the patched
+  provider still needs each old VM destroyed by hand.
+- The known issues of `v0.15.3` that are still true; `docs/releases/v0.16.0-rc.1.md` lists those of this candidate.
+
 ## [0.15.3] - 2026-12-17
 
 The third patch of `v0.15`, on `release/v0.15`, prepared by one release candidate, `v0.15.3-rc.1`, whose section below
