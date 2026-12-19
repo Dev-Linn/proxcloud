@@ -2,10 +2,14 @@ package billing
 
 import (
 	"context"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/shopspring/decimal"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -71,12 +75,36 @@ func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingP
 
 	if validInput && validateBillingDetails(profile) {
 		// createValidationIfNeeded is a no-op under the seed (validation not required).
+		activated := false
 		if profile.Status == StatusNew && isFirstBillingFilling {
-			if err := r.activateIfPossible(ctx, profile, SourceFillingBillingDetails); err != nil {
+			var err error
+			if activated, err = r.activateIfPossible(ctx, profile, SourceFillingBillingDetails); err != nil {
 				return nil, err
 			}
+			if !activated {
+				// Lost the NEW→ACTIVE claim to a concurrent activation: the in-memory status/
+				// activatedAt/constraints are stale NEW and a full Replace would revert the
+				// winner to NEW (making a later save claim and mint credits again). Reload the
+				// persisted activation state before writing the billing details.
+				fresh, err := r.FindByIDReadOnly(ctx, profile.ID)
+				if err != nil {
+					return nil, err
+				}
+				if fresh != nil {
+					profile.Status = fresh.Status
+					profile.ActivatedAt = fresh.ActivatedAt
+					profile.ActivationConstraints = fresh.ActivationConstraints
+					profile.Currency = fresh.Currency
+					profile.CustomInfo = fresh.CustomInfo
+				}
+			}
 		}
-		return r.Update(ctx, profile)
+		saved, err := r.Update(ctx, profile)
+		if err != nil || !activated {
+			return saved, err
+		}
+		r.afterActivation(ctx, profile)
+		return saved, nil
 	}
 	return nil, httpx.BadRequest(MsgFillToFieldBillingProfile)
 }
@@ -143,22 +171,90 @@ func (r *Repo) UpdateContacts(ctx context.Context, profile *BillingProfile, cont
 
 // activateIfPossible runs the activation flow for the
 // profile-level mutations: when the auto-activation flow permits, append the passed
-// constraint, flip NEW→ACTIVE, and stamp activatedAt. (Cross-aggregate side-effects
-// are deferred — see PopulateBillingData.)
-func (r *Repo) activateIfPossible(ctx context.Context, profile *BillingProfile, source string) error {
+// constraint, flip NEW→ACTIVE, and stamp activatedAt. Reports whether it activated the profile
+// (the caller then mints the sign-up credits, as ActivationService.Activate does). The
+// NEW→ACTIVE write is conditional, so two that both read NEW only one activates.
+func (r *Repo) activateIfPossible(ctx context.Context, profile *BillingProfile, source string) (bool, error) {
 	flow, err := r.autoActivationFlow(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !canActivate(profile, source, flow) {
-		return nil
+		return false, nil
 	}
 	now := time.Now().UTC()
+	won, err := r.claimActivation(ctx, profile.ID, now)
+	if err != nil || !won {
+		return false, err
+	}
 	if profile.ActivationConstraints == nil {
 		profile.ActivationConstraints = []ActivationConstraintPassed{}
 	}
 	profile.ActivationConstraints = append(profile.ActivationConstraints, ActivationConstraintPassed{Source: source, PassedAt: &now})
 	profile.Status = StatusActive
 	profile.ActivatedAt = &now
-	return nil
+	return true, nil
+}
+
+// afterActivation mints the credits every newly-activated profile receives: the affiliate
+// sign-up bonus and the configured provisioning promotional credits. Shared by every path
+// that activates a profile. Best-effort.
+func (r *Repo) afterActivation(ctx context.Context, bp *BillingProfile) {
+	r.signUpBonus(ctx, bp)
+	r.provisionPromotionalCredits(ctx, bp)
+}
+
+// signUpBonus grants the affiliate sign-up bonus: an affiliate-referred profile gets a one-time
+// 10-credit (60-day) promotional credit, stamped in customInfo so it never re-applies.
+func (r *Repo) signUpBonus(ctx context.Context, bp *BillingProfile) {
+	const bonusKey = "CFYAFF_BONUS_VALUE"
+	if bp.AffiliateID == "" {
+		return
+	}
+	if bp.CustomInfo != nil {
+		if _, done := bp.CustomInfo[bonusKey]; done {
+			return
+		}
+	}
+	if err := r.createPromoCredit(ctx, bp.ID, decimal.NewFromInt(10), 60); err != nil {
+		slog.Error("signUpBonus promo credit", "billingProfile", bp.ID, "err", err)
+		return
+	}
+	if bp.CustomInfo == nil {
+		bp.CustomInfo = map[string]any{}
+	}
+	bp.CustomInfo[bonusKey] = 10
+	// Partial write: the bonus stamp must not full-replace the profile over a concurrent activation.
+	_, _ = r.profiles.SetByID(ctx, bp.ID, pgdoc.M{"customInfo": bp.CustomInfo}, nil)
+}
+
+// provisionPromotionalCredits mints the provisioning promotional credits:
+// billingConfiguration.provisioningSettings.promotionals[{amount,daysValidity}] each mint a
+// promotional credit for the newly-activated profile. Best-effort.
+func (r *Repo) provisionPromotionalCredits(ctx context.Context, bp *BillingProfile) {
+	promos, err := r.ProvisioningPromotionals(ctx)
+	if err != nil {
+		slog.Error("provisioning promotionals read", "err", err)
+		return
+	}
+	for _, p := range promos {
+		if err := r.createPromoCredit(ctx, bp.ID, p.Amount, p.DaysValidity); err != nil {
+			slog.Error("provisioning promotional credit", "billingProfile", bp.ID, "err", err)
+		}
+	}
+}
+
+// createPromoCredit creates a promotional credit (bpId, amount, daysValid, nil):
+// daysValid must be >0 and amount >0 (a non-positive amount is silently skipped in saveCredit).
+func (r *Repo) createPromoCredit(ctx context.Context, bpID string, amount decimal.Decimal, daysValid int) error {
+	if daysValid <= 0 || !amount.IsPositive() {
+		return nil
+	}
+	now := time.Now().UTC()
+	exp := now.AddDate(0, 0, daysValid)
+	_, err := r.InsertPromotionalCredit(ctx, &pricing.PromotionalCredit{
+		BillingProfileID: bpID, InitialAmount: &amount, RemainingAmount: &amount,
+		ExpirationDate: &exp, CreatedAt: &now, UpdatedAt: &now,
+	})
+	return err
 }

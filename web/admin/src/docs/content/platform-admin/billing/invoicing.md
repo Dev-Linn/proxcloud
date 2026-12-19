@@ -16,11 +16,11 @@ The seller details printed on every invoice come from **System → Billing confi
 | VAT id | Stored and not printed. |
 | UEN | Printed under the address, and in the page footer beside the business name. |
 | GST registration no. | Printed only while **GST registered** is on. |
-| GST registered | On: an issued bill is titled **TAX INVOICE** and prints its tax lines and the total with tax. Off: it is titled **INVOICE**, prints no tax line, and its total is the net. |
+| GST registered | On: an issued bill is titled **TAX INVOICE**, prints the GST registration no. and subtotal/total labelled excl./incl. GST. Off: it is titled **INVOICE** and prints neither. Either way a bill with an applicable tax rate prints one line per rate, labelled with the rate's name and percentage, and a total that includes the tax. |
 | Country / City / Address / Postal code | The seller address block. |
 | Base currency | Used if the bill has no invoice currency (see [Currency](/docs/platform-admin/billing/currency)). |
 
-**GST registered** controls what the PDF shows, not what the card is charged. If a tax rate applies while this switch is off, the card charge can include tax even though the PDF shows only the net amount.
+**GST registered** controls the title, the registration number and the excl./incl. GST wording, not the tax itself. The tax lines and the total are the same with the switch on or off: a rate that applies is printed and charged, and the total is rounded to the currency's charge precision, exactly the amount settlement charges the card.
 
 Fill in the seller details before your first cycle closes. ProxCloud generates the PDF on each download using the current business details. Keep a copy of the original if you need a record of what the customer received.
 

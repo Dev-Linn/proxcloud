@@ -69,7 +69,9 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 	if err != nil {
 		return nil, err
 	}
-	grossAmount := rate.Mul(pricing.CalculateGrossAmount(netBase, rates))
+	// The gross is rounded to what a card charge in the currency can carry, as settlement rounds it,
+	// so the invoice's total and tax equal what the card is charged.
+	grossAmount := pricing.ChargeableAmount(rate.Mul(pricing.CalculateGrossAmount(netBase, rates)), currency)
 
 	unpaid := decimal.Zero
 	if bill.Status == pricing.BillStatusSent {
@@ -78,6 +80,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		if err != nil {
 			return nil, err
 		}
+		unpaid = pricing.ChargeableAmount(unpaid, currency)
 	}
 
 	// Items, adjustments and applied credits are stored in the base currency; the net and gross above are in the profile's. Every amount

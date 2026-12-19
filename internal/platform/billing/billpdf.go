@@ -113,8 +113,8 @@ func issuerBlock(pdf *fpdf.Fpdf, tr func(string) string, iss IssuerInfo) float64
 
 // BillStatementPDF renders the bill document for a billing profile, returning the bytes + the
 // download filename ("<invoiceNumber>.pdf" once numbered, else "Bill-<startDate dd.MM.yyyy>.pdf").
-// `rates` are the profile's tax rates (see InvoiceTaxRates); they are only printed when the issuer
-// is GST-registered.
+// `rates` are the profile's tax rates (see InvoiceTaxRates); each prints a tax line named after
+// the rate with the tax settlement charges, whatever the issuer's GST registration says.
 func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, rates []pricing.TaxRate) ([]byte, string, error) {
 	const dash = "—"
 	cur := bill.InvoiceCurrency
@@ -248,7 +248,9 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		pdf.CellFormat(w[1]+w[2]+w[3], h, tr(label), "", 0, "L", false, 0, "")
 		pdf.CellFormat(w[4], h, val, "", 1, "R", false, 0, "")
 	}
-	// Subtotal → adjustments → net (the tax base) → GST lines → total.
+	// Subtotal → adjustments → net (the tax base) → tax lines → total. A tax rate bills the
+	// customer whatever the issuer's GST registration says, so its tax line is always printed
+	// and the total is rounded to the currency's charge precision, exactly as settlement charges it.
 	subtotalLabel, totalLabel := "Subtotal", "Total"
 	if iss.GSTRegistered {
 		subtotalLabel, totalLabel = "Subtotal (excl. GST)", "Total (incl. GST)"
@@ -268,13 +270,10 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		}
 		totalRow(label, money(amt, cur), false, 9, 6)
 	}
-	total := net
-	if iss.GSTRegistered {
-		for _, r := range rates {
-			one := []pricing.TaxRate{r}
-			totalRow(fmt.Sprintf("GST %d%%", pricing.CalculateTotalPercentage(one)), money(pricing.CalculateTaxAmount(net, one), cur), false, 9, 6)
-		}
-		total = pricing.CalculateGrossAmount(net, rates) // the exact amount settlement charged
+	total := pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), cur)
+	taxLines := taxAmounts(net, rates, total.Sub(net))
+	for i, r := range rates {
+		totalRow(taxLineLabel(r), money(taxLines[i], cur), false, 9, 6)
 	}
 	totalRow(totalLabel, money(total, cur), true, 11, 7)
 
@@ -289,12 +288,9 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		pdf.CellFormat(30, 6, money(amt, cur), "B", 1, "R", false, 0, "")
 	}
 	// Payments are tracked net; print them in the same terms as the total line above so a paid
-	// tax invoice reconciles (net → gross with the invoice's rates when GST-registered).
+	// invoice reconciles (net → gross with the invoice's rates, rounded as the charge was).
 	grossOf := func(n decimal.Decimal) decimal.Decimal {
-		if iss.GSTRegistered {
-			return pricing.CalculateGrossAmount(n, rates)
-		}
-		return n
+		return pricing.ChargeableAmount(pricing.CalculateGrossAmount(n, rates), cur)
 	}
 	hasPayments := len(bill.AppliedAccountCredits) > 0 || len(bill.AppliedPromotionalCredits) > 0 || len(bill.CollectedAmounts) > 0
 	if hasPayments {
@@ -423,6 +419,35 @@ func CollectReceiptPDF(txn *pricing.CollectTransaction, bp *BillingProfile, iss 
 		name = "Receipt-" + txn.ID + ".pdf"
 	}
 	return buf.Bytes(), name, nil
+}
+
+// taxLineLabel names a tax line: the rate's name and its percentage ("GST 9%", "VAT 19%");
+// rates without a name print "Tax <pct>%".
+func taxLineLabel(r pricing.TaxRate) string {
+	name := strings.TrimSpace(r.Name)
+	if name == "" {
+		name = "Tax"
+	}
+	return fmt.Sprintf("%s %d%%", name, pricing.CalculateTotalPercentage([]pricing.TaxRate{r}))
+}
+
+// taxAmounts splits the total tax (invoice total minus net, already rounded to the currency's
+// charge precision) over the rates so the lines sum to exactly what settlement charges: each
+// rate takes its own tax up to it, the last rate the remainder (a rounding cent in its favour
+// or against it, and any currency rounding). Single-rate bills get the exact settlement tax.
+func taxAmounts(net decimal.Decimal, rates []pricing.TaxRate, taxTotal decimal.Decimal) []decimal.Decimal {
+	out := make([]decimal.Decimal, len(rates))
+	if len(rates) == 0 {
+		return out
+	}
+	acc := decimal.Zero
+	for i := range rates[:len(rates)-1] {
+		upTo := pricing.CalculateTaxAmount(net, rates[:i+1])
+		out[i] = upTo.Sub(acc)
+		acc = upTo
+	}
+	out[len(rates)-1] = taxTotal.Sub(acc)
+	return out
 }
 
 // truncate caps a string to n runes.
