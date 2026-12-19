@@ -45,10 +45,11 @@ var adminCatalogTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_image_category",
-		desc:   "Update an image category (full replace of the mutable fields).",
-		method: "PUT",
-		path:   "/api/v1/admin/images/categories/{id}",
+		name:        "update_image_category",
+		desc:        "Update an image category. Replaces the stored document: send every field; an omitted field is removed.",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/images/categories/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Image category id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Category name.", required: true, in: "body"},
@@ -89,10 +90,11 @@ var adminCatalogTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_image_group",
-		desc:   "Update an image group (full replace of the mutable fields).",
-		method: "PUT",
-		path:   "/api/v1/admin/images/groups/{id}",
+		name:        "update_image_group",
+		desc:        "Update an image group. Replaces the stored document: send every field; an omitted field is removed.",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/images/groups/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Image group id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Group name.", required: true, in: "body"},
@@ -146,10 +148,11 @@ var adminCatalogTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_instance_metadata_option",
-		desc:   "Update an instance metadata option (same fields as create; key is immutable).",
-		method: "PUT",
-		path:   "/api/v1/admin/instance-metadata-options/{id}",
+		name:        "update_instance_metadata_option",
+		desc:        "Update an instance metadata option. Replaces the stored document: send every field (same as create); an omitted field is removed (key is immutable).",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/instance-metadata-options/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Option id.", required: true, in: "path"},
 			{name: "displayName", typ: "string", desc: "Label shown to clients.", in: "body"},

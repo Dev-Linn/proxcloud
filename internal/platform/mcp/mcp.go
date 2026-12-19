@@ -410,8 +410,11 @@ func (h *Handler) register(srv *sdk.Server, d toolDef) {
 // yet pure reads, so the name is the reliable signal, not the method (a test_ tool probes a
 // connection and stores nothing). For writes the MCP spec defaults destructiveHint to true, so we
 // state it explicitly: a DELETE, a delete_/remove_/reject_ tool or a row marked destructive is
-// destructive; a create/update is additive (destructive=false); a PUT or set_/update_ tool is
-// idempotent. (Verified in tools_registry_test.go: no read-named tool mutates, no write-named GET.)
+// destructive. A tool that replaces a whole stored document (fields left out of the body are
+// removed), like the customer whole-set tools, is marked destructive too; only a create/update
+// that leaves stored fields in place is additive (destructive=false). A PUT or set_/update_ tool
+// is idempotent. (Verified in tools_registry_test.go: no read-named tool mutates, no write-named
+// GET, and every replace-whole-document tool is destructive.)
 func toolAnnotations(d toolDef) *sdk.ToolAnnotations {
 	if d.method == "GET" || hasAnyPrefix(d.name, "list_", "get_", "search_", "test_") {
 		return &sdk.ToolAnnotations{ReadOnlyHint: true}

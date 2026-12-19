@@ -31,10 +31,11 @@ var adminPricingTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_price_plan",
-		desc:   "Update a price plan's name/enabled/accessMode/serviceProviders (name and serviceProviders are overwritten; omitted accessMode is kept).",
-		method: "PUT",
-		path:   "/api/v1/admin/price-plan/{id}",
+		name:        "update_price_plan",
+		desc:        "Update a price plan's name/enabled/accessMode/serviceProviders. Replaces the stored document: name and serviceProviders are overwritten and an omitted field is removed, except an omitted accessMode, which is kept.",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/price-plan/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Price plan id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Plan name.", required: true, in: "body"},
@@ -76,10 +77,11 @@ var adminPricingTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_price_plan_rule",
-		desc:   "Replace a pricing rule: send every field (same fields as create, pricePlanId is kept); an omitted price, filter, modifier or apply method is removed. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed).",
-		method: "PUT",
-		path:   "/api/v1/admin/price-plan/rule/{id}",
+		name:        "update_price_plan_rule",
+		desc:        "Replace a pricing rule: send every field (same fields as create, pricePlanId is kept); an omitted price, filter, modifier or apply method is removed. 400 Time unit must be one of minute, hour, month; 400 Resource type must be one of ... (a type of list_billing_resource_types, any letter case, stored as listed).",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/price-plan/rule/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Rule id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Rule name.", required: true, in: "body"},
@@ -134,10 +136,11 @@ var adminPricingTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_billing_configuration",
-		desc:   "Update a billing configuration. WARNING: overwrites ALL 13 mutable fields — an omitted field becomes null. Read it first (get_billing_configuration returns a partial view; prefer create-once + targeted edits).",
-		method: "PUT",
-		path:   "/api/v1/admin/billing/configuration/{id}",
+		name:        "update_billing_configuration",
+		desc:        "Update a billing configuration. WARNING: overwrites ALL 13 mutable fields — an omitted field becomes null. Read it first (get_billing_configuration returns a partial view; prefer create-once + targeted edits).",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/billing/configuration/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Billing configuration id.", required: true, in: "path"},
 			{name: "baseCurrency", typ: "string", desc: "Base currency (required by validation).", required: true, in: "body"},

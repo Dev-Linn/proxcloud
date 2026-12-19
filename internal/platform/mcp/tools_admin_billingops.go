@@ -111,10 +111,11 @@ var adminBillingOpsTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_savings_plan",
-		desc:   "Update a savings plan (same fields as create).",
-		method: "PUT",
-		path:   "/api/v1/admin/savings-plans/{id}",
+		name:        "update_savings_plan",
+		desc:        "Update a savings plan. Replaces the stored document: send every field (same as create); an omitted field is removed.",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/savings-plans/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Savings plan id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Plan name.", required: true, in: "body"},
@@ -158,10 +159,11 @@ var adminBillingOpsTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_promotion_code",
-		desc:   "Update a promotion code (same fields as create).",
-		method: "PUT",
-		path:   "/api/v1/admin/promotion-codes/{id}",
+		name:        "update_promotion_code",
+		desc:        "Update a promotion code. Replaces the stored document: send every field (same as create); an omitted field is removed (except status, which is kept when omitted).",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/promotion-codes/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Promotion code id.", required: true, in: "path"},
 			{name: "code", typ: "string", desc: "The redeemable code.", required: true, in: "body"},
@@ -205,10 +207,11 @@ var adminBillingOpsTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_price_adjustment_rule",
-		desc:   "Update a price-adjustment rule (pricePlanId is immutable).",
-		method: "PUT",
-		path:   "/api/v1/admin/price-adjustment-rules/{id}",
+		name:        "update_price_adjustment_rule",
+		desc:        "Update a price-adjustment rule. Replaces the stored document: send every field; an omitted field is removed (pricePlanId is immutable).",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/price-adjustment-rules/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Rule id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Rule name.", required: true, in: "body"},
@@ -248,10 +251,11 @@ var adminBillingOpsTools = []toolDef{
 		},
 	},
 	{
-		name:   "update_integration",
-		desc:   "Update an integration. The stored secret is kept unless a complete new secret block is supplied.",
-		method: "PUT",
-		path:   "/api/v1/admin/integrations/{id}",
+		name:        "update_integration",
+		desc:        "Update an integration. Replaces the stored document: send every field; an omitted name/description/thirdParty/config/metadata field is removed. The stored secret is kept unless a complete new secret block is supplied.",
+		method:      "PUT",
+		destructive: true,
+		path:        "/api/v1/admin/integrations/{id}",
 		params: []param{
 			{name: "id", typ: "string", desc: "Integration id.", required: true, in: "path"},
 			{name: "name", typ: "string", desc: "Display name.", required: true, in: "body"},

@@ -94,6 +94,8 @@ RULES = (
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
     ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),
     ("web_admin", r"web/admin/", ("spa:admin", "web-admin", "filesystem")),
+    # Read by TestWriteToolsAreClassified (internal/platform/mcp): the docs list of destructive replace tools.
+    ("web_admin", r"web/admin/src/docs/content/reference/mcp-server\.md$", ("go_test",)),
     # web/Dockerfile, nginx.conf, the entrypoint, web/tests: both console images, and the installer job
     # (web/tests/test_runtime_baseline.py).
     ("web_shared", r"web/(?!client/|admin/)", ("installer", "web-client", "web-admin", "filesystem")),
