@@ -70,13 +70,19 @@ export type Installation = {
     tenantsAttach?: Attach // the choice the last run applied
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
     argocdSources?: string[] // the networks let in there, as the last run applied them (not the saved settings)
+    // What a run built for spec.objectStore.tls (platformlife.ObjectStoreStatus): the mode it applied and, for
+    // internal, the public CA PEM of s3.<site> and its sha256 (never the key).
+    objectStore?: { tlsMode?: string; tlsCa?: string; tlsCaSum?: string }
   }
   schedulerNote?: string // set while the job scheduler is off: what tenants miss and the command that turns it on
   lastRunId?: string
   rev: number
   credentials: { capi?: { tokenId: string }; csi?: { tokenId: string } }
-  // The operator's stored certificates by use ("sandbox": sandbox-proxy's with tls.mode secret): what each says, never its key.
+  // The operator's stored certificates by use ("sandbox": sandbox-proxy's with tls.mode secret; "s3-gateway": the
+  // gateway's with spec.objectStore.tls.mode upload): what each says, never its key.
   certificates?: Record<string, OperatorCertificate>
+  // Whether a Cloudflare API token is stored for the gateway's ACME solver (never its value).
+  storeAcme?: { provider: string; stored: boolean }
   // In the answer of a save only: what the save wrote into the provider's network settings.
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; error?: string; code?: string }

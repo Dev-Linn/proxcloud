@@ -1828,7 +1828,41 @@ is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `conf
 `secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
 and the row would otherwise keep the old ones. A `rustfs` row whose live connection check fails (the gateway, its TLS
 or admin port not answering yet, or the admin key refused) waits for the next look (`ErrObjectStoreUnavailable`); a
-row clash is `provider_conflict`. The Check rows report both stores
+row clash is `provider_conflict`.
+
+The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.0,
+renders the cert-manager objects per mode, and the run reconciles the rest):
+
+- `internal` (default): the chart renders a SelfSigned Issuer `s3-selfsigned`, the CA Certificate `s3-ca` (Secret
+  `s3-ca`, isCA, 10 years), the CA Issuer `s3-ca-issuer` and the serving Certificate `s3-gateway` in the gateway TLS
+  Secret (`tlsSecretRef`, or the fixed name `s3-gateway-tls` when `tlsSecretRef` is empty). A run reads the CA's
+  public certificate from `s3-ca` and records it in `status.objectStore.tlsCa`/`tlsCaSum`; the admin settings show
+  its short sum and a **Download CA** link (`GET …/object-store-ca`). Every client of `https://s3.<site>` must trust
+  that CA in this mode. The portal's admin path (the register stage's internal bucket bootstrap and the tenant
+  admin calls, `https://s3.<site>:9443` and `:9444`) is the only portal client that talks to `s3.<site>` over TLS;
+  the `caCert` the rustfs provider row takes is the other consumer. Other portal clients (a tenant's own SDKs, the
+  functions proxy) are outside the portal and must be given the CA separately.
+- `upload`: the operator uploads the certificate and key under Certificates (`PUT …/certificates/s3-gateway`,
+  checked for the exact host `s3.<site>`), and each apply writes them into the gateway's TLS Secret after the
+  component sync (unconditional, so a switch from a cert-manager mode rewrites what ArgoCD pruned). Leaving upload
+  keeps the stored certificate; it is re-checked at every apply (expiry stops the run).
+- `acme-dns-cloudflare`: the chart renders an ACME Issuer `s3-acme` with an inline DNS-01 Cloudflare solver and the
+  serving Certificate `s3-gateway`; the Cloudflare API token is stored sealed, write-only, through
+  `PUT …/store-acme-token`, and the run writes it as Secret `s3-acme-cloudflare` (key `api-token`) in the gateway
+  namespace (deleted when leaving acme mode). The ACME account's contact email is required (`tls.acmeEmail`).
+  `acme-http` is not offered: the gateway address is a private pool address, the chart has no port 80 listener and a
+  LAN site has no public route; DNS-01 is the only ACME path for a private address. A future DNS provider adds an
+  `acme-dns-<provider>` mode, one validation arm and one chart branch; the staging-server toggle is left for later.
+
+The chart's `cert-reload` sidecar runs the same digest-pinned HAProxy image (checked for `/bin/sh`, `sha256sum`,
+`sleep`, `pidof`, `kill`), shares the process namespace and mounts, checksums `server.pem`, `server.pem.key` and
+`haproxy.cfg` every 30 s and sends `SIGUSR2` to the HAProxy master process (master-worker mode `-W`) on a change, so
+a cert-manager renewal or an operator upload is picked up without a restart. A mode change is allowed on an enabled
+store block (only the `tls` sub-object may change; every other field diff remains `object_store_preserved`): the
+plan has an `object-store-tls` row `old mode → new mode`; returning to `internal` after another mode mints a new CA,
+so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
+(warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
+message verbatim. The Check rows report both stores
 Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
 outside the host. A BOM that declares no store components (the shipped one) still refuses an enabled block, and the

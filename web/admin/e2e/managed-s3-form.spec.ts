@@ -52,10 +52,10 @@ test("the pair is off by default, the tenant store remembers 100 GiB and the int
 test("turning the pair on asks for what the pair needs, and a complete form saves the pair with path-style s3.<site>", async ({ page }) => {
   await mount(page, {})
   await ui(page).getByRole("checkbox", { name: switchName }).check()
-  // An empty internal capacity, gateway and Secret are asked for at once; the tenant store already has 100 GiB.
+  // An empty internal capacity and gateway are asked for at once; the TLS Secret is optional (fixed s3-gateway-tls).
   await expect(alerts(page).filter({ hasText: "Internal store capacity:" })).toBeVisible()
   await expect(alerts(page).filter({ hasText: "Gateway address:" })).toBeVisible()
-  await expect(alerts(page).filter({ hasText: "TLS Secret:" })).toBeVisible()
+  await expect(alerts(page)).toHaveCount(2)
   const internal = ui(page).getByLabel("Capacity (GiB)", { exact: true })
   await expect(internal).toHaveAttribute("aria-invalid", "true")
   await expect(internal).toHaveAttribute("aria-describedby", "s3-internal-capacity-hint s3-internal-capacity-error")
@@ -74,15 +74,19 @@ test("turning the pair on asks for what the pair needs, and a complete form save
       tlsSecretRef: "s3-tls",
       host: "s3.example.org",
       pathStyle: true,
+      tls: { mode: "internal" },
     },
   })
+  // An empty TLS Secret is valid: the platform uses the fixed s3-gateway-tls.
+  await fill(page, "TLS Secret", "")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { tlsSecretRef: "" } })
 })
 
 test("new stores accept 1 to 65536 GiB independently", async ({ page }) => {
   await mount(page, {}) // nothing is stored yet: both sizes are granted for the first time, so any of 1 to 65536 is allowed
   await ui(page).getByRole("checkbox", { name: switchName }).check()
   await fill(page, "Gateway address (IPv4)", "192.0.2.40")
-  await fill(page, "TLS Secret", "s3-tls")
   // The empty internal capacity is asked for at once; the tenant store still holds its 100 GiB default.
   await expect(alerts(page).filter({ hasText: "Internal store capacity:" })).toBeVisible()
   await fill(page, "Capacity (GiB)", "65537")
@@ -236,7 +240,8 @@ test("a read-only disabled pair cannot be enabled with the label or keyboard", a
 test("read-only shows the settings whole and takes nothing, not even a forced keystroke", async ({ page }) => {
   await mount(page, { readOnly: true, stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
   await expect(ui(page).locator("fieldset[disabled]")).toHaveCount(4)
-  await expect(ui(page).locator("input[aria-readonly='true']")).toHaveCount(5)
+  await expect(ui(page).locator("input[aria-readonly='true']")).toHaveCount(5) // tenant size, internal capacity, storage profile, gateway, TLS Secret
+  await expect(ui(page).getByRole("combobox", { name: "Certificate source" })).toBeDisabled()
   await expect(ui(page).getByRole("checkbox", { name: switchName })).toBeDisabled()
   const tenant = ui(page).getByLabel("Size (GiB)", { exact: true })
   await expect(tenant).not.toBeEditable()
@@ -291,12 +296,52 @@ test("the site domain comes from the site's public URL and server problems map o
   ])
 })
 
+test("the certificate source selects per-mode fields and validates like the server", async ({ page }) => {
+  await mount(page, { stored: { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls" } })
+  const trigger = ui(page).getByRole("combobox", { name: "Certificate source" })
+  await expect(trigger).toHaveText(/internal/)
+  // internal: the CA sum line and the warning (no CA recorded in this fixture: "not recorded yet").
+  await expect(ui(page).getByLabel("Internal CA")).toContainText("not recorded yet")
+  await expect(ui(page).getByText(/must trust this CA/)).toBeVisible()
+  // acme-dns-cloudflare: the contact email is required and must look valid.
+  await trigger.click()
+  await page.getByRole("option", { name: "acme-dns-cloudflare", exact: true }).click()
+  await expect(alerts(page).filter({ hasText: "Contact email:" })).toBeVisible()
+  expect((await state(page))?.spec).toBeUndefined()
+  await fill(page, "Contact email", "not-an-email")
+  await expect(alerts(page).filter({ hasText: "Contact email:" })).toBeVisible()
+  await fill(page, "Contact email", "ops@example.org")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { tls: { mode: "acme-dns-cloudflare", acmeEmail: "ops@example.org" } } })
+  // upload: notes the stored certificate (none here) and the certificate upload section.
+  await trigger.click()
+  await page.getByRole("option", { name: "upload", exact: true }).click()
+  await expect(ui(page).getByText(/Upload the certificate and key for/)).toBeVisible()
+  await expect(ui(page).getByLabel("Stored gateway certificate")).toContainText("No gateway certificate is stored yet.")
+  await expect(alerts(page)).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { tls: { mode: "upload" } } })
+  expect((await state(page)).spec?.tls).not.toHaveProperty("acmeEmail")
+  // back to internal: no email in the sent spec.
+  await trigger.click()
+  await page.getByRole("option", { name: "internal", exact: true }).click()
+  await expect(ui(page).getByLabel("Contact email")).toHaveCount(0)
+  await expect.poll(() => state(page)).toMatchObject({ spec: { tls: { mode: "internal" } } })
+})
+
+test("serverS3Problems maps tls problems onto the source and email fields", () => {
+  expect(serverS3Problems([
+    "spec.objectStore.tls.mode acme-http: the gateway address is inside the site's private load balancer pool and the gateway chart has no port 80 listener",
+    "spec.objectStore.tls.acmeEmail: mode acme-dns-cloudflare needs a contact email address",
+    "spec.objectStore.tls.mode upload: no certificate of yours is stored for the gateway",
+  ]).map((p) => p.field)).toEqual(["s3-tls-mode", "s3-acme-email", "s3-tls-mode"])
+})
+
 for (const dark of [false, true]) {
   test(`narrow layout, validation and accessibility (${dark ? "dark" : "light"})`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 })
     await mount(page, { dark, site: `${"a".repeat(63)}.example.org` })
     await ui(page).getByRole("checkbox", { name: switchName }).check()
-    await expect(alerts(page)).toHaveCount(3)
+    await expect(alerts(page)).toHaveCount(2)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
     const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()
     expect(results.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) }))).toEqual([])

@@ -119,9 +119,11 @@ func storeGatewayValues(b *BOM, in *Installation, siteDomain, image string) (nam
 	if !s.PathStyle || len(domain) > 250 || !storeSiteDomain.MatchString(domain) || s.Host != "s3."+domain {
 		return "", nil, errors.New("platform: expected path-style S3 at the site hostname")
 	}
-	if len(s.TLSSecretRef) > 253 || !storeTLSName.MatchString(s.TLSSecretRef) ||
-		s.TLSSecretRef == objectStoreTenant+"-root" || s.TLSSecretRef == objectStoreInternal+"-root" {
+	if !storeTLSSecretNameOK(s.storeTLSSecretName()) {
 		return "", nil, errors.New("platform: expected a separate gateway TLS Secret name")
+	}
+	if why := objectStoreTLSProblem(s); why != "" {
+		return "", nil, errors.New(why)
 	}
 	if !gatewayImagePinned(image) {
 		return "", nil, errors.New("platform: the gateway image must be pinned by digest")
@@ -136,7 +138,7 @@ func storeGatewayValues(b *BOM, in *Installation, siteDomain, image string) (nam
 		return "", nil, err
 	}
 	return route.Namespace, map[string]any{
-		"image": image, "address": s.GatewayIP, "tlsSecretName": s.TLSSecretRef,
+		"image": image, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(), "tls": storeGatewayTLSValues(s),
 		"s3": map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal,
 			"adminSources": adminSources},
 	}, nil

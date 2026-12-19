@@ -10,3 +10,10 @@ s3:
   maxBodyBytes: 67108864  # 64 MiB per request (including each multipart part).
   requestsPerSecond: 100  # Per source IPv4 address, per replica.
   adminSources: []       # CIDRs allowed to reach the admin ports 9443 (tenant store) and 9444 (internal store).
+tls:
+  # internal: cert-manager SelfSigned Issuer -> CA Certificate -> CA Issuer -> serving Certificate (platform CA).
+  # upload: the operator's own certificate; the platform writes the tlsSecretName Secret (chart renders no cert-manager objects).
+  # acme-dns-cloudflare: cert-manager ACME Issuer with an inline DNS-01 Cloudflare solver (token Secret written by the platform).
+  mode: internal
+  acmeEmail: ""      # ACME account contact email, required in acme-dns-cloudflare mode.
+  acmeServer: https://acme-v02.api.letsencrypt.org/directory

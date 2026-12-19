@@ -46,6 +46,7 @@ test("the platform install settings show the managed S3 form and send an enabled
   expect(saves[0].body.spec.objectStore).toEqual({
     enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, storageProfile: "std",
     gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls", host: "s3.helium.example.com", pathStyle: true,
+    tls: { mode: "internal" },
   })
 })
 
@@ -60,6 +61,51 @@ test("an invalid managed S3 field blocks the save and names the field", async ({
   await expect(ui.getByRole("alert").filter({ hasText: "reserved for the stores" })).toBeVisible()
   expect(await calls(page, "PUT", /\/admin\/platform\/installations\//)).toHaveLength(0)
   await expect(page.getByRole("alert").filter({ hasText: /managed S3 setting/ })).toHaveCount(0) // shown once, not twice
+})
+
+test("the certificate source, the write-only token and the gateway certificate upload are separate actions", async ({ page }) => {
+  // A stored enabled pair with the internal CA recorded and no token or gateway certificate stored yet.
+  await open(page, "ready", { ...pair, tls: { mode: "internal" } })
+  // Without a recorded CA sum, Download CA stays disabled; with one, it is enabled.
+  await expect(form(page).getByRole("button", { name: "Download CA" })).toBeDisabled()
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.installations[0].status.objectStore = { tlsMode: "internal", tlsCa: "-----BEGIN CERTIFICATE-----\nPUBLIC\n-----END CERTIFICATE-----\n", tlsCaSum: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" }
+  })
+  await navigate(page, "/dashboard")
+  await navigate(page, "/platform")
+  await expect(form(page)).toBeVisible()
+  await expect(form(page).getByRole("button", { name: "Download CA" })).toBeEnabled()
+  await expect(form(page).getByLabel("Internal CA")).toContainText("abcdef012345")
+  // "ready" is an installed platform: SettingsStep shows the stored form read-only, so the actions run on a draft.
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.installations[0].status = { phase: "draft" }
+  })
+  await navigate(page, "/dashboard")
+  await navigate(page, "/platform")
+  await expect(form(page)).toBeVisible()
+  const ui = form(page)
+  // acme: the token posts to its own endpoint, never the settings save.
+  await ui.getByRole("combobox", { name: "Certificate source" }).click()
+  await page.getByRole("option", { name: "acme-dns-cloudflare", exact: true }).click()
+  await ui.getByLabel("Contact email", { exact: true }).fill("ops@example.org")
+  await ui.getByLabel("Cloudflare API token (write-only)", { exact: true }).fill("cf-api-token-0123456789abcdef0123456789abcdef")
+  await ui.getByRole("button", { name: "Save token" }).click()
+  await expect(ui.getByText("A Cloudflare token is stored (its value is never shown).")).toBeVisible()
+  await expect(ui.getByLabel("Cloudflare API token (write-only)", { exact: true })).toHaveValue("")
+  expect(await calls(page, "PUT", /\/store-acme-token$/)).toHaveLength(1)
+  expect(await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)).toHaveLength(0) // not part of the save
+  // upload: the certificate posts to certificates/s3-gateway.
+  await ui.getByRole("combobox", { name: "Certificate source" }).click()
+  await page.getByRole("option", { name: "upload", exact: true }).click()
+  await ui.getByText("Upload a gateway certificate").click()
+  await ui.getByLabel("Certificate chain (PEM)", { exact: true }).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----")
+  await ui.getByLabel("Private key (PEM, no passphrase)", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----")
+  await ui.getByRole("button", { name: "Upload certificate" }).click()
+  await expect(ui.getByLabel("Stored gateway certificate")).toContainText("s3.helium.example.com")
+  expect(await calls(page, "PUT", /\/certificates\/s3-gateway$/)).toHaveLength(1)
+  expect(await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)).toHaveLength(0)
 })
 
 test("a stored enabled pair cannot be switched off here and unrelated saves leave it alone", async ({ page }) => {
@@ -87,7 +133,7 @@ test("a stored disabled pair can be switched on again with its stored values and
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toBeVisible()
   const [saved] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
-  expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true })
+  expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true, tls: { mode: "internal" } })
 })
 
 test("a read-only admin sees the managed S3 settings and cannot edit them", async ({ page }) => {
@@ -106,7 +152,7 @@ test("the managed S3 section is accessible with a stored pair and an open valida
   await page.setViewportSize({ width: 360, height: 800 })
   const ui = form(page)
   await ui.getByRole("checkbox", { name: switchName }).check()
-  await expect(ui.getByRole("alert")).toHaveCount(3)
+  await expect(ui.getByRole("alert")).toHaveCount(2)
   expect(await ui.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   // Scoped to the S3 form: the page chrome's narrow-width toggle has its own a11y route test.
   const results = await new AxeBuilder({ page }).include("form[aria-label='Managed S3 settings']").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()

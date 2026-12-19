@@ -6,15 +6,25 @@ package admin
 //	                                                           checked and stored sealed in place of the one stored
 //	                                                           for use (service:manage)
 //
-// use is "sandbox": sandbox-proxy's wildcard for *.<spec.sandbox.domain>, served once spec.sandbox.tls.mode is secret
-// and a run wrote it. A refused upload is a 400 invalid_certificate and changes nothing. The answer is the
-// installation, whose certificates list what each stored certificate says; no answer, log line or audit entry holds
-// the key (the audit entry holds the fingerprints).
+// use is "sandbox" (sandbox-proxy's wildcard for *.<spec.sandbox.domain>, served once spec.sandbox.tls.mode is secret
+// and a run wrote it) or "s3-gateway" (the services gateway's certificate for spec.objectStore.host, served once
+// spec.objectStore.tls.mode is upload and a run wrote it). A refused upload is a 400 invalid_certificate and changes
+// nothing. The answer is the installation, whose certificates list what each stored certificate says; no answer, log
+// line or audit entry holds the key (the audit entry holds the fingerprints).
+//
+// PUT …/store-acme-token {provider:"cloudflare", token} stores the gateway's ACME DNS-01 solver token sealed in place
+// of the one stored (write-only: no route returns it, only whether one is stored). The audit entry records the
+// provider and whether it replaced one, never the token.
+//
+// GET …/object-store-ca answers the internal CA certificate (public PEM) recorded by the last run for the portal's
+// admin path trust and the admin UI's "Download CA"; never the key. It is a JSON answer {ca, sum} so the admin UI
+// downloads it through the same authenticated client as every other admin read.
 
 import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -42,12 +52,16 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	use := chi.URLParam(r, "use")
-	if use != platformlife.CertSandbox {
-		platformErr(w, http.StatusNotFound, "not_found", "An installation stores a certificate for use "+platformlife.CertSandbox+" only", nil)
+	if use != platformlife.CertSandbox && use != platformlife.CertStore {
+		platformErr(w, http.StatusNotFound, "not_found", "An installation stores a certificate for use "+platformlife.CertSandbox+" or "+platformlife.CertStore+" only", nil)
 		return
 	}
 	domain, ok := in.CertificateDomain(use)
 	if !ok {
+		if use == platformlife.CertStore {
+			platformErr(w, http.StatusConflict, "no_store_host", "Save the object store settings with an enabled gateway first: the certificate is checked against its s3.<site> host", nil)
+			return
+		}
 		platformErr(w, http.StatusConflict, "no_sandbox_domain", "Save the sandbox settings with a placement and a domain first: the certificate is checked against *.<domain>", nil)
 		return
 	}
@@ -76,4 +90,75 @@ func (h *Handler) platformCertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.OK(w, v)
+}
+
+// platformStoreACMEToken is PUT …/store-acme-token: the Cloudflare API token of the gateway's ACME DNS-01 solver,
+// write-only and sealed (Store.SaveStoreACMEToken). 400 for an empty or short token, 404 for an unknown provider,
+// 409 no_encryption_key without a data key.
+func (h *Handler) platformStoreACMEToken(w http.ResponseWriter, r *http.Request) {
+	if !h.platformGate(w, r, externalServiceManagePerm) {
+		return
+	}
+	var req struct {
+		Provider string `json:"provider"`
+		Token    string `json:"token"`
+	}
+	// A body that is not JSON may hold the token: its decode error is not passed on.
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_token", "Send the ACME DNS provider and token as JSON text fields provider and token", nil)
+		return
+	}
+	if req.Provider != "cloudflare" {
+		platformErr(w, http.StatusNotFound, "not_found", "Only the cloudflare ACME DNS provider is supported", nil)
+		return
+	}
+	token := strings.TrimSpace(req.Token)
+	if len(token) < platformlife.MinCloudflareToken || strings.ContainsAny(token, " \t\r\n") {
+		platformErr(w, http.StatusBadRequest, "invalid_token", "The Cloudflare API token is missing or too short: paste the API token with DNS edit permission for the site's zone", nil)
+		return
+	}
+	in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id"))
+	if platformStoreErr(w, err) {
+		return
+	}
+	replaced, err := h.platform.SaveStoreACMEToken(r.Context(), in.ID, token)
+	switch {
+	case errors.Is(err, platformlife.ErrNoEncryptionKey):
+		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
+		return
+	case httpx.WriteError(w, err):
+		return
+	}
+	action := "set"
+	if replaced {
+		action = "rotated"
+	}
+	audit.RecordSnapshots(r.Context(), map[string]any{"storeAcme": map[string]any{"cloudflare": map[string]any{"stored": replaced}}},
+		map[string]any{"storeAcme": map[string]any{"cloudflare": map[string]any{"stored": true, "action": action}}})
+	v, err := h.platformView(r, in)
+	if httpx.WriteError(w, err) {
+		return
+	}
+	httpx.OK(w, v)
+}
+
+// platformStoreCA is GET …/object-store-ca: the internal CA certificate (public PEM) a run recorded for
+// spec.objectStore.tls.mode internal, for the admin UI's "Download CA". 404 when none is recorded.
+func (h *Handler) platformStoreCA(w http.ResponseWriter, r *http.Request) {
+	if !h.platformGate(w, r, serviceReadPerm) {
+		return
+	}
+	in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id"))
+	if platformStoreErr(w, err) {
+		return
+	}
+	ca, sum := "", ""
+	if in.Status.ObjectStore != nil {
+		ca, sum = in.Status.ObjectStore.TLSCA, in.Status.ObjectStore.TLSCASum
+	}
+	if ca == "" {
+		platformErr(w, http.StatusNotFound, "not_found", "No internal CA certificate is recorded: apply with tls.mode internal first", nil)
+		return
+	}
+	httpx.OK(w, map[string]any{"ca": ca, "sum": sum})
 }

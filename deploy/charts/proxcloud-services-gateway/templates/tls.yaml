@@ -1,0 +1,86 @@
+{{- if .Values.enabled }}
+{{- /* Match the gateway.yaml namespace checks so the cert-manager objects land with the gateway pods. */}}
+{{- $namespaces := list .Release.Namespace .Values.s3.tenantNamespace .Values.s3.internalNamespace }}
+{{- range $ns := $namespaces }}
+{{- if or (not (regexMatch `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$` $ns)) (eq $ns "default" "openshift") (hasPrefix "kube-" $ns) }}
+{{- fail "the gateway and both stores require non-system DNS label namespaces" }}
+{{- end }}
+{{- end }}
+{{- if ne (len (uniq $namespaces)) 3 }}
+{{- fail "the gateway, tenant store and internal store must use three distinct namespaces" }}
+{{- end }}
+{{- if contains "." .Release.Name }}
+{{- fail "the gateway requires a single DNS label as its release name" }}
+{{- end }}
+{{- $tls := .Values.tls | default dict }}
+{{- $mode := $tls.mode | default "internal" }}
+{{- $name := printf "gateway-%s" .Release.Name }}
+{{- $secret := .Values.tlsSecretName }}
+{{- if eq $mode "internal" }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: s3-selfsigned, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: s3-ca, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  secretName: s3-ca
+  isCA: true
+  commonName: ProxCloud S3 gateway CA
+  duration: 87600h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Never}
+  issuerRef: {name: s3-selfsigned, kind: Issuer, group: cert-manager.io}
+  usages: [cert sign, crl sign]
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: s3-ca-issuer, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  ca: {secretName: s3-ca}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: s3-gateway, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  secretName: {{ $secret | quote }}
+  dnsNames: [{{ .Values.s3.hostname | quote }}]
+  duration: 2160h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: s3-ca-issuer, kind: Issuer, group: cert-manager.io}
+  usages: [server auth, client auth]
+{{- else if eq $mode "acme-dns-cloudflare" }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: s3-acme, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  acme:
+    server: {{ $tls.acmeServer | default "https://acme-v02.api.letsencrypt.org/directory" | quote }}
+    email: {{ $tls.acmeEmail | quote }}
+    privateKeySecretRef: {name: s3-acme-account-key}
+    solvers:
+      - dns01:
+          cloudflare:
+            apiTokenSecretRef: {name: s3-acme-cloudflare, key: api-token}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: s3-gateway, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  secretName: {{ $secret | quote }}
+  dnsNames: [{{ .Values.s3.hostname | quote }}]
+  duration: 2160h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: s3-acme, kind: Issuer, group: cert-manager.io}
+  usages: [server auth, client auth]
+{{- else if eq $mode "upload" }}
+{{- /* No cert-manager objects: the platform writes the tlsSecretName Secret from the operator's stored certificate. */}}
+{{- else }}
+{{- fail (printf "tls.mode %q is not supported: use internal, upload or acme-dns-cloudflare" $mode) }}
+{{- end }}
+{{- end }}

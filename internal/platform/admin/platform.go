@@ -12,6 +12,8 @@ package admin
 //	PUT  /admin/platform/installations/{id}/credentials   the CAPI and CSI token secrets, write-only        (service:manage)
 //	PUT  /admin/platform/installations/{id}/certificates/{use}  the operator's certificate, key write-only
 //	                                                      (platform_cert.go)                                (service:manage)
+//	PUT  /admin/platform/installations/{id}/store-acme-token  the Cloudflare API token of the gateway's ACME DNS-01 solver, write-only (platform_cert.go) (service:manage)
+//	GET  /admin/platform/installations/{id}/object-store-ca   the internal CA certificate (public PEM) of the gateway (platform_cert.go) (service:read)
 //	POST /admin/platform/installations/{id}/preflight     read-only checks against Proxmox                  (service:manage)
 //	GET  /admin/platform/installations/{id}/plan          the installed BOM against this release's          (service:read)
 //	GET  /admin/platform/installations/{id}?live=1        one, with the components' live sync and health    (service:read)
@@ -74,6 +76,8 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Put("/platform/installations/{id}", h.platformUpdate)
 	r.Put("/platform/installations/{id}/credentials", h.platformCredentials)
 	r.Put("/platform/installations/{id}/certificates/{use}", h.platformCertificate)
+	r.Put("/platform/installations/{id}/store-acme-token", h.platformStoreACMEToken)
+	r.Get("/platform/installations/{id}/object-store-ca", h.platformStoreCA)
 	r.Post("/platform/installations/{id}/preflight", h.platformPreflight)
 	r.Get("/platform/installations/{id}/tenant-path-probe", h.platformTenantProbe)
 	r.Post("/platform/installations/{id}/tenant-path-probe", h.platformTenantProbeStart)
@@ -207,6 +211,8 @@ type installationView struct {
 	} `json:"credentials"`
 	// Certificates is what each stored certificate of the operator's says, by use (platform_cert.go); never its key.
 	Certificates map[string]pve.LBCertificate `json:"certificates,omitempty"`
+	// StoreACME names whether an ACME solver token is stored (provider only, never the token).
+	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
 	Live *platformlife.LiveState `json:"live,omitempty"`
 	// SchedulerNote is platformlife.SchedulerOffNote while the job scheduler is off, else absent.
@@ -217,6 +223,11 @@ type installationView struct {
 
 type tokenView struct {
 	TokenID string `json:"tokenId"`
+}
+
+type storeACMEView struct {
+	Provider string `json:"provider"`
+	Stored   bool   `json:"stored"`
 }
 
 func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (*installationView, error) {
@@ -242,6 +253,9 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 			v.Certificates = map[string]pve.LBCertificate{}
 		}
 		v.Certificates[use] = c.LBCertificate
+	}
+	if sec.StoreACME != nil && sec.StoreACME.CloudflareToken != "" {
+		v.StoreACME = &storeACMEView{Provider: sec.StoreACME.Provider, Stored: true}
 	}
 	return v, nil
 }
@@ -360,6 +374,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 		sec = &platformlife.Secrets{}
 	}
 	problems = append(problems, in.SandboxTLSProblems(sec.Certificates, time.Now())...)
+	problems = append(problems, in.ObjectStoreTLSProblems(sec, time.Now())...)
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
 	// One TLS connection to the portal while functions are asked for: refused when sandbox-proxy could not verify it.
 	problems = append(problems, in.Spec.FunctionsPortalRefusal(r.Context())...)
@@ -717,7 +732,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
-	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates,
+	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME,
 		Portal: portal, ProviderDisabled: es.IsDisabled(),
 		TemplateUpdatesVM: h.templateUpdates != nil && h.templateUpdates.VMEnabled, SchedulerOff: !h.jobsScheduler}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)

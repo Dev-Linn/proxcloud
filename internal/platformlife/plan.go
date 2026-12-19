@@ -180,6 +180,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 			p.Blocking = append(p.Blocking, c.Name+": "+c.Blocking)
 		}
 	}
+	p.Changes = append(p.Changes, in.storeTLSChanges()...)
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {
 		p.Blocking = append(p.Blocking, ErrBOMNotHere.Error())
 		return p, nil

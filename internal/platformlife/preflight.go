@@ -61,6 +61,8 @@ type Preflight struct {
 	Blocked func(ctx context.Context, digest string) (bool, error)
 	// Certificates are the operator's stored certificates (Secrets.Certificates), for the spec row.
 	Certificates map[string]*OperatorCertificate
+	// StoreACME is the sealed gateway ACME solver token (Secrets.StoreACME), for the spec and tls rows.
+	StoreACME *StoreACME
 }
 
 // providerDisabled is what the isolation row adds for a disabled provider: its messages send the operator to a
@@ -217,6 +219,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.ControlPlaneCountProblems()...)
 	spec = append(spec, in.SandboxProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
+	spec = append(spec, in.ObjectStoreTLSProblems(&Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME}, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
 
 	mgmt, complete, err := p.Portal.C.ManagementCIDRs(ctx)

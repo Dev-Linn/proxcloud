@@ -53,10 +53,18 @@ type Secrets struct {
 	BootstrapToken string          `json:"bootstrapToken,omitempty"` // wiped once the seed's identity is stored
 	// Certificates are the operator's own certificates by use (certificate.go), each sealed with the portal's blob key.
 	Certificates map[string]*OperatorCertificate `json:"certificates,omitempty"`
+	// StoreACME is the DNS provider token of the gateway's ACME DNS-01 solver, sealed at rest. No route returns it.
+	StoreACME *StoreACME `json:"storeAcme,omitempty"`
 	// EnrolledAt is the time (of the node's clock) the last stored enrollment line was printed: a line that is not
 	// newer is a replay and is refused (SaveEnrollment). 0 = no line was stored.
 	EnrolledAt int64     `json:"enrolledAt,omitempty"`
 	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// StoreACME is the ACME DNS-01 solver's token in the installation's secrets. CloudflareToken is sealed by Store.seal.
+type StoreACME struct {
+	Provider        string `json:"provider"`
+	CloudflareToken string `json:"cloudflareToken,omitempty"`
 }
 
 // TokenCredential is a PVE API token: its id is not secret, its secret is.
@@ -189,6 +197,10 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		// pair as the comparison and audit baseline under the run lock.
 		input := old
 		input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
+		if input.Spec.ObjectStore != nil && input.Spec.ObjectStore.TLS != nil {
+			tls := *input.Spec.ObjectStore.TLS
+			input.Spec.ObjectStore.TLS = &tls
+		}
 		input.Status.StoreClaims = old.Status.StoreClaims.clone()
 		inventory := old.Status.storeInventory()
 		claims := old.storeClaimContext()
@@ -309,6 +321,34 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 	})
 }
 
+// MinCloudflareToken is the shortest token SaveStoreACMEToken stores: anything shorter is not a Cloudflare API token (today's are 40 characters).
+const MinCloudflareToken = 20
+
+// SaveStoreACMEToken stores the Cloudflare API token of the gateway's ACME DNS-01 solver, sealed, in place of the one
+// stored. It answers whether a token was stored before ("set" or "rotated"). Nothing is stored without a data key.
+func (s *Store) SaveStoreACMEToken(ctx context.Context, id, token string) (replaced bool, err error) {
+	if !s.enc.HasKey() {
+		return false, ErrNoEncryptionKey
+	}
+	err = s.DB.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.DB.LockXact(ctx, "platform-run:"+id); err != nil {
+			return err
+		}
+		sec, err := s.Secrets(ctx, id)
+		if err != nil {
+			return err
+		}
+		if sec == nil {
+			sec = &Secrets{ID: id}
+		}
+		replaced = sec.StoreACME != nil && sec.StoreACME.CloudflareToken != ""
+		sec.StoreACME = &StoreACME{Provider: "cloudflare", CloudflareToken: token}
+		sec.UpdatedAt = time.Now().UTC()
+		return s.secrets().Upsert(ctx, id, s.seal(*sec, s.enc.Encrypt))
+	})
+	return replaced, err
+}
+
 // Secrets reads and opens an installation's secrets (nil when none are stored).
 func (s *Store) Secrets(ctx context.Context, id string) (*Secrets, error) {
 	var sec Secrets
@@ -356,6 +396,11 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 			}
 		}
 		sec.StoreRoots = &r
+	}
+	if sec.StoreACME != nil {
+		a := *sec.StoreACME
+		a.CloudflareToken = opt(a.CloudflareToken)
+		sec.StoreACME = &a
 	}
 	sec.K3sToken, sec.BootstrapToken = opt(sec.K3sToken), opt(sec.BootstrapToken)
 	return sec

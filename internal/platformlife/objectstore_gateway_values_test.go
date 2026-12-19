@@ -35,7 +35,7 @@ func TestStoreGatewayValues(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := map[string]any{
-					"image": image, "address": addr, "tlsSecretName": "edge.tls",
+					"image": image, "address": addr, "tlsSecretName": "edge.tls", "tls": map[string]any{"mode": "internal"},
 					"s3": map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}},
 				}
 				ns, got, err := storeGatewayValues(b, in, " example.invalid. ", image)
@@ -75,7 +75,7 @@ func TestStoreGatewayValuesRefused(t *testing.T) {
 		"other profile":      func(_ *Installation, s *ObjectStoreSpec) { s.StorageProfile = "other" },
 		"virtual host":       func(_ *Installation, s *ObjectStoreSpec) { s.PathStyle = false },
 		"different site":     func(_ *Installation, s *ObjectStoreSpec) { s.Host = "s3.other.invalid" },
-		"empty TLS ref":      func(_ *Installation, s *ObjectStoreSpec) { s.TLSSecretRef = "" },
+		"TLS mode":           func(_ *Installation, s *ObjectStoreSpec) { s.TLS = &StoreTLS{Mode: "bogus"} },
 		"TLS path":           func(_ *Installation, s *ObjectStoreSpec) { s.TLSSecretRef = "private/fixture" },
 		"tenant root":        func(_ *Installation, s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-root" },
 		"internal root":      func(_ *Installation, s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-internal-root" },

@@ -678,6 +678,9 @@ func (x *acq) secrets() []string {
 	if sec.FunctionWake != nil {
 		add(sec.FunctionWake.Token)
 	}
+	if sec.StoreACME != nil {
+		add(sec.StoreACME.CloudflareToken)
+	}
 	if sec.StoreRoots != nil {
 		for _, k := range []*S3Key{sec.StoreRoots.Tenant, sec.StoreRoots.Internal, sec.StoreRoots.Backup} {
 			if k != nil {

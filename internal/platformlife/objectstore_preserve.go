@@ -25,6 +25,8 @@ type ObjectStoreSpec struct {
 	// CACert is an optional PEM bundle the portal verifies the gateway certificate against when it is not from a
 	// public CA (written to the rustfs provider row as config.caCert).
 	CACert string `json:"caCert,omitempty"`
+	// TLS is the certificate source of the services gateway (s3.<site>). Absent or empty mode = internal.
+	TLS *StoreTLS `json:"tls,omitempty"`
 }
 
 // adminSources returns the CIDRs allowed to reach the store admin ports: AdminSources, or the seed's API sources
@@ -105,6 +107,10 @@ func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {
 	}
 	value := *s
 	value.AdminSources = slices.Clone(s.AdminSources)
+	if s.TLS != nil {
+		t := *s.TLS
+		value.TLS = &t
+	}
 	return &value
 }
 
@@ -167,6 +173,7 @@ func (st *Status) dropStoreRecords() {
 	st.Volumes = slices.DeleteFunc(st.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
 	st.StoreClaims = nil
 	st.StoreBootstrapDone = false
+	st.ObjectStore = nil
 }
 
 func (s *ObjectStoreSpec) equal(other *ObjectStoreSpec) bool {
@@ -177,6 +184,17 @@ func (s *ObjectStoreSpec) equal(other *ObjectStoreSpec) bool {
 		return false
 	}
 	return reflect.DeepEqual(s, other)
+}
+
+// equalWithoutTLS compares two enabled store blocks with the TLS sub-object blanked: the one field a save of an
+// enabled store may change (the certificate source).
+func (s *ObjectStoreSpec) equalWithoutTLS(other *ObjectStoreSpec) bool {
+	if s == nil || other == nil {
+		return false
+	}
+	a, b := s.clone(), other.clone()
+	a.TLS, b.TLS = nil, nil
+	return a.equal(b)
 }
 
 // empty reports a bare disabled block (no extra fields), the only form a deleteData approval lets a save write.
@@ -222,7 +240,12 @@ func (s *Spec) PreserveObjectStore(stored *Spec, approveDelete bool) error {
 		}
 		return ErrObjectStorePreserved
 	case old.Enabled && !old.equal(request):
-		return ErrObjectStorePreserved
+		// The certificate source (the tls sub-object) is the one field an enabled store block may change; every other
+		// field diff stays refused.
+		if !old.equalWithoutTLS(request) {
+			return ErrObjectStorePreserved
+		}
+		s.ObjectStore = request.clone()
 	default:
 		s.ObjectStore = old.clone()
 	}
@@ -236,6 +259,10 @@ func (s Spec) validateObjectStoreAddresses(bad func(string, ...any), f string, g
 	st := s.ObjectStore
 	if !st.enabled() {
 		return
+	}
+	// The certificate source is checked here because Validate is pure (no stored certificate or token is read).
+	if why := objectStoreTLSProblem(st); why != "" {
+		bad("%s", why)
 	}
 	fields := []struct{ name, v string }{
 		{"spec.objectStore.gatewayIP", st.GatewayIP},

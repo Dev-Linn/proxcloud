@@ -78,6 +78,10 @@ class GatewayTest(unittest.TestCase):
         objects = {d["kind"]: d for d in docs}
         self.assertEqual(objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"],
                          VALUES["image"])
+        # The preview carries tls: {mode: internal} when the platform sends it.
+        withtls = dict(preview, tls={"mode": "internal"})
+        tls_docs = render(dict(withtls, enabled=True))
+        self.assertEqual([d["kind"] for d in tls_docs], [d["kind"] for d in self.docs])
         self.assertIn("req.hdr_val(content-length) gt 67108864", objects["ConfigMap"]["data"]["haproxy.cfg"])
         self.assertIn("sc_http_req_rate(0) gt 100", objects["ConfigMap"]["data"]["haproxy.cfg"])
         # With the pinned default image, enabled needs only address, tlsSecretName and s3.
@@ -96,7 +100,7 @@ class GatewayTest(unittest.TestCase):
         rendered = subprocess.run(["helm", "template", "sample", str(CHART), "-f", str(example),
                                    "--namespace", "services-gateway"], text=True, capture_output=True)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
-        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 5)
+        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 9)
 
     def test_release_names_do_not_alias(self):
         result = helm("template", "edge.qa", values=VALUES)
@@ -105,8 +109,12 @@ class GatewayTest(unittest.TestCase):
         for release in ("edge-qa", "a" * 53):
             result = helm("template", release, values=VALUES)
             self.assertEqual(result.returncode, 0, result.stderr)
-            names = [doc["metadata"]["name"] for doc in yaml.safe_load_all(result.stdout)]
-            self.assertEqual(names, ["gateway-" + release] * 3 + ["gateway-" + release + "-admin"] + ["gateway-" + release])
+            docs = list(yaml.safe_load_all(result.stdout))
+            named = {doc["metadata"]["name"] for doc in docs if doc["kind"] in ("Deployment", "ConfigMap", "Service")}
+            self.assertEqual(named, {"gateway-" + release, "gateway-" + release + "-admin"})
+            # The cert-manager objects use fixed names independent of the release.
+            self.assertEqual(sorted(doc["metadata"]["name"] for doc in docs if doc["kind"] in ("Issuer", "Certificate")),
+                             ["s3-acme" if False else "s3-ca", "s3-ca-issuer", "s3-gateway", "s3-selfsigned"])
 
     def test_requires_separate_namespaces(self):
         for which in ("tenantNamespace", "internalNamespace"):
@@ -138,7 +146,7 @@ class GatewayTest(unittest.TestCase):
         for tenant in ("objectstore", "a", "store-" + "x" * 57):
             values = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace=tenant))
             docs = render(values, namespace="edge")
-            self.assertEqual(len(docs), 5)
+            self.assertEqual(len(docs), 9)
             self.assertTrue(all(d["metadata"]["namespace"] == "edge" for d in docs))
             # The internal store name appears only in the internal admin backend.
             self.assertNotIn("private-store", json.dumps({k: v for k, v in docs[0].items()}))
@@ -180,9 +188,67 @@ class GatewayTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("schema", result.stderr)
 
+    def test_tls_modes(self):
+        # Internal (the default): the three-object CA chain and the serving Certificate named tlsSecretName.
+        self.assertEqual(self.objects["Certificate"] and True, True)
+        by_name = {(d["kind"], d["metadata"]["name"]): d for d in self.docs}
+        self.assertEqual(by_name[("Issuer", "s3-selfsigned")]["spec"], {"selfSigned": {}})
+        ca = by_name[("Certificate", "s3-ca")]["spec"]
+        self.assertTrue(ca["isCA"]); self.assertEqual(ca["secretName"], "s3-ca")
+        self.assertEqual(ca["privateKey"]["rotationPolicy"], "Never")
+        self.assertEqual(by_name[("Issuer", "s3-ca-issuer")]["spec"], {"ca": {"secretName": "s3-ca"}})
+        gw = by_name[("Certificate", "s3-gateway")]["spec"]
+        self.assertEqual(gw["secretName"], VALUES["tlsSecretName"])
+        self.assertEqual(gw["dnsNames"], [VALUES["s3"]["hostname"]])
+        self.assertEqual(gw["issuerRef"]["name"], "s3-ca-issuer")
+        self.assertEqual(gw["renewBefore"], "720h")
+        self.assertEqual(gw["privateKey"]["rotationPolicy"], "Always")
+        # Acme: Issuer with an inline DNS-01 cloudflare solver and the serving Certificate issued by it.
+        acme = render(dict(VALUES, tls={"mode": "acme-dns-cloudflare", "acmeEmail": "ops@example.org"}))
+        acme_by = {(d["kind"], d["metadata"]["name"]): d for d in acme}
+        self.assertEqual(sorted(k for k in acme_by if k[0] in ("Issuer", "Certificate")), [("Certificate", "s3-gateway"), ("Issuer", "s3-acme")])
+        iss = acme_by[("Issuer", "s3-acme")]["spec"]["acme"]
+        self.assertEqual(iss["email"], "ops@example.org")
+        self.assertEqual(iss["solvers"], [{"dns01": {"cloudflare": {"apiTokenSecretRef": {"name": "s3-acme-cloudflare", "key": "api-token"}}}}])
+        self.assertEqual(acme_by[("Certificate", "s3-gateway")]["spec"]["issuerRef"]["name"], "s3-acme")
+        # Upload: no cert-manager objects at all.
+        upload = render(dict(VALUES, tls={"mode": "upload"}))
+        self.assertFalse([d for d in upload if d["kind"] in ("Issuer", "Certificate")])
+        self.assertEqual(len(upload), 5)
+        # No secret material (token, key) is ever rendered from values.
+        text = json.dumps(acme)
+        self.assertNotIn("PRIVATE KEY", text); self.assertNotIn("stringData", text)
+        self.assertFalse([d for d in acme if d["kind"] == "Secret"])
+        # The solver token Secret is written by the platform, never rendered from Helm values.
+        self.assertNotIn("cf-", text)
+        # Schema rejects bad modes and a missing email in acme mode.
+        for tls in ({"mode": "acme-http"}, {"mode": "bogus"}, {"mode": "acme-dns-cloudflare"}):
+            result = helm("template", "sample", values=dict(VALUES, tls=tls))
+            self.assertNotEqual(result.returncode, 0, tls)
+            self.assertIn("schema", result.stderr)
+
+    def test_reload_sidecar(self):
+        pod = self.objects["Deployment"]["spec"]["template"]["spec"]
+        self.assertTrue(pod["shareProcessNamespace"])
+        names = [c["name"] for c in pod["containers"]]
+        self.assertEqual(names, ["haproxy", "cert-reload"])
+        side = pod["containers"][1]
+        self.assertEqual(side["image"], VALUES["image"])
+        self.assertRegex(side["image"], r"@sha256:[a-f0-9]{64}$")
+        self.assertEqual(side["command"], ["/bin/sh", "-c"])
+        arg = " ".join(side["args"])
+        self.assertNotIn("pidof -s", arg)  # -s picks a worker; only the master reloads
+        for tool in ("sha256sum", "pidof", "PPid:", "kill -USR2 \"$master\"", "sleep 30"):
+            self.assertIn(tool, arg)
+        self.assertEqual({m["name"] for m in side["volumeMounts"]}, {"config", "tls"})
+        self.assertTrue(all(m["readOnly"] for m in side["volumeMounts"]))
+        self.assertFalse(side["securityContext"]["allowPrivilegeEscalation"])
+        self.assertTrue(side["securityContext"]["readOnlyRootFilesystem"])
+
     def test_only_https_and_supplied_secret(self):
         self.assertCountEqual([doc["kind"] for doc in self.docs],
-                              ["Deployment", "Service", "Service", "ConfigMap", "PodDisruptionBudget"])
+                              ["Deployment", "Service", "Service", "ConfigMap", "PodDisruptionBudget",
+                               "Certificate", "Certificate", "Issuer", "Issuer"])
         service = self.tenant_service
         self.assertEqual(service["metadata"]["annotations"]["metallb.io/loadBalancerIPs"], VALUES["address"])
         self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")

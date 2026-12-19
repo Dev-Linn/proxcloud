@@ -182,6 +182,7 @@ func TestGatewayChartValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
+		!reflect.DeepEqual(v["tls"], map[string]any{"mode": "internal"}) ||
 		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}}) {
 		t.Fatalf("gateway values %v", v)
 	}
@@ -216,7 +217,7 @@ func TestGatewayChartValues(t *testing.T) {
 	for name, edit := range map[string]func(*ObjectStoreSpec){
 		"virtual host":   func(s *ObjectStoreSpec) { s.PathStyle = false },
 		"other host":     func(s *ObjectStoreSpec) { s.Host = "other.invalid" },
-		"empty tls":      func(s *ObjectStoreSpec) { s.TLSSecretRef = "" },
+		"bad tls mode":   func(s *ObjectStoreSpec) { s.TLS = &StoreTLS{Mode: "bogus"} },
 		"tenant root":    func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-root" },
 		"internal root":  func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-internal-root" },
 		"tls path":       func(s *ObjectStoreSpec) { s.TLSSecretRef = "a/b" },

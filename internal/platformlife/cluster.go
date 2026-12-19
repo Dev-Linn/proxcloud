@@ -1551,6 +1551,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 				if err := x.storeSecrets(ctx, wl); err != nil {
 					return err
 				}
+				if err := x.storeTLSPreSync(ctx, wl); err != nil {
+					return err
+				}
 			}
 		}
 		if wave == first {
@@ -1578,6 +1581,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols })
 	})
+	if err == nil && x.in.Spec.ObjectStore.enabled() {
+		err = x.storeTLSPostSync(ctx, wl)
+	}
 	if err == nil {
 		err = x.ensureCAPMOXImage(ctx, wl, "the platform cluster", CodeWorkloadUnreachable, true)
 	}

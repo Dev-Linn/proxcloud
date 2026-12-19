@@ -47,7 +47,7 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
@@ -74,6 +74,7 @@ const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, m
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
   gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true, adminSources: true, caCert: true,
+  tls: { mode: true, acmeEmail: true },
 }
 const PRESERVED = "object_store_preserved"
 const STORE_MESSAGE = "This build cannot manage or remove recorded object storage."
@@ -87,11 +88,17 @@ function storeBlocked(row: Doc) {
 function preserveStores(spec: Doc, old?: Doc) {
   const request = spec.objectStore
   if (request && (Boolean(old?.enabled) !== Boolean(request.enabled) ||
-    (old?.enabled && Object.keys(OBJECT_STORE).some((k) => old[k] !== request[k])))) {
+    (old?.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && old[k] !== request[k])))) {
     throw fail(409, PRESERVED, STORE_MESSAGE)
   }
-  if (old) spec.objectStore = structuredClone(old)
-  else if (request) spec.objectStore = { enabled: false }
+  if (old) {
+    // Only the tls sub-object may change on an enabled block; every other field keeps the stored value.
+    const tls = old.enabled && request?.tls ? structuredClone(request.tls) : undefined
+    spec.objectStore = structuredClone(old)
+    if (tls) spec.objectStore.tls = tls
+    return
+  }
+  if (request) spec.objectStore = { enabled: false }
   else delete spec.objectStore
 }
 
@@ -177,7 +184,8 @@ const view = (in_: Doc) => {
   // The mock API runs without the job scheduler, like a plain Compose install.
   // The function presets are a site with the job scheduler on: functions cannot be switched on without it.
   return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
-    ...(sec.sandboxCert ? { certificates: { sandbox: sec.sandboxCert } } : {}) }
+    ...(sec.sandboxCert || sec.storeCert ? { certificates: { ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
+    ...(sec.storeAcme ? { storeAcme: { provider: "cloudflare", stored: true } } : {}) }
 }
 const activeRun = (id: string) => mockPlatform.runs.find((r) => r.installationId === id && !TERMINAL.includes(tick(r).state))
 
@@ -581,6 +589,15 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   if (b.spec.sandbox?.tls?.mode === "secret" && b.spec.sandbox.placement !== "off" && !mockPlatform.secrets[in_.id]?.sandboxCert) {
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.sandbox.tls.mode secret: no certificate of yours is stored for the sandboxes. Upload one for *.${b.spec.sandbox.domain} (PUT …/certificates/sandbox), then save tls.mode secret`] })
   }
+  // ObjectStoreTLSProblems: mode enum and email are checked on the pure side; upload needs a stored certificate,
+  // acme-dns-cloudflare a stored Cloudflare token (both mock-only checks of the stored secrets).
+  const storeTLS = b.spec.objectStore?.enabled ? b.spec.objectStore.tls : undefined
+  if (storeTLS?.mode === "upload" && !mockPlatform.secrets[in_.id]?.storeCert) {
+    throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.objectStore.tls.mode upload: no certificate of yours is stored for the gateway. Upload one for ${b.spec.objectStore.host} (PUT …/certificates/s3-gateway), then save tls.mode upload`] })
+  }
+  if (storeTLS?.mode === "acme-dns-cloudflare" && !mockPlatform.secrets[in_.id]?.storeAcme) {
+    throw fail(400, "invalid_installation", "The installation is not valid", { problems: ["spec.objectStore.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the ACME DNS-01 solver. Set one (PUT …/store-acme-token), then save this mode"] })
+  }
   // A changed seed address: its old /32, which an earlier save added, goes and the new one comes (the API does the
   // same for the API address and the node range).
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
@@ -626,8 +643,18 @@ on("PUT /admin/platform/installations/:id/credentials", ({ params, opts }) => {
 on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts }) => {
   const in_ = find(params.id)
   const b = (opts.body ?? {}) as Doc
+  if (params.use !== "sandbox" && params.use !== "s3-gateway") throw fail(404, "not_found", "An installation stores a certificate for use sandbox or s3-gateway only")
+  if (params.use === "s3-gateway") {
+    const host = in_.spec.objectStore?.enabled ? in_.spec.objectStore.host : ""
+    if (!host) throw fail(409, "no_store_host", "Save the object store settings with an enabled gateway first: the certificate is checked against its s3.<site> host")
+    if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
+    if (!String(b.privateKey ?? "").includes("PRIVATE KEY")) throw fail(400, "invalid_certificate", "The private key is not PEM text with one key in it")
+    const sec = (mockPlatform.secrets[in_.id] ??= {})
+    sec.storeCert = { subject: `CN=${host}`, issuer: "CN=Example issuer", dnsNames: [host], notBefore: now(), notAfter: new Date(Date.now() + 365 * 864e5).toISOString(),
+      fingerprint: "4b7e2c1d0a9f8e7d6c5b4a3928171605f4e3d2c1b0a99887766554433221100ff", keyType: "ECDSA P-256", chainLength: 2 }
+    return { data: view(in_) } // never the key
+  }
   const domain = in_.spec.sandbox?.placement && in_.spec.sandbox.placement !== "off" ? in_.spec.sandbox.domain : ""
-  if (params.use !== "sandbox") throw fail(404, "not_found", "An installation stores a certificate for use sandbox only")
   if (!domain) throw fail(409, "no_sandbox_domain", "Save the sandbox settings with a placement and a domain first: the certificate is checked against *.<domain>")
   if (!String(b.certificate ?? "").includes("BEGIN CERTIFICATE")) throw fail(400, "invalid_certificate", "The certificate is not PEM text: no BEGIN CERTIFICATE line was found")
   if (!String(b.privateKey ?? "").includes("PRIVATE KEY")) throw fail(400, "invalid_certificate", "The private key is not PEM text with one key in it")
@@ -635,6 +662,17 @@ on("PUT /admin/platform/installations/:id/certificates/:use", ({ params, opts })
   sec.sandboxCert = { subject: `CN=*.${domain}`, issuer: "CN=Example issuer", dnsNames: [`*.${domain}`], notBefore: now(), notAfter: new Date(Date.now() + 365 * 864e5).toISOString(),
     fingerprint: "9f2c41d07be35a8e6c1f0d2b4a7e9c3f5b8d1a6e2c4f7093b5d8e1a2c6f4b7d9", keyType: "ECDSA P-256", chainLength: 2 }
   return { data: view(in_) } // never the key
+})
+
+// PUT …/store-acme-token: the write-only Cloudflare token of the gateway's ACME DNS-01 solver (presence only).
+on("PUT /admin/platform/installations/:id/store-acme-token", ({ params, opts }) => {
+  const in_ = find(params.id)
+  const b = (opts.body ?? {}) as Doc
+  if (b.provider !== "cloudflare") throw fail(404, "not_found", "Only the cloudflare ACME DNS provider is supported")
+  if (typeof b.token !== "string" || b.token.trim().length < 20) throw fail(400, "invalid_token", "The Cloudflare API token is missing or too short: paste the API token with DNS edit permission for the site's zone")
+  const sec = (mockPlatform.secrets[in_.id] ??= {})
+  sec.storeAcme = true
+  return { data: view(in_) } // never the token
 })
 
 on("POST /admin/platform/installations/:id/kubernetes-version", ({ params }) => {

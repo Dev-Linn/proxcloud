@@ -113,6 +113,16 @@ function useSiteNodes(serviceId: string): SiteNode[] {
 
 const H3 = ({ children }: { children: React.ReactNode }) => <h3 className="border-b pb-1 text-sm font-semibold">{children}</h3>
 
+// The internal CA PEM (public) goes straight into a file, as the sandbox certificate does.
+function downloadGatewayCA(name: string, ca: string) {
+  const url = URL.createObjectURL(new Blob([ca], { type: "application/x-pem-file" }))
+  const a = document.createElement("a")
+  a.href = url
+  a.download = `${name}-s3-gateway-ca.crt`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 // The operator's certificate of sandbox-proxy (PUT …/certificates/sandbox): what the stored one says, and an upload
 // that replaces it. The API checks it against *.<the saved domain> and keeps the served one when it refuses; the key
 // is sent once and not kept on this page.
@@ -331,6 +341,32 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   conflict: boolean; onConflict: (conflict: boolean) => void; onDirty: (dirty: boolean) => void
 }) {
   const qc = useQueryClient()
+  // The two write-only gateway actions (token, certificate): each posts to its own endpoint, never through the
+  // settings save, and refreshes the platform query so the stored certificate / token presence refreshes.
+  const storeAcmeToken = async (token: string): Promise<void> => {
+    if (!installation) return
+    try {
+      await apiFetch(`${base(installation.id)}/store-acme-token`, { method: "PUT", body: { provider: "cloudflare", token } })
+    } catch (e) {
+      // Shown here; rethrown so the field keeps what the operator typed.
+      toast.error(errMsg(e))
+      throw e
+    }
+    toast.success("Cloudflare token stored. The next apply writes the ACME solver.")
+    await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
+  }
+  const uploadGatewayCert = async (certificate: string, privateKey: string): Promise<void> => {
+    if (!installation) return
+    try {
+      await apiFetch(`${base(installation.id)}/certificates/s3-gateway`, { method: "PUT", body: { certificate, privateKey } })
+    } catch (e) {
+      // Shown here; rethrown so the field keeps what the operator typed.
+      toast.error(errMsg(e))
+      throw e
+    }
+    toast.success("Gateway certificate stored. The next apply serves it.")
+    await qc.invalidateQueries({ queryKey: PLATFORM_KEY })
+  }
   const cluster = useClusterInfo(serviceId)
   const stored = installation ? specToForm(installation.name, installation.spec) : emptyForm
   const [form, setFormState] = useState<Form>(stored)
@@ -579,7 +615,11 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage} />
+      <ManagedS3Settings value={form.s3} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+        storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
+        onToken={installation ? storeAcmeToken : undefined}
+        onCert={installation ? uploadGatewayCert : undefined}
+        onDownloadCA={installation?.status.objectStore?.tlsCa ? () => downloadGatewayCA(installation.name, installation.status.objectStore!.tlsCa!) : undefined} />
       {s3Blocking.length && !shown ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{s3Blocking.length === 1 ? "One managed S3 setting needs correcting" : `${s3Blocking.length} managed S3 settings need correcting`}</AlertTitle>

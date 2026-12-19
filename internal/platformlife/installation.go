@@ -198,6 +198,19 @@ type Status struct {
 	ArgoCDSources []string `json:"argocdSources,omitempty"`
 	// Sandbox is what a run built for spec.sandbox (sandbox.go); nil = nothing, also after the apply that removed it.
 	Sandbox *SandboxStatus `json:"sandbox,omitempty"`
+	// ObjectStore is what a run built for spec.objectStore's gateway certificate (objectstore_tls.go): the certificate
+	// source it last applied and, for internal, the public CA clients of https://s3.<site> must trust.
+	ObjectStore *ObjectStoreStatus `json:"objectStore,omitempty"`
+}
+
+// ObjectStoreStatus is what a run built for spec.objectStore.tls. TLSCA is the public CA certificate only (PEM), the
+// same split as SeedStatus.CACert: never the key.
+type ObjectStoreStatus struct {
+	TLSMode string `json:"tlsMode,omitempty"`
+	// TLSCA and TLSCASum are the internal CA's certificate and the sha256 of that PEM ("" outside internal mode or
+	// before the first apply that got it).
+	TLSCA    string `json:"tlsCa,omitempty"`
+	TLSCASum string `json:"tlsCaSum,omitempty"`
 }
 
 // BOMRef names an embedded BOM by release and file sha256.

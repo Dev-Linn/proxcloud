@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.2.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
+Chart 0.3.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts; no platform BOM entry,
 run or installer selects it yet. This is an offline chart contract, not an instruction to expose a store.
 
@@ -28,9 +28,31 @@ provenance or availability:
   namespace and both store namespaces must be distinct DNS labels, excluding `default`, `openshift` and `kube-*`.
   The internal name is only compared, never rendered. The chart cannot verify ownership or detect swapped inputs;
   the platform must derive these values from the BOM, not an installation form.
-- `tlsSecretName`: an existing `kubernetes.io/tls` Secret in the release namespace, with `tls.crt` covering the name
-  and `tls.key`. HAProxy reads the mounted pair at startup. Rotate by changing the Secret name or replacing the pods;
-  updating a Secret in place does not reload HAProxy. Clients must trust the issuer.
+- `tlsSecretName`: the `kubernetes.io/tls` Secret in the release namespace, with `tls.crt` covering the name and
+  `tls.key`, mounted at `/etc/gateway/tls`. Who writes it depends on `tls.mode` (below). HAProxy reads the mounted pair
+  at startup; the `cert-reload` sidecar reloads it in place when the Secret changes (renewal or an operator upload),
+  so no pod restart is needed (a change to `s3.hostname` or the config still rolls the pods through the existing
+  `checksum/config` annotation). Clients must trust the issuer.
+- `tls.mode` (`internal` by default, `upload`, `acme-dns-cloudflare`): the certificate source. The chart renders
+  cert-manager `cert-manager.io/v1` objects for `internal` and `acme-dns-cloudflare`; `upload` renders none and the
+  platform writes the `tlsSecretName` Secret from the operator's stored certificate after the sync.
+  - `internal`: `SelfSigned Issuer s3-selfsigned` → CA `Certificate s3-ca` (`isCA`, Secret `s3-ca`, 10 years, key
+    rotation never) → CA `Issuer s3-ca-issuer` → serving `Certificate s3-gateway` (`secretName: tlsSecretName`,
+    `dnsNames: [s3.hostname]`, renew 30 days before, server and client auth). Clients of `https://s3.<site>` trust the
+    CA certificate from the `s3-ca` Secret (the platform exposes it as `status.objectStore.tlsCa`).
+  - `acme-dns-cloudflare`: `Issuer s3-acme` with an inline `spec.acme.solvers` DNS-01 Cloudflare solver reading
+    Secret `s3-acme-cloudflare` key `api-token`, `email: tls.acmeEmail` (required), Let's Encrypt v2 directory by
+    default (`tls.acmeServer` overrides it for a test endpoint), account key Secret `s3-acme-account-key`, and the same
+    serving `Certificate s3-gateway` issued by `s3-acme`. The solver token Secret is written by the platform, never
+    rendered from Helm values. `acme-http` is not offered: the gateway address sits in the site's private load balancer
+    pool, the chart has no port 80 listener and a LAN site has no public route; DNS-01 is the only ACME path that works
+    for a private address.
+  - `upload`: the operator's certificate and key, already validated for the exact `s3.hostname`, written into
+    `tlsSecretName` by the platform on every apply.
+- The `cert-reload` sidecar runs the same digest-pinned HAProxy image (it has `/bin/sh`, `sha256sum`, `sleep`, `pidof`
+  and `kill`), in the same pod with `shareProcessNamespace: true`, same UID, read-only mounts: it checksums the mounted
+  `server.pem`, `server.pem.key` and `haproxy.cfg` every 30 s and, on a change, sends `SIGUSR2` to the HAProxy master
+  process (the container runs `haproxy -W`). No runtime socket and no extra capability.
 - `s3.adminSources` (required when enabled): one to 16 CIDRs allowed to reach the admin ports. The admin Service puts
   them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
   admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
@@ -78,7 +100,7 @@ go test ./internal/platformlife -run '^TestServicesGatewayNamespaces$'
 
 The tests lint and render the enabled chart with a synthetic digest and reserved `.invalid` name, check rejected
 values and inspect the resulting manifests and ACLs, including a render from exactly the overrides the platform's
-preview (`platformlife.storeGatewayValues`) sends. They do not pull an image, start HAProxy, send requests or
+preview (`platformlife.storeGatewayValues`) sends, the cert-manager objects per `tls.mode`, and the reload sidecar. They do not pull an image, start HAProxy, send requests or
 verify runtime interoperability, including multipart transfers or signatures.
 
 ## Image pin

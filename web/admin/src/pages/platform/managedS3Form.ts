@@ -5,6 +5,16 @@ export const MIN_GIB = 1
 export const MAX_GIB = 65536
 export const SUPPORTED_PROFILE = "std" // the only storage profile the current render supports
 export const DEFAULT_TENANT_GIB = "100"
+// The gateway's certificate source (spec.objectStore.tls.mode). acme-http is not offered: the gateway address is a
+// private pool address and the chart has no port 80 listener (platformlife.ObjectStoreTLSProblems).
+export const TLS_MODES = ["internal", "upload", "acme-dns-cloudflare"] as const
+export type S3TLSMode = typeof TLS_MODES[number]
+export const TLS_MODE_LABEL: Record<S3TLSMode, string> = {
+  internal: "internal",
+  upload: "upload",
+  "acme-dns-cloudflare": "acme-dns-cloudflare",
+}
+const ACME_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
 export type ManagedS3Form = {
   enabled: boolean
@@ -13,7 +23,9 @@ export type ManagedS3Form = {
   internalCapacityGiB: string // the platform's backups; explicit, no default
   storageProfile: string
   gatewayIP: string // the address tenants reach s3.<site> on
-  tlsSecret: string // the name of an existing Secret; never a certificate or a key
+  tlsSecret: string // the gateway's TLS Secret name; empty = the platform's fixed s3-gateway-tls
+  tlsMode: S3TLSMode // the certificate source
+  acmeEmail: string // ACME account contact email, acme-dns-cloudflare only
 }
 export type S3Problem = { field: string; message: string }
 
@@ -26,6 +38,7 @@ export type ManagedS3Spec = {
   tlsSecretRef?: string
   host?: string // s3.<site>, addressed by path
   pathStyle?: true
+  tls?: { mode?: string; acmeEmail?: string }
 }
 
 export const NO_OFF_HOST_COPY = "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one."
@@ -38,6 +51,7 @@ const RESERVED_TLS_SECRETS = new Set(["objectstore-root", "objectstore-internal-
 
 export const emptyManagedS3Form = (): ManagedS3Form => ({
   enabled: false, tenantSizeGiB: DEFAULT_TENANT_GIB, internalCapacityGiB: "", storageProfile: SUPPORTED_PROFILE, gatewayIP: "", tlsSecret: "",
+  tlsMode: "internal", acmeEmail: "",
 })
 
 // The stored settings as a form. Disabled values are kept, so switching on again brings them back.
@@ -51,6 +65,8 @@ export function specToManagedS3Form(spec?: ManagedS3Spec): ManagedS3Form {
     storageProfile: spec.storageProfile ?? SUPPORTED_PROFILE,
     gatewayIP: spec.gatewayIP ?? "",
     tlsSecret: spec.tlsSecretRef ?? "",
+    tlsMode: (TLS_MODES as readonly string[]).includes(spec.tls?.mode ?? "") ? (spec.tls?.mode as S3TLSMode) : "internal",
+    acmeEmail: spec.tls?.acmeEmail ?? "",
   }
 }
 
@@ -112,15 +128,18 @@ export function validateManagedS3(f: ManagedS3Form, site: string): S3Problem[] {
   else if (f.stored?.internalCapacityGiB !== undefined && internal < f.stored.internalCapacityGiB) bad("s3-internal-capacity", `Internal store capacity: shrinking below the stored ${f.stored.internalCapacityGiB} GiB is not supported.`)
   if (f.storageProfile.trim() !== SUPPORTED_PROFILE) bad("s3-profile", `Storage profile: only "${SUPPORTED_PROFILE}" is supported.`)
   if (!gatewayIPv4(f.gatewayIP.trim())) bad("s3-gateway", "Gateway address: one IPv4 address such as 192.0.2.40, not 0.x, loopback or multicast.")
-  if (!secretOK(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: the name of an existing Secret that holds the certificate for the s3 name. Paste no certificate or key here.")
-  else if (RESERVED_TLS_SECRETS.has(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: this name is reserved for the stores' own root credentials. Choose a separate Secret name.")
+  // Empty TLS Secret is valid: the platform uses the fixed name s3-gateway-tls.
+  if (f.tlsSecret.trim() && !secretOK(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: the name of the gateway's TLS Secret (letters, digits, dots, dashes). Leave it empty for the platform's s3-gateway-tls. Paste no certificate or key here.")
+  else if (f.tlsSecret.trim() && RESERVED_TLS_SECRETS.has(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: this name is reserved for the stores' own root credentials. Choose a separate Secret name.")
+  if (!(TLS_MODES as readonly string[]).includes(f.tlsMode)) bad("s3-tls-mode", `Certificate source: choose ${TLS_MODES.join(", ")}.`)
+  else if (f.tlsMode === "acme-dns-cloudflare" && !ACME_EMAIL.test(f.acmeEmail.trim())) bad("s3-acme-email", "Contact email: acme-dns-cloudflare needs a valid contact email address for the ACME account, such as ops@example.org.")
   return out
 }
 
 // Server problems of a save (errors.details.problems with the spec.objectStore prefix) on the form fields.
 const S3_FIELD: Record<string, string> = {
   enabled: "s3-enabled", tenantSizeGiB: "s3-tenant-size", internalCapacityGiB: "s3-internal-capacity", storageProfile: "s3-profile",
-  gatewayIP: "s3-gateway", tlsSecretRef: "s3-tls", host: "s3-site", pathStyle: "s3-site",
+  gatewayIP: "s3-gateway", tlsSecretRef: "s3-tls", host: "s3-site", pathStyle: "s3-site", tls: "s3-tls-mode",
 }
 export function serverS3Problems(problems: string[]): S3Problem[] {
   const out: S3Problem[] = []
@@ -128,7 +147,9 @@ export function serverS3Problems(problems: string[]): S3Problem[] {
     const prefix = "spec.objectStore"
     if (!p.startsWith(prefix)) continue
     const key = p.slice(prefix.length).replace(/^\./, "").split(/[\s:.]/)[0]
-    out.push({ field: S3_FIELD[key] ?? "s3-enabled", message: p })
+    // The tls block names its own subfields: acmeEmail is the contact email field, else the mode field.
+    const field = key === "tls" ? (p.includes("acmeEmail") ? "s3-acme-email" : "s3-tls-mode") : (S3_FIELD[key] ?? "s3-enabled")
+    out.push({ field, message: p })
   }
   return out
 }
@@ -148,5 +169,9 @@ export function managedS3FormToSpec(f: ManagedS3Form, site: string): ManagedS3Sp
     tlsSecretRef: f.tlsSecret.trim(),
     host: s3Host(site),
     pathStyle: true,
+    tls: { mode: f.tlsMode, ...(f.tlsMode === "acme-dns-cloudflare" ? { acmeEmail: f.acmeEmail.trim() } : {}) },
   }
 }
+
+// What a stored certificate says (the admin answer's certificates[use]): public info, never its key.
+export type OperatorCertView = { subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string; fingerprint: string; keyType: string; chainLength: number }

@@ -195,9 +195,11 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 	}
 	s := in.ObjectStore
 	if s == nil || !s.Enabled || !s.PathStyle || !storeSiteDomain.MatchString(s.Host) || !strings.HasPrefix(s.Host, "s3.") ||
-		s.TLSSecretRef == "" || len(s.TLSSecretRef) > 253 || !storeTLSName.MatchString(s.TLSSecretRef) ||
-		s.TLSSecretRef == StoreRootSecretName(objectStoreTenant) || s.TLSSecretRef == StoreRootSecretName(objectStoreInternal) {
+		!storeTLSSecretNameOK(s.storeTLSSecretName()) {
 		return nil, errors.New("platform: expected path-style S3 at the site hostname with a separate gateway TLS Secret name")
+	}
+	if why := objectStoreTLSProblem(s); why != "" {
+		return nil, errors.New(why)
 	}
 	// Validate covers the pool; check the address shape and the values the render input holds.
 	inst := &Installation{Spec: Spec{
@@ -215,9 +217,25 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 		return nil, err
 	}
 	return map[string]any{
-		"enabled": true, "image": servicesGatewayDefaultImage, "address": s.GatewayIP, "tlsSecretName": s.TLSSecretRef,
-		"s3": map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal, "adminSources": adminSources},
+		"enabled": true, "image": servicesGatewayDefaultImage, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
+		"tls": storeGatewayTLSValues(s),
+		"s3":  map[string]any{"hostname": s.Host, "tenantNamespace": route.Tenant, "internalNamespace": route.Internal, "adminSources": adminSources},
 	}, nil
+}
+
+// storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: the mode and, for acme, the email.
+func storeGatewayTLSValues(s *ObjectStoreSpec) map[string]any {
+	out := map[string]any{"mode": s.storeTLSMode()}
+	if s.storeTLSMode() == StoreTLSACMEDnsCF {
+		out["acmeEmail"] = s.TLS.acmeEmail()
+	}
+	return out
+}
+
+// storeTLSSecretNameOK reports whether name can be the gateway's TLS Secret (not a store root Secret).
+func storeTLSSecretNameOK(name string) bool {
+	return name != "" && len(name) <= 253 && storeTLSName.MatchString(name) &&
+		name != StoreRootSecretName(objectStoreTenant) && name != StoreRootSecretName(objectStoreInternal)
 }
 
 // storeClaimPlan builds the two claim requests for a new store pair and the journal that records them before any
@@ -477,6 +495,7 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 		}
 		out = append(out, space)
 	}
+	out = append(out, p.storeTLSCheckRows(ctx, b, in)...)
 	return out
 }
 

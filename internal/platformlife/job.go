@@ -395,7 +395,7 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 				return err
 			}
 		}
-		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 {
+		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 && sec.StoreACME == nil {
 			_, err := s.secrets().DeleteByID(tc, in.ID)
 			return err
 		}

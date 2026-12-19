@@ -36,6 +36,7 @@ spec:
         checksum/config: {{ $config | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
+      shareProcessNamespace: true
       nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
       topologySpreadConstraints:
         - maxSkew: 1
@@ -64,6 +65,45 @@ spec:
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/gateway/config, readOnly: true}
+            - {name: tls, mountPath: /etc/gateway/tls, readOnly: true}
+        - name: cert-reload
+          image: {{ .Values.image | quote }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              # Reload HAProxy when the mounted Secret changes: cert-manager renews the serving
+              # certificate (and uploads replace the Secret) without a pod restart. How: a checksum
+              # of the mounted files every 30 s; on change, SIGUSR2 to the HAProxy master process (it
+              # runs in master-worker mode). Same pod, same UID, read-only mount, no runtime socket.
+              sum() { sha256sum /etc/gateway/tls/server.pem /etc/gateway/tls/server.pem.key /etc/gateway/config/haproxy.cfg 2>/dev/null | sha256sum | cut -d" " -f1; }
+              last="$(sum)"
+              while true; do
+                sleep 30
+                now="$(sum)"
+                if [ "$now" != "$last" ]; then
+                  # The master is the haproxy whose parent is not an haproxy; a worker ignores USR2.
+                  all=" $(pidof haproxy 2>/dev/null || true) "
+                  master=""
+                  for p in $all; do
+                    pp=""
+                    while read -r k v; do [ "$k" = "PPid:" ] && pp="$v"; done < "/proc/$p/status"
+                    case "$all" in *" $pp "*) ;; *) master="$p" ;; esac
+                  done
+                  if [ -n "$master" ]; then
+                    kill -USR2 "$master" 2>/dev/null || true
+                    last="$now"
+                  fi
+                fi
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
           volumeMounts:
             - {name: config, mountPath: /etc/gateway/config, readOnly: true}
             - {name: tls, mountPath: /etc/gateway/tls, readOnly: true}
