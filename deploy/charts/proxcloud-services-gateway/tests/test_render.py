@@ -1,0 +1,259 @@
+"""Local Helm contract tests. No cluster, image pull, listener or HTTP requests."""
+
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import unittest
+
+import yaml
+
+
+CHART = Path(__file__).resolve().parents[1]
+VALUES = {
+    "enabled": True,
+    "address": "192.0.2.10",
+    "image": "registry.invalid/library/haproxy@sha256:" + "a" * 64,
+    "tlsSecretName": "gateway-tls",
+    "s3": {"hostname": "s3.example.invalid", "tenantNamespace": "tenant-store",
+           "internalNamespace": "private-store"},
+}
+
+
+def helm(*args, values=None, namespace="services-gateway"):
+    return subprocess.run(
+        ["helm", *args, str(CHART), "--namespace", namespace, "-f", "-"],
+        input=json.dumps(values or {}), text=True, capture_output=True,
+    )
+
+
+def render(values, namespace="services-gateway"):
+    result = helm("template", "sample", values=values, namespace=namespace)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return list(yaml.safe_load_all(result.stdout))
+
+
+class GatewayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(VALUES)
+        cls.objects = {doc["kind"]: doc for doc in cls.docs}
+        cls.cfg = cls.objects["ConfigMap"]["data"]["haproxy.cfg"]
+
+    def test_disabled_and_lint(self):
+        for values in ({}, VALUES):
+            result = helm("lint", "--strict", values=values)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(render({}), [])
+        self.assertEqual(render(dict(VALUES, enabled=False)), [])
+        self.assertEqual(render({}, namespace="default"), [])
+        disabled = dict(VALUES, enabled=False, s3=dict(VALUES["s3"], tenantNamespace="kube-system"))
+        self.assertEqual(render(disabled), [])
+
+    def test_default_image_and_limits_match_the_preview(self):
+        # values.yaml pins the HAProxy image by digest and supplies the request limits: the
+        # platform's preview (storeGatewayValues) sends no image, enabled or limits, and the
+        # chart's defaults must stand in for them, also under strict lint.
+        values_yaml = yaml.safe_load((CHART / "values.yaml").read_text())
+        self.assertEqual(values_yaml["enabled"], False)
+        self.assertRegex(values_yaml["image"],
+                         r"^[a-z0-9][a-z0-9.-]*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$")
+        self.assertEqual(values_yaml["s3"]["maxBodyBytes"], 67108864)
+        self.assertEqual(values_yaml["s3"]["requestsPerSecond"], 100)
+        # Exactly the overrides platformlife.storeGatewayValues returns: the image, address, TLS Secret and s3.
+        # It sends no enabled or limits: Helm's disabled default applies until activation sets enabled, and the
+        # request limits come from values.yaml. Enabled with the preview renders without adding any limit.
+        preview = {"image": VALUES["image"], "address": VALUES["address"],
+                   "tlsSecretName": VALUES["tlsSecretName"], "s3": VALUES["s3"]}
+        self.assertEqual(render(preview), [])
+        result = helm("lint", "--strict", values=preview)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        docs = render(dict(preview, enabled=True))
+        self.assertEqual([d["kind"] for d in docs], [d["kind"] for d in self.docs])
+        objects = {d["kind"]: d for d in docs}
+        self.assertEqual(objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"],
+                         VALUES["image"])
+        self.assertIn("req.hdr_val(content-length) gt 67108864", objects["ConfigMap"]["data"]["haproxy.cfg"])
+        self.assertIn("sc_http_req_rate(0) gt 100", objects["ConfigMap"]["data"]["haproxy.cfg"])
+        # With the pinned default image, enabled needs only address, tlsSecretName and s3.
+        minimal = {"enabled": True, "address": VALUES["address"], "tlsSecretName": VALUES["tlsSecretName"],
+                   "s3": VALUES["s3"]}
+        pinned = render(minimal)
+        pinned_objects = {d["kind"]: d for d in pinned}
+        self.assertEqual(pinned_objects["Deployment"]["spec"]["template"]["spec"]["containers"][0]["image"],
+                         values_yaml["image"])
+        self.assertEqual(pinned_objects["ConfigMap"]["data"]["haproxy.cfg"], self.cfg)
+        # The example file renders and lints as it stands.
+        example = CHART / "examples" / "values-enabled.yaml"
+        result = subprocess.run(["helm", "lint", "--strict", str(CHART), "-f", str(example),
+                                 "--namespace", "services-gateway"], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rendered = subprocess.run(["helm", "template", "sample", str(CHART), "-f", str(example),
+                                   "--namespace", "services-gateway"], text=True, capture_output=True)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 4)
+
+    def test_release_names_do_not_alias(self):
+        result = helm("template", "edge.qa", values=VALUES)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release name", result.stderr.lower())
+        for release in ("edge-qa", "a" * 53):
+            result = helm("template", release, values=VALUES)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            names = [doc["metadata"]["name"] for doc in yaml.safe_load_all(result.stdout)]
+            self.assertEqual(names, ["gateway-" + release] * 4)
+
+    def test_requires_separate_namespaces(self):
+        for which in ("tenantNamespace", "internalNamespace"):
+            invalid = ("", "tenant.example", "Bad", "-name", "name-", "a" * 64,
+                       "default", "openshift", "kube-system", "kube-public", "services-gateway")
+            for name in (*invalid, None):
+                with self.subTest(which=which, name=name):
+                    s3 = dict(VALUES["s3"])
+                    if name is None:
+                        del s3[which]
+                    else:
+                        s3[which] = name
+                    result = helm("template", "sample", values=dict(VALUES, s3=s3))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("namespace", result.stderr.lower())
+        for name in ("default", "openshift", "kube-system", "tenant-store", "private-store"):
+            with self.subTest(release_namespace=name):
+                result = helm("template", "sample", values=VALUES, namespace=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("namespace", result.stderr.lower())
+        shared = dict(VALUES, s3=dict(VALUES["s3"], internalNamespace="tenant-store"))
+        result = helm("template", "sample", values=shared)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("namespace", result.stderr.lower())
+
+    def test_only_tenant_namespace_controls_the_upstream(self):
+        # Only the tenant name belongs in the backend. The private name is
+        # supplied for comparison, never as a second endpoint or fallback.
+        for tenant in ("objectstore", "a", "store-" + "x" * 57):
+            values = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace=tenant))
+            docs = render(values, namespace="edge")
+            self.assertEqual(len(docs), 4)
+            self.assertTrue(all(d["metadata"]["namespace"] == "edge" for d in docs))
+            self.assertNotIn("private-store", json.dumps(docs))
+            cfg = next(d["data"]["haproxy.cfg"] for d in docs if d["kind"] == "ConfigMap")
+            self.assertEqual(re.findall(r"^ *server (.+)$", cfg, re.M),
+                             [f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check"])
+            self.assertNotIn("objectstore.edge.", cfg)
+            moved = dict(values, s3=dict(values["s3"], internalNamespace="other-private"))
+            self.assertEqual(docs, render(moved, namespace="edge"))
+        # Changing the tenant target must also replace the HAProxy pods.
+        moved = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace="new-tenant"))
+        old = self.objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]
+        new = next(d for d in render(moved) if d["kind"] == "Deployment")
+        self.assertNotEqual(old["checksum/config"], new["spec"]["template"]["metadata"]["annotations"]["checksum/config"])
+
+    def test_invalid_values_fail_render(self):
+        for key, invalid in {
+            "enabled": ["false"],
+            "image": ["", "haproxy:latest", "repo/haproxy@sha256:1234", VALUES["image"] + "x"],
+            "address": ["", "0.0.0.0", "192.0.2.1,192.0.2.2"],
+            "tlsSecretName": ["", "other/key"],
+            "s3.hostname": ["", "*.example.invalid", "s3.example.invalid:443", "s3.invalid\nextra", "registry.example.invalid"],
+            "s3.maxBodyBytes": [0, -1, 1073741825, 1.5],
+            "s3.requestsPerSecond": [0, 10001, "100"],
+            "s3.backend": ["other"],
+            "credentials": [{}],
+        }.items():
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    if key.startswith("s3."):
+                        values = dict(VALUES, s3={**VALUES["s3"], key[3:]: value})
+                    else:
+                        values = {**VALUES, key: value}
+                    result = helm("template", "sample", values=values)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("schema", result.stderr)
+
+    def test_only_https_and_supplied_secret(self):
+        self.assertCountEqual([doc["kind"] for doc in self.docs],
+                              ["Deployment", "Service", "ConfigMap", "PodDisruptionBudget"])
+        service = self.objects["Service"]
+        self.assertEqual(service["metadata"]["annotations"]["metallb.io/loadBalancerIPs"], VALUES["address"])
+        self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")
+        self.assertFalse(service["spec"]["allocateLoadBalancerNodePorts"])
+        self.assertEqual(service["spec"]["ports"], [{"name": "https", "port": 443, "targetPort": "https"}])
+        deployment = self.objects["Deployment"]["spec"]
+        self.assertEqual(deployment["replicas"], 2)
+        self.assertEqual(service["spec"]["selector"], deployment["template"]["metadata"]["labels"])
+        pod = deployment["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+        self.assertEqual(pod["containers"][0]["image"], VALUES["image"])
+        secret, = [v["secret"] for v in pod["volumes"] if "secret" in v]
+        self.assertEqual(secret["secretName"], VALUES["tlsSecretName"])
+        self.assertEqual({i["key"]: i["path"] for i in secret["items"]},
+                         {"tls.crt": "server.pem", "tls.key": "server.pem.key"})
+        self.assertIn("ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1", self.cfg)
+
+    def test_signing_and_route_contract(self):
+        self.assertIn("acl tenant_sni ssl_fc_sni -m str -i s3.example.invalid\n", self.cfg)
+        self.assertIn("acl tenant_host req.fhdr(host) -m str -i s3.example.invalid s3.example.invalid:443\n", self.cfg)
+        self.assertIn("deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }", self.cfg)
+        self.assertNotIn("default_backend", self.cfg)
+        self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M), ["tenant_s3 if tenant_sni tenant_host"])
+        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M), ["objectstore objectstore.tenant-store.svc.cluster.local:9000 check"])
+        self.assertNotRegex(self.cfg, r"(?i)normalize-uri|set-(uri|query|path|method)|replace-|redirect|forwardfor")
+        self.assertCountEqual(re.findall(r"http-request \S+-header (\S+)", self.cfg),
+                              ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"])
+        for header in ("X-Forwarded-For", "X-Real-IP", "Forwarded"):
+            self.assertRegex(self.cfg, rf"set-header {header} .*%\[src\]")
+        self.assertIn("set-var(txn.bucket) path,word(1,/) if bucket_path", self.cfg)
+        log, = re.findall(r"log-format '(.+)'", self.cfg)
+        sample = json.loads(log.replace("%ST", "200").replace("%B", "42"))
+        self.assertEqual(sample, {"host": "%[var(txn.host)]", "bucket": "%[var(txn.bucket)]",
+                                  "method": "%[var(txn.method)]", "status": 200, "bytes_sent": 42})
+
+    def test_path_policy(self):
+        # Evaluate only the simple regexes in the rendered ACLs, not a proxy simulation.
+        patterns = {"reserved": [], "ambiguous": [], "bucket_path": []}
+        for line in self.cfg.splitlines():
+            if " path_reg " in line:
+                _, name, _, *args = shlex.split(line)
+                flags = re.I if args[0] == "-i" else 0
+                patterns[name].extend(re.compile(p, flags) for p in args[bool(flags):])
+        self.assertIn("deny unless { url_beg / }", self.cfg)
+        self.assertIn("deny unless service_root or bucket_path", self.cfg)
+        self.assertIn("deny if service_root !{ method GET HEAD }", self.cfg)
+        self.assertIn("deny if reserved or ambiguous", self.cfg)
+
+        def allowed(path):
+            return (any(p.search(path) for p in patterns["bucket_path"]) and
+                    not any(p.search(path) for p in patterns["reserved"] + patterns["ambiguous"]))
+
+        for path in ("/rustfs/admin/v3", "/minio/admin", "/console", "/rustfs/console/", "/metrics", "/healthz",
+                     "/api/v1", "/browser/", "/admin", "//bucket", "/bucket/../other", "/bucket/%2E/other"):
+            self.assertFalse(allowed(path), path)
+        for path in ("/my-bucket", "/my.bucket/some%20key", "/bucket/a//b", "/bucket/rustfs/admin"):
+            self.assertTrue(allowed(path), path)
+
+    def test_limits_and_rollout(self):
+        self.assertIn("track-sc0 src", self.cfg)
+        self.assertIn("429 if { sc_http_req_rate(0) gt 100 }", self.cfg)
+        self.assertIn("400 if { method PUT POST } !has_length", self.cfg)
+        self.assertIn("req.fhdr(transfer-encoding) -m found", self.cfg)
+        self.assertIn("req.fhdr_cnt(content-length) -m int gt 1", self.cfg)
+        self.assertIn("req.fhdr(content-length) -m reg ^[0-9]{1,10}$", self.cfg)
+        self.assertIn("413 if { req.hdr_val(content-length) gt 67108864 }", self.cfg)
+        self.assertIn("http-response set-bandwidth-limit downloads", self.cfg)
+        for timeout in ("http-request", "client", "server", "connect", "queue"):
+            self.assertRegex(self.cfg, rf"timeout {timeout} [1-9][0-9]*s")
+        docs = render(dict(VALUES, s3=dict(VALUES["s3"], maxBodyBytes=8388608, requestsPerSecond=5)))
+        updated = {doc["kind"]: doc for doc in docs}
+        cfg = updated["ConfigMap"]["data"]["haproxy.cfg"]
+        self.assertIn("req.hdr_val(content-length) gt 8388608", cfg)
+        self.assertIn("sc_http_req_rate(0) gt 5", cfg)
+        def checksum(objects):
+            return objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
+        self.assertNotEqual(checksum(self.objects), checksum(updated))
+
+
+if __name__ == "__main__":
+    unittest.main()

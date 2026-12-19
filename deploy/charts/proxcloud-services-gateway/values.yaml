@@ -1,0 +1,11 @@
+# Off renders nothing. The image is pinned by digest; address and TLS Secret have no default.
+enabled: false
+image: docker.io/library/haproxy@sha256:64361e5b22f7cac2b38e991484233e8c25f38fa45075b660c1b0dba8af55df69
+address: ""          # One IPv4 address from the platform's MetalLB pool.
+tlsSecretName: ""    # Existing kubernetes.io/tls Secret in the release namespace.
+s3:
+  hostname: ""       # Exact s3.<site domain>, also required as TLS SNI.
+  tenantNamespace: ""    # Namespace of the BOM's objectstore component, not this chart's.
+  internalNamespace: ""  # Namespace of objectstore-internal, for the separation check only.
+  maxBodyBytes: 67108864  # 64 MiB per request (including each multipart part).
+  requestsPerSecond: 100  # Per source IPv4 address, per replica.

@@ -1,0 +1,8 @@
+# Synthetic values for lint and render checks. address and s3.hostname are reserved examples.
+enabled: true
+address: 192.0.2.10
+tlsSecretName: gateway-tls
+s3:
+  hostname: s3.example.invalid
+  tenantNamespace: tenant-store
+  internalNamespace: private-store

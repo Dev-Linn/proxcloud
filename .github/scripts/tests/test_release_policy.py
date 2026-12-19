@@ -1240,13 +1240,15 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.5.3")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.1.21")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.6")
+        self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.1.0")
 
     def test_charts_readme_names_the_source_versions(self):
         # deploy/charts/README.md's "current source versions" sentence is the operator's reading of Chart.yaml.
         readme = re.sub(r"\s+", " ", (ROOT / "deploy/charts/README.md").read_text(encoding="utf-8"))
         sentence = readme[readme.index("The current source versions are"):][:200]
         for name, chart in [("database", "database-cluster"), ("Kubernetes", "proxmox-kamaji-cluster"),
-                            ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox")]:
+                            ("platform", "proxcloud-platform"), ("sandbox", "proxcloud-sandbox"),
+                            ("services gateway", "proxcloud-services-gateway")]:
             version = read_yaml(f"deploy/charts/{chart}/Chart.yaml")["version"]
             self.assertIn(f"{name} `{version}`", sentence)
 

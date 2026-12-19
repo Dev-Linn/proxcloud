@@ -1,6 +1,6 @@
 name: helm
 
-# Chart releases — five charts, five independent tag flows:
+# Chart releases — six charts, six independent tag flows:
 #   - PR touching deploy/charts/**:        lint + template all charts, publish nothing.
 #   - tag v*:                              the proxcloud APP chart, versioned by the tag
 #                                          (v0.1.2 -> 0.1.2, shared with the image tags),
@@ -13,6 +13,8 @@ name: helm
 #                                          at its own Chart.yaml version, same repo.
 #   - tag proxcloud-sandbox-v*:            the sandbox chart of the managed platform, at its own
 #                                          Chart.yaml version, same repo.
+#   - tag proxcloud-services-gateway-v*:   the services gateway chart of the managed platform, at
+#                                          its own Chart.yaml version, same repo.
 #
 # The DBaaS chart is deliberately NOT released off the app tag: a customer database pins a
 # chart version and keeps it until something explicitly moves it, so that chart's lifecycle
@@ -29,6 +31,7 @@ on:
       - "proxmox-kamaji-cluster-v*"
       - "proxcloud-platform-v*"
       - "proxcloud-sandbox-v*"
+      - "proxcloud-services-gateway-v*"
   pull_request:
     branches:
       - main
@@ -48,6 +51,8 @@ env:
   PLATFORM_CHART_NAME: proxcloud-platform
   SANDBOX_CHART_DIR: deploy/charts/proxcloud-sandbox
   SANDBOX_CHART_NAME: proxcloud-sandbox
+  GATEWAY_CHART_DIR: deploy/charts/proxcloud-services-gateway
+  GATEWAY_CHART_NAME: proxcloud-services-gateway
 
 jobs:
   # ---- PR: sanity only ------------------------------------------------------
@@ -113,6 +118,24 @@ jobs:
             helm lint "$SANDBOX_CHART_DIR" -f "$f"
             helm template test "$SANDBOX_CHART_DIR" -n sandbox-system -f "$f" >/dev/null
           done
+
+      - name: Lint + template the proxcloud-services-gateway chart
+        run: |
+          set -euo pipefail
+          # Bare defaults render nothing (the gateway is off); the example is the render check.
+          helm lint "$GATEWAY_CHART_DIR"
+          helm template review "$GATEWAY_CHART_DIR" >/dev/null
+          for f in "$GATEWAY_CHART_DIR"/examples/values-*.yaml; do
+            echo "==> $f"
+            helm lint --strict "$GATEWAY_CHART_DIR" -f "$f" -n services-gateway
+            helm template test "$GATEWAY_CHART_DIR" -n services-gateway -f "$f" >/dev/null
+          done
+
+      - name: Test the proxcloud-services-gateway chart
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml
+          /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_render.py" -v
 
   # ---- tag v*: the proxcloud app chart at the tag version ----------------------
   publish:
@@ -296,3 +319,36 @@ jobs:
           done
           helm package "$SANDBOX_CHART_DIR" -d /tmp/pkg
           bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz"
+
+  # ---- tag proxcloud-services-gateway-v*: the services gateway chart of the managed platform --
+  publish-gateway-chart:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'proxcloud-services-gateway-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: ghcr login
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish at the Chart.yaml version (tag must match)
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#"$GATEWAY_CHART_NAME"-v}"
+          version="$(helm show chart "$GATEWAY_CHART_DIR" | awk '/^version:/ {print $2}')"
+          if [ "$tag_version" != "$version" ]; then
+            echo "tag says $tag_version but $GATEWAY_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
+            exit 1
+          fi
+          helm lint "$GATEWAY_CHART_DIR"
+          for f in "$GATEWAY_CHART_DIR"/examples/values-*.yaml; do
+            echo "==> $f"
+            helm lint --strict "$GATEWAY_CHART_DIR" -f "$f" -n services-gateway
+            helm template test "$GATEWAY_CHART_DIR" -n services-gateway -f "$f" >/dev/null
+          done
+          helm package "$GATEWAY_CHART_DIR" -d /tmp/pkg
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$GATEWAY_CHART_NAME-$version.tgz"

@@ -486,7 +486,8 @@ else:
 class ChartPublishTests(unittest.TestCase):
     """A chart version that exists is never replaced: the same content is skipped, other content fails."""
 
-    JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart")
+    JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart",
+            "publish-gateway-chart")
 
     def test_every_publish_job_pushes_through_the_script_only(self):
         jobs = workflow("helm.yml")["jobs"]

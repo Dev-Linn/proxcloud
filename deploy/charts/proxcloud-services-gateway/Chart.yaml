@@ -1,0 +1,5 @@
+apiVersion: v2
+name: proxcloud-services-gateway
+description: Optional HTTPS gateway for path-style S3 on the managed platform
+type: application
+version: 0.1.0

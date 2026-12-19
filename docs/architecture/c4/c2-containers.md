@@ -367,10 +367,31 @@ alternative, not a reason to enable a competing host DHCP server. This delivery
 path is covered by synthetic tests; full ISO boot/reboot acceptance remains a
 separate controlled canary.
 
+## C2d. Optional managed-services gateway (chart only)
+
+The [gateway chart](../../../deploy/charts/proxcloud-services-gateway/README.md) renders nothing by default.
+No platform run installs it or provisions its tenant backend yet. No path here leads to the internal object store.
+The gateway runs in its own namespace, separate from both store namespaces. Its TLS Secret stays with the gateway.
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
+  classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
+
+  client["Tenant S3 client"]:::planned
+  tls["Operator TLS Secret"]:::impl
+  gateway["Chart proxcloud-services-gateway<br/>MetalLB, two HAProxy pods<br/>disabled by default"]:::impl
+  store["Tenant objectstore Service<br/>Dedicated tenant-store namespace<br/>RustFS, console off"]:::planned
+  tls -->|"read-only certificate and key"| gateway
+  client -.->|"HTTPS 443, path-style S3"| gateway
+  gateway -.->|"HTTP 9000, original Host and request target"| store
+```
+
 ## Container table
 
 | Container | Technology | Runs where | Status |
 |---|---|---|---|
+| Helm chart `proxcloud-services-gateway` | HAProxy (image pinned by digest, `docker.io/library/haproxy` 3.2.29) on one HTTPS LoadBalancer, two replicas; `deploy/charts/proxcloud-services-gateway` 0.1.0, tag `proxcloud-services-gateway-v0.1.0` | Platform system nodes | Implemented (chart only, disabled, publishes on its own tag; image pin set; not in the BOM and no run wired yet) |
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
 | `proxcloud-api` | Go, chi router, one binary (`cmd/api`) | Management cluster | Implemented |
@@ -409,6 +430,7 @@ boundaries rather than an unqualified `Implemented` component label.
 
 | Boundary | Credential / control | Status |
 |---|---|---|
+| S3 client to services gateway | TLS from an existing Secret, exact SNI and Host, path and request limits. The tenant store checks S3 signatures over the original host and target; no admin route or gateway credentials | Implemented (gateway chart only; backend integration planned) |
 | Browser or agent to API | OIDC bearer JWT validated per realm (`azp` bound), or `pk.sk` personal access key | Implemented |
 | Automation to admin API | AWS SigV4 with `hmac_keys`, or the admin-api realm | Implemented |
 | E2B SDK to `/e2b` | A project's `e2b_` sandbox API key (SHA-256 stored); its creator's project rights are checked on every call | Implemented |

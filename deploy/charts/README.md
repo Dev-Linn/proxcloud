@@ -1,6 +1,10 @@
 # deploy/charts — every Helm chart this repo ships
 
-Five charts live here:
+Six charts live here, each published from its own tag. The sixth,
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default and not
+in the platform BOM yet.
+
+Published charts:
 
 - **`proxcloud`** — the application chart: the ProxCloud API, the customer and operator
   consoles, a CloudNativePG `Cluster` and optionally Keycloak. No RabbitMQ is
@@ -86,6 +90,8 @@ Five charts live here:
   its tag; the platform BOM pins it for new tenant clusters (`tenantCharts.kubernetes`), while the platform
   cluster (`pc-platform`) stays on 0.1.16.
 
+- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, 0.1.0, off by default and not
+  in the platform BOM yet. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -202,7 +208,7 @@ Five charts live here:
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
 lifecycles are independent (a customer database pins a chart version; the app releases on its
-own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
+own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 
 | chart | release tag | version source |
 |---|---|---|
@@ -211,6 +217,7 @@ own cadence). All five go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxmox-kamaji-cluster` | `proxmox-kamaji-cluster-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
+| `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
 The app chart/BOM selects the stable release `v0.15.3` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
@@ -221,7 +228,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.5.3`, Kubernetes `0.1.21`, platform
-`0.1.4` and sandbox `0.2.6`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
+`0.1.4`, sandbox `0.2.6` and services gateway `0.1.0`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
 the warming deny-all policy a rule Cilium accepts.
 Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).

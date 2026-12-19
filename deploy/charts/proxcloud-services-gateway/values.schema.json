@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "storeNamespace": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "not": {"pattern": "^(default$|openshift$|kube-)"}
+    }
+  },
+  "required": ["image", "address", "tlsSecretName", "s3"],
+  "properties": {
+    "enabled": {"type": "boolean"},
+    "image": {"type": "string"},
+    "address": {"type": "string"},
+    "tlsSecretName": {"type": "string", "maxLength": 253},
+    "s3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostname"],
+      "properties": {
+        "hostname": {"type": "string", "maxLength": 253},
+        "tenantNamespace": {"type": "string"},
+        "internalNamespace": {"type": "string"},
+        "maxBodyBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
+        "requestsPerSecond": {"type": "integer", "minimum": 1, "maximum": 10000}
+      }
+    }
+  },
+  "if": {"properties": {"enabled": {"const": true}}},
+  "then": {
+    "properties": {
+      "image": {"pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$"},
+      "address": {"format": "ipv4", "not": {"const": "0.0.0.0"}},
+      "tlsSecretName": {"pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+      "s3": {
+        "required": ["tenantNamespace", "internalNamespace"],
+        "properties": {
+          "tenantNamespace": {"$ref": "#/definitions/storeNamespace"},
+          "internalNamespace": {"$ref": "#/definitions/storeNamespace"},
+          "hostname": {"pattern": "^s3(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?){2,}$"}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{{- if .Values.enabled }}
+{{- /* Match the dedicated workload namespaces required by platformlife.BOM.Validate. */}}
+{{- $namespaces := list .Release.Namespace .Values.s3.tenantNamespace .Values.s3.internalNamespace }}
+{{- range $ns := $namespaces }}
+{{- if or (not (regexMatch `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$` $ns)) (eq $ns "default" "openshift") (hasPrefix "kube-" $ns) }}
+{{- fail "the gateway and both stores require non-system DNS label namespaces" }}
+{{- end }}
+{{- end }}
+{{- if ne (len (uniq $namespaces)) 3 }}
+{{- fail "the gateway, tenant store and internal store must use three distinct namespaces" }}
+{{- end }}
+{{- if contains "." .Release.Name }}
+{{- fail "the gateway requires a single DNS label as its release name" }}
+{{- end }}
+{{- $name := printf "gateway-%s" .Release.Name }}
+{{- $labels := dict "app.kubernetes.io/name" .Chart.Name "app.kubernetes.io/instance" .Release.Name | toJson }}
+{{- $config := include "servicesGateway.config" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ $name }}, namespace: {{ .Release.Namespace | quote }}}
+data:
+  haproxy.cfg: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $name }}, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {{ $labels }}
+  template:
+    metadata:
+      labels: {{ $labels }}
+      annotations:
+        checksum/config: {{ $config | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: {matchLabels: {{ $labels }}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: haproxy
+          image: {{ .Values.image | quote }}
+          command: [haproxy, -W, -db, -f, /etc/gateway/config/haproxy.cfg]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports: [{name: https, containerPort: 8443}]
+          readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/gateway/config, readOnly: true}
+            - {name: tls, mountPath: /etc/gateway/tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tlsSecretName | quote }}
+            defaultMode: 0440
+            # HAProxy loads the separate .key next to the PEM; no init image or key copy.
+            items:
+              - {key: tls.crt, path: server.pem}
+              - {key: tls.key, path: server.pem.key}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: {{ $name }}, namespace: {{ .Release.Namespace | quote }}}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {{ $labels }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  annotations: {metallb.io/loadBalancerIPs: {{ .Values.address | quote }}}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  selector: {{ $labels }}
+  ports: [{name: https, port: 443, targetPort: https}]
+{{- end }}

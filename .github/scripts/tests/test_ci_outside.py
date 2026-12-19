@@ -73,6 +73,7 @@ KEPT_OFF = {
     ("helm.yml", "publish-db-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-platform-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-sandbox-chart"): "github.event_name == 'push'",
+    ("helm.yml", "publish-gateway-chart"): "github.event_name == 'push'",
     ("sandbox-templates.yml", "build"): "github.event_name != 'pull_request'",
     # The ref of a pull request is refs/pull/..., that of a queue run refs/heads/gh-readonly-queue/...: neither.
     ("security-scan.yml", "full-scan-issue"):
