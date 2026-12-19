@@ -703,7 +703,7 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 | `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
-| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below) |
+| `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below), except when a process that left the group holds the command's output: that call answers 504 5 s past the timeout with no `errors.details` |
 | `GET_LOGS {tailLines?}` | The newest lines of its output (default 200; at most 2000, larger values are capped) |
 | `GET_ACCESS` | How to reach its ports (SB4): `{domain, host: "{port}-<id>.<domain>", trafficAccessToken?}`, read from the live sandbox; 409 when the provider publishes no ports (`config.sandbox.domain` unset) |
 | `SET_TIMEOUT {timeoutSeconds}` | The end moves to now plus that (keepalive or shorten), within the provider's maximum |
@@ -782,7 +782,8 @@ left the group is not killed and goes on running: one started with `setsid`, one
 intent of the caller, a command under `timeout` in a shell line (the `timeout` of GNU coreutils gives its command a
 process group of its own when the shell started it as a child). A process the command started in the background and
 that stayed in the group lives on only when the command itself ends in time. A command that itself exits 124 at the
-very limit reads as killed.
+very limit reads as killed. A process that left the group and holds the command's output keeps the call open until
+5 s past the timeout, and that 504 carries no `errors.details`.
 
 Whether the runtime (`proxcloud-sandbox-runtime`, section 5.3) on the sandbox's node has the mode, the portal asks
 once per sandbox, before its first command, with `sandbox-init -ready -exec`: a question that carries nothing of the
