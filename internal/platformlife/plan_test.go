@@ -120,7 +120,7 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // image. Beyond those the rows differ per BOM: the tenant chart to 0.1.21 record only from every BOM below 0.14.1
 // (the run writes it on the Kubernetes provider and touches no cluster); seed/pc-platform, the platform's own cluster
 // chart to 0.1.19 as class chart, from 0.10.2-rc.1 to 0.11.1 (no machine is replaced, TestUpgradeRollsNoMachine);
-// workload/sandbox, the sandbox chart to 0.2.5, class added from a BOM without it (which no run renders until the
+// workload/sandbox, the sandbox chart to 0.2.6, class added from a BOM without it (which no run renders until the
 // settings ask for sandboxes) and class chart from 0.12.0-rc.1 on, kept only where sandboxes are built
 // (TestSandboxChartMovePlansByPlacement); and the three rows of the platform chart, moved from 0.1.3 to 0.1.4, from
 // 0.12.0-rc.1 through 0.14.0. Every BOM not named below is refused by the pair gate on both cert-manager rows, with
@@ -164,8 +164,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
 			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
 		default:
-			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones: the pinned rows and the plugin alone.
-			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway})
+			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones and the sandbox chart: the pinned rows,
+			// the plugin and the sandbox row.
+			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -202,10 +203,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.4", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 				}
 			}
-			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.5" || c.Blocking != "" ||
+			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.6" || c.Blocking != "" ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "only when the settings ask for it"))) ||
-				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"}, c.From) || c.Stage != stageWorkloadPlatform))) {
-				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3 or 0.2.4, to 0.2.5, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
+				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"}, c.From) || c.Stage != stageWorkloadPlatform))) {
+				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 or 0.2.5, to 0.2.6, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
 				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.1.21@")) {

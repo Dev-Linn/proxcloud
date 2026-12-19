@@ -85,11 +85,11 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.2.3",
-      "to": "0.2.5",
+      "to": "0.2.6",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 4,
-      "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Running sandboxes stay, and no machine is replaced."
+      "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
     }
   ],
   "blocking": []

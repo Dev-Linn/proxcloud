@@ -692,9 +692,9 @@ Managed charts use their own metadata versions and reject a mismatching tag.
 `proxmox-kamaji-cluster` `0.1.21` for new tenant clusters and the sandbox cluster (the Gateway API schema carriers
 synced with server-side apply, #824, on top of where Cilium's operator and MetalLB's controller may run) and `0.1.19`
 for the platform cluster (the load balancer controller's watch),
-`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.5`
-(the proxy and the runtime built with Go 1.27.5, on top of the runtime of `0.2.4` whose `sandbox-init` kills a command
-at its exec timeout),
+`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.6`
+(the warming deny-all policy Cilium accepts, #857, on top of 0.2.5's proxy and runtime built with Go 1.27.5 and the
+runtime of `0.2.4` whose `sandbox-init` kills a command at its exec timeout),
 all published from their own tags and pinned by digest in the platform BOM, need separate
 publication checks/tags; the app tag does not publish them or move existing
 provider pins or managed data. A published chart version is never replaced
@@ -714,7 +714,10 @@ digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`
 `proxcloud-sandbox` `0.2.5` (the Go 1.27.5 proxy and runtime) was published on 2026-12-11 (tag
 `proxcloud-sandbox-v0.2.5` on `main` `32ad1ca5`, `helm` run 48684892355, digest
 `sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`, `upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`,
-`0.2.3` and `0.2.4`) and is pinned by the platform BOM of `main` and by that of `v0.15.0-rc.2`. All three runs succeeded on their first attempt.
+`0.2.3` and `0.2.4`) and is pinned by the platform BOMs of `v0.15.0-rc.2` to `v0.15.3`. All three runs succeeded on their first attempt.
+`proxcloud-sandbox` `0.2.6` (the warming deny-all rules Cilium accepts, #857) is published from the tag
+`proxcloud-sandbox-v0.2.6` (digest `sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`,
+`upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOM of `main`.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.

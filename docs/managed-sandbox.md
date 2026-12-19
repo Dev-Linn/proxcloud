@@ -811,7 +811,9 @@ from the apply of a BOM that pins 0.2.4: node-setup rolls one node at a time, an
 the new runtime. Back to 0.2.3 is the rollback above (a 503 once per sandbox that had the mode), never to a runtime
 from before 2026-11-08. 0.2.5 pins the build of `a87bff35`, the same runtime built with Go 1.27.5; it has the mode as
 0.2.4 does (§4.1, the move to 0.2.5). 0.2.5 is published (the tag `proxcloud-sandbox-v0.2.5` on `main`, 2026-12-11)
-and pinned by the platform BOM of `main` (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4).
+and pinned by the platform BOMs of 0.15.0-rc.2 to 0.15.3 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4). 0.2.6
+pins the same builds; it changes only the warming deny-all policy (§4.1, the move to 0.2.6) and is pinned by the
+platform BOM of `main` (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 and 0.2.5).
 
 ### 3.2 Billing
 
@@ -1015,10 +1017,21 @@ node at a time (`maxUnavailable: 1`) with the same script and containerd config:
 running sandboxes stay; a new sandbox gets the new `envd` and `sandbox-init`, which keep the exec-timeout kill of
 0.2.4 (§3.1). The proxy build also carries `FUNCTION_INTERNAL_SOURCES` and the public mode (`FUNCTION_PUBLIC_DOMAIN`)
 of `main`; the chart sets neither, and without them the proxy serves as the build of 0.2.4 did. Back to 0.2.4 rolls
-the same two objects again. The platform BOM of `main` pins 0.2.5 (tag `proxcloud-sandbox-v0.2.5`, digest
-`sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`); from 0.2.2, 0.2.3 and 0.2.4 the move
+the same two objects again. The platform BOMs of 0.15.0-rc.2 to 0.15.3 pin 0.2.5 (tag `proxcloud-sandbox-v0.2.5`,
+digest `sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`); from 0.2.2, 0.2.3 and 0.2.4 the move
 changes the two images alone, and from 0.2.2 it also adds the prepull Role and RoleBinding of 0.2.3
 (`TestSandboxChartMoveFrom022To024ChangesOnlyTheImages`, the charts as published). Not run on a cluster.
+
+**The move to chart 0.2.6.** 0.2.6 changes the CiliumNetworkPolicy `sandbox-warming-deny-all` and nothing else: its
+empty `ingress: []` and `egress: []` lists become one empty rule per direction (`[{}]`). Cilium rejects the empty
+lists ("rule must have at least one of Ingress, IngressDeny, Egress, EgressDeny"), so the policy read `VALID False`
+and the warming pods were not fenced (#857); with the rule Cilium accepts the policy selects the warming pods
+(`proxcloud.io/sandbox-warm: "true"`) into default-deny and admits no pod-network traffic. No image, script, mount or
+other object moved. The apply of a BOM that pins it updates the policy in place: no pod is restarted, no sandbox
+ends, and no machine is replaced. The platform BOM of `main` pins 0.2.6 (tag `proxcloud-sandbox-v0.2.6`, digest
+`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`); from 0.2.5 the move changes the policy
+alone (`TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy`, the charts as published), and from 0.2.2, 0.2.3 and
+0.2.4 it also changes the proxy and runtime images as the move to 0.2.5 does. Not run on a cluster.
 
 ### 4.2 The entry appliance
 

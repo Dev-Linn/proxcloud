@@ -100,8 +100,8 @@ Published charts:
   shared mode. Bare defaults do not render (`proxy.address`, `proxy.domain`); `examples/values-{shared,separate}.yaml`
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
-  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3 and 0.2.4 in 0.15.0-rc.1; the BOM of `main` pins
-  0.2.5.
+  0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
+  0.15.0-rc.2 to 0.15.3; the BOM of `main` pins 0.2.6.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -169,11 +169,20 @@ Published charts:
   time with the same script and containerd config
   ([managed-sandbox.md §4.1](../../docs/managed-sandbox.md#41-sandbox-proxy)). Published on 2026-12-11 from the tag
   `proxcloud-sandbox-v0.2.5` on `main` (`32ad1ca5`, the `helm` run 48684892355; digest
-  `sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`), and pinned by the platform BOM of `main`
-  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]`: from 0.2.2, 0.2.3 and 0.2.4 the
-  move changes node-setup's runtime image and sandbox-proxy's image alone, and from 0.2.2 it also adds the prepull Role
-  and RoleBinding of 0.2.3 (`TestSandboxChartMoveFrom022To024ChangesOnlyTheImages`); from 0.1.0 it also gives the
-  proxy its drain, as 0.2.1 did.
+  `sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81`), and pinned by the platform BOMs of
+  0.15.0-rc.2 to 0.15.3 with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]`: from
+  0.2.2, 0.2.3 and 0.2.4 the move changes node-setup's runtime image and sandbox-proxy's image alone, and from 0.2.2 it
+  also adds the prepull Role and RoleBinding of 0.2.3 (`TestSandboxChartMoveFrom022To024ChangesOnlyTheImages`); from
+  0.1.0 it also gives the proxy its drain, as 0.2.1 did.
+
+  0.2.6 changes the CiliumNetworkPolicy `sandbox-warming-deny-all` and nothing else: empty `ingress: []` / `egress: []`
+  lists Cilium rejects ("rule must have at least one of Ingress, IngressDeny, Egress, EgressDeny", leaving the policy
+  `VALID False` and the warming pods un-fenced, #857) become one empty rule per direction (`[{}]`), which selects the
+  warming pods into default-deny and admits no pod-network traffic. No image, script, mount or other object moved
+  (`TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy`). Published from the tag `proxcloud-sandbox-v0.2.6`
+  (`sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`), and pinned by the platform BOM of `main`
+  with that digest and `upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]`: from 0.2.5 the move
+  updates the policy in place and restarts no pod; from 0.2.2 to 0.2.4 it also changes the images as above.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
