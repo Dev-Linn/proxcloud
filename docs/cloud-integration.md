@@ -551,6 +551,14 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   See [server-seed-safety.md](server-seed-safety.md) for setup, status, failure handling and remaining confidentiality limits.
 - **Password login.** A create password always goes through a seed: PVE's own drive sets the password but
   cannot turn on `ssh_pwauth`, and a cloud image then refuses it over ssh.
+- **Root login.** A login user of `root` exists only with a password create. The seed sets `disable_root: false` and
+  carries a vendor-data script part (`scripts_vendor`) that writes
+  `/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf` with `PermitRootLogin yes` (it sorts before cloud-init's
+  `50-cloud-init.conf`, and sshd uses the first value of an option) and reloads sshd, tolerating either unit name.
+  It is a script part because cloud-init merges `write_files` and `runcmd` from user-data before vendor-data
+  first-list-wins; a tenant `userData` with its own lists does not drop it. The `users` entry stays in the
+  vendor-data cloud-config: a tenant `users` list still wins, as for every login user. Root password login over SSH
+  is exposed to brute force; the console warns about it.
 - **Later changes.** Attaching or detaching a public NIC re-delivers the seed with the same instance id
   and the seed asks cloud-init to re-read the network at each boot (`updates.network.when: [boot]`), so
   user-data does not run again. Rebuild delivers it with a new instance id: the new disk runs it once.

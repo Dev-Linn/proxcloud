@@ -181,7 +181,7 @@ var clientComputeTools = []toolDef{
 		params: []param{
 			projectID,
 			{name: "type", in: "body", fixed: "SERVER"},
-			dataParam("Server spec: {\"name\": string (required), \"flavorId\": string (required, from list_flavors), \"imageId\": string (required, from list_public_images, or a project image's external id), \"networkIds\": [string] (required, the first is used: a network id from list_networks), \"keyName\": string (an SSH keypair name), \"securityGroupNames\": [string], \"rootVolume\": {\"sizeGiB\": integer, \"type\": string}, \"userData\": string (cloud-init), \"adminUser\": string and \"adminPass\": string (set together)}.", true),
+			dataParam("Server spec: {\"name\": string (required), \"flavorId\": string (required, from list_flavors), \"imageId\": string (required, from list_public_images, or a project image's external id), \"networkIds\": [string] (required, the first is used: a network id from list_networks), \"keyName\": string (an SSH keypair name), \"securityGroupNames\": [string], \"rootVolume\": {\"sizeGiB\": integer, \"type\": string}, \"userData\": string (cloud-init), \"adminUser\": string and \"adminPass\": string (set together; adminUser \"root\" opens root password SSH to that password and is exposed to brute force, prefer a normal user or a key)}.", true),
 		},
 	},
 	{

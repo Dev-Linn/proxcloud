@@ -29,7 +29,7 @@ The console page has two tabs. **Serial** is a text terminal on the server's ser
 
 Logging in there needs a password (**More actions → Set password**); a key pair alone is for SSH. When the server is stopped or started again, an open serial session ends: the page says **Disconnected** within about ten seconds and offers **Reconnect**.
 
-Actions the cloud behind your project can't perform are not shown; on Proxmox there is no rescue action. With password login the password is set on the image's default account. The server's **Network** tab lists the addresses the guest reports.
+Actions the cloud behind your project can't perform are not shown; on Proxmox there is no rescue action. With password login the password is set on the image's default account unless you name a username, which creates that sudo login user instead. The username `root` works too: the server then accepts root's password over SSH, which is exposed to password guessing; a normal user (with sudo) is safer, and the form warns when you pick `root`. The server's **Network** tab lists the addresses the guest reports.
 
 When you're done with a machine, **delete** it so it stops consuming compute and accruing charges. The boot disk goes with the server, and so do all of its backups. Its data volumes are kept, detached and still billed, unless you tick **Also delete this server's volumes** in the delete dialog. Copy off anything you want to keep first.
 

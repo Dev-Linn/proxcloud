@@ -383,7 +383,8 @@ export default function CreateServerPage() {
   // The body of the create call. The summary shows it as it will be sent, with the password masked;
   // the Create button sends it with the password.
   // Password login with a username creates that user next to the image's default account. The API
-  // hashes it, so the password itself never sits on the server's seed.
+  // hashes it, so the password itself never sits on the server's seed. root is accepted, with sshd
+  // opened to root password login; the form warns about it.
   const requestBody = (adminPass: string) => {
     const finalUserData = userDataSupported ? userData : ""
     return {
@@ -1094,11 +1095,23 @@ export default function CreateServerPage() {
                       />
                       <p className="text-xs text-muted-foreground">
                         {userDataSupported
-                          ? "With a username, a sudo login user is created via cloud-init (works on any cloud-init image). Without one, the password"
+                          ? "With a username, a sudo login user is created via cloud-init on the platform's images (Ubuntu, Debian, Arch). Without one, the password"
                           : "The password"}{" "}
                         is set on the image's default account (e.g.{" "}
-                        <span className="font-mono">ubuntu</span>/<span className="font-mono">root</span>) and needs an image that supports password login.
+                        <span className="font-mono">ubuntu</span>, <span className="font-mono">debian</span> or{" "}
+                        <span className="font-mono">cachyos</span>) and needs an image that supports password login.
                       </p>
+                      {userDataSupported && username.trim() === "root" && (
+                        <Alert data-testid="root-login-warning">
+                          <CircleAlert aria-hidden="true" />
+                          <AlertTitle>Root login over SSH with a password</AlertTitle>
+                          <AlertDescription>
+                            The server will accept root's password over SSH, and anything that can reach it can try to
+                            guess that password. For a safer server choose a normal username (it gets sudo), or cancel
+                            and use an SSH key pair instead.
+                          </AlertDescription>
+                        </Alert>
+                      )}
                     </div>
                   )}
                 </div>

@@ -32,6 +32,14 @@ import (
 // SeedISOPrefix names a platform-written seed CD on storage.
 const SeedISOPrefix = "pcseed-"
 
+// RootLoginSSHDDropIn and RootLoginSSHDConfig let root log in over SSH with the password or key of a create whose
+// login user is root. The drop-in sorts before every other in sshd_config.d (cloud-init writes 50-cloud-init.conf),
+// and sshd uses the first value of an option it reads.
+const (
+	RootLoginSSHDDropIn = "/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf"
+	RootLoginSSHDConfig = "PermitRootLogin yes\n"
+)
+
 // SeedSpec is what a seed says about one server.
 type SeedSpec struct {
 	InstanceID string
@@ -103,6 +111,20 @@ func RenderSeed(spec SeedSpec) (Seed, error) {
 			cc["chpasswd"] = map[string]any{"expire": false}
 		}
 	}
+	// root login with a password: every published image (Ubuntu, Debian, Arch) includes
+	// /etc/ssh/sshd_config.d/*.conf before its defaults, and OpenSSH's first value wins. The drop-in's name
+	// sorts before cloud-init's own 50-cloud-init.conf, so it beats PermitRootLogin prohibit-password.
+	// It is written by a vendor-data script part, not write_files/runcmd: cloud-init merges user-data lists
+	// before vendor-data first-list-wins, so a tenant user-data with its own write_files or runcmd would
+	// otherwise drop it. disable_root: false keeps cloud-init's cc_ssh from wrapping root's authorized_keys
+	// in a forced command.
+	rootScript := ""
+	if spec.LoginUser == "root" {
+		cc["disable_root"] = false
+		if spec.PasswordHash != "" {
+			rootScript = rootLoginScript()
+		}
+	}
 	if keys := splitKeys(spec.SSHKeys); len(keys) > 0 {
 		cc["ssh_authorized_keys"] = keys
 	}
@@ -111,12 +133,23 @@ func RenderSeed(spec SeedSpec) (Seed, error) {
 		return Seed{}, err
 	}
 	platform := "#cloud-config\n" + string(raw) + "\n"
-	if strings.TrimSpace(spec.OperatorVendorData) == "" {
+	if strings.TrimSpace(spec.OperatorVendorData) == "" && rootScript == "" {
 		out.VendorData = platform
 		return out, nil
 	}
-	out.VendorData, err = multipartVendorData(platform, spec.OperatorVendorData)
+	out.VendorData, err = multipartVendorData(platform, spec.OperatorVendorData, rootScript)
 	return out, err
+}
+
+// rootLoginScript is a vendor-data script part (scripts_vendor): it writes the drop-in and reloads sshd,
+// and cloud-init runs it whatever the tenant's user-data lists say. Fixed constants only, idempotent, and
+// the reload tolerates either unit name or none, so it never fails the boot.
+func rootLoginScript() string {
+	return "#!/bin/sh\n" +
+		"mkdir -p /etc/ssh/sshd_config.d\n" +
+		"cat > '" + RootLoginSSHDDropIn + "' <<'EOF'\n" + RootLoginSSHDConfig + "EOF\n" +
+		"chmod 0644 '" + RootLoginSSHDDropIn + "'\n" +
+		"systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || true\n"
 }
 
 func splitKeys(s string) []string {
@@ -129,19 +162,25 @@ func splitKeys(s string) []string {
 	return out
 }
 
-// multipartVendorData joins the platform's cloud-config and the operator's vendor-data in the one
-// file cloud-init reads: a MIME multipart, which it processes for vendor-data like for user-data.
-func multipartVendorData(platform, operator string) (string, error) {
+// multipartVendorData joins the platform's cloud-config, the operator's vendor-data (when set) and an
+// optional platform script part in the one file cloud-init reads: a MIME multipart, which it processes
+// for vendor-data like for user-data. A script part runs in scripts_vendor, apart from user-data lists.
+func multipartVendorData(platform, operator, script string) (string, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
-	opType := "text/x-shellscript"
-	if strings.HasPrefix(strings.TrimSpace(operator), "#cloud-config") {
-		opType = "text/cloud-config"
+	type mimePart struct{ typ, name, content string }
+	parts := []mimePart{{"text/cloud-config", "platform.cfg", platform}}
+	if strings.TrimSpace(operator) != "" {
+		opType := "text/x-shellscript"
+		if strings.HasPrefix(strings.TrimSpace(operator), "#cloud-config") {
+			opType = "text/cloud-config"
+		}
+		parts = append(parts, mimePart{opType, "operator", operator})
 	}
-	for _, p := range []struct{ typ, name, content string }{
-		{"text/cloud-config", "platform.cfg", platform},
-		{opType, "operator", operator},
-	} {
+	if script != "" {
+		parts = append(parts, mimePart{"text/x-shellscript", "platform-root-login.sh", script})
+	}
+	for _, p := range parts {
 		part, err := w.CreatePart(textproto.MIMEHeader{
 			"Content-Type":        {p.typ},
 			"Content-Disposition": {`attachment; filename="` + p.name + `"`},

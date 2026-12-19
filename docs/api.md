@@ -103,6 +103,15 @@ Servers page and server page refresh every 5 s while a server builds. A restart 
 lose it: another process resumes the job within about a minute (`PROXCLOUD_JOBS_LEASE_DURATION`). An install wired
 without the job store (tools, tests) still builds in the request and answers `200`.
 
+**Login user `root` (password create only).** `adminUser` is sent only with `adminPass`; there is no key-only create
+with a login user. When `adminUser` is `root`, the seed sets `disable_root: false` and delivers
+`/etc/ssh/sshd_config.d/00-proxcloud-root-login.conf` (`PermitRootLogin yes`) plus an sshd reload as a vendor-data
+script part, so sshd offers root's password even when the tenant's `userData` has its own `write_files` or `runcmd`
+(cloud-init merges those lists from user-data first). The `users` entry for `root` stays in vendor-data cloud-config: a
+tenant `userData` with its own `users` list wins, as for every other login user. Root password login over SSH is
+exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
+`root`.
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:
