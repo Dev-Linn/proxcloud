@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,13 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	ctx := t.Context()
 	db := freshPG(t)
 	enc := textcrypt.New("test-key")
+	// This scenario is a build whose BOM declares no store components: an enabled pair stays refused until a release's
+	// BOM declares them. withCurrentBOM answers a copy without them for this test and restores the embedded one after.
+	withCurrentBOM(t, func(b *platformlife.BOM) {
+		b.Components = slices.DeleteFunc(b.Components, func(c platformlife.Component) bool {
+			return c.Cluster == "workload" && (c.Feature == platformlife.FeatureObjectStore || c.Name == "services-gateway")
+		})
+	})
 	// Preflight now runs every check beside the store row: a fake Proxmox that refuses every read makes them fail.
 	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -433,6 +441,12 @@ func TestPlatformStoreClaimJournalPreserved(t *testing.T) {
 // enabled pair off to a bare disabled block and lets a Remove or an apply with the pair off pass the store refusal;
 // it never enables or edits an enabled pair and never accepts a run whose settings keep the pair enabled.
 func TestPlatformDeleteDataApproval(t *testing.T) {
+	// As in TestPlatformObjectStorePreservation: a build whose BOM declares no store components keeps the pair refused.
+	withCurrentBOM(t, func(b *platformlife.BOM) {
+		b.Components = slices.DeleteFunc(b.Components, func(c platformlife.Component) bool {
+			return c.Cluster == "workload" && (c.Feature == platformlife.FeatureObjectStore || c.Name == "services-gateway")
+		})
+	})
 	ctx := t.Context()
 	db := freshPG(t)
 	enc := textcrypt.New("test-key")

@@ -23,7 +23,7 @@ func withStoreGateway(t *testing.T, base *BOM) *BOM {
 }
 
 func TestStoreGatewayIsNotAnUnconditionalApplication(t *testing.T) {
-	base := embedded(t)
+	base := withoutStores(t, embedded(t))
 	b := withStoreGateway(t, base)
 	if err := b.Validate(); err != nil {
 		t.Fatal(err)
@@ -42,8 +42,10 @@ func TestStoreGatewayIsNotAnUnconditionalApplication(t *testing.T) {
 			t.Fatalf("enabled object storage must select both stores and the gateway, sandbox mode %q", spec.sandboxMode())
 		}
 	}
-	if changes := Classify(base, b); len(changes) != 3 || slices.ContainsFunc(changes, func(c PlanChange) bool { return c.Class != ClassRefused }) {
-		t.Fatal("declaring storage must not permit adding it to an installed platform")
+	if changes := Classify(base, b); len(changes) != 3 || slices.ContainsFunc(changes, func(c PlanChange) bool {
+		return c.Class != ClassAdded || c.Blocking != "" || !strings.Contains(c.Impact, "only when the settings ask for it")
+	}) {
+		t.Fatal("declaring storage must add the pair and the gateway only as the objectstore feature")
 	}
 }
 
@@ -121,9 +123,9 @@ func TestStoreGatewayRequiresUnambiguousRoles(t *testing.T) {
 }
 
 func TestStoreGatewayRoles(t *testing.T) {
-	base := embedded(t)
+	base := withoutStores(t, embedded(t))
 	full := withStoreGateway(t, base)
-	for _, absent := range []*BOM{nil, base, withObjectStores(t, base), full.For(Spec{}), full.For(Spec{Sandbox: sharedSandbox()})} {
+	for _, absent := range []*BOM{nil, base, withObjectStores(t, base), full.For(Spec{}), full.For(Spec{Sandbox: sharedSandbox()}), withoutStores(t, full)} {
 		if got, err := absent.storeGateway(); err == nil || got != (storeGatewayRoute{}) {
 			t.Fatal("an incomplete or unselected gateway produced a route")
 		}

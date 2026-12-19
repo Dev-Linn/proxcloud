@@ -616,16 +616,21 @@ func Classify(from, to *BOM) []PlanChange {
 			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
 				Impact: "New in this release: the CloudNativePG barman-cloud backup plugin (" + t.Chart.Name + " " + t.Chart.Version + ") is applied in " + namespace + " in its wave, " +
 					"with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."})
-		case f == nil && t.Feature != "" && ownPackage(t.Chart.Repo):
-			// The one addition an upgrade makes: a chart of our own that only an installation whose settings ask for
-			// its feature renders (BOM.For). For every other installation the move changes nothing of it.
+		case f == nil && (t.Feature != "" && (ownPackage(t.Chart.Repo) || t.Feature == FeatureObjectStore) || t.Name == servicesGateway && to.Feature(FeatureObjectStore) != nil):
+			// An addition an upgrade makes: a chart rendered only for an installation whose settings ask for its
+			// feature (BOM.For). For every other installation the move changes nothing of it. The object store pair is
+			// a third-party chart (rustfs) and its gateway front follows the same feature: the pair is added together
+			// and the gateway only with both stores declared.
 			wave := t.Wave
-			setting := t.Feature
-			if t.Feature == FeatureObjectStore {
+			feature, setting := t.Feature, t.Feature
+			if setting == FeatureObjectStore || feature == "" {
 				setting = "objectStore"
 			}
+			if feature == "" {
+				feature = FeatureObjectStore
+			}
 			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
-				Impact: "New in this release, and rendered only when the settings ask for it (feature " + t.Feature + ", spec." + setting + "): nothing is synced for it on a " +
+				Impact: "New in this release, and rendered only when the settings ask for it (feature " + feature + ", spec." + setting + "): nothing is synced for it on a " +
 					"platform whose settings do not. No pod of a tenant restarts and no machine is replaced."})
 		case f == nil:
 			refuse(t, "", t.Chart.Version, "a component is added to an installed platform only by a later release")

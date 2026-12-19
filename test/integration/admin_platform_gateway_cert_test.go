@@ -114,7 +114,8 @@ func TestPlatformGatewayCertificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		rawEvents, _ = json.Marshal(events)
-		if strings.Contains(string(rawEvents), "storeAcme.cloudflare") || time.Now().After(deadline) {
+		// The exact field: other tests of the package write PLATFORM_INSTALLATION events too, and the write is async.
+		if strings.Contains(string(rawEvents), `"storeAcme.cloudflare.stored"`) || time.Now().After(deadline) {
 			break
 		}
 	}

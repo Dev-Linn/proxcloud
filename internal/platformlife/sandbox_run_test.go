@@ -295,7 +295,8 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 	if classes["seed/"+ClusterName] != ClassChart || classes["workload/sandbox"] != ClassAdded ||
 		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || classes["seed/capi"] != ClassChart || classes["workload/capi-tenant"] != ClassChart ||
 		classes["workload/platform"] != ClassChart || classes["/images.capmox"] != ClassProviderImage || classes["/images.clusterctl"] != ClassProviderImage ||
-		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded || len(classes) != 11 {
+		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded ||
+		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || len(classes) != 14 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 
@@ -308,7 +309,7 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 		t.Fatalf("status %+v, cluster stage %+v", in.Status.BOM, p.stage(stageCluster))
 	}
 	if len(p.pve.pools)+len(p.pve.acl)+len(p.pve.tokens) != 0 || p.seed.obj(sandboxApp) != nil || in.Status.Sandbox != nil || len(p.sites) != 0 ||
-		in.Status.Providers == nil || in.Status.Providers.Sandbox != "" || len(in.Status.Components) != len(cur.Components)-1 {
+		in.Status.Providers == nil || in.Status.Providers.Sandbox != "" || len(in.Status.Components) != len(withoutStores(t, cur.BOM).Components)-1 {
 		t.Fatalf("pools %v, acl %v, sandbox %+v, providers %+v, %d components", p.pve.pools, p.pve.acl, in.Status.Sandbox, in.Status.Providers, len(in.Status.Components))
 	}
 	for _, c := range in.Status.Components {
@@ -353,7 +354,7 @@ func TestApplyWithoutSandboxWritesNothingOfIt(t *testing.T) {
 	}
 	_, in, _ := p.state.snapshot()
 	if len(p.pve.pools)+len(p.pve.acl)+len(p.pve.tokens) != 0 || p.seed.obj(sandboxApp) != nil || in.Status.Sandbox != nil ||
-		p.wl.obj(seedNS+"sandbox-system/secrets/sandbox-proxy-tls") != nil || len(in.Status.Components) != len(in2bom(t).Components)-1 {
+		p.wl.obj(seedNS+"sandbox-system/secrets/sandbox-proxy-tls") != nil || len(in.Status.Components) != len(withoutStores(t, in2bom(t)).Components)-1 {
 		t.Fatalf("pools %v, acl %v, status %+v, %d components", p.pve.pools, p.pve.acl, in.Status.Sandbox, len(in.Status.Components))
 	}
 	// The provider side as well: no sandbox settings on the Proxmox provider, the two tenant providers and no third,
@@ -487,7 +488,7 @@ func TestApplyBuildsTheSeparateSandbox(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	// No Application of the sandbox chart on the platform cluster, and no sandbox group in it.
-	if p.seed.obj(sandboxApp) != nil || len(in.Status.Components) != len(in2bom(t).Components)-1 {
+	if p.seed.obj(sandboxApp) != nil || len(in.Status.Components) != len(withoutStores(t, in2bom(t)).Components)-1 {
 		t.Errorf("separate renders the sandbox chart on the platform cluster")
 	}
 	p.leaks(t, sec.Sandbox.Secret)

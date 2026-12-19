@@ -138,6 +138,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"/seed-etcd-snapshot", "/seed-k3s-config", "/seed-k3s-binary", "/images.kubeVip", "/images.clusterctl", "/images.capmox",
 		"/tenantCharts.database"}
 	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
+	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
+	gateway := "workload/services-gateway"
 	platform := "/tenantCharts.kubernetes"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{}
@@ -151,19 +153,19 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant", "workload/platform", sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, sandbox})
 		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
 			// From 0.12.0-rc.1 the three platform chart rows move instead (seed/capi, workload/capi-tenant, workload/platform).
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant", "workload/platform", sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, sandbox})
 		case strings.HasPrefix(release, "0.14."):
 			// From 0.14.1 the tenant chart already is 0.1.21: only the sandbox row.
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman, sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman}, stores, []string{gateway, sandbox})
 		case release == "0.15.0-rc.1":
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
-			allowed[release] = slices.Concat(pins, []string{barman, sandbox})
+			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
 		default:
 			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones: the pinned rows and the plugin alone.
-			allowed[release] = slices.Concat(pins, []string{barman})
+			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -775,5 +777,62 @@ func TestBarmanCloudAdditionRequiresCnpgNamespace(t *testing.T) {
 	}
 	if !refused {
 		t.Fatal("barman-cloud outside cnpg's namespace was not refused")
+	}
+}
+
+// The object store pair and the gateway that fronts them are the added rows of an upgrade to a BOM that declares them:
+// class added, rendered only with spec.objectStore, and nothing else of the move restarts another component's pods.
+// The waves put the stores after cilium and proxmox-csi and the gateway after both stores.
+func TestObjectStoreAdditionsPlan(t *testing.T) {
+	// This build is read as a release (0.16.0), so the development-BOM block does not mix in: the move is planned.
+	curEmb, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := copyBOM(curEmb.BOM)
+	cur.Release = "0.16.0"
+	overrideCurrent(t, Embedded{SHA256: curEmb.SHA256, BOM: cur})
+	without := withoutStores(t, cur)
+	// The "from" platform is one installed by a release before it, on the same Kubernetes pins.
+	from := copyBOM(without)
+	from.Release = "0.15.3"
+	ref := BOMRef{Release: from.Release, SHA256: "before-stores"}
+	overridePrevious(t, from.Release, Embedded{SHA256: ref.SHA256, BOM: from})
+	in := installed(&ref)
+	in.Spec.NodeImage.Mode = ImageBOM
+	p, err := PlanFor(in, "")
+	if err != nil || p.Upgrade == nil || !p.Upgrade.Allowed || len(p.Upgrade.Blocking) != 0 {
+		t.Fatalf("the move to the store declaration: %+v, %v", p.Upgrade, err)
+	}
+	rows := map[string]PlanChange{}
+	var added []string
+	for _, c := range p.Upgrade.Changes {
+		rows[c.Cluster+"/"+c.Name] = c
+		if c.Class != ClassAdded {
+			continue
+		}
+		added = append(added, c.Cluster+"/"+c.Name)
+		if c.From != "" || c.To == "" || c.Stage != stageWorkloadPlatform || c.Wave == nil ||
+			!strings.Contains(c.Impact, "only when the settings ask for it") || !strings.Contains(c.Impact, "spec.objectStore") ||
+			!strings.Contains(c.Impact, "No pod of a tenant restarts and no machine is replaced") {
+			t.Errorf("%s added: %+v", c.Cluster+"/"+c.Name, c)
+		}
+	}
+	if len(added) != 3 || !slices.Contains(added, "workload/objectstore") || !slices.Contains(added, "workload/objectstore-internal") || !slices.Contains(added, "workload/services-gateway") {
+		t.Fatalf("added rows %v, want the pair and the gateway", added)
+	}
+	cilium, csi := comp(t, without, ClusterWorkload, "cilium"), comp(t, without, ClusterWorkload, "proxmox-csi")
+	tenant, internal, gateway := comp(t, cur, ClusterWorkload, objectStoreTenant), comp(t, cur, ClusterWorkload, objectStoreInternal), comp(t, cur, ClusterWorkload, servicesGateway)
+	if tenant.Wave <= cilium.Wave || tenant.Wave <= csi.Wave || internal.Wave <= cilium.Wave || internal.Wave <= csi.Wave {
+		t.Errorf("stores (waves %d, %d) must follow cilium (%d) and proxmox-csi (%d)", tenant.Wave, internal.Wave, cilium.Wave, csi.Wave)
+	}
+	if gateway.Wave <= max(tenant.Wave, internal.Wave) {
+		t.Errorf("gateway wave %d must follow both stores (%d, %d)", gateway.Wave, tenant.Wave, internal.Wave)
+	}
+	// A gateway declaration without the stores is refused by Validate.
+	bad := copyBOM(cur)
+	bad.Components = slices.DeleteFunc(bad.Components, func(c Component) bool { return c.Feature == FeatureObjectStore })
+	if err := bad.Validate(); err == nil {
+		t.Fatal("a gateway with no stores validated")
 	}
 }

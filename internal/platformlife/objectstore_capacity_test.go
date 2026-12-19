@@ -20,6 +20,7 @@ type capacityFixture struct {
 
 func storeCapacityFixture(t *testing.T, shared int) capacityFixture {
 	t.Helper()
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
 	_, in, _ := gatewayPreviewFixture(t)
 	g := &in.Spec.Clusters[0].NodeGroups[0]
 	g.Nodes, g.Count = []string{"pve2", "pve1"}, 3

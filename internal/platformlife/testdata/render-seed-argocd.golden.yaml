@@ -660,7 +660,7 @@ applications:
         chart: plugin-barman-cloud
         helm:
           releaseName: barman-cloud
-        repoURL: https://cloudnative-pg.github.io/charts
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 0.8.1
       syncPolicy:
         automated:
@@ -1013,7 +1013,6 @@ projects:
       sourceRepos:
         - ghcr.io/mutex-solutions/charts-mirror
         - ghcr.io/mutex-solutions/charts
-        - https://cloudnative-pg.github.io/charts
   - apiVersion: argoproj.io/v1alpha1
     kind: AppProject
     metadata:

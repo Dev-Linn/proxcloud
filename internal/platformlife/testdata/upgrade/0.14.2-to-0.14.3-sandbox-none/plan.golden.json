@@ -53,6 +53,33 @@
       "stage": "workload-platform",
       "wave": 1,
       "impact": "New in this release: the CloudNativePG barman-cloud backup plugin (plugin-barman-cloud 0.8.1) is applied in cnpg-system in its wave, with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "objectstore",
+      "to": "1.0.7",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "objectstore-internal",
+      "to": "1.0.7",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "services-gateway",
+      "to": "0.3.0",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 3,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
     }
   ],
   "blocking": []

@@ -1781,8 +1781,10 @@ lists the row as an item in state `warn` and goes on.
 
 #### Optional stateful components: feature selection and the delete-data approval
 
-**The lifecycle rule of a stateful feature is in this build; the shipped bill of materials declares none, and no
-installation can select one from it.** ADR 0009
+**The lifecycle rule of a stateful feature is in this build, and the shipped bill of materials declares the
+`objectstore` feature's components. A platform whose settings do not enable `spec.objectStore` renders none of them,
+and an upgrade adds them (class `added`) to an installed platform only as components that render with that setting.**
+ADR 0009
 ([A11](adr/0009-managed-services-platform-lifecycle.md#a11-optional-stateful-platform-components)) is the rule.
 Three pieces are in this build:
 
@@ -1790,12 +1792,13 @@ Three pieces are in this build:
   follows the settings (`Spec.enabledFeatures`, `BOM.For`): placement `shared` with `spec.sandbox` selects the
   `sandbox` component; an enabled `spec.objectStore` block selects the two `objectstore` components and the
   `services-gateway` that fronts them. An unselected feature's components and the gateway are left out of the
-  render. The shipped BOM (`deploy/platform/platform-bom.yaml`) declares no `objectstore` component, so an enabled
-  store block selects nothing until a release's BOM names them, and this build still refuses to provision one
-  (below).
+  render. The shipped BOM (`deploy/platform/platform-bom.yaml`) declares the two `objectstore` components and
+  `services-gateway`, so an enabled store block selects all three and the run provisions them; a BOM without them
+  (a release before the one that pins them) still refuses an enabled block.
 - **Capacity.** The Check row `capacity` adds the selected optional stateful components of the `system` group to
   each system node's planned memory, `statefulComponentMiB` (`512` MiB) for each component, on every node of the
-  group (they may share a node). An unselected component adds nothing; the shipped BOM has none selected.
+  group (they may share a node). An unselected component adds nothing; the shipped BOM counts the pair only with
+  `spec.objectStore` enabled.
 - **The "delete the data" approval.** A save, an apply or a Remove that would drop a store block the operator's
   records is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
   data"` (`DeleteDataApproval`, any other value `400 invalid_delete_data`), after a backup of their own. On a save of
@@ -1876,9 +1879,12 @@ so clients that pinned the old one must re-import it. The `object-store-tls` Che
 message verbatim. The Check rows report both stores
 Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
-outside the host. A BOM that declares no store components (the shipped one) still refuses an enabled block, and the
-claims are not created until BOM1 adds the component pins: the RustFS image must be a digest-pinned
-`image.rustfs.tag` in the component's BOM values.
+outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
+them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
+`images.rustfs` as the digest-pinned RustFS server image the renderer writes into `image.rustfs.repository` and
+`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.0). The chart mirror manifest
+(`deploy/platform/charts-mirror.yaml`) lists `rustfs` 1.0.7; once the mirror publishes it, the BOM components move to
+`ghcr.io/mutex-solutions/charts-mirror/rustfs` with the run's manifest digest.
 
 #### The isolation check and the provider sync
 
@@ -4540,11 +4546,11 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   ([Sandboxes on the platform](#sandboxes-on-the-platform)). Not built for it: an operator's own
   certificate, a sandbox registry with custom templates and template updates between releases, an
   egress address or a network of the sandboxes' own, and an upgrade in place of `pc-sandbox`.
-- **Optional stateful components beyond the sandboxes are not offered by the shipped BOM.** The lifecycle rule and
-  the run path for object storage are in this build
-  ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)),
-  but the shipped BOM declares no `objectstore` component, so no store is provisioned until the BOM pins the charts,
-  and the admin page sends no `deleteData` approval.
+- **Optional stateful components beyond the sandboxes.** The lifecycle rule, the run path and the BOM declaration for
+  object storage are in this build
+  ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)):
+  `objectstore`, `objectstore-internal` and `services-gateway` render only with `spec.objectStore` enabled, and the
+  admin page sends no `deleteData` approval (it is the API field).
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one

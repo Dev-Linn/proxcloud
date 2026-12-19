@@ -51,12 +51,22 @@ func TestPreserveObjectStoreApproval(t *testing.T) {
 	if err := s.PreserveObjectStore(&stored, true); err != nil || !s.ObjectStore.equal(&off) {
 		t.Errorf("approved off: %v %+v", err, s.ObjectStore)
 	}
-	// The approval cannot create or change an enabled pair.
-	for _, prev := range []*ObjectStoreSpec{nil, {}, &off} {
+	// The approval cannot create or change an enabled pair: over a disabled block it is refused, and over a missing
+	// one only the BOM's own store declaration decides (this release's BOM declares the store components, so a new
+	// installation may turn the pair on without any approval; a BOM without them refuses it whatever the approval).
+	for _, prev := range []*ObjectStoreSpec{{}, &off} {
 		st := Spec{ObjectStore: prev}
 		req := Spec{ObjectStore: &on}
 		if err := req.PreserveObjectStore(&st, true); err != ErrObjectStorePreserved {
 			t.Errorf("approval enabled a pair over %+v: %v", prev, err)
+		}
+	}
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
+	for _, prev := range []*ObjectStoreSpec{nil, {}, &off} {
+		st := Spec{ObjectStore: prev}
+		req := Spec{ObjectStore: &on}
+		if err := req.PreserveObjectStore(&st, true); err != ErrObjectStorePreserved {
+			t.Errorf("a BOM without the store components enabled a pair over %+v: %v", prev, err)
 		}
 	}
 	// Missing still keeps the stored block, approval or not.
@@ -90,8 +100,8 @@ func TestDropStoreRecords(t *testing.T) {
 // Feature selection from the settings: BOM.For selects the object store pair and the services gateway only when the
 // store block is enabled, the sandbox chart only with shared sandboxes, and both together when both are on.
 func TestFeatureSelectionFromSettings(t *testing.T) {
-	base := embedded(t)
-	b := withStoreGateway(t, base) // both stores, the gateway, and the shipped sandbox chart
+	base := withoutStores(t, embedded(t)) // a BOM of a release that does not declare the store components
+	b := withStoreGateway(t, base)        // both stores, the gateway, and the shipped sandbox chart
 	if err := b.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +188,8 @@ func TestStatefulSystemMemory(t *testing.T) {
 // A run with the deleteData approval goes past the object_store_preserved refusal and deletes the store's data. Without
 // it the run is refused exactly as before. The approval never lets a run that keeps or enables the stores proceed.
 func TestDeleteDataApprovalGatesRuns(t *testing.T) {
+	// A build whose BOM declares no store components keeps every recorded pair blocked; its BOM is the gate here.
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
 	store := func(in *Installation) {
 		in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true, TenantSizeGiB: 100, InternalCapacityGiB: 50}
 		in.Status.Components = []ComponentStatus{{Name: "cilium", Cluster: ClusterWorkload}, {Name: objectStoreTenant, Cluster: ClusterWorkload}}

@@ -76,6 +76,24 @@
     },
     {
       "cluster": "workload",
+      "name": "objectstore",
+      "to": "1.0.7",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "objectstore-internal",
+      "to": "1.0.7",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
       "name": "platform",
       "from": "0.1.3",
       "to": "0.1.4",
@@ -83,6 +101,15 @@
       "stage": "workload-platform",
       "wave": 3,
       "impact": "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "workload",
+      "name": "services-gateway",
+      "to": "0.3.0",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 3,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
     },
     {
       "cluster": "workload",

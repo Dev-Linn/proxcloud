@@ -9,13 +9,14 @@ import (
 
 func gatewayPreviewFixture(t *testing.T) (*BOM, *Installation, string) {
 	t.Helper()
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
 	in := validInstallation(t)
 	in.ID = inID
 	in.Spec.ObjectStore = &ObjectStoreSpec{
 		Enabled: true, TenantSizeGiB: 100, InternalCapacityGiB: 50, StorageProfile: "std",
 		Host: "s3.example.invalid", GatewayIP: "10.200.200.205", TLSSecretRef: "edge.tls", PathStyle: true,
 	}
-	return withStoreGateway(t, embedded(t)), in, "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
+	return withStoreGateway(t, withoutStores(t, embedded(t))), in, "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
 }
 
 func TestStoreGatewayValues(t *testing.T) {
@@ -111,7 +112,7 @@ func TestStoreGatewayValuesRefused(t *testing.T) {
 	if ns, values, err := storeGatewayValues(b, nil, "example.invalid", image); err == nil || ns != "" || values != nil {
 		t.Fatal("no installation supplied")
 	}
-	for _, incomplete := range []*BOM{nil, embedded(t), b.For(Spec{}), withObjectStores(t, plain(t))} {
+	for _, incomplete := range []*BOM{nil, withoutStores(t, embedded(t)), b.For(Spec{}), withObjectStores(t, plain(t))} {
 		if ns, values, err := storeGatewayValues(incomplete, in, "example.invalid", image); err == nil || ns != "" || values != nil {
 			t.Fatal("a missing or filtered declaration returned a preview")
 		}

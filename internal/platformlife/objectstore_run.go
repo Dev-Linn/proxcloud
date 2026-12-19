@@ -142,15 +142,30 @@ func storeImageTag(c Component) (string, error) {
 	return "", errStoreImagePin
 }
 
+// imageRepository splits a digest-pinned image reference (<repo>:<tag>@<digest>) into the chart's image.rustfs.repository
+// and the tag+digest the chart renders as repository:tag. "" when ref is not pinned that way.
+func imageRepository(ref string) (repository, tag string) {
+	name, digest, ok := strings.Cut(ref, "@")
+	i := strings.LastIndex(name, ":")
+	if !ok || i <= 0 || !sha256Digest.MatchString(digest) {
+		return "", ref
+	}
+	return name[:i], name[i+1:] + "@" + digest
+}
+
 // storeChartValues are the overrides the run gives a RustFS store chart: standalone mode on one existing claim
 // (created by the run, with helm.sh/resource-policy keep and the proxcloud.io annotations), console off, no ingress, no
 // service-account token, the system-group placement, the disabled FTPS/WebDAV/FTP/SFTP listeners (the 1.0.7 default
 // build compiles them in; they stay off unless set), and the given existing Secret for root credentials.
 func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, error) {
 	tag, err := storeImageTag(c)
+	if err != nil && b.Images.Rustfs != "" {
+		tag, err = b.Images.Rustfs, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	repository, ref := imageRepository(tag)
 	placement := placementValues(GroupSystem)
 	nodeSelector := placement["nodeSelector"]
 	tolerations := placement["tolerations"]
@@ -159,15 +174,17 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 		"mode":             map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}},
 		"replicaCount":     1,
 		"existingClaim":    map[string]any{"dataClaim": c.Name + "-data"},
-		"image":            map[string]any{"rustfs": map[string]any{"tag": tag}},
-		"secret":           map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
-		"serviceAccount":   map[string]any{"automount": false},
-		"ingress":          map[string]any{"enabled": false},
-		"nodeSelector":     nodeSelector,
-		"tolerations":      tolerations,
-		"resources":        map[string]any{"requests": map[string]any{"cpu": "250m", "memory": "512Mi"}, "limits": map[string]any{"memory": "2Gi"}},
+		// The chart's init container (mkdir of the data path) runs the same pinned image: its default is busybox:stable.
+		"image": map[string]any{"rustfs": map[string]any{"repository": repository, "tag": ref},
+			"initImage": map[string]any{"repository": repository, "tag": ref}},
+		"secret":         map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
+		"serviceAccount": map[string]any{"automount": false},
+		"ingress":        map[string]any{"enabled": false},
+		"nodeSelector":   nodeSelector,
+		"tolerations":    tolerations,
+		"resources":      map[string]any{"requests": map[string]any{"cpu": "250m", "memory": "512Mi"}, "limits": map[string]any{"memory": "2Gi"}},
 		"config": map[string]any{"rustfs": map[string]any{
-			"obs_log_directory": "", "console_enable": "false", "logger_level": storeLogLevel, "environment": "production",
+			"obs_log_directory": "", "console_enable": "false", "log_level": storeLogLevel, "obs_environment": "production",
 		}},
 		"extraEnv": []any{
 			map[string]any{"name": "RUSTFS_FTP_ENABLE", "value": "false"},

@@ -19,6 +19,8 @@ type pendingFixture struct {
 
 func newPendingFixture(t *testing.T) pendingFixture {
 	t.Helper()
+	// The receipt comparison proves it leaves the pairing blocked: a BOM that declines the store feature is that gate.
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
 	b, in, _ := gatewayPreviewFixture(t)
 	in.Spec.ObjectStore.InternalCapacityGiB = 1024
 	p := pendingStorePair{

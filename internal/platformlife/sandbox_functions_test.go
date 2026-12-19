@@ -1047,8 +1047,14 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	}
 	platform = append(platform, "workload/barman-cloud ("+ClassAdded+")")
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
-		platform = append(platform, "workload/capi-tenant ("+ClassChart+")", "workload/platform ("+ClassChart+")")
+		platform = append(platform, "workload/capi-tenant ("+ClassChart+")")
 	}
+	// The object store pair (feature objectstore, added from a BOM without it) and the gateway that fronts them.
+	platform = append(platform, "workload/objectstore ("+ClassAdded+")", "workload/objectstore-internal ("+ClassAdded+")")
+	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
+		platform = append(platform, "workload/platform ("+ClassChart+")")
+	}
+	platform = append(platform, "workload/services-gateway ("+ClassAdded+")")
 	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}

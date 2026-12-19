@@ -4,11 +4,8 @@
   (`feat(databases): back up databases to the platform's object store`). The platform BOM pins `database-cluster`
   0.5.3 (path-style base restore) and adds the CloudNativePG `plugin-barman-cloud` 0.8.1 component
   (`barman-cloud`, in `cnpg-system`, the same wave as `cnpg`; an upgrade adds it to an installed platform as class
-  added). Its entry is in `deploy/platform/charts-mirror.yaml`; the BOM pin currently still names the upstream
-  `https://cloudnative-pg.github.io/charts` repository with the upstream index digest, because the mirror does not
-  serve `plugin-barman-cloud` 0.8.1 yet: per docs/ci-release.md, "A new version of a mirrored chart" (here a new
-  chart in the mirror), an owner tags the merge commit on `main` `charts-mirror-v3` to publish it, and a follow-up
-  pin change moves the component to `ghcr.io/mutex-solutions/charts-mirror` with the manifest digest of that run.
+  added), pinned from the chart mirror (`ghcr.io/mutex-solutions/charts-mirror`, entry in
+  `deploy/platform/charts-mirror.yaml`).
   With `spec.objectStore` enabled the register stage writes the Databases provider's `config.database.backup` block
   (`platformManaged: true`, endpoint the internal store's in-cluster Service in the BOM's internal store namespace,
   bucket `cnpg-backups`, prefix `projects`, `storeNamespace`, `adminApiUrl` `https://<s3 host>:9444`, path-style)

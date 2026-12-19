@@ -8,7 +8,10 @@ import (
 
 func TestObjectStoreLifecycleRefusals(t *testing.T) {
 	for name, mark := range map[string]func(*Installation){
-		"desired pair only": func(in *Installation) { in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true} },
+		"desired pair only on a BOM without the store components": func(in *Installation) {
+			in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+			overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
+		},
 		"unknown send outcome": func(in *Installation) {
 			in.Status.StoreClaims = &StoreClaimJournal{Tenant: StoreClaimReceipt{Sent: true}}
 		},

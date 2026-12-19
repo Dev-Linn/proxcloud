@@ -7,19 +7,30 @@ import (
 	"testing"
 )
 
-// A declaration fixture only: borrow the shape of an existing mirror pin, never fetch or install a chart.
+// withoutStores is b with the object store components and their gateway taken out: a BOM of a release that does not
+// declare the objectstore feature, on which the declaration fixtures below are built.
+func withoutStores(t *testing.T, b *BOM) *BOM {
+	t.Helper()
+	out := copyBOM(b)
+	out.Components = slices.DeleteFunc(out.Components, func(c Component) bool {
+		return c.Cluster == ClusterWorkload && (c.Name == objectStoreTenant || c.Name == objectStoreInternal || c.Name == servicesGateway)
+	})
+	return out
+}
+
+// A declaration fixture only: borrow the shape of an existing mirror pin, never fetch or install a chart. The returned
+// BOM holds the two stores in fixture namespaces and no gateway (withStoreGateway adds it), whatever the base names.
 func withObjectStores(t *testing.T, b *BOM) *BOM {
 	t.Helper()
-	out := *b
-	out.Components = slices.Clone(b.Components)
+	out := withoutStores(t, b)
 	chart := comp(t, b, ClusterWorkload, "cnpg").Chart
-	chart.Name = "rustfs"
+	chart.Name, chart.Repo = "rustfs", mirrorRepo
 	for _, name := range []string{"objectstore", "objectstore-internal"} {
 		out.Components = append(out.Components, Component{Name: name, Feature: "objectstore", Chart: chart,
 			Cluster: ClusterWorkload, Install: InstallApplication, Group: GroupSystem, Stateful: true,
 			Namespace: name, Wave: b.Components[len(b.Components)-1].Wave + 1})
 	}
-	return &out
+	return out
 }
 
 func TestObjectStoreDeclarations(t *testing.T) {
@@ -28,9 +39,12 @@ func TestObjectStoreDeclarations(t *testing.T) {
 	if err := b.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	// Declaring an optional chart is not permission to add it to an installed platform.
-	if changes := Classify(base, b); len(changes) != 2 || changes[0].Class != ClassRefused || changes[1].Class != ClassRefused {
-		t.Fatalf("upgrade to an unimplemented feature: %+v", changes)
+	// Declaring the paired stores adds them to an installed platform only as the objectstore feature: class added,
+	// rendered only when the settings ask for it, and never refused.
+	from := withoutStores(t, base)
+	if changes := Classify(from, b); len(changes) != 2 || changes[0].Class != ClassAdded || changes[1].Class != ClassAdded ||
+		!strings.Contains(changes[0].Impact, "only when the settings ask for it") || !strings.Contains(changes[0].Impact, "spec.objectStore") {
+		t.Fatalf("upgrade to the objectstore feature: %+v", changes)
 	}
 	for name, edit := range map[string]func(*Component){
 		"unmarked":         func(c *Component) { c.Feature = "" },
@@ -51,7 +65,7 @@ func TestObjectStoreDeclarations(t *testing.T) {
 			bad := withObjectStores(t, base)
 			bad.Release = "0.0.0-dev"
 			// Mutate both so that a mismatched pair alone cannot make the test pass.
-			for i := len(base.Components); i < len(bad.Components); i++ {
+			for i := len(from.Components); i < len(bad.Components); i++ {
 				edit(&bad.Components[i])
 			}
 			want := "feature"
@@ -65,7 +79,7 @@ func TestObjectStoreDeclarations(t *testing.T) {
 	}
 	for name, edit := range map[string]func(*BOM){
 		"missing internal":          func(b *BOM) { b.Components = b.Components[:len(b.Components)-1] },
-		"missing tenant":            func(b *BOM) { b.Components = slices.Delete(b.Components, len(base.Components), len(base.Components)+1) },
+		"missing tenant":            func(b *BOM) { b.Components = slices.Delete(b.Components, len(from.Components), len(from.Components)+1) },
 		"shared namespace":          func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "objectstore" },
 		"tenant namespace in use":   func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore").Namespace = "kamaji-system" },
 		"internal namespace in use": func(b *BOM) { comp(t, b, ClusterWorkload, "objectstore-internal").Namespace = "kamaji-system" },
@@ -103,7 +117,7 @@ func TestObjectStoreDedicatedNamespaces(t *testing.T) {
 }
 
 func TestObjectStoreSelection(t *testing.T) {
-	for _, base := range []*BOM{plain(t), embedded(t)} {
+	for _, base := range []*BOM{withoutStores(t, plain(t)), withoutStores(t, embedded(t))} {
 		b := withObjectStores(t, base)
 		for _, sb := range []*SandboxSpec{nil, sharedSandbox(), separateSandbox()} {
 			spec, in := Spec{Sandbox: sb}, renderInput()
@@ -115,8 +129,18 @@ func TestObjectStoreSelection(t *testing.T) {
 				t.Fatalf("store declarations changed the BOM or rendering for sandbox mode %q", spec.sandboxMode())
 			}
 		}
-		want := append(plain(t).Components, b.Components[len(base.Components):]...)
-		if !reflect.DeepEqual(b.forFeatures(FeatureObjectStore).Components, want) {
+		// Object storage alone selects the two stores and nothing of the sandbox feature.
+		var want []string
+		for _, c := range b.forFeatures(FeatureObjectStore).Components {
+			want = append(want, c.Cluster+"/"+c.Name)
+		}
+		for _, c := range base.For(Spec{}).Components {
+			if !slices.Contains(want, c.Cluster+"/"+c.Name) {
+				t.Errorf("object storage alone dropped %s/%s", c.Cluster, c.Name)
+			}
+		}
+		got := b.forFeatures(FeatureObjectStore)
+		if len(got.Components) != len(base.For(Spec{}).Components)+2 || got.Feature(FeatureSandbox) != nil {
 			t.Error("object storage alone must select both stores, not the sandbox")
 		}
 		if b.forFeatures(FeatureSandbox, FeatureObjectStore) != b {

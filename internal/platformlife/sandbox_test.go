@@ -509,12 +509,15 @@ func TestSandboxFeatureComponent(t *testing.T) {
 	}
 	none, shared, separate := validInstallation(t).Spec, validInstallation(t).Spec, validInstallation(t).Spec
 	shared.Sandbox, separate.Sandbox = sharedSandbox(), separateSandbox()
-	if got := b.For(shared); got != b {
-		t.Error("shared renders every component")
+	// Shared sandboxes select the sandbox chart, and nothing of the object store the settings did not enable.
+	if got := b.For(shared); got == b || got.Feature(FeatureSandbox) == nil || got.Feature(FeatureObjectStore) != nil {
+		t.Error("shared must select the sandbox chart alone")
 	}
+	// Without the sandbox chart, and the store pair and gateway the settings do not ask for either.
+	base := withoutStores(t, b)
 	for name, s := range map[string]Spec{"no block": none, "separate": separate} {
 		got := b.For(s)
-		if got.Feature(FeatureSandbox) != nil || len(got.Components) != len(b.Components)-1 || b.Feature(FeatureSandbox) == nil {
+		if got.Feature(FeatureSandbox) != nil || len(got.Components) != len(base.Components)-1 || b.Feature(FeatureSandbox) == nil {
 			t.Errorf("%s: %d components of %d", name, len(got.Components), len(b.Components))
 		}
 	}
@@ -523,8 +526,11 @@ func TestSandboxFeatureComponent(t *testing.T) {
 	}
 
 	// Classify: from a BOM without the component to one with it is class added and not refused; any other component
-	// that is new, and the marked one when it is taken away, stay refused.
-	from, to := plain(t), embedded(t)
+	// that is new, and the marked one when it is taken away, stay refused. The store components stay declared in both.
+	to := embedded(t)
+	from := copyBOM(to)
+	from.Components = from.Components[:len(from.Components)-1] // the sandbox component is the last
+	to = copyBOM(to)
 	if last := to.Components[len(to.Components)-1]; last.Feature != FeatureSandbox {
 		t.Fatalf("the sandbox component is the BOM's last: %+v", last)
 	}

@@ -71,6 +71,9 @@ type Images struct {
 	// CAPMOX is the image the proxmox infrastructure provider runs at the version capi.*.infrastructure names: that
 	// version built with a newer go-proxmox (deploy/capmox). Empty in the BOMs of the releases before it existed.
 	CAPMOX string `yaml:"capmox,omitempty" json:"capmox,omitempty"`
+	// Rustfs is the RustFS server image the objectstore components run. The rustfs chart has no image digest field, so
+	// the digest is carried here and written into image.rustfs.repository and image.rustfs.tag by the renderer.
+	Rustfs string `yaml:"rustfs,omitempty" json:"rustfs,omitempty"`
 }
 
 // CAPI is the Cluster API providers of each cluster.
@@ -137,6 +140,10 @@ const (
 	FeatureObjectStore  = "objectstore"
 	objectStoreTenant   = "objectstore"
 	objectStoreInternal = "objectstore-internal"
+	// rustfsUpstreamRepo is the RustFS chart's own repository. The rustfs chart is third-party and stays pinned to
+	// this repository and its index digest until the chart mirror serves it (deploy/platform/charts-mirror.yaml),
+	// then every objectstore component moves to mirrorRepo with the mirror's manifest digest.
+	rustfsUpstreamRepo = "https://charts.rustfs.com"
 	// barmanCloud is the CloudNativePG backup plugin component (cnpg-system): the barmancloud.cnpg.io ObjectStore
 	// CRD the database chart renders when backups are on. A release may add it to an installed platform (Classify).
 	barmanCloud          = "barman-cloud"
@@ -323,6 +330,9 @@ func (b *BOM) Validate() error {
 	}
 	image("images.kubeVip", b.Images.KubeVip)
 	image("images.clusterctl", b.Images.Clusterctl)
+	if b.Images.Rustfs != "" {
+		image("images.rustfs", b.Images.Rustfs)
+	}
 	if b.Images.CAPMOX != "" {
 		image("images.capmox", b.Images.CAPMOX)
 		// The provider version leads the tag: the image is that version of the provider, never another one.
@@ -393,8 +403,8 @@ func (b *BOM) Validate() error {
 			if !dedicatedNamespace(c.Namespace) {
 				bad("%s: feature %q requires a dedicated workload namespace", field, FeatureObjectStore)
 			}
-			if c.Chart.Repo != mirrorRepo || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
-				bad("%s: feature %q requires a pinned rustfs chart from the chart mirror", field, FeatureObjectStore)
+			if (c.Chart.Repo != mirrorRepo && c.Chart.Repo != rustfsUpstreamRepo) || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
+				bad("%s: feature %q requires a pinned rustfs chart from the chart mirror or its upstream repository", field, FeatureObjectStore)
 			}
 		case c.Feature == FeatureSandbox:
 			if !ownPackage(c.Chart.Repo) || !workloadApp || c.Group != "" || c.Stateful {

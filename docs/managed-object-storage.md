@@ -6,9 +6,13 @@ tenants get, the admin path, the store the platform keeps for itself, its capaci
 it from a release without it, and what the research read at the pinned RustFS.
 
 **State of this page.** The store block, the certificate modes and the run path are in this build
-(`internal/platformlife/objectstore_run.go`, `objectstore_tls.go`); the shipped bill of materials declares no store
-component yet, so an enabled store block is refused until a release's BOM pins the two RustFS components and the
-services gateway. Nothing here has run on a lab yet; what was verified is unit, render and runner tests only.
+(`internal/platformlife/objectstore_run.go`, `objectstore_tls.go`), and the shipped bill of materials declares the
+store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
+repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
+`ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
+`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.0). They belong to the `objectstore`
+feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
+on a lab yet; what was verified is unit, render and runner tests only.
 
 ## What an operator enables
 

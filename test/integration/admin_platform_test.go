@@ -717,11 +717,12 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		b.Images.CAPMOX, b.Images.Clusterctl = old.Images.CAPMOX, old.Images.Clusterctl // and 0.8.0's provider images: no provider image row
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
-	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 11 || len(upgrade["blocking"].([]any)) != 0 {
+	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 14 || len(upgrade["blocking"].([]any)) != 0 {
 		t.Fatalf("the plan of the move: %v", upgrade)
 	}
-	// The two components a move adds: the sandbox chart (only when the settings ask for it) and the CloudNativePG
-	// barman-cloud backup plugin, whose CRDs the database chart needs before any platform-managed backup renders.
+	// The components a move adds: the sandbox chart and the object store components (the pair and its gateway), rendered
+	// only when the settings ask for them, and the CloudNativePG barman-cloud backup plugin, whose CRDs the database
+	// chart needs before any platform-managed backup renders.
 	added := map[string]map[string]any{}
 	for _, raw := range upgrade["changes"].([]any) {
 		c := raw.(map[string]any)
@@ -729,10 +730,15 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 			added[fmt.Sprint(c["name"])] = c
 		}
 	}
-	if b := added["barman-cloud"]; len(added) != 2 || added["sandbox"] == nil || b == nil || b["blocking"] != nil && b["blocking"] != "" {
+	if b := added["barman-cloud"]; len(added) != 5 || added["sandbox"] == nil || b == nil || b["blocking"] != nil && b["blocking"] != "" {
 		t.Fatalf("the components the move adds: %v", added)
 	}
-	if last, _ := upgrade["changes"].([]any)[10].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
+	for _, name := range []string{"objectstore", "objectstore-internal", "services-gateway"} {
+		if c := added[name]; c == nil || c["blocking"] != nil && c["blocking"] != "" || !strings.Contains(fmt.Sprint(c["impact"]), "only when the settings ask for it") {
+			t.Fatalf("the object store component %s in the plan of the move: %v", name, c)
+		}
+	}
+	if last, _ := upgrade["changes"].([]any)[13].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)
@@ -1055,18 +1061,13 @@ func TestPlatformRegisterDatabaseBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	bom := *cur.BOM
+	// The shipped BOM's own store components, the gateway, and the internal store's namespace the backup block names.
 	bom.Components = slices.Clone(cur.BOM.Components)
-	img := "rustfs/rustfs:1.0.7@sha256:" + strings.Repeat("5", 64)
-	chart := platformlife.Chart{Repo: "ghcr.io/mutex-solutions/charts-mirror", Name: "rustfs", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("1", 64)}
-	wave := bom.Components[len(bom.Components)-1].Wave
-	for _, ns := range []string{"objectstore", "objectstore-internal"} {
-		bom.Components = append(bom.Components, platformlife.Component{Name: ns, Cluster: "workload", Wave: wave, Install: "application", Namespace: "ns-" + ns, Chart: chart,
-			Group: "system", Stateful: true, Feature: "objectstore", Values: map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": img}}}})
+	for i := range bom.Components {
+		if bom.Components[i].Cluster == "workload" && bom.Components[i].Name == "objectstore-internal" {
+			bom.Components[i].Namespace = "store-internal"
+		}
 	}
-	bom.Components[len(bom.Components)-2].Namespace = "store-tenant"
-	bom.Components[len(bom.Components)-1].Namespace = "store-internal"
-	bom.Components = append(bom.Components, platformlife.Component{Name: "services-gateway", Cluster: "workload", Wave: wave + 1, Install: "application", Namespace: "platform-edge",
-		Chart: platformlife.Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-services-gateway", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("2", 64)}, Group: "system"})
 	if err := bom.Validate(); err != nil {
 		t.Fatalf("fixture BOM: %v", err)
 	}

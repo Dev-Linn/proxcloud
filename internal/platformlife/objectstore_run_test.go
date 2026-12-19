@@ -15,16 +15,11 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
-// storeRunFixture is a BOM with the store components and the gateway, with the values a release's BOM1 gives them:
-// digest-pinned RustFS image tags and the gateway declaration.
+// storeRunFixture is a BOM with the store components and the gateway, with the pins a release's BOM gives them: the
+// digest-pinned RustFS server image in images.rustfs and the gateway declaration.
 func storeRunFixture(t *testing.T) *BOM {
 	t.Helper()
-	b := withStoreGateway(t, embedded(t))
-	img := "rustfs/rustfs:1.0.7@sha256:" + strings.Repeat("5", 64)
-	for _, name := range []string{objectStoreTenant, objectStoreInternal} {
-		comp(t, b, ClusterWorkload, name).Values = map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": img}}}
-	}
-	return b
+	return withStoreGateway(t, embedded(t))
 }
 
 // storeRenderInput is renderInput with the MetalLB pool of the store fixture installation.
@@ -141,8 +136,14 @@ func TestStoreChartValues(t *testing.T) {
 		t.Fatalf("placement %v %v", v["nodeSelector"], v["tolerations"])
 	}
 	cfg := v["config"].(map[string]any)["rustfs"].(map[string]any)
-	if cfg["obs_log_directory"] != "" || cfg["console_enable"] != "false" || cfg["environment"] != "production" {
+	// The rustfs 1.0.7 chart reads log_level and obs_environment (templates/configmap.yaml).
+	if cfg["obs_log_directory"] != "" || cfg["console_enable"] != "false" || cfg["obs_environment"] != "production" || cfg["log_level"] != storeLogLevel {
 		t.Fatalf("config %v", cfg)
+	}
+	// The init container runs the pinned server image, not the chart's busybox:stable.
+	img := v["image"].(map[string]any)
+	if !reflect.DeepEqual(img["initImage"], img["rustfs"]) || !strings.Contains(img["initImage"].(map[string]any)["tag"].(string), "@sha256:") {
+		t.Fatalf("init image %v", img)
 	}
 	env := map[string]string{}
 	for _, raw := range v["extraEnv"].([]any) {
@@ -522,15 +523,14 @@ func TestStoreJournalComplete(t *testing.T) {
 
 func TestStoreGateNeedsBOMComponents(t *testing.T) {
 	in := storeRunInstallation(t)
-	// The shipped BOM declares no store components: an enabled pair stays blocked.
-	if !in.ObjectStoreBlocked() || storeComponentsInBOM() {
-		t.Fatal("the shipped BOM must keep the store block while it declares no store components")
-	}
-	// With the store components in the current BOM, an enabled pair is no longer blocked; a partial journal still is.
-	storeRunFixture(t)
-	overrideCurrent(t, Embedded{SHA256: "test", BOM: storeRunFixture(t)})
+	// This release's BOM declares the store components: an enabled pair is provisionable and not blocked.
 	if !storeComponentsInBOM() || in.ObjectStoreBlocked() {
-		t.Fatal("an enabled pair with the BOM's components is still blocked")
+		t.Fatal("the shipped BOM declares the store components, so an enabled pair is not blocked")
+	}
+	// A BOM without the store components keeps an enabled pair blocked.
+	overrideCurrent(t, Embedded{SHA256: "no-store", BOM: withoutStores(t, embedded(t))})
+	if storeComponentsInBOM() || !in.ObjectStoreBlocked() {
+		t.Fatal("a BOM without the store components must keep the store block")
 	}
 	partial := storeRunInstallation(t)
 	partial.Status.StoreClaims = &StoreClaimJournal{Tenant: StoreClaimReceipt{Sent: true}}
@@ -546,6 +546,7 @@ func TestStoreGateNeedsBOMComponents(t *testing.T) {
 	}
 	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a pair or turning
 	// it off still needs the deleteData approval.
+	overrideCurrent(t, Embedded{SHA256: "shipped", BOM: embedded(t)})
 	s := Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}
 	if err := s.PreserveObjectStore(&Spec{}, false); err != nil {
 		t.Fatalf("enabling over an absent block: %v", err)
