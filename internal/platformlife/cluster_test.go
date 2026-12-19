@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -855,6 +856,50 @@ func TestRegisterConflict(t *testing.T) {
 	p.conflict = fmt.Errorf("%w: a provider named %q exists", ErrProviderConflict, "lab Kubernetes")
 	if end := p.once(); end != "fail:"+CodeProviderConflict || !strings.Contains(p.stage(stageRegister).Message, "lab Kubernetes") {
 		t.Fatalf("end %s %+v", end, p.stage(stageRegister))
+	}
+}
+
+// The object-store provider: a member conflict is permanent, a refused live connection check waits and the next look
+// retries (the gateway or its admin port may not answer yet).
+func TestRegisterObjectStoreUnavailableWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		wantEnd string
+	}{
+		"unavailable": {fmt.Errorf("%w: Object store check failed: connection refused", ErrObjectStoreUnavailable), "defer:waiting_register"},
+		"conflict":    {fmt.Errorf("%w: a provider named %q exists", ErrProviderConflict, "lab Object Storage"), "fail:" + CodeProviderConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+			p := newPlatform(t, RunApply)
+			p.only(stageRegister)
+			p.r.EnsureBucket = func(context.Context, client.ObjectStoreConfig, string, string, string, map[string]any) error {
+				return nil
+			}
+			p.mutate(func(r *Run, in *Installation, sec *Secrets) {
+				in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+				r.BOM.SHA256 = "store-bom"
+				in.Status.StoreBootstrapDone = true
+				roots, _ := storeRoots(nil)
+				sec.StoreRoots = roots
+			})
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+				in.Status.StoreClaims = &StoreClaimJournal{
+					Tenant:   StoreClaimReceipt{Sent: true, UID: "u1", ResourceVersion: "rv1"},
+					Internal: StoreClaimReceipt{Sent: true, UID: "u2", ResourceVersion: "rv2"},
+				}
+			})
+			base := p.r.Register
+			p.r.Register = func(ctx context.Context, body map[string]any) (string, error) {
+				if str(body, "config", "provider") == "rustfs" {
+					return "", tc.err
+				}
+				return base(ctx, body)
+			}
+			if end := p.once(); end != tc.wantEnd {
+				t.Fatalf("end %s, want %s: %+v", end, tc.wantEnd, p.stage(stageRegister))
+			}
+		})
 	}
 }
 

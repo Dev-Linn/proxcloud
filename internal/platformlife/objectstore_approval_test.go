@@ -48,7 +48,7 @@ func TestPreserveObjectStoreApproval(t *testing.T) {
 		}
 	}
 	s := Spec{ObjectStore: &off}
-	if err := s.PreserveObjectStore(&stored, true); err != nil || *s.ObjectStore != off {
+	if err := s.PreserveObjectStore(&stored, true); err != nil || !s.ObjectStore.equal(&off) {
 		t.Errorf("approved off: %v %+v", err, s.ObjectStore)
 	}
 	// The approval cannot create or change an enabled pair.

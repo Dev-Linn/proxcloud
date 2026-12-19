@@ -44,7 +44,10 @@ type Secrets struct {
 	SandboxTLSCert string `json:"sandboxTlsCert,omitempty"`
 	SandboxTLSKey  string `json:"sandboxTlsKey,omitempty"`
 	// FunctionWake is the wake token of functions a run minted (sandbox_functions.go); its Token is sealed.
-	FunctionWake   *FunctionWake   `json:"functionWake,omitempty"`
+	FunctionWake *FunctionWake `json:"functionWake,omitempty"`
+	// StoreRoots are the managed object stores' generated root credentials and backup user (objectstore_run.go);
+	// each SecretKey is sealed. No route returns them.
+	StoreRoots     *StoreRoots     `json:"storeRoots,omitempty"`
 	K3sToken       string          `json:"k3sToken,omitempty"`
 	SeedKubeconfig *SeedKubeconfig `json:"seedKubeconfig,omitempty"`
 	BootstrapToken string          `json:"bootstrapToken,omitempty"` // wiped once the seed's identity is stored
@@ -342,6 +345,17 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 		k := *sec.SeedKubeconfig
 		k.Token = opt(k.Token)
 		sec.SeedKubeconfig = &k
+	}
+	if sec.StoreRoots != nil {
+		r := *sec.StoreRoots
+		for _, k := range []**S3Key{&r.Tenant, &r.Internal, &r.Backup} {
+			if *k != nil {
+				v := **k
+				v.SecretKey = opt(v.SecretKey)
+				*k = &v
+			}
+		}
+		sec.StoreRoots = &r
 	}
 	sec.K3sToken, sec.BootstrapToken = opt(sec.K3sToken), opt(sec.BootstrapToken)
 	return sec

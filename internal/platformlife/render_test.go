@@ -35,6 +35,7 @@ func renderInput() RenderInput {
 		PVEAPIURL: "https://192.0.2.11:8006", BootStorage: "local-zfs",
 		Network:     RenderNetwork{Bridge: "vmbr1", Gateway: "192.0.2.1", Prefix: 24, DNS: []string{"192.0.2.53"}},
 		SeedAddress: "192.0.2.5", SSHKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample ops@example"},
+		SeedAPISources: []string{"192.168.33.0/24"}, NetworkPrefix: "192.0.2.0/24",
 		Cluster: RenderCluster{
 			Endpoint: "192.0.2.10", NodeRange: []string{"192.0.2.20-192.0.2.39"}, MetalLBRange: "192.0.2.240-192.0.2.250",
 			ControlPlane: RenderMachine{Node: "pve1", Cores: 2, MemoryMiB: 4096, DiskGiB: 30},

@@ -17,7 +17,7 @@ VALUES = {
     "image": "registry.invalid/library/haproxy@sha256:" + "a" * 64,
     "tlsSecretName": "gateway-tls",
     "s3": {"hostname": "s3.example.invalid", "tenantNamespace": "tenant-store",
-           "internalNamespace": "private-store"},
+           "internalNamespace": "private-store", "adminSources": ["192.168.33.0/24"]},
 }
 
 
@@ -40,6 +40,9 @@ class GatewayTest(unittest.TestCase):
     def setUpClass(cls):
         cls.docs = render(VALUES)
         cls.objects = {doc["kind"]: doc for doc in cls.docs}
+        cls.services = [doc for doc in cls.docs if doc["kind"] == "Service"]
+        cls.tenant_service = next(d for d in cls.services if d["metadata"]["name"] == "gateway-sample")
+        cls.admin_service = next(d for d in cls.services if d["metadata"]["name"] == "gateway-sample-admin")
         cls.cfg = cls.objects["ConfigMap"]["data"]["haproxy.cfg"]
 
     def test_disabled_and_lint(self):
@@ -93,7 +96,7 @@ class GatewayTest(unittest.TestCase):
         rendered = subprocess.run(["helm", "template", "sample", str(CHART), "-f", str(example),
                                    "--namespace", "services-gateway"], text=True, capture_output=True)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
-        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 4)
+        self.assertEqual(len(list(yaml.safe_load_all(rendered.stdout))), 5)
 
     def test_release_names_do_not_alias(self):
         result = helm("template", "edge.qa", values=VALUES)
@@ -103,7 +106,7 @@ class GatewayTest(unittest.TestCase):
             result = helm("template", release, values=VALUES)
             self.assertEqual(result.returncode, 0, result.stderr)
             names = [doc["metadata"]["name"] for doc in yaml.safe_load_all(result.stdout)]
-            self.assertEqual(names, ["gateway-" + release] * 4)
+            self.assertEqual(names, ["gateway-" + release] * 3 + ["gateway-" + release + "-admin"] + ["gateway-" + release])
 
     def test_requires_separate_namespaces(self):
         for which in ("tenantNamespace", "internalNamespace"):
@@ -135,15 +138,20 @@ class GatewayTest(unittest.TestCase):
         for tenant in ("objectstore", "a", "store-" + "x" * 57):
             values = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace=tenant))
             docs = render(values, namespace="edge")
-            self.assertEqual(len(docs), 4)
+            self.assertEqual(len(docs), 5)
             self.assertTrue(all(d["metadata"]["namespace"] == "edge" for d in docs))
-            self.assertNotIn("private-store", json.dumps(docs))
+            # The internal store name appears only in the internal admin backend.
+            self.assertNotIn("private-store", json.dumps({k: v for k, v in docs[0].items()}))
             cfg = next(d["data"]["haproxy.cfg"] for d in docs if d["kind"] == "ConfigMap")
             self.assertEqual(re.findall(r"^ *server (.+)$", cfg, re.M),
-                             [f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check"])
+                             [f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check",
+                              f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check",
+                              "objectstore-internal objectstore-internal.private-store.svc.cluster.local:9000 check"])
             self.assertNotIn("objectstore.edge.", cfg)
             moved = dict(values, s3=dict(values["s3"], internalNamespace="other-private"))
-            self.assertEqual(docs, render(moved, namespace="edge"))
+            moved_docs = render(moved, namespace="edge")
+            self.assertEqual([d for d in docs if d["kind"] == "Service"], [d for d in moved_docs if d["kind"] == "Service"])
+            self.assertNotEqual([d for d in docs if d["kind"] == "ConfigMap"], [d for d in moved_docs if d["kind"] == "ConfigMap"])
         # Changing the tenant target must also replace the HAProxy pods.
         moved = dict(VALUES, s3=dict(VALUES["s3"], tenantNamespace="new-tenant"))
         old = self.objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]
@@ -174,8 +182,8 @@ class GatewayTest(unittest.TestCase):
 
     def test_only_https_and_supplied_secret(self):
         self.assertCountEqual([doc["kind"] for doc in self.docs],
-                              ["Deployment", "Service", "ConfigMap", "PodDisruptionBudget"])
-        service = self.objects["Service"]
+                              ["Deployment", "Service", "Service", "ConfigMap", "PodDisruptionBudget"])
+        service = self.tenant_service
         self.assertEqual(service["metadata"]["annotations"]["metallb.io/loadBalancerIPs"], VALUES["address"])
         self.assertEqual(service["spec"]["externalTrafficPolicy"], "Local")
         self.assertFalse(service["spec"]["allocateLoadBalancerNodePorts"])
@@ -198,15 +206,19 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("acl tenant_host req.fhdr(host) -m str -i s3.example.invalid s3.example.invalid:443\n", self.cfg)
         self.assertIn("deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }", self.cfg)
         self.assertNotIn("default_backend", self.cfg)
-        self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M), ["tenant_s3 if tenant_sni tenant_host"])
-        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M), ["objectstore objectstore.tenant-store.svc.cluster.local:9000 check"])
+        self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M),
+                         ["tenant_s3 if tenant_sni tenant_host", "tenant_admin if tenant_sni tenant_host", "internal_admin if tenant_sni tenant_host"])
+        self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M),
+                         ["objectstore objectstore.tenant-store.svc.cluster.local:9000 check",
+                          "objectstore objectstore.tenant-store.svc.cluster.local:9000 check",
+                          "objectstore-internal objectstore-internal.private-store.svc.cluster.local:9000 check"])
         self.assertNotRegex(self.cfg, r"(?i)normalize-uri|set-(uri|query|path|method)|replace-|redirect|forwardfor")
         self.assertCountEqual(re.findall(r"http-request \S+-header (\S+)", self.cfg),
-                              ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"])
+                              ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"] * 3)
         for header in ("X-Forwarded-For", "X-Real-IP", "Forwarded"):
-            self.assertRegex(self.cfg, rf"set-header {header} .*%\[src\]")
+                self.assertRegex(self.cfg, rf"set-header {header} .*%\[src\]")
         self.assertIn("set-var(txn.bucket) path,word(1,/) if bucket_path", self.cfg)
-        log, = re.findall(r"log-format '(.+)'", self.cfg)
+        log = re.findall(r"log-format '(.+)'", self.cfg)[0]
         sample = json.loads(log.replace("%ST", "200").replace("%B", "42"))
         self.assertEqual(sample, {"host": "%[var(txn.host)]", "bucket": "%[var(txn.bucket)]",
                                   "method": "%[var(txn.method)]", "status": 200, "bytes_sent": 42})
@@ -233,6 +245,49 @@ class GatewayTest(unittest.TestCase):
             self.assertFalse(allowed(path), path)
         for path in ("/my-bucket", "/my.bucket/some%20key", "/bucket/a//b", "/bucket/rustfs/admin"):
             self.assertTrue(allowed(path), path)
+
+    def test_admin_frontends_and_service(self):
+        admin_service = self.admin_service
+        # Both Services share the gateway address with one allow-shared-ip key and the same pods.
+        self.assertEqual(admin_service["metadata"]["annotations"]["metallb.io/loadBalancerIPs"], VALUES["address"])
+        self.assertEqual(admin_service["metadata"]["annotations"]["metallb.io/allow-shared-ip"],
+                         self.tenant_service["metadata"]["annotations"]["metallb.io/allow-shared-ip"])
+        self.assertEqual(admin_service["spec"]["selector"], self.tenant_service["spec"]["selector"])
+        self.assertEqual(admin_service["spec"]["loadBalancerSourceRanges"], VALUES["s3"]["adminSources"])
+        self.assertNotIn("loadBalancerSourceRanges", self.tenant_service["spec"])
+        self.assertEqual(admin_service["spec"]["externalTrafficPolicy"], "Local")
+        self.assertFalse(admin_service["spec"]["allocateLoadBalancerNodePorts"])
+        self.assertEqual(admin_service["spec"]["ports"], [
+            {"name": "admin-tenant", "port": 9443, "targetPort": "admin-tenant"},
+            {"name": "admin-internal", "port": 9444, "targetPort": "admin-internal"}])
+        for frontend, port, backend, upstream, public in (
+                ("tenant_admin_https", 8444, "tenant_admin", "objectstore.tenant-store.svc.cluster.local:9000", 9443),
+                ("internal_admin_https", 8445, "internal_admin", "objectstore-internal.private-store.svc.cluster.local:9000", 9444)):
+            block = self.cfg.split("frontend " + frontend)[1].split("frontend ")[0]
+            # A client on a non-default port sends Host with the port (RFC 9110), and SigV4 signs that Host.
+            host = VALUES["s3"]["hostname"]
+            self.assertIn(f"acl tenant_host req.fhdr(host) -m str -i {host}:{public}\n", block)
+            self.assertIn(f"bind 0.0.0.0:{port} ssl crt /etc/gateway/tls/server.pem", block)
+            self.assertIn("acl admin_src src 192.168.33.0/24", block)
+            self.assertIn("http-request deny unless admin_src", block)
+            self.assertIn("http-request deny unless tenant_sni tenant_host", block)
+            self.assertEqual(re.search(r"use_backend (\S+) ", block).group(1), backend)
+            self.assertIn(f"\nbackend {backend}\n  server {'objectstore' if backend == 'tenant_admin' else 'objectstore-internal'} {upstream} check\n", self.cfg)
+        # The tenant frontend still blocks the admin paths and the internal store.
+        self.assertNotIn("private-store", self.cfg.split("frontend internal_admin_https")[0])
+
+    def test_admin_sources_required_when_enabled(self):
+        s3 = dict(VALUES["s3"])
+        s3.pop("adminSources")
+        result = helm("template", "sample", values=dict(VALUES, s3=s3))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema", result.stderr)
+        for bad in ("", "not-a-cidr", "192.0.2.0/33", "192.0.2.0"):
+            result = helm("template", "sample", values=dict(VALUES, s3={**VALUES["s3"], "adminSources": [bad]}))
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertIn("schema", result.stderr)
+        result = helm("template", "sample", values=dict(VALUES, s3={**VALUES["s3"], "adminSources": []}))
+        self.assertNotEqual(result.returncode, 0)
 
     def test_limits_and_rollout(self):
         self.assertIn("track-sc0 src", self.cfg)

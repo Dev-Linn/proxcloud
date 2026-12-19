@@ -38,3 +38,15 @@ func TestValidateAttachPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A stored object-storage row's config.caCert reaches the client: without it a gateway certificate from a private CA
+// fails verification on every check and bucket call.
+func TestCephConfigCarriesCABundle(t *testing.T) {
+	e := &ExternalService{Config: map[string]any{"s3Endpoint": "https://s3.example.invalid", "caCert": "-----BEGIN CERTIFICATE-----\nx\n"}}
+	if got := e.CephConfig("", "", "", "").CABundle; got != "-----BEGIN CERTIFICATE-----\nx\n" {
+		t.Fatalf("CABundle = %q", got)
+	}
+	if got := (&ExternalService{Config: map[string]any{}}).CephConfig("", "", "", "").CABundle; got != "" {
+		t.Fatalf("CABundle without caCert = %q", got)
+	}
+}

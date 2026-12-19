@@ -273,6 +273,7 @@ func (e *ExternalService) CephConfig(region, projectAccess, projectSecret, rgwUI
 		ProjectSecretKey:  projectSecret,
 		RGWUID:            rgwUID,
 		DefaultQuotaBytes: quotaBytes,
+		CABundle:          str(e.Config["caCert"]),
 	}
 }
 

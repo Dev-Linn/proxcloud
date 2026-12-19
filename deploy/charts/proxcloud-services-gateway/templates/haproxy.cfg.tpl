@@ -1,5 +1,6 @@
 {{- define "servicesGateway.config" -}}
 {{- $s3 := .Values.s3 -}}
+{{- $adminSrc := join " " $s3.adminSources -}}
 global
   log stdout format raw local0
   maxconn 1024
@@ -65,4 +66,54 @@ backend tenant_s3
   filter bwlim-out downloads default-limit 10m default-period 1s
   http-response set-bandwidth-limit downloads
   server objectstore objectstore.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
+
+# Admin ports (9443 tenant store, 9444 internal store): the portal's admin API over the same
+# certificate and SNI host, admitted only from the configured admin sources and never otherwise.
+frontend tenant_admin_https
+  bind 0.0.0.0:8444 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
+  log-format '{"host":"%[var(txn.host)]","port":"tenant-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
+  acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
+  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9443
+  acl admin_src src {{ $adminSrc }}
+  http-request deny unless admin_src
+  http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
+  http-request deny deny_status 400 unless { req.ver -m str 1.1 }
+  http-request deny deny_status 400 if { req.fhdr(upgrade) -m found } or { req.fhdr(transfer-encoding) -m found }
+  http-request deny deny_status 400 if { req.fhdr_cnt(content-length) -m int gt 1 }
+  http-request deny unless { method GET HEAD PUT POST DELETE OPTIONS }
+  http-request set-var(txn.host) str({{ $s3.hostname }})
+  http-request set-var(txn.method) method
+  http-request set-header X-Forwarded-For %[src]
+  http-request set-header X-Real-IP %[src]
+  http-request set-header Forwarded "for=%[src];proto=https"
+  http-request set-header X-Forwarded-Proto https
+  http-request del-header X-Forwarded-Host
+  use_backend tenant_admin if tenant_sni tenant_host
+
+backend tenant_admin
+  server objectstore objectstore.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
+
+frontend internal_admin_https
+  bind 0.0.0.0:8445 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
+  log-format '{"host":"%[var(txn.host)]","port":"internal-admin","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
+  acl tenant_sni ssl_fc_sni -m str -i {{ $s3.hostname }}
+  acl tenant_host req.fhdr(host) -m str -i {{ $s3.hostname }}:9444
+  acl admin_src src {{ $adminSrc }}
+  http-request deny unless admin_src
+  http-request deny unless tenant_sni tenant_host { req.fhdr_cnt(host) -m int eq 1 }
+  http-request deny deny_status 400 unless { req.ver -m str 1.1 }
+  http-request deny deny_status 400 if { req.fhdr(upgrade) -m found } or { req.fhdr(transfer-encoding) -m found }
+  http-request deny deny_status 400 if { req.fhdr_cnt(content-length) -m int gt 1 }
+  http-request deny unless { method GET HEAD PUT POST DELETE OPTIONS }
+  http-request set-var(txn.host) str({{ $s3.hostname }})
+  http-request set-var(txn.method) method
+  http-request set-header X-Forwarded-For %[src]
+  http-request set-header X-Real-IP %[src]
+  http-request set-header Forwarded "for=%[src];proto=https"
+  http-request set-header X-Forwarded-Proto https
+  http-request del-header X-Forwarded-Host
+  use_backend internal_admin if tenant_sni tenant_host
+
+backend internal_admin
+  server objectstore-internal objectstore-internal.{{ $s3.internalNamespace }}.svc.cluster.local:9000 check
 {{- end -}}

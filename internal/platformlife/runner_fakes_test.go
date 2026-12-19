@@ -1204,6 +1204,26 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, r.Method+" "+path)
 	}
 	switch {
+	case strings.HasPrefix(path, "/apis/cilium.io/") && f.objs["/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io"] == nil &&
+		r.Method != http.MethodGet:
+		// As the API server: a write to a CiliumNetworkPolicy whose CRD is not installed (the Cilium chart installs
+		// it) is refused with 404. A DELETE already answers not-found there and stays as it is.
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/persistentvolumeclaims"):
+		// CreateStoreClaim: a strict 201 with the pending claim the request asked for.
+		ns := strings.Split(strings.TrimPrefix(path, "/api/v1/namespaces/"), "/")[0]
+		f.uids++
+		uid := fmt.Sprintf("%08x-%04x-4%03x-8%03x-%012x", f.uids, f.uids, f.uids&0xfff, f.uids&0xfff, f.uids)
+		ann := dig(body, "metadata", "annotations")
+		obj := map[string]any{
+			"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+			"metadata": map[string]any{"name": str(body, "metadata", "name"), "namespace": ns, "uid": uid, "resourceVersion": "rv-claim-" + uid, "annotations": ann},
+			"spec":     dig(body, "spec"), "status": map[string]any{"phase": "Pending"},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(obj)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/token"):
 		token := fmt.Sprintf("requested-token-%d-0123456789", len(f.tokens)+1)
 		secs, _ := dig(body, "spec", "expirationSeconds").(float64)

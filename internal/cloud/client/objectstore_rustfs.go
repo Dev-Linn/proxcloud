@@ -69,8 +69,58 @@ func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
 			UsePathStyle:               true,
 			RequestChecksumCalculation: awsv2.RequestChecksumCalculationWhenRequired,
 			ResponseChecksumValidation: awsv2.ResponseChecksumValidationWhenRequired,
+			HTTPClient:                 b.http,
 		}),
 	}}, nil
+}
+
+// EnsureInternalBucket prepares one bucket and one limited user on a RustFS store: it creates the bucket when it is
+// missing, turns its versioning on, creates the user with the given secret when the user does not exist yet (an
+// existing user keeps its secret, so a re-run never rotates it), and puts and attaches the user's canned policy.
+// Every step is idempotent and every error is returned. cfg names the admin endpoint (S3Endpoint and AdminURL the same
+// URL when only the admin API is reached) with the store's root key.
+func EnsureInternalBucket(ctx context.Context, cfg ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error {
+	if !adminValueRe.MatchString(bucket) || !adminValueRe.MatchString(user) || secret == "" || policy == nil {
+		return errors.New("rustfs: invalid bucket bootstrap request")
+	}
+	if cfg.S3Endpoint == "" {
+		cfg.S3Endpoint = cfg.AdminURL
+	}
+	cc, err := NewRustFS(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	r := cc.objectBackend.(*rustfsBackend)
+	if _, err := r.adminS3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &bucket}); err != nil {
+		if !notFound(err, "NotFound", "NoSuchBucket", "StatusCode: 404") {
+			return fmt.Errorf("rustfs: check bucket %s: %w", bucket, err)
+		}
+		if _, err := r.adminS3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
+			return fmt.Errorf("rustfs: create bucket %s: %w", bucket, err)
+		}
+	}
+	if _, err := r.adminS3.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: &bucket,
+		VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}}); err != nil {
+		return fmt.Errorf("rustfs: enable versioning on %s: %w", bucket, err)
+	}
+	var existing map[string]any
+	err = r.adminDo(ctx, "GET", "/user-info", urlValues("accessKey", user), nil, &existing)
+	switch {
+	case isAdminNotFound(err):
+		if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
+			return fmt.Errorf("rustfs: add user %s: %w", user, err)
+		}
+	case err != nil:
+		return fmt.Errorf("rustfs: read user %s: %w", user, err)
+	}
+	if err := r.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", user), policy, nil); err != nil {
+		return fmt.Errorf("rustfs: put policy %s: %w", user, err)
+	}
+	q := urlValues("policyName", user, "userOrGroup", user, "isGroup", "false")
+	if err := r.adminDo(ctx, "PUT", "/set-user-or-group-policy", q, nil, nil); err != nil {
+		return fmt.Errorf("rustfs: attach policy %s: %w", user, err)
+	}
+	return nil
 }
 
 // principalUserNames names users the way RustFS matches them (RUSTFS-POLICY-1).

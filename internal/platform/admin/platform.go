@@ -1142,9 +1142,11 @@ func (h *Handler) platformSeedRotate(w http.ResponseWriter, r *http.Request) {
 
 // PlatformRegister creates or adopts one provider row of a managed-services installation from a stage 10 body and
 // answers its id. A row is the installation's by config.provider plus config.platformInstallationId; on an adopted
-// row only the keys stage 10 owns and the kubeconfig are rewritten. The list and the insert run in one transaction
+// row only the keys stage 10 owns, the kubeconfig and the object store's admin keys (when the body carries them, as
+// a re-apply after a Remove mints new root keys) are rewritten. The list and the insert run in one transaction
 // under the installation's run lock, so two runners cannot both find no row and both create one. A body the provider
-// validation refuses is ErrProviderConflict: no retry changes it.
+// validation refuses is ErrProviderConflict: no retry changes it. An object-store row refused by its live connection
+// check is ErrObjectStoreUnavailable instead: the store may answer at the next look.
 func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id string, err error) {
 	cfg, _ := body["config"].(map[string]any)
 	installation, _ := cfg[platformlife.ProviderMarker].(string)
@@ -1164,14 +1166,24 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 			row, err = h.createExternalService(ctx, body)
 			var refused *httpx.HTTPError
 			if errors.As(err, &refused) && refused.Status >= 400 && refused.Status < 500 {
+				if errors.Is(refused.Cause, errObjectStoreCheck) {
+					return fmt.Errorf("%w: %s", platformlife.ErrObjectStoreUnavailable, refused.Msg)
+				}
 				return fmt.Errorf("%w: %s", platformlife.ErrProviderConflict, refused.Msg)
 			}
 			id, _ = row["_id"].(string)
 			return err
 		}
 		secret, _ := body["secret"].(map[string]any)
+		rowSecret := ensureMap(row, "secret")
 		kubeconfig, _ := secret["kubeconfig"].(string)
-		setSecretLeaf(h, ensureMap(row, "secret"), "kubeconfig", kubeconfig)
+		setSecretLeaf(h, rowSecret, "kubeconfig", kubeconfig)
+		// The store's admin keys too: a re-apply after a Remove mints new root keys, and the row would otherwise
+		// keep the old ones (every admin call then fails 403).
+		for _, key := range []string{"adminAccessKey", "adminSecretKey"} {
+			value, _ := secret[key].(string)
+			setSecretLeaf(h, rowSecret, key, value)
+		}
 		id, _ = row["_id"].(string)
 		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, row)
 	})

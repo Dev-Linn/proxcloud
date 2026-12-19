@@ -339,11 +339,15 @@ func (h *Handler) objectStoreTestStored(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, map[string]any{"ok": true})
 }
 
+// errObjectStoreCheck marks the HTTPError of a live object-store connection check, so PlatformRegister can tell a
+// store that does not answer yet (the next look retries) from a refused row (a conflict).
+var errObjectStoreCheck = errors.New("object store check")
+
 func checkObjectStore(ctx context.Context, provider string, cfg client.ObjectStoreConfig) *httpx.HTTPError {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := client.CheckObjectStore(ctx, provider, cfg); err != nil {
-		return httpx.BadRequest("Object store check failed: " + err.Error())
+		return httpx.BadRequest("Object store check failed: " + err.Error()).WithCause(fmt.Errorf("%w: %v", errObjectStoreCheck, err))
 	}
 	return nil
 }

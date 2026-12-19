@@ -1025,6 +1025,69 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 	}
 }
 
+// TestPlatformRegisterObjectStore: the object-storage provider row over PostgreSQL. A live connection check that
+// fails is ErrObjectStoreUnavailable (the run waits, its next look retries), a row clash is still ErrProviderConflict,
+// and an adopted row after a Remove takes the new admin keys of the body, sealed, so the post-removal root key works.
+func TestPlatformRegisterObjectStore(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	repo := admin.NewRepo(db)
+	esSvc := externalservice.NewService(externalservice.NewRepo(db), enc)
+	h := admin.NewHandler(repo, nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()), esSvc, "", "", "")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "lab"}})
+	body := func(key, secret, endpoint string) map[string]any {
+		return map[string]any{
+			"name": "lab Object Storage", "type": "CLOUD", "status": "PUBLIC",
+			"config": map[string]any{"provider": "rustfs", "region": "us-east-1", "s3Endpoint": endpoint, "adminApiUrl": endpoint + ":9443",
+				"platformInstallationId": "pi-1", "attachToNewProjects": false, "services": map[string]any{"object-store": map[string]any{"lab": true}}},
+			"secret": map[string]any{"adminAccessKey": key, "adminSecretKey": secret},
+		}
+	}
+	// The store's admin port does not answer yet: a refused connection check, not a conflict.
+	if _, err := h.PlatformRegister(ctx, body("pcrootOLDKEY000000001", strings.Repeat("o", 64), "https://127.0.0.1:1")); !errors.Is(err, platformlife.ErrObjectStoreUnavailable) || errors.Is(err, platformlife.ErrProviderConflict) {
+		t.Fatalf("a failed connection check: %v", err)
+	}
+	rows, err := repo.ListRaw(ctx, "externalService")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("a refused row was stored: %v %v", rows, err)
+	}
+	// A foreign row under the body's name is still a conflict.
+	foreign := body("pcrootOLDKEY000000002", strings.Repeat("f", 64), "https://s3.example.invalid")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-foreign-os", "name": "lab Object Storage", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "ceph-s3"}})
+	if _, err := h.PlatformRegister(ctx, foreign); !errors.Is(err, platformlife.ErrProviderConflict) {
+		t.Fatalf("a foreign row: %v", err)
+	}
+	if _, err := db.C("externalService").DeleteOne(ctx, pgdoc.M{"_id": "svc-foreign-os"}); err != nil {
+		t.Fatal(err)
+	}
+	// The row an earlier apply created, with the old admin key (sealed): adopted by its marker.
+	oldSecret := esSvc.EncryptSecret(map[string]any{"adminAccessKey": "pcrootOLDKEY000000001", "adminSecretKey": strings.Repeat("o", 64)})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-os", "name": "lab Object Storage", "type": "CLOUD", "status": "PUBLIC",
+		"config": pgdoc.M{"provider": "rustfs", "platformInstallationId": "pi-1", "s3Endpoint": "https://s3.example.invalid", "adminApiUrl": "https://s3.example.invalid:9443"},
+		"secret": oldSecret})
+	// A Remove disables it; the re-apply mints new root keys (its Secrets were wiped) and adopts the row.
+	if err := h.PlatformDisable(ctx, "pi-1"); err != nil {
+		t.Fatal(err)
+	}
+	newKey, newSecret := "pcrootNEWKEY000000001", strings.Repeat("n", 64)
+	id, err := h.PlatformRegister(ctx, body(newKey, newSecret, "https://s3.example.invalid"))
+	if err != nil || id != "svc-os" {
+		t.Fatalf("adopt: %q %v", id, err)
+	}
+	stored, _ := esSvc.Get(ctx, "svc-os")
+	raw, _ := repo.FindDoc(ctx, "externalService", "svc-os")
+	if stored.Status != "PUBLIC" || stored.CephConfig("", "", "", "").AdminAccessKey != newKey || stored.CephConfig("", "", "", "").AdminSecretKey != newSecret {
+		t.Fatalf("adopted row did not take the new admin keys: %+v", stored)
+	}
+	s, _ := raw["secret"].(map[string]any)
+	storedKey, _ := s["adminAccessKey"].(string)
+	storedSecret, _ := s["adminSecretKey"].(string)
+	if storedKey == "" || storedSecret == "" || storedKey == newKey || storedSecret == newSecret || storedKey == "-" || storedSecret == "-" {
+		t.Fatalf("admin keys stored unsealed or untouched: %v", s)
+	}
+}
+
 // TestPlatformFunctionWakeToken runs the write of a platform's function wake token against PostgreSQL: the token is on
 // the installation's sandbox provider row under its own key, sealed, and the provider as the sandbox service reads it
 // still has no sandbox wake token, so autoResume stays refused; a second write replaces it, "" takes it away, and a

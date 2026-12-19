@@ -176,6 +176,9 @@ type Status struct {
 	Providers         *ProviderIDs      `json:"providers,omitempty"`
 	// StoreClaims survives a failed run, even before a single volume exists.
 	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
+	// StoreBootstrapDone records that a run prepared the internal store's backup bucket, limited user, policy and
+	// versioning (objectstore_run.go). Cleared with the store records.
+	StoreBootstrapDone bool `json:"storeBootstrapDone,omitempty"`
 	// TenantsAttach is the spec.tenants.attach the register stage applied last ("" = none was): a run acts on the
 	// choice only when it differs, so an apply never undoes what the operator changed on a provider since.
 	TenantsAttach string `json:"tenantsAttach,omitempty"`
@@ -273,6 +276,8 @@ type ProviderIDs struct {
 	// Sandbox is the sandbox provider a run registered for spec.sandbox. It stays after sandboxes were switched off:
 	// the row is disabled by then and is adopted again when they come back.
 	Sandbox string `json:"sandbox,omitempty"`
+	// ObjectStorage is the rustfs provider a run registered for spec.objectStore (objectstore_run.go).
+	ObjectStorage string `json:"objectStorage,omitempty"`
 }
 
 // Phases, modes and the fixed names of M1.
@@ -663,6 +668,7 @@ func (in *Installation) Validate() error {
 		}
 		if ci == 0 {
 			s.validateSandbox(bad, prefix, map[string]netip.Addr{"spec.network.gateway": gw, "spec.seed.address": seedAddr, f + ".endpoint": vip}, c, nodes, lbs, nodesOK && lbsOK)
+			s.validateObjectStoreAddresses(bad, f, gw, seedAddr, vip, lbs, lbsOK)
 		}
 	}
 	return errors.Join(errs...)

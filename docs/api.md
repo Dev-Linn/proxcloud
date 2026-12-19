@@ -1353,7 +1353,10 @@ are several, `errors.details.problems`.
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
-- `spec.objectStore` is reserved for the paired tenant and internal stores. This build reads and preserves
+- `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
+  reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
+  overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
+  it is not from a public CA). This build reads and preserves
   existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
   keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
   none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
@@ -1430,7 +1433,12 @@ are several, `errors.details.problems`.
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access` and `images`. `argocd-access` is present while the spec has
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
+  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
+  stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
+  a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
+  recorded the backup-bucket bootstrap; `warn` before it), and `object-store-space` (the pair fits each system
+  node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory). `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes
@@ -1810,9 +1818,12 @@ providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.database.{egressFence,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes) and the kubeconfig, and leaves the name, the
-status and every other key. A body the provider validation refuses fails
-`provider_conflict`. A
+spans fewer than three PVE nodes), the kubeconfig, and the object store's
+`secret.adminAccessKey` and `secret.adminSecretKey` when the body carries them
+(sealed; a re-apply after a Remove mints new root keys), and leaves the name,
+the status and every other key. A body the provider validation refuses fails
+`provider_conflict`; an object-store row refused by its live connection check
+is `ErrObjectStoreUnavailable`, and stage 10 waits and retries it instead. A
 remove sets both providers `DISABLED` and does not delete them; a later apply
 adopts them and leaves them `DISABLED`. A seed of `mode: existing` is refused when
 the installation is saved and by the `spec` check. A run's job is never replayed through

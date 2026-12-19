@@ -379,6 +379,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	if c := p.sandboxCheck(ctx); c != nil {
 		out = append(out, *c)
 	}
+	if bom, err := bomOf(in); err == nil {
+		out = append(out, p.objectStoreChecks(ctx, bom, in)...)
+	}
 	if c, ok := s.FunctionsPortalCheck(ctx); ok {
 		out = append(out, c)
 	}

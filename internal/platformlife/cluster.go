@@ -163,8 +163,13 @@ func (x *acq) renderInput() RenderInput {
 			mtu = z.MTU
 		}
 	}
-	in := RenderInput{ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
-		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, Templates: templates, WorkerMTU: mtu,
+	var store *ObjectStoreSpec
+	if sp.ObjectStore.enabled() {
+		store = sp.ObjectStore.clone()
+		store.AdminSources = store.adminSources(sp.Seed.APISources)
+	}
+	in := RenderInput{ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
@@ -1511,7 +1516,43 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return err
 		}
 	}
+	// The stores' prerequisites, each once its provider has synced: the fence needs Cilium's CRD, the claims need
+	// proxmox-csi's std StorageClass, and the root Secrets the charts read must be there before the store wave. The
+	// callback of waves runs after a wave's Applications are Synced and Healthy.
+	csiWave, ciliumWave, storeWave := -1, -1, -1
+	if x.in.Spec.ObjectStore.enabled() {
+		for _, a := range apps {
+			switch a.c.Name {
+			case "proxmox-csi":
+				csiWave = a.c.Wave
+			case "cilium":
+				ciliumWave = a.c.Wave
+			case objectStoreTenant, objectStoreInternal, servicesGateway:
+				if storeWave < 0 || a.c.Wave < storeWave {
+					storeWave = a.c.Wave
+				}
+			}
+		}
+		if csiWave < 0 || ciliumWave < 0 || csiWave >= storeWave || ciliumWave >= storeWave {
+			return permanent(CodeComponentUnhealthy, "The BOM cannot install object storage: cilium (wave %d) and proxmox-csi (wave %d) must be in waves before the store Applications (wave %d).", ciliumWave, csiWave, storeWave)
+		}
+	}
 	err = x.waves(ctx, seed, wl, apps, waveStall, func(wave int) error {
+		if x.in.Spec.ObjectStore.enabled() {
+			if wave == ciliumWave {
+				if err := x.storeFence(ctx, wl); err != nil {
+					return err
+				}
+			}
+			if wave == csiWave {
+				if err := x.storeClaimsStep(ctx, wl); err != nil {
+					return err
+				}
+				if err := x.storeSecrets(ctx, wl); err != nil {
+					return err
+				}
+			}
+		}
 		if wave == first {
 			if err := x.nodes(ctx, seed, wl); err != nil {
 				return err
@@ -1934,6 +1975,15 @@ func (x *acq) register(ctx context.Context) error {
 	// until then the next apply applies it to both again, the one that took it included.
 	// The sandbox provider after the two others: it needs the sandbox chart's identities, which may still be on their
 	// way, and a wait for them must not hold back the providers tenants already use.
+	if err := x.ensureInternalBucket(ctx); err != nil {
+		return err
+	}
+	if id, err := x.registerObjectStore(ctx, wl, &ids); err != nil {
+		return err
+	} else if id != "" {
+		items = append(items, StageItem{ID: "object-storage-provider", State: "done",
+			Message: "The rustfs object-storage provider is registered for the stores; spec.tenants.attach applies to it like to the two other providers."})
+	}
 	if id, err := x.registerSandbox(ctx, wl); err != nil {
 		return err
 	} else if id != "" {
@@ -1965,7 +2015,11 @@ func (x *acq) register(ctx context.Context) error {
 	}
 	if x.r.Attach != nil && choice != (Tenants{Attach: applied}).AttachChoice() {
 		all := true
-		for _, id := range []string{ids.Kubernetes, ids.Database} {
+		attachIDs := []string{ids.Kubernetes, ids.Database}
+		if ids.ObjectStorage != "" {
+			attachIDs = append(attachIDs, ids.ObjectStorage)
+		}
+		for _, id := range attachIDs {
 			done, note, err := x.r.Attach(ctx, x.in.ID, id, choice, actor)
 			if err != nil { // the providers are registered: an attach problem is a warning, never a failed install
 				done, note = false, "The attach choice was not applied: "+clip(err.Error())+" The next apply tries again."
@@ -2013,6 +2067,11 @@ func (x *acq) done(ctx context.Context) error {
 // ErrProviderConflict is what a registration answers when a provider row that is not this installation's is in the way.
 var ErrProviderConflict = errors.New(CodeProviderConflict)
 
+// ErrObjectStoreUnavailable is what PlatformRegister answers when creating an object-store provider row was refused
+// because the provider's live connection check failed (the gateway, its TLS or admin port not answering yet, or the
+// admin key refused): the next look retries, unlike a row conflict.
+var ErrObjectStoreUnavailable = errors.New("object store connection check failed")
+
 // ProviderMarker is the config key that makes a provider row an installation's.
 const ProviderMarker = "platformInstallationId"
 
@@ -2042,7 +2101,7 @@ func DisableProvider(row map[string]any) bool {
 // otherwise keep the old mode, and the portal would ask a separate cluster for the shared identity's bindings (or a
 // shared one for cluster-wide reads) and be refused at every call; a domain changed in the settings would leave the
 // row naming one sandbox-proxy no longer serves.
-var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"},
+var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
 	{"database", "egressFence"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
 	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
 	{"sandbox", "mode"}, {"sandbox", "domain"}}

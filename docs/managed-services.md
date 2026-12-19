@@ -83,7 +83,7 @@ reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-syste
 | A GitHub integration | System → Integrations. Template updates finds and downloads the two images through it. |
 | Permissions | `admin:service:read` to read the page, `admin:service:manage` for every button, the Check and the two kubeconfig downloads included. |
 | A platform network | A free IPv4 network from /8 to /29, a gateway and one to three DNS servers. It must not overlap the provider's tenant address pool (`cidrPool`), a sandbox network or a public network. Either an existing bridge on every node used, with an optional VLAN tag on the machines' NICs (mode `bridge`), or, on a one-node site, a network ProxCloud makes and the node routes (mode `routed`): [The platform network: bridge, VLAN tag or routed](#the-platform-network-bridge-vlan-tag-or-routed). |
-| Routes | The API (on Compose: the API container) reaches the Proxmox API, the seed address on 6443 and the cluster's API address on 6443. The seed and the cluster machines reach the Proxmox API URL you enter, `github.com` and `raw.githubusercontent.com` (at first boot the seed downloads the k3s binary from the first and the k3s install script from the second, both checked by sha256; GitHub redirects a release download to another host of its own, which must be reachable too and is not named in the BOM) and the registries of the BOM (`ghcr.io`, which serves every chart: ours and the third-party ones of the chart mirror, `ghcr.io/mutex-solutions/charts-mirror`; and the image registries those charts pull from). Tenant networks must reach the load balancer range and nothing else of the platform network. |
+| Routes | The API (on Compose: the API container) reaches the Proxmox API, the seed address on 6443, the cluster's API address on 6443, and while `spec.objectStore` is enabled: the store gateway's address on 443 (tenant S3) and on its admin ports 9443 (tenant admin) and 9444 (internal admin), where the gateway certificate verifies for `s3.<site>` (`spec.objectStore.caCert` supplies the CA when it is not from a public CA); the admin ports admit only the admin sources (`spec.objectStore.adminSources`, default `spec.seed.apiSources`) in both the chart's admin Service `loadBalancerSourceRanges` (MetalLB allow-shared-ip on the gateway address) and HAProxy's `src` ACL, so tenants never reach them. The seed and the cluster machines reach the Proxmox API URL you enter, `github.com` and `raw.githubusercontent.com` (at first boot the seed downloads the k3s binary from the first and the k3s install script from the second, both checked by sha256; GitHub redirects a release download to another host of its own, which must be reachable too and is not named in the BOM) and the registries of the BOM (`ghcr.io`, which serves every chart: ours and the third-party ones of the chart mirror, `ghcr.io/mutex-solutions/charts-mirror`; and the image registries those charts pull from). Tenant networks must reach the load balancer range and nothing else of the platform network. |
 | Storage | A boot store that takes VM disks on every node used; an ISO store that is local to each node and takes ISOs (default `local`); an import store with `import` content on every node an image goes to (default: the provider's `importStorage`). The import store must not be the boot store: the portal token holds `PVEDatastoreAdmin` on the import store, which reaches every disk on it ([section 10](#10-security-boundaries)). The API refuses settings that name the same store for both; the form says so before it saves when you type the same store in both fields. An empty import store takes the provider's `importStorage`, so it is refused too when that is the boot store. The import store of the settings and the provider's `importStorage` must be one store: the script of step 2 is written for the store of the settings, and the `privileges:kubemint` check reads the provider's ([when the provider's import store is the boot store](#when-the-providers-import-store-is-the-boot-store)). |
 | Capacity | The smallest machine is 2 cores, 4 GiB of memory and a 20 GiB disk. The smallest layout (seed, control plane, one machine per group) is five VMs. The review step adds up cores and memory per node, with the one more machine an update of the control plane makes and with one more of each group, next to the memory Proxmox reports as free on that node; the Check row `capacity` counts as the machines are counted when they are cloned ([Presets and the control plane count](#presets-and-the-control-plane-count)). |
 | Root on one node | Once, for one pasted command: [the root command of step 2](#the-root-command-of-an-installation). It makes what only root can (roles, users, tokens, ACL rows, pools) and hands the two token secrets back in one line. The cluster firewall rule for the Proxmox API, the blocked networks and a new tenant zone without DHCP are no longer root steps: the install and the save of the settings do them with the portal token ([What ProxCloud does with the portal token](#what-proxcloud-does-with-the-portal-token)). |
@@ -1807,9 +1807,33 @@ Three pieces are in this build:
   build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
   the API field.
 
-The store's own settings (`spec.objectStore`), the gateway chart values, the store storage-capacity check and the
-claim journal exist as unit-tested helpers only; the run path that provisions the stores and the admin settings
-page ship with the release that offers object storage.
+The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
+the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with
+`spec.objectStore` enabled; the ingress fence is applied once Cilium's wave has synced (its CRD exists), and the
+pair's data claims (through the claim receipts and the journal, after the `std` StorageClass is checked against the
+boot storage) and the root-credential Secrets are written once proxmox-csi's wave has synced (its `std` StorageClass
+and the namespaces exist), all before the wave that applies the store Applications; a missing CRD or StorageClass
+waits instead of failing; generated root credentials (both stores and the limited
+`cnpg-backup` user of the internal `cnpg-backups` bucket) are sealed in `platformSecret` and written only as
+Kubernetes Secrets (`<component>-root`, `objectstore-backup`). The gateway chart (0.2.0) serves TLS on the gateway
+address for tenants on 443 and for the portal's admin API on 9443 (tenant store) and 9444 (internal store); its
+second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
+`s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
+ingress-fence policies admit only port 9000 from the admin sources, the host and the gateway namespace on both
+stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, creates the internal `cnpg-backups` bucket, its limited
+user, policy and versioning with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureInternalBucket`,
+idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
+is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `config.caCert` from
+`spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. An adopted row also takes the body's
+`secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
+and the row would otherwise keep the old ones. A `rustfs` row whose live connection check fails (the gateway, its TLS
+or admin port not answering yet, or the admin key refused) waits for the next look (`ErrObjectStoreUnavailable`); a
+row clash is `provider_conflict`. The Check rows report both stores
+Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
+system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
+outside the host. A BOM that declares no store components (the shipped one) still refuses an enabled block, and the
+claims are not created until BOM1 adds the component pins: the RustFS image must be a digest-pinned
+`image.rustfs.tag` in the component's BOM values.
 
 #### The isolation check and the provider sync
 
@@ -2279,7 +2303,7 @@ stage is still trying.
 | `control_plane_timeout` | 7 | Not every machine is Running or the control plane is not initialized in 60 minutes. The items and the message carry the step each machine is at and CAPMOX's last error | **Retry**; the time limit starts again. Look at the machines with the seed kubeconfig |
 | `workload_api_unreachable` | 8 to 10, Remove | The cluster's API does not answer from the API's host, or its kubeconfig or CA on the seed is not usable, or it refused the admin kubeconfig or the request with a `401` or `403` at five looks on end (as for `seed_api_unreachable`) | Add a route from the ProxCloud host to the API address, **Retry**. At Remove: restore the route and **Remove again**, or tick the option for a cluster that does not answer |
 | `nodes_timeout` | 7, 9 | Not every node is Ready with its group label, or the cluster has another number of nodes than machines: after the first wave of stage 9, and in stage 7 between two units of a replacement of the machines ([The platform cluster's machines](#the-platform-clusters-machines)). The message names every node that is not Ready, and all of them when only the count is off | **Retry**. A Node that is not Ready and that no Machine owns (Cluster API removed its machine and gave up deleting the Node object) is deleted by the run at its next look, and the stage's items name it (`node/<name>`, state `deleted`): a run that stood in this wait on 0.10.1-rc.1 gets out with one Retry. A node that a Machine owns is never deleted: look at that machine with the seed kubeconfig |
-| `provider_conflict` | 10 | A provider with the same name exists that is not this installation's, two rows carry its marker, or the provider validation refused the row | Correct or rename that provider under Cloud providers, **Retry** |
+| `provider_conflict` | 10 | A provider with the same name exists that is not this installation's, two rows carry its marker, or the provider validation refused the row (an object-store row's live connection check is not a conflict: the run waits for it, and the stage's time limit ends it as `register_timeout`) | Correct or rename that provider under Cloud providers, **Retry** |
 | `bom_unsupported` | start, plan | The installed BOM is not one this release carries: its own, or that of an earlier release from 0.8.0 on. A platform installed by a build of `main` (`dev-<sha>`) gets this after an upgrade | A platform moves only between BOMs a release carries ([Upgrade between BOMs](#upgrade-between-boms)). Go back to the ProxCloud release that installed the platform. Or, if no tenant cluster or database must be kept: delete them all (Remove refuses with `tenants_exist` otherwise), remove managed services, which deletes the platform cluster, and install again |
 | `upgrade_refused` | start | An apply names this release's BOM as its target (`targetBom`) and the two BOMs differ in something this release does not move, or the target is a `-dev` BOM. `409`, no run is made; `details.reasons` has one line per entry, the same lines as the plan | Nothing is wrong with the platform: it stays on its BOM, and **Apply this release** keeps working. The move needs a later release ([Upgrade between BOMs](#upgrade-between-boms)) |
 | `node_image_missing` | start, plan, 1 | The platform part of an upgrade that replaces machines, before its roll has begun: a node the cluster uses holds no template of the target BOM's node image (no finished import of this provider, node and digest whose template is still in `pc-templates`), or that could not be read. Nothing was changed | Run **Seed and node image** in step 4: it imports the image on every node. Then read the plan again |
@@ -4445,10 +4469,11 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   ([Sandboxes on the platform](#sandboxes-on-the-platform)). Not built for it: an operator's own
   certificate, a sandbox registry with custom templates and template updates between releases, an
   egress address or a network of the sandboxes' own, and an upgrade in place of `pc-sandbox`.
-- **Optional stateful components beyond the sandboxes are not offered.** The lifecycle rule is in this build
+- **Optional stateful components beyond the sandboxes are not offered by the shipped BOM.** The lifecycle rule and
+  the run path for object storage are in this build
   ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)),
-  but the shipped BOM declares no `objectstore` component, no store is provisioned, and the admin page sends no
-  `deleteData` approval.
+  but the shipped BOM declares no `objectstore` component, so no store is provisioned until the BOM pins the charts,
+  and the admin page sends no `deleteData` approval.
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one

@@ -56,7 +56,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          ports: [{name: https, containerPort: 8443}]
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: admin-tenant, containerPort: 8444}
+            - {name: admin-internal, containerPort: 8445}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
@@ -88,11 +91,32 @@ kind: Service
 metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace | quote }}
-  annotations: {metallb.io/loadBalancerIPs: {{ .Values.address | quote }}}
+  annotations:
+    metallb.io/loadBalancerIPs: {{ .Values.address | quote }}
+    metallb.io/allow-shared-ip: {{ $name | quote }}
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
   allocateLoadBalancerNodePorts: false
   selector: {{ $labels }}
   ports: [{name: https, port: 443, targetPort: https}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-admin
+  namespace: {{ .Release.Namespace | quote }}
+  annotations:
+    metallb.io/loadBalancerIPs: {{ .Values.address | quote }}
+    metallb.io/allow-shared-ip: {{ $name | quote }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.s3.adminSources | nindent 4 }}
+  selector: {{ $labels }}
+  ports:
+    - {name: admin-tenant, port: 9443, targetPort: admin-tenant}
+    - {name: admin-internal, port: 9444, targetPort: admin-internal}
 {{- end }}

@@ -1,8 +1,15 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -38,5 +45,174 @@ func TestKeepLastUsage(t *testing.T) {
 	KeepLastUsage(old, known)
 	if known["sizeInBytes"] != int64(7) {
 		t.Fatalf("known usage overwritten: %v", known)
+	}
+}
+
+// fakeAdmin proves EnsureInternalBucket's calls: an admin endpoint (path prefix /rustfs/admin/v3/) plus the S3
+// bucket calls HeadBucket/CreateBucket/PutBucketVersioning on the same server.
+type fakeAdmin struct {
+	mu          sync.Mutex
+	auth        []string
+	calls       []string
+	createCode  int // status override for PUT /<bucket> create
+	userKnown   bool
+	bucketKnown bool
+	addUsers    int
+}
+
+func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	body, _ := io.ReadAll(r.Body)
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+	if strings.HasPrefix(r.URL.Path, "/rustfs/admin/v3/") {
+		switch r.URL.Path {
+		case "/rustfs/admin/v3/user-info":
+			if !f.userKnown {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte("no such user"))
+				return
+			}
+			_, _ = w.Write([]byte(`{"accessKey":"u","status":"enabled"}`))
+		case "/rustfs/admin/v3/add-user":
+			f.addUsers++
+			f.userKnown = true
+			if !strings.Contains(string(body), `"secretKey"`) || !strings.Contains(string(body), `"enabled"`) {
+				t := "bad add-user body: " + string(body)
+				http.Error(w, t, http.StatusBadRequest)
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+		return
+	}
+	switch {
+	case r.Method == http.MethodHead:
+		if f.bucketKnown {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodPut && strings.Contains(r.URL.RawQuery, "versioning"):
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPut:
+		if f.createCode != 0 {
+			http.Error(w, "fail", f.createCode)
+			return
+		}
+		f.bucketKnown = true
+		w.WriteHeader(http.StatusOK)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestEnsureInternalBucket(t *testing.T) {
+	fa := &fakeAdmin{}
+	srv := httptest.NewServer(fa)
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	policy := map[string]any{"Version": "2012-10-17", "Statement": []any{}}
+	if err := EnsureInternalBucket(context.Background(), cfg, "cnpg-backups", "cnpg-backup", "SK1", policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.auth) == 0 {
+		t.Fatal("no requests")
+	}
+	for _, a := range fa.auth {
+		if !strings.HasPrefix(a, "AWS4-HMAC-SHA256 ") {
+			t.Errorf("unsigned request: %q", a)
+		}
+	}
+	for _, want := range []string{"HEAD /cnpg-backups", "PUT /cnpg-backups", "versioning", "add-user", "add-canned-policy", "set-user-or-group-policy"} {
+		found := false
+		for _, c := range fa.calls {
+			if strings.Contains(c, want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing %q in %v", want, fa.calls)
+		}
+	}
+	if fa.addUsers != 1 {
+		t.Fatalf("add-user calls = %d", fa.addUsers)
+	}
+	// Second call: user exists, add-user is skipped; bucket exists, create is skipped; versioning re-enabled.
+	before := len(fa.calls)
+	if err := EnsureInternalBucket(context.Background(), cfg, "cnpg-backups", "cnpg-backup", "SK2", policy); err != nil {
+		t.Fatal(err)
+	}
+	if fa.addUsers != 1 {
+		t.Fatalf("second run rotated the user secret: add-user calls = %d", fa.addUsers)
+	}
+	if len(fa.calls)-before == 0 {
+		t.Fatal("second run made no calls")
+	}
+	for _, c := range fa.calls[before:] {
+		if strings.Contains(c, "PUT /cnpg-backups") && !strings.Contains(c, "versioning") {
+			t.Errorf("second run recreated the bucket: %v", fa.calls[before:])
+		}
+	}
+	// A failed CreateBucket returns an error, never swallowed.
+	fail := &fakeAdmin{createCode: http.StatusInternalServerError}
+	srv2 := httptest.NewServer(fail)
+	defer srv2.Close()
+	if err := EnsureInternalBucket(context.Background(), ObjectStoreConfig{AdminURL: srv2.URL, AdminAccessKey: "AK", AdminSecretKey: "SK"},
+		"cnpg-backups", "cnpg-backup", "SK", policy); err == nil {
+		t.Fatal("a 500 on CreateBucket was swallowed")
+	}
+	// A 500 on the user read is returned, not treated as an absent user.
+	srv3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/user-info"):
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv3.Close()
+	if err := EnsureInternalBucket(context.Background(), ObjectStoreConfig{AdminURL: srv3.URL, AdminAccessKey: "AK", AdminSecretKey: "SK"},
+		"cnpg-backups", "cnpg-backup", "SK", policy); err == nil {
+		t.Fatal("a 500 on the user read was swallowed")
+	}
+	// Invalid input is refused before any request.
+	if err := EnsureInternalBucket(context.Background(), cfg, "bad bucket", "u", "s", policy); err == nil {
+		t.Fatal("bad bucket name accepted")
+	}
+}
+
+// The CA bundle replaces the system roots: a server certificate signed by a private CA is trusted only when its
+// CA is in CABundle, and a malformed bundle is refused before any request.
+func TestCABundleVerifiesGatewayCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/list-canned-policies") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`<ListAllMyBucketsResult><Buckets/></ListAllMyBucketsResult>`))
+	}))
+	defer srv.Close()
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	bad := ObjectStoreConfig{S3Endpoint: srv.URL, AdminURL: srv.URL, AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	if err := CheckRustFS(context.Background(), bad); err == nil {
+		t.Fatal("an untrusted private CA was accepted without a bundle")
+	}
+	good := bad
+	good.CABundle = caPEM
+	if err := CheckRustFS(context.Background(), good); err != nil {
+		t.Fatalf("CA bundle not trusted: %v", err)
+	}
+	broken := bad
+	broken.CABundle = "not a pem"
+	if err := CheckRustFS(context.Background(), broken); err == nil {
+		t.Fatal("a malformed CA bundle was accepted")
+	}
+	if err := EnsureInternalBucket(context.Background(), broken, "b", "u", "s", map[string]any{}); err == nil {
+		t.Fatal("malformed CA bundle reached the admin calls")
 	}
 }

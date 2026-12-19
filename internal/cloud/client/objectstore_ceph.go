@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -71,6 +73,9 @@ type ObjectStoreConfig struct {
 	ProjectSecretKey  string
 	RGWUID            string // the per-project RGW user (uidPrefix + proxcloud project id)
 	DefaultQuotaBytes int64  // per-user quota to set at provision (0 = leave unset)
+	// CABundle is an optional PEM certificate bundle the endpoints' TLS certificates are verified against instead of
+	// the system roots: a store whose certificate is not from a public CA. Empty = the system roots.
+	CABundle string
 }
 
 // cephBackend holds the RGW S3 (project) + Admin Ops (admin) clients for one project scope.
@@ -111,6 +116,14 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 	if region == "" {
 		region = "us-east-1"
 	}
+	httpClient := &http.Client{Timeout: 90 * time.Second}
+	if cfg.CABundle != "" {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(cfg.CABundle)) {
+			return nil, fmt.Errorf("cloud: object store caCert is not a PEM certificate bundle")
+		}
+		httpClient.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	}
 	b := &cephBackend{
 		s3Endpoint:      strings.TrimRight(cfg.S3Endpoint, "/"),
 		websiteEndpoint: strings.TrimRight(cfg.S3WebsiteEndpoint, "/"),
@@ -118,7 +131,7 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 		region:          region,
 		adminCreds:      awsv2.Credentials{AccessKeyID: cfg.AdminAccessKey, SecretAccessKey: cfg.AdminSecretKey},
 		signer:          v4.NewSigner(),
-		http:            &http.Client{Timeout: 90 * time.Second},
+		http:            httpClient,
 		uid:             cfg.RGWUID,
 		quotaBytes:      cfg.DefaultQuotaBytes,
 	}
@@ -132,6 +145,7 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 			// operation strictly requires it, so ordinary object uploads stream with a plain Content-Length.
 			RequestChecksumCalculation: awsv2.RequestChecksumCalculationWhenRequired,
 			ResponseChecksumValidation: awsv2.ResponseChecksumValidationWhenRequired,
+			HTTPClient:                 b.http,
 		})
 	}
 	return b, nil

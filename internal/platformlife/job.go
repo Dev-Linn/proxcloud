@@ -376,7 +376,10 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		if inventory.claims != nil && (run.ID != originalRun || run.InstallationID != originalInstallation) {
 			return ErrObjectStorePreserved
 		}
-		if !settings.equal(in.Spec.ObjectStore) || (!deleting && (claims != in.storeClaimContext() || !inventory.matches(&in.Status))) {
+		// An enabled pair that the BOM can provision changes its own journal, components and volumes as the run
+		// proceeds; everything else keeps the records frozen against a callback or checkout.
+		provisioning := !deleting && in.Spec.ObjectStore.enabled() && storeComponentsInBOM()
+		if !settings.equal(in.Spec.ObjectStore) || (!deleting && !provisioning && (claims != in.storeClaimContext() || !inventory.matches(&in.Status))) {
 			return ErrObjectStorePreserved
 		}
 		if err := s.SaveRun(tc, run); err != nil {

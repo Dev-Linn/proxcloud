@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.1.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
+Chart 0.2.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts; no platform BOM entry,
 run or installer selects it yet. This is an offline chart contract, not an instruction to expose a store.
 
@@ -16,8 +16,11 @@ provenance or availability:
   with separate key loading, the bandwidth filter and support for non-root UID 10001 (the chart runs it as UID
   10001, not the image's `haproxy` user). Validate the config with that build before use; Helm does not parse
   HAProxy syntax.
-- `address`: one IPv4 address reserved in the MetalLB pool. The only Service port is 443, with local external traffic
-  policy and no data NodePorts. The two replicas prefer distinct `system` nodes, but may share a node on a small site.
+- `address`: one IPv4 address reserved in the MetalLB pool. Two Services share it through
+  `metallb.io/allow-shared-ip` (same selector and traffic policy, different ports): the tenant Service on 443, and the
+  admin Service `gateway-<release>-admin` on 9443 (tenant store admin) and 9444 (internal store admin). Both use
+  local external traffic policy and no data NodePorts. The two replicas prefer distinct `system` nodes, but may share
+  a node on a small site.
 - `s3.hostname`: a single lower-case `s3.<site domain>` with DNS pointing at **that** address. No wildcard or bucket
   subdomain. Both TLS SNI and Host must match (Host may include `:443`). There is no default backend.
 - `s3.tenantNamespace` and `s3.internalNamespace`: the namespaces of `objectstore` and `objectstore-internal`,
@@ -28,12 +31,17 @@ provenance or availability:
 - `tlsSecretName`: an existing `kubernetes.io/tls` Secret in the release namespace, with `tls.crt` covering the name
   and `tls.key`. HAProxy reads the mounted pair at startup. Rotate by changing the Secret name or replacing the pods;
   updating a Secret in place does not reload HAProxy. Clients must trust the issuer.
+- `s3.adminSources` (required when enabled): one to 16 CIDRs allowed to reach the admin ports. The admin Service puts
+  them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
+  admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
 
-The only upstream is HTTP `objectstore.<tenant namespace>.svc.cluster.local:9000`, a **tenant-only** ClusterIP
-Service. A later platform change must supply it, disable the RustFS console and permit traffic from the gateway
-namespace to that service while restricting direct backend access. The gateway does not provision or verify those
-controls. It has no API token, S3 credentials, admin exception or route to `objectstore-internal`. Use a separate
-private `adminApiUrl` for the portal. Do not put backup buckets on this instance. The gateway's TCP readiness probe
+The tenant upstream is HTTP `objectstore.<tenant namespace>.svc.cluster.local:9000`; the internal admin frontend
+(9444) reaches `objectstore-internal.<internal namespace>.svc.cluster.local:9000` and nothing else does. The
+platform applies the Cilium ingress fence (`objectstore_run.go`, `StoreFencePolicy`) and the admin Services that
+select these pods; the chart does not provision or verify them. The tenant frontend blocks the admin paths, the
+console and every reserved first path component; the admin frontends keep the method, HTTP/1.1 and header limits.
+The portal reaches the admin API over TLS at `https://<s3 host>:9443` (tenant store) and `https://<s3 host>:9444`
+(internal store, bootstrap only). Do not put tenant buckets on the internal store. The gateway's TCP readiness probe
 checks its listener, not S3 availability.
 
 ## Request contract

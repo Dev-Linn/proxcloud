@@ -73,7 +73,7 @@ function strict(v: unknown, shape: Shape, at = "") {
 const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, memoryMiB: true, diskGiB: true }
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
-  gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true,
+  gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true, adminSources: true, caCert: true,
 }
 const PRESERVED = "object_store_preserved"
 const STORE_MESSAGE = "This build cannot manage or remove recorded object storage."

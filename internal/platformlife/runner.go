@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -82,9 +83,13 @@ type Runner struct {
 	// OnNodeDeleted records the audit entry of a Node object of the platform cluster a run deleted because no Machine
 	// owned it (nodes); why is the text of the run's item.
 	OnNodeDeleted func(in *Installation, node, why, actor string)
+	// EnsureBucket prepares the internal store's backup bucket and limited user (nil: client.EnsureInternalBucket).
+	// Tests replace it to avoid an outbound connection.
+	EnsureBucket func(ctx context.Context, cfg client.ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error
 	// Register creates or adopts one provider row of the installation from a stage 10 body and answers its id
-	// (ErrProviderConflict when a row that is not the installation's is in the way). Disable sets the installation's
-	// provider rows DISABLED (Remove). The admin handler implements both.
+	// (ErrProviderConflict when a row that is not the installation's is in the way; ErrObjectStoreUnavailable when an
+	// object-store row was refused by its live connection check). Disable sets the installation's provider rows
+	// DISABLED (Remove). The admin handler implements both.
 	Register func(ctx context.Context, body map[string]any) (string, error)
 	Disable  func(ctx context.Context, installationID string) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
@@ -672,6 +677,13 @@ func (x *acq) secrets() []string {
 	add(sec.SandboxTLSKey)
 	if sec.FunctionWake != nil {
 		add(sec.FunctionWake.Token)
+	}
+	if sec.StoreRoots != nil {
+		for _, k := range []*S3Key{sec.StoreRoots.Tenant, sec.StoreRoots.Internal, sec.StoreRoots.Backup} {
+			if k != nil {
+				add(k.SecretKey)
+			}
+		}
 	}
 	for _, t := range []*TokenCredential{sec.CAPI, sec.CSI, sec.Sandbox} {
 		if t != nil {

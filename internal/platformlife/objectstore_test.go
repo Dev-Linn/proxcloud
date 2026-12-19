@@ -127,8 +127,8 @@ func TestObjectStoreSelection(t *testing.T) {
 
 func TestObjectStoreApplications(t *testing.T) {
 	b, in := withObjectStores(t, plain(t)), renderInput()
-	// Even an unfiltered BOM must not install the chart with defaults before site values are implemented.
-	if _, err := Applications(b, in); err == nil || !strings.Contains(err.Error(), "no values for BOM component workload/objectstore") {
+	// Even an unfiltered BOM must not install the chart with defaults before the settings enable the stores.
+	if _, err := Applications(b, in); err == nil || !strings.Contains(err.Error(), "rendered only with spec.objectStore enabled") {
 		t.Fatalf("render without object store settings: %v", err)
 	}
 	owners := map[string]bool{}
