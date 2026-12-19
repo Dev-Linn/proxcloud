@@ -201,6 +201,9 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		}
 	} else {
 		amount = rate.Mul(*req.Amount).Round(2) // scaleHalfUp(rate × requested)
+		if !amount.IsPositive() {
+			return nil, httpx.BadRequest("Amount is required and must be positive.")
+		}
 	}
 
 	var rates []pricing.TaxRate

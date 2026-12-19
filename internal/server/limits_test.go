@@ -195,3 +195,41 @@ func TestMCPCallsAreNotCountedAsWrites(t *testing.T) {
 		}
 	}
 }
+
+// A 413 or 429 under /admin-api/v1 answers in the Admin API's error shape; the customer API keeps its own.
+func TestLimitErrorsUseTheAdminAPIEnvelope(t *testing.T) {
+	admin413 := `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"The request body is too large: at most ` +
+		strconv.FormatInt(operatorBodyBytes, 10) + ` bytes are accepted here"}}` + "\n"
+	w := send(bodyLimit(1<<10)(echo), "POST", "/admin-api/v1/users", operatorBodyBytes+1, false)
+	if w.Code != http.StatusRequestEntityTooLarge || w.Body.String() != admin413 {
+		t.Errorf("admin 413: %d %s, want 413 %s", w.Code, w.Body, admin413)
+	}
+	if w := send(bodyLimit(1<<10)(echo), "POST", "/api/v1/project/p1/cloud", 1<<10+1, false); w.Code != 413 || !strings.Contains(w.Body.String(), `"errors"`) {
+		t.Errorf("customer 413: %d %s, want the customer envelope", w.Code, w.Body)
+	}
+	now := time.Unix(1764554400, 0)
+	l := newWriteLimiter(60, 1)
+	l.now = func() time.Time { return now }
+	h := writeRateLimit(l)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	adminReq := func() *httptest.ResponseRecorder {
+		r := as("alice", httptest.NewRequest("POST", "/admin-api/v1/users", nil))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	adminReq()
+	w = adminReq()
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" ||
+		w.Body.String() != `{"error":{"code":"TOO_MANY_REQUESTS","message":"Too many requests: slow down and try again in 1 s"}}`+"\n" {
+		t.Errorf("admin 429: %d %s, want the Admin API envelope", w.Code, w.Body)
+	}
+	cust := as("bob", httptest.NewRequest("POST", "/api/v1/project/p1/cloud", nil))
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, cust)
+	cust = as("bob", httptest.NewRequest("POST", "/api/v1/project/p1/cloud", nil))
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, cust)
+	if w2.Code != http.StatusTooManyRequests || !strings.Contains(w2.Body.String(), `"errors"`) {
+		t.Errorf("customer 429: %d %s, want the customer envelope", w2.Code, w2.Body)
+	}
+}

@@ -77,6 +77,10 @@ func (h *Handler) txnUpdate(collection string, fields []string) http.HandlerFunc
 			}
 			if txnMoneyFields[f] {
 				if d, ok := toDecimalVal(v); ok {
+					if collection == "accountCreditTransaction" && f == "amount" && !d.IsPositive() {
+						httpx.WriteError(w, httpx.BadRequest("Amount is required and must be positive."))
+						return
+					}
 					existing[f] = d
 				}
 				continue

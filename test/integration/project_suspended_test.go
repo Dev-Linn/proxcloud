@@ -695,6 +695,7 @@ func TestAdminWritesLeaveTheStatusAlone(t *testing.T) {
 		router.ServeHTTP(w, req)
 		return w.Code
 	}
+	mustInsert(t, db, "organization", pgdoc.M{"_id": "o", "name": "o"})
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "name": "p", "status": project.StatusDisabled, "organizationId": "o", "billingProfileId": "b", "services": []any{}})
 
 	t.Run("update writes its three fields and clears what is absent", func(t *testing.T) {

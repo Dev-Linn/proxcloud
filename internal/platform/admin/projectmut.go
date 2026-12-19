@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -119,7 +120,7 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Required-field validation → 400. projectName + organizationId are required.
-	if req.ProjectName == "" {
+	if strings.TrimSpace(req.ProjectName) == "" {
 		httpx.WriteError(w, httpx.BadRequest("Project name cannot be empty"))
 		return
 	}
@@ -460,6 +461,9 @@ func (h *Handler) projectSync(w http.ResponseWriter, r *http.Request) {
 // name / billingProfileId / organizationId (all three set unconditionally, including to null
 // when the field is absent), save, return the project. Pure datastore. The three fields are
 // overwritten: an absent field becomes null → omitted from the stored doc (nulls omitted).
+// Guards: a blank name is 400; a blank organizationId is 400 when the project has one (a body
+// that leaves the field out must not detach it, while a project with none may leave it blank);
+// an organizationId that differs from the stored one must name an existing organization (404).
 func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, projectUpdatePerm) {
 		return
@@ -470,9 +474,31 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if strings.TrimSpace(req.Name) == "" {
+		httpx.WriteError(w, httpx.BadRequest("Project name cannot be empty"))
+		return
+	}
 	existing, ok := h.findProjectOr404(w, r, id)
 	if !ok {
 		return
+	}
+	// A blank organization is refused for a project that has one (a body that leaves the field out must not detach
+	// it); a project without an organization may leave it blank. A changed organization must exist; keeping the
+	// stored id is allowed even if that organization has since been deleted.
+	existingOrg, _ := existing["organizationId"].(string)
+	if req.OrganizationId == "" && existingOrg != "" {
+		httpx.WriteError(w, httpx.BadRequest("Organization ID cannot be empty"))
+		return
+	}
+	if req.OrganizationId != "" && req.OrganizationId != existingOrg {
+		org, err := h.repo.FindDoc(r.Context(), "organization", req.OrganizationId)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if org == nil {
+			httpx.WriteError(w, httpx.NotFound("Organization not found"))
+			return
+		}
 	}
 	before := maps.Clone(existing)
 	if h.projectCloud != nil && h.projectCloud.HoldForMove != nil {

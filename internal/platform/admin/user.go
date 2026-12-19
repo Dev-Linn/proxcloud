@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -165,6 +166,11 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, userNotFound(id))
 		return
 	}
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if req.Email != "" && !user.IsAddress(req.Email) {
+		httpx.WriteError(w, httpx.BadRequest("email is not a valid address"))
+		return
+	}
 	before := maps.Clone(existing)
 	// Overwrite the four mutable fields unconditionally: a null/blank request value clears the field —
 	// set the value, and drop the key when blank so the stored doc / null-omitting JSON matches a
@@ -265,14 +271,18 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if h.keycloak == nil {
-		httpx.WriteError(w, httpx.NewError(http.StatusNotImplemented, http.StatusNotImplemented,
-			"Create the account in your identity provider: the user appears here at first login"))
-		return
-	}
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if req.Email == "" {
 		httpx.WriteError(w, httpx.BadRequest("email is required"))
+		return
+	}
+	if !user.IsAddress(req.Email) {
+		httpx.WriteError(w, httpx.BadRequest("email is not a valid address"))
+		return
+	}
+	if h.keycloak == nil {
+		httpx.WriteError(w, httpx.NewError(http.StatusNotImplemented, http.StatusNotImplemented,
+			"Create the account in your identity provider: the user appears here at first login"))
 		return
 	}
 	existing, err := h.repo.userByEmail(r.Context(), req.Email)

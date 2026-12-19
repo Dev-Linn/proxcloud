@@ -26,6 +26,7 @@ type CountryCurrency struct {
 var (
 	currenciesOnce sync.Once
 	currencies     []CountryCurrency
+	knownCurrency  map[string]bool
 )
 
 // Currencies returns the currency list, DEDUPED by currencyCode
@@ -41,12 +42,14 @@ func Currencies() []CountryCurrency {
 		}
 		_ = json.Unmarshal(currencyCodesJSON, &raw)
 		seen := make(map[string]bool, len(raw))
+		knownCurrency = make(map[string]bool, len(raw))
 		currencies = make([]CountryCurrency, 0, len(raw))
 		for _, c := range raw {
 			if seen[c.CurrencyCode] { // distinctByKey(currencyCode)
 				continue
 			}
 			seen[c.CurrencyCode] = true
+			knownCurrency[c.CurrencyCode] = true
 			nc := strings.Trim(string(c.NumericCode), `"`)
 			if nc == "null" {
 				nc = ""
@@ -57,4 +60,10 @@ func Currencies() []CountryCurrency {
 		}
 	})
 	return currencies
+}
+
+// CurrencyKnown reports whether code (upper case) is in the currency dataset.
+func CurrencyKnown(code string) bool {
+	Currencies()
+	return knownCurrency[code]
 }

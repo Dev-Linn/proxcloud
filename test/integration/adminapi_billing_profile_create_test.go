@@ -252,3 +252,53 @@ func TestAdminAPIProfileCreateBlankCurrencyTakesBaseCurrency(t *testing.T) {
 		t.Errorf("credit of 10: %d %s, want 200", code, out)
 	}
 }
+
+// A currency code is folded to upper case; an unknown code is refused and nothing is stored; a PUT follows the same rule.
+func TestAdminAPIProfileCurrencyIsKnownAndFolded(t *testing.T) {
+	for _, c := range []struct {
+		currency string
+		code     int
+		stored   string
+	}{
+		{"usd", http.StatusOK, "USD"},
+		{"eur", http.StatusOK, "EUR"},
+		{"XYZ", http.StatusBadRequest, ""},
+		{"US", http.StatusBadRequest, ""},
+	} {
+		t.Run(c.currency, func(t *testing.T) {
+			db := bpCreateFixture(t)
+			mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+			before := bpCreateCounts(t, db)
+			code, out := bpCreateCall(t, db, nil, http.MethodPost, "/billing_profiles",
+				`{"members":[{"sub":"member-sub"}],"first_name":"No","last_name":"Currency","currency":"`+c.currency+`"}`)
+			if code != c.code {
+				t.Fatalf("create with currency %s: %d %s, want %d", c.currency, code, out, c.code)
+			}
+			if c.code != http.StatusOK {
+				if !strings.Contains(out, "currency is not a known currency code") {
+					t.Errorf("refusal answer: %s", out)
+				}
+				if after := bpCreateCounts(t, db); after != before {
+					t.Errorf("a refused create stored %v, want %v", after, before)
+				}
+				return
+			}
+			if !strings.Contains(out, `"currency":"`+c.stored+`"`) {
+				t.Errorf("create answer %s, want currency %s", out, c.stored)
+			}
+		})
+	}
+	// A PUT refuses an unknown code and keeps the stored one; a lower-case code is folded.
+	db := freshPG(t)
+	mustInsert(t, db, "users", user.User{Sub: "member-sub"})
+	mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-1", "sub": "member-sub", "currency": "USD", "email": "a@example.test"})
+	const body = `{"members":[{"sub":"member-sub"}],"email":"a@example.test"`
+	if code, out := adminAPICall(t, db, http.MethodPut, "/billing_profiles/bp-1", body+`,"currency":"XYZ"}`); code != http.StatusBadRequest ||
+		!strings.Contains(out, "currency is not a known currency code") {
+		t.Errorf("PUT with unknown currency: %d %s, want 400", code, out)
+	}
+	if code, out := adminAPICall(t, db, http.MethodPut, "/billing_profiles/bp-1", body+`,"currency":"eur"}`); code != http.StatusOK ||
+		!strings.Contains(out, `"currency":"EUR"`) {
+		t.Errorf("PUT with lower-case currency: %d %s, want 200 and EUR", code, out)
+	}
+}

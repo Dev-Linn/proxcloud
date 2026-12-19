@@ -4,6 +4,7 @@ package server
 // requests one principal may send. Both are per replica and in memory.
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"regexp"
@@ -70,6 +71,22 @@ func bodyLimitFor(method, path string, def int64) int64 {
 // bodyLimit refuses a body that announces more than its route's cap with 413, and cuts off one that sends more than
 // it announced (or announced nothing): the handler's read then fails, as http.MaxBytesReader has it. It runs before
 // authentication, which reads the whole body of a signed request.
+// adminAPIPath is the public Admin API, whose errors use {"error":{code,message}} rather than the customer envelope.
+func adminAPIPath(path string) bool {
+	return path == "/admin-api/v1" || strings.HasPrefix(path, "/admin-api/v1/")
+}
+
+// writeLimitError writes a 413 or 429 in the envelope of the surface the request came in on.
+func writeLimitError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	if adminAPIPath(r.URL.Path) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": code, "message": msg}})
+		return
+	}
+	httpx.Err(w, status, status, msg)
+}
+
 func bodyLimit(def int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +96,7 @@ func bodyLimit(def int64) func(http.Handler) http.Handler {
 				return
 			}
 			if r.ContentLength > limit {
-				httpx.Err(w, http.StatusRequestEntityTooLarge, http.StatusRequestEntityTooLarge,
+				writeLimitError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
 					"The request body is too large: at most "+strconv.FormatInt(limit, 10)+" bytes are accepted here")
 				return
 			}
@@ -196,7 +213,7 @@ func writeRateLimit(l *writeLimiter) func(http.Handler) http.Handler {
 						// Also in the message: an MCP tool call passes on the text of an answer, not its headers.
 						secs := strconv.Itoa(int(math.Ceil(wait.Seconds())))
 						w.Header().Set("Retry-After", secs)
-						httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests,
+						writeLimitError(w, r, http.StatusTooManyRequests, "TOO_MANY_REQUESTS",
 							"Too many requests: slow down and try again in "+secs+" s")
 						return
 					}
