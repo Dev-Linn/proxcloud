@@ -235,7 +235,7 @@ func TestPublishedPackagesArePinned(t *testing.T) {
 	if strings.HasSuffix(b.Images.Clusterctl, "/proxcloud-clusterctl:v1.14.4-1@pending") {
 		t.Errorf("images.clusterctl %s is pending", b.Images.Clusterctl)
 	}
-	published := map[string]string{"proxmox-kamaji-cluster": "0.1.21", "database-cluster": "0.5.2", "proxcloud-platform": "0.1.4"}
+	published := map[string]string{"proxmox-kamaji-cluster": "0.1.21", "database-cluster": "0.5.3", "proxcloud-platform": "0.1.4"}
 	charts := []Chart{b.TenantCharts.Kubernetes, b.TenantCharts.Database}
 	for _, c := range b.Components {
 		charts = append(charts, c.Chart)

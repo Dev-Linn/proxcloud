@@ -533,9 +533,10 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
   `system` group and in a dedicated namespace, with distinct namespaces and the same
   chart pin. A store named by that name without the feature, or only one of the pair, is
   refused, and no other workload component may share either namespace. The design intent
-  is that the internal store holds the platform's own backups and is not published; in
-  this build no database backup writes to it, and the gateway values name both store
-  namespaces, so nothing in code marks the internal store as private.
+  is that the internal store holds the platform's own backups and is not published; with
+  `spec.objectStore` enabled the platform registers the internal store as the
+  platform-managed database backup store (per-project users scoped to
+  `projects/<projectId>/*`), and the gateway values name both store namespaces.
 - **Groups.** The stateful feature of this build, `objectstore`, requires the workload
   `system` node group. The `sandbox` component leaves `group` empty, which is the
   `system` group; its chart places its pods itself. Today no stateful feature adds a node

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -409,6 +410,25 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 	doc = pgdoc.M{"configNotes": []string{"sent by a client"}, "config": pgdoc.M{"provider": "kamaji", "cluster": map[string]any{}}}
 	if shapeExternalService(doc); doc["configNotes"] != nil {
 		t.Errorf("notes of a clean config: %v", doc["configNotes"])
+	}
+	// A dbaas row whose egress fence sits beside an operator-configured backup store carries the Check as a note; a
+	// platform-owned one (platformInstallationId and the backup block's platformManaged) carries none, and the notes
+	// never repeat the stored secret.
+	dbaas := func(marker bool) pgdoc.M {
+		cfg := pgdoc.M{"provider": "dbaas", "database": pgdoc.M{"egressFence": true, "backup": pgdoc.M{"endpoint": "http://s3.example.com:9000", "bucket": "dbaas-backups", "platformManaged": true}}}
+		if marker {
+			cfg["platformInstallationId"] = "pi-0123abcd"
+		}
+		return pgdoc.M{"config": cfg, "secret": map[string]any{"backupSecretKey": "private-secret-value"}}
+	}
+	doc = dbaas(false)
+	if shapeExternalService(doc); len(doc["configNotes"].([]string)) != 1 || !strings.Contains(doc["configNotes"].([]string)[0], "allows the platform's internal backup store only") ||
+		strings.Contains(fmt.Sprint(doc), "private-secret-value") {
+		t.Errorf("dbaas notes of an operator store behind the fence: %v", doc)
+	}
+	doc = dbaas(true)
+	if shapeExternalService(doc); doc["configNotes"] != nil {
+		t.Errorf("notes of the platform-owned dbaas config: %v", doc["configNotes"])
 	}
 }
 

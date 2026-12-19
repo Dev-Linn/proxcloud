@@ -1038,12 +1038,16 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		}
 		return chart, rows
 	}
-	// The tenant chart's record (0.1.20 to 0.1.21) is in every plan; the three rows of the platform chart (0.1.3 to
-	// 0.1.4) are in every plan of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4).
+	// The tenant chart's record (0.1.20 to 0.1.21; the database chart's 0.5.2 to 0.5.3 too, the plugin and the three
+	// rows of the platform chart (0.1.3 to 0.1.4) of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4) follow).
 	// images.clusterctl and images.capmox too: every kept BOM pins clusterctl v1.14.4-1 or older and no provider image.
-	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")", "tenantCharts.kubernetes (" + ClassRecordOnly + ")"}
+	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")", "tenantCharts.kubernetes (" + ClassRecordOnly + ")", "tenantCharts.database (" + ClassRecordOnly + ")"}
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
-		platform = append(platform, "seed/capi ("+ClassChart+")", "workload/capi-tenant ("+ClassChart+")", "workload/platform ("+ClassChart+")")
+		platform = append(platform, "seed/capi ("+ClassChart+")")
+	}
+	platform = append(platform, "workload/barman-cloud ("+ClassAdded+")")
+	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
+		platform = append(platform, "workload/capi-tenant ("+ClassChart+")", "workload/platform ("+ClassChart+")")
 	}
 	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)

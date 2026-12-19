@@ -216,3 +216,87 @@ func TestCABundleVerifiesGatewayCertificate(t *testing.T) {
 		t.Fatal("malformed CA bundle reached the admin calls")
 	}
 }
+
+// ProjectBackupPolicy is scoped to one project's prefix in the internal bucket: objects only under
+// projects/<projectID>/*, ListBucket only with that prefix, and no bucket create/delete anywhere.
+func TestProjectBackupPolicyScopedToProjectPrefix(t *testing.T) {
+	raw, _ := json.Marshal(ProjectBackupPolicy("cnpg-backups", "p1"))
+	blob := string(raw)
+	for _, want := range []string{
+		`"arn:aws:s3:::cnpg-backups/projects/p1/*"`,
+		`"StringLike"`, `"s3:prefix"`, `"projects/p1/"`, `"projects/p1/*"`,
+	} {
+		if !strings.Contains(blob, want) {
+			t.Errorf("policy lacks %s: %s", want, blob)
+		}
+	}
+	for _, bad := range []string{`"arn:aws:s3:::cnpg-backups/*"`, "projects/p2/", "p12"} {
+		if strings.Contains(blob, bad) {
+			t.Errorf("policy grants %s: %s", bad, blob)
+		}
+	}
+	if BackupProjectUser("p1") == BackupProjectUser("p2") || !strings.HasPrefix(BackupProjectUser("p1"), "cnpg-backup-") {
+		t.Fatalf("project users not distinct: %q %q", BackupProjectUser("p1"), BackupProjectUser("p2"))
+	}
+}
+
+// EnsureProjectBackupUser creates the bucket when missing, sets the user's secret, and attaches a policy named
+// after that project's user only.
+func TestEnsureProjectBackupUser(t *testing.T) {
+	fa := &fakeAdmin{}
+	srv := httptest.NewServer(fa)
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", "p1", "S1"); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(fa.calls, "\n")
+	for _, want := range []string{
+		"add-user?accessKey=cnpg-backup-p1&format=json",
+		"add-canned-policy?format=json&name=cnpg-backup-p1",
+		"set-user-or-group-policy?", "userOrGroup=cnpg-backup-p1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", "p2", "S2"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(fa.calls, "\n"), "userOrGroup=cnpg-backup-p2") {
+		t.Fatal("second project did not get its own user")
+	}
+	// Invalid project ids are refused before any request.
+	if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", "../p1", "S"); err == nil {
+		t.Fatal("unsafe project id accepted")
+	}
+}
+
+// Removing a project's backup user deletes its user and its canned policy; a missing one is not an error.
+func TestRemoveProjectBackupUser(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
+	if err := RemoveProjectBackupUser(context.Background(), cfg, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		"DELETE /rustfs/admin/v3/remove-user?accessKey=cnpg-backup-p1",
+		"DELETE /rustfs/admin/v3/remove-canned-policy?",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if !strings.Contains(joined, "name=cnpg-backup-p1") {
+		t.Errorf("policy name missing: %s", joined)
+	}
+	if err := RemoveProjectBackupUser(context.Background(), cfg, "../p1"); err == nil {
+		t.Fatal("unsafe project id accepted")
+	}
+}

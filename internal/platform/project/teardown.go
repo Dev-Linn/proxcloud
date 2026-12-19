@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -234,6 +235,10 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			}
 		}
 	}
+	// dbaasCredFailed records that a project's limited backup user on the internal store could NOT be revoked, so
+	// its row was kept and the caller must be told deprovisioning is incomplete.
+	dbaasCredFailed := false
+
 	// Same finalize + pending signal for dbaas: while a database's delete cascade is in flight,
 	// defer exactly like kamaji.
 	dbaasPending := 0
@@ -255,14 +260,27 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			if nerr := ds.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
 				slog.Warn("teardown: dbaas namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				dbaasPending++
+			} else if bf := es.DbaasConfig().Backup; bf.PlatformManaged && h.dbaasCreds != nil {
+				// Every database of the project is gone: revoke the project's limited backup user on the internal
+				// store, then its row — fail closed like the ceph leg (the row stays until the store user is gone).
+				admin := client.ObjectStoreConfig{
+					S3Endpoint: bf.AdminEndpoint, AdminURL: bf.AdminEndpoint, Region: bf.Region,
+					AdminAccessKey: bf.AdminAccessKey, AdminSecretKey: bf.AdminSecretKey, CABundle: bf.CACert,
+				}
+				if rerr := client.RemoveProjectBackupUser(ctx, admin, p.ID); rerr != nil {
+					slog.Error("teardown: remove dbaas backup user", "project", p.ID, "serviceId", svcID, "err", rerr)
+					dbaasCredFailed = true
+				} else if derr := h.dbaasCreds.Delete(ctx, p.ID, svcID); derr != nil {
+					slog.Error("teardown: delete dbaas backup credential row", "project", p.ID, "serviceId", svcID, "err", derr)
+					dbaasCredFailed = true
+				}
 			}
 		}
 	}
 
 	// cephRevokeFailed records that a ceph-s3 credential could NOT be revoked (RGW purge failed), so its
 	// local record was deliberately kept and the caller must be told deprovisioning is incomplete.
-	cephRevokeFailed := false
-	// pveTeardownFailed records that a Proxmox pool could not be fully torn down (VMs left) —
+	cephRevokeFailed := false // pveTeardownFailed records that a Proxmox pool could not be fully torn down (VMs left) —
 	// teardown reports incomplete so a re-run retries (all pve teardown legs are idempotent).
 	pveTeardownFailed := false
 
@@ -468,7 +486,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
 	// could wedge the job's sweep forever. Report them and move on.
 	expect := p.Status
-	teardownOutcome(p, cephRevokeFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -495,6 +513,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if cephRevokeFailed {
 		return fmt.Errorf("teardown could not revoke some ceph-s3 credentials; their local records were kept for retry")
+	}
+	if dbaasCredFailed {
+		return fmt.Errorf("teardown could not revoke some database backup credentials on the internal store; their local records were kept for retry")
 	}
 	if pveTeardownFailed {
 		return fmt.Errorf("teardown could not fully tear down the project's cloud resources; re-run teardown to retry")

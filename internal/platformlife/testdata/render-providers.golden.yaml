@@ -3,7 +3,7 @@ database:
     argocd:
       chartName: database-cluster
       chartRepo: ghcr.io/mutex-solutions/charts
-      chartVersion: 0.5.2
+      chartVersion: 0.5.3
       namespace: argocd
       project: proxcloud-dbaas
     attachToNewProjects: false

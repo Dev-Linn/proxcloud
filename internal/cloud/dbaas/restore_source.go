@@ -85,6 +85,6 @@ func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID stri
 	// Compare the provider's canonical source S3 block, including the SOURCE
 	// Secret reference. The restore itself gets a NEW Secret. Retention and
 	// the schedule (including on-demand only) are not part of store identity.
-	want := backupValues(s.cfg, EnginePostgreSQL, id, BackupSpec{Enabled: true})
+	want := backupValues(s.cfg, EnginePostgreSQL, id, target.ProjectID, BackupSpec{Enabled: true})
 	return reflect.DeepEqual(dig(values, "backup", "s3"), want["s3"]), nil
 }

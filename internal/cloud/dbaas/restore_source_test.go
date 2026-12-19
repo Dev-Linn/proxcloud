@@ -21,9 +21,18 @@ func (api *restoreReadAPI) GetApplication(_ context.Context, ns, name string) (m
 }
 
 func postgresSourceFixture(id, version string) (Config, DatabaseSpec, map[string]any) {
+	cfg, target, app := postgresSourceFixtureWith(id, version, false)
+	return cfg, target, app
+}
+
+func postgresSourceFixtureWith(id, version string, managed bool) (Config, DatabaseSpec, map[string]any) {
 	cfg := testConfig()
 	cfg.Engines[EnginePostgreSQL] = EngineOffer{Versions: []string{"17", "18"}, Replicas: []int{1, 3}}
 	cfg.Backup = BackupConfig{Endpoint: "https://store.invalid", Bucket: "backups", Prefix: "db", Region: "store-region", PathStyle: true, CACertSecret: "test-ca"}
+	if managed {
+		cfg.Backup.PlatformManaged = true
+		cfg.Backup.Prefix, cfg.Backup.InternalStoreNamespace = "projects", "platform-store-internal"
+	}
 	source := testSpec(EnginePostgreSQL, version)
 	source.ID = id
 	values := BuildValues(cfg, source)
@@ -71,10 +80,11 @@ func TestPostgresRestoreSourcePolicy(t *testing.T) {
 		{"matching marker", true, platformBackupPolicy, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, target, app := postgresSourceFixture("pc-d-00000001", "17")
-			cfg.Backup.PlatformManaged = tc.managed
+			cfg, target, app := postgresSourceFixtureWith("pc-d-00000001", "17", tc.managed)
+			ann := dig(app, "metadata", "annotations").(map[string]any)
+			delete(ann, backupPolicyAnnotation)
 			if tc.marker != "" {
-				dig(app, "metadata", "annotations").(map[string]any)[backupPolicyAnnotation] = tc.marker
+				ann[backupPolicyAnnotation] = tc.marker
 			}
 			// A changed recovery window is not a change of store identity.
 			dig(app, "spec", "source", "helm", "valuesObject", "backup").(map[string]any)["retentionDays"] = 0

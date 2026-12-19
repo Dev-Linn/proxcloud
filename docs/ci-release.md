@@ -3842,6 +3842,37 @@ kill during a real push, and on a runner, was not tried. The run can be repeated
 (re-run the job, or a next tag): what is served with the same content is
 skipped and its digest is printed again.
 
+### A new chart in the mirror
+
+A third-party chart that no BOM took before and that the mirror does not serve
+yet starts the same three steps from upstream (the first one:
+`plugin-barman-cloud` 0.8.1, component `barman-cloud`):
+
+1. **Manifest pull request.** Add the chart's entry to
+   `deploy/platform/charts-mirror.yaml` with the upstream `digest` (the `https`
+   source rules above: download the `.tgz` from the same repository and check
+   that its sha256 is that value). In the same change the BOM pins the chart to
+   its upstream repository and index digest, and points the chart's components
+   at it: a mirror chart may never be `pending`, and BOM validation refuses a
+   `pending` digest for a chart of the mirror and of any other upstream
+   repository, so until the mirror serves the chart the BOM holds the real
+   upstream pin. The tests keep the manifest and the BOM in step
+   (`test_charts_mirror.py` matches name, version and digest for a BOM chart
+   taken from upstream). The pull request's dry run fetches, verifies and
+   packages the new chart and reports it as not published yet.
+2. **Tag.** After the merge an owner tags the merge commit on `main`
+   `charts-mirror-v<n>`, the next free number (`charts-mirror-v3` for
+   `plugin-barman-cloud`: `v1` published the nine charts on 2026-11-16, `v2`
+   cert-manager v1.21.3). The run pushes the new package once, and records its
+   manifest digest in the job summary and the `charts-mirror-digests-<sha>`
+   artifact. Make the new package public on GHCR (owner step, package
+   settings) before the next step reads it anonymously.
+3. **Pin pull request.** Take the manifest digest from the run's record,
+   confirm it with an anonymous `helm pull
+   oci://ghcr.io/mutex-solutions/charts-mirror/plugin-barman-cloud --version 0.8.1`,
+   and point the BOM component at the mirror repository with that digest.
+   `bom-verify` compares the digest with the registry.
+
 ### A new version of a mirrored chart
 
 A chart the BOM already takes from the mirror moves in three steps, in this

@@ -73,7 +73,7 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 		}
 	}
 	if spec.RestoreFrom != nil {
-		values["restore"] = restoreValues(cfg, spec.ID, *spec.RestoreFrom)
+		values["restore"] = restoreValues(cfg, spec.ID, spec.ProjectID, *spec.RestoreFrom)
 	}
 	// Backups are wired at CREATE whenever the location has an object store, the way every
 	// managed-database service does it. This is not a preference — it is what stops "turn on
@@ -85,7 +85,7 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	//
 	// What the customer toggles later is the SCHEDULE, not this.
 	if cfg.Backup.Enabled() && Capabilities[spec.Engine]["BACKUP"] {
-		values["backup"] = backupValues(cfg, spec.Engine, spec.ID, BackupSpec{
+		values["backup"] = backupValues(cfg, spec.Engine, spec.ID, spec.ProjectID, BackupSpec{
 			Enabled:       true,
 			Schedule:      DefaultBackupSchedule,
 			RetentionDays: cfg.Backup.defaultRetentionDays(spec.Engine),
@@ -98,14 +98,14 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 // same bucket, so only the source id travels — the path is derived identically on both sides.
 // Credentials come from the new database's own backup Secret, which the create path writes
 // before the Application exists precisely so the bootstrap can read them.
-func restoreValues(cfg Config, dbID string, src RestoreSource) map[string]any {
+func restoreValues(cfg Config, dbID, projectID string, src RestoreSource) map[string]any {
 	out := map[string]any{
 		"sourceId":    src.SourceID,
 		"credsSecret": BackupSecretName(dbID),
 		"s3": map[string]any{
 			"endpoint":  cfg.Backup.Endpoint,
 			"bucket":    cfg.Backup.Bucket,
-			"prefix":    cfg.Backup.Prefix,
+			"prefix":    cfg.Backup.PrefixFor(projectID),
 			"pathStyle": cfg.Backup.PathStyle,
 		},
 	}
@@ -135,7 +135,7 @@ func restoreValues(cfg Config, dbID string, src RestoreSource) map[string]any {
 // The schedule stays the ONE canonical 5-field cron here. CNPG's ScheduledBackup wants six
 // fields (leading seconds) and the chart prepends it; keeping both formats in values would
 // eventually put a 5-field string in a 6-field parser, which runs at the wrong hour silently.
-func backupValues(cfg Config, engine, dbID string, spec BackupSpec) map[string]any {
+func backupValues(cfg Config, engine, dbID, projectID string, spec BackupSpec) map[string]any {
 	out := map[string]any{"enabled": spec.Enabled}
 	if !spec.Enabled {
 		return out
@@ -158,7 +158,7 @@ func backupValues(cfg Config, engine, dbID string, spec BackupSpec) map[string]a
 	}
 	for k, v := range map[string]string{
 		"region":       cfg.Backup.Region,
-		"prefix":       cfg.Backup.Prefix,
+		"prefix":       cfg.Backup.PrefixFor(projectID),
 		"caCertSecret": cfg.Backup.CACertSecret,
 	} {
 		if v != "" {

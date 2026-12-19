@@ -1848,12 +1848,24 @@ and `done`; a remove runs `remove-cluster`, `remove-seed` and
 run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
-`config.cluster.pveApiUrl`, `config.database.{egressFence,lbAddressPool,storageClasses}`,
+`config.cluster.pveApiUrl`, `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes), the kubeconfig, and the object store's
-`secret.adminAccessKey` and `secret.adminSecretKey` when the body carries them
-(sealed; a re-apply after a Remove mints new root keys), and leaves the name,
-the status and every other key. A body the provider validation refuses fails
+spans fewer than three PVE nodes), the kubeconfig, the object store's
+`secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
+`secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
+(sealed; a re-apply after a Remove mints new keys), and leaves the name,
+the status and every other key. With `spec.objectStore` enabled the database
+body carries `config.database.backup` (`platformManaged: true`, endpoint the
+internal store's in-cluster Service in the BOM's store namespace, bucket
+`cnpg-backups`, prefix `projects`, `storeNamespace`, path-style) and the
+internal store's admin credential in the row secret (`secret.backupAdminAccessKey`
+/ `secret.backupAdminSecretKey`); without object storage it carries no backup
+block and adoption clears a stored one, with its secret keys. Each project's
+backups use that project's own limited user on the internal store, created when
+its first database needs one. A provider row's `config.database.backup.platformManaged`
+counts only beside `config.platformInstallationId`; an operator row's JSON cannot opt in,
+and an egress fence beside an operator-configured backup store is named in `configNotes` on the row
+(`Validate` still refuses that provider when built). A body the provider validation refuses fails
 `provider_conflict`; an object-store row refused by its live connection check
 is `ErrObjectStoreUnavailable`, and stage 10 waits and retries it instead. A
 remove sets both providers `DISABLED` and does not delete them; a later apply

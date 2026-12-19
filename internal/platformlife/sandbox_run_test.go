@@ -294,7 +294,8 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 	}
 	if classes["seed/"+ClusterName] != ClassChart || classes["workload/sandbox"] != ClassAdded ||
 		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || classes["seed/capi"] != ClassChart || classes["workload/capi-tenant"] != ClassChart ||
-		classes["workload/platform"] != ClassChart || classes["/images.capmox"] != ClassProviderImage || classes["/images.clusterctl"] != ClassProviderImage || len(classes) != 9 {
+		classes["workload/platform"] != ClassChart || classes["/images.capmox"] != ClassProviderImage || classes["/images.clusterctl"] != ClassProviderImage ||
+		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded || len(classes) != 11 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 

@@ -1934,6 +1934,11 @@ func (x *acq) register(ctx context.Context) error {
 	}
 	x.hide(string(data["token"]))
 	in := x.renderInput()
+	// The database provider's platform-managed backup block carries the internal store's root credential sealed in
+	// the row secret, so the portal can create each project's limited backup user there.
+	if in.ObjectStore != nil && in.ObjectStore.enabled() && x.sec.StoreRoots != nil {
+		in.StoreBackupAdmin = x.sec.StoreRoots.Internal
+	}
 	kubeconfig, err := kamajik8s.BuildKubeconfig(ClusterName, WorkloadServer(in.Cluster.Endpoint), data["ca.crt"], string(data["token"]))
 	if err != nil {
 		return permanent(CodeWorkloadUnreachable, "The workload's CA is not usable for the providers' kubeconfig.")
@@ -2108,7 +2113,7 @@ func DisableProvider(row map[string]any) bool {
 // shared one for cluster-wide reads) and be refused at every call; a domain changed in the settings would leave the
 // row naming one sandbox-proxy no longer serves.
 var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
-	{"database", "egressFence"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
+	{"database", "egressFence"}, {"database", "backup"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
 	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
 	{"sandbox", "mode"}, {"sandbox", "domain"}}
 
@@ -2144,6 +2149,13 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 	for _, path := range providerOwned {
 		v := dig(body, append([]string{"config"}, path...)...)
 		if v == nil {
+			// config.database.backup is owned outright: a body without it (object storage off, or before the
+			// store's credential exists) clears the stored block, else an adopted row would keep a stale store.
+			if slices.Equal(path, []string{"database", "backup"}) {
+				if db, ok := dig(found, "config", "database").(map[string]any); ok {
+					delete(db, "backup")
+				}
+			}
 			continue
 		}
 		at := found

@@ -58,7 +58,7 @@ what is there.
 | Management cluster | The seed VM, built by the job | The mgmt k3s cluster the installer builds |
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
-| Database backups | None yet: the database provider is registered without a backup store. Object storage itself is offered when the BOM pins it and the settings enable it ([managed-object-storage.md](managed-object-storage.md)); the internal store holds the `cnpg-backups` bucket the platform-managed PostgreSQL backups will use, and backups to it are not wired in this build | To the installer's object store |
+| Database backups | When `spec.objectStore` is enabled: to the platform's internal store (`cnpg-backups`, one limited `cnpg-backup-<projectId>` user per project scoped to `projects/<projectId>/*`) through the platform-managed PostgreSQL backup block; otherwise none (the database provider is registered without a backup store) | To the installer's object store |
 | Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
 | Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
@@ -1818,20 +1818,22 @@ What object storage offers an operator and a tenant is in [managed-object-storag
 
 The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
 the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with
-`spec.objectStore` enabled; the ingress fence is applied once Cilium's wave has synced (its CRD exists), and the
+`spec.objectStore` enabled; the backup plugin (`barman-cloud`, plugin-barman-cloud 0.8.1 in `cnpg-system`) is a
+component of every installation, in the same wave as cnpg, and an upgrade adds it to an installed platform (class
+added, no database restarts); the ingress fence is applied once Cilium's wave has synced (its CRD exists), and the
 pair's data claims (through the claim receipts and the journal, after the `std` StorageClass is checked against the
 boot storage) and the root-credential Secrets are written once proxmox-csi's wave has synced (its `std` StorageClass
 and the namespaces exist), all before the wave that applies the store Applications; a missing CRD or StorageClass
-waits instead of failing; generated root credentials (both stores and the limited
-`cnpg-backup` user of the internal `cnpg-backups` bucket) are sealed in `platformSecret` and written only as
-Kubernetes Secrets (`<component>-root`, `objectstore-backup`). The gateway chart (0.2.0) serves TLS on the gateway
+waits instead of failing; generated root credentials (both stores) are sealed in `platformSecret` and written only
+as Kubernetes Secrets (`<component>-root`). There is no shared backup user: the portal creates one limited user per
+project on the internal store when that project's first database needs a backup (see "Database backups only with
+object storage" below), and its secret key is sealed in `dbaasBackupCredential`, never in a project namespace other
+than the project's own per-database backup Secrets. The gateway chart (0.2.0) serves TLS on the gateway
 address for tenants on 443 and for the portal's admin API on 9443 (tenant store) and 9444 (internal store); its
 second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
 `s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
 ingress-fence policies admit only port 9000 from the admin sources, the host and the gateway namespace on both
-stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, creates the internal `cnpg-backups` bucket, its limited
-user, policy and versioning with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureInternalBucket`,
-idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
+stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, creates the internal `cnpg-backups` bucket and turns its versioning on with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureBucketVersioned`, idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
 is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `config.caCert` from
 `spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. An adopted row also takes the body's
 `secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
@@ -2902,8 +2904,34 @@ its documentation as remembered, and was not checked in its code or on a node.
   Kubernetes provider (a public network and a flavor; [managed-k8s.md](managed-k8s.md)). **A new route:** the platform
   cluster's nodes, on the platform network, must reach the portal host on `<address>:8444`; without it no controller
   reaches the gateway (its cluster page says it has not reported), and nothing else breaks.
-- **No database backups.** The Databases provider is registered without a backup store, and with the
-  egress fence on (`egressFence: true`), which allows no object store.
+- **Database backups only with object storage.** With `spec.objectStore` disabled the Databases provider is
+  registered without a backup store (and with the egress fence on, `egressFence: true`). With it enabled the
+  register stage writes `config.database.backup` with `platformManaged: true`: endpoint the internal store's
+  in-cluster Service in the BOM's `objectstore-internal` namespace (`http://objectstore-internal-svc.<storeNamespace>.svc.cluster.local:9000`,
+  derived from the BOM, not a hard-coded name), bucket `cnpg-backups`, prefix `projects`, region `us-east-1`,
+  path-style addressing, `storeNamespace` and `adminApiUrl` (`https://s3.<site>:9444`), with the internal store's
+  admin credential sealed in the row secret (`secret.backupAdminAccessKey`/`backupAdminSecretKey`) — never in
+  config, never in an API answer, never in a project namespace. There is no shared backup user (`cnpg-backup` is
+  not created and does not reach any project namespace; `StoreRoots.Backup` is gone). A project's limited user
+  `cnpg-backup-<projectId>` is created once per (project, provider) and re-asserted on every use: when a database
+  needs a backup the portal calls `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost
+  the user (object storage off then on, or Remove then apply) matches the record, and a new secret is minted only
+  when nothing is stored. Its policy allows only
+  `arn:aws:s3:::cnpg-backups/projects/<projectId>/*` plus `s3:ListBucket` with that prefix, and each database's
+  backups land under `projects/<projectId>/<databaseId>`. The key pair is stored sealed per project in
+  `dbaasBackupCredential` and written only into that project's per-database backup Secret. The egress fence allows
+  that one store endpoint (the store namespace on 9000) and the CNPG barman-cloud plugin server (`cnpg-system`,
+  9090/TCP; the CNPG-I lifecycle endpoint the operator calls — the instance-side sidecar uploads from the database
+  pod directly, so this rule is kept until the lab drill traces the path end to end), and the internal store's
+  ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
+  nothing else widens. The barman-cloud plugin is a BOM component (`barman-cloud`, plugin-barman-cloud in
+  `cnpg-system`) and the BOM pins database chart 0.5.3, whose path-style base restore needs the plugin at v0.15.1
+  or later. A provider row's `config.database.backup.platformManaged` is honored only when the row also carries
+  `config.platformInstallationId`; raw JSON on an operator row cannot opt in. Adopting a row follows the body: new
+  admin keys are sealed, and a body without `config.database.backup` (object storage off, or before the credential
+  exists) clears the stored block and its secret keys. The Check for an egress fence beside an operator-configured
+  store is the note `configNotes` on the provider row (`Validate` still refuses the combination when the provider
+  is built; the platform-managed store is admitted).
 - **Database replicas.** PostgreSQL 17 and 18; three replicas are offered only when the `dbaas`
   group spans three or more Proxmox nodes, otherwise one.
 - **No node image for tenants until it is published.** The install imports the node image and does

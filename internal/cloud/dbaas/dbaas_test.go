@@ -607,21 +607,26 @@ func TestEnsureProjectNamespaceStampsOnlyWhenConfigured(t *testing.T) {
 	}
 }
 
-// The fence has no object-store rule, and a provider with a backup store wires the WAL archiver into every new
-// PostgreSQL pod: the two together would fill pg_wal behind the fence, so the provider is refused when it is built.
+// The fence admits the platform's internal backup store only, and a provider with a backup store wires the WAL
+// archiver into every new PostgreSQL pod: an operator-configured store behind the fence would fill pg_wal, so that
+// combination is refused when the provider is built; the platform-managed store is admitted. A platform-managed store
+// without the fence still validates.
 func TestConfigValidateEgressFenceWithoutBackup(t *testing.T) {
 	store := BackupConfig{Endpoint: "http://s3.example.com:9000", Bucket: "dbaas-backups"}
+	managed := BackupConfig{PlatformManaged: true, Endpoint: "http://objectstore-internal-svc.platform-store-internal.svc.cluster.local:9000", Bucket: "cnpg-backups", Prefix: "projects", InternalStoreNamespace: "platform-store-internal"}
 	for name, tc := range map[string]struct {
 		fence  bool
 		backup BackupConfig
 		ok     bool
 	}{
-		"neither":          {false, BackupConfig{}, true},
-		"fence":            {true, BackupConfig{}, true},
-		"backup":           {false, store, true},
-		"fence and backup": {true, store, false},
+		"neither":                 {false, BackupConfig{}, true},
+		"fence":                   {true, BackupConfig{}, true},
+		"backup":                  {false, store, true},
+		"fence and backup":        {true, store, false},
+		"fence and managed store": {true, managed, true},
 	} {
 		cfg := testConfig()
+		cfg.Engines = map[string]EngineOffer{EnginePostgreSQL: {Versions: []string{"17", "18"}}}
 		cfg.EgressFence, cfg.Backup = tc.fence, tc.backup
 		if err := cfg.Validate(); (err == nil) != tc.ok {
 			t.Errorf("%s: Validate() = %v, want ok=%v", name, err, tc.ok)
@@ -633,9 +638,57 @@ var updateGolden = flag.Bool("update", false, "rewrite testdata/egress-fence.gol
 
 // The egress fence is a security control: any change to what a database pod may reach shows up as a diff here.
 // After an intended change: go test ./internal/cloud/dbaas -run TestEgressFenceGolden -update
+//
+// The platform-managed backup store adds TWO egress rules: the internal store's namespace on 9000/TCP (taken from
+// the provider's config, never hard-coded), and the CNPG barman-cloud plugin server (cnpg-system, 9090/TCP, kept
+// until the lab drill traces whether database pods call it), and nothing else. TestEgressFencePlatformBackup holds
+// that shape and that the tenant store and other ports are absent.
+func TestEgressFencePlatformBackup(t *testing.T) {
+	cfg := platformRetentionFixture()
+	cfg.Backup.InternalStoreNamespace = "platform-store-internal"
+	p := egressFencePolicy("p1", "svc-dbaas", cfg)
+	egress, _ := p["spec"].(map[string]any)["egress"].([]any)
+	if len(egress) != 5 {
+		t.Fatalf("egress rules = %d, want 5", len(egress))
+	}
+	wantRule := func(i int, ns, port string) {
+		t.Helper()
+		rule, _ := egress[i].(map[string]any)
+		eps, _ := rule["toEndpoints"].([]any)
+		labels, _ := eps[0].(map[string]any)["matchLabels"].(map[string]any)
+		ports, _ := rule["toPorts"].([]any)
+		if len(eps) != 1 || labels["k8s:io.kubernetes.pod.namespace"] != ns ||
+			len(ports) != 1 || len(ports[0].(map[string]any)["ports"].([]any)) != 1 ||
+			ports[0].(map[string]any)["ports"].([]any)[0].(map[string]any)["port"] != port ||
+			ports[0].(map[string]any)["ports"].([]any)[0].(map[string]any)["protocol"] != "TCP" {
+			t.Fatalf("rule %d = %v", i, rule)
+		}
+	}
+	// The internal store's namespace comes from config (a non-default namespace routes too); the barman plugin
+	// server is admitted in cnpg-system on 9090 (kept until the lab drill traces whether database pods call it).
+	wantRule(3, "platform-store-internal", "9000")
+	wantRule(4, "cnpg-system", "9090")
+	// Nothing else widens: the default store namespace, the tenant store and every other port stay dropped.
+	blob := fmt.Sprint(p)
+	for _, bad := range []string{"objectstore-internal", "objectstore ", "objectstore\"}", "9001", "9443", "9444", "rustfs/admin"} {
+		if strings.Contains(blob, bad) {
+			t.Errorf("fence admits %q: %s", bad, blob)
+		}
+	}
+	// The platform-managed backup path with a configured namespace is admitted behind the fence.
+	cfg.EgressFence = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("platform-managed backup with the fence: %v", err)
+	}
+	// A platform-managed store without a store namespace does not validate.
+	cfg.Backup.InternalStoreNamespace = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("platform-managed backup without a store namespace was accepted")
+	}
+}
 func TestEgressFenceGolden(t *testing.T) {
 	const path = "testdata/egress-fence.golden.json"
-	got, err := json.MarshalIndent(egressFencePolicy("p1", "svc-dbaas"), "", "  ")
+	got, err := json.MarshalIndent(egressFencePolicy("p1", "svc-dbaas", testConfig()), "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}

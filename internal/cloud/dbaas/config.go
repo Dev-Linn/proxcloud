@@ -9,6 +9,7 @@
 package dbaas
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -148,10 +149,14 @@ type Config struct {
 	// (config.namespacePlacement), whatever the chart renders. Empty: the namespaces carry no placement and no
 	// platform-role label, as before it existed.
 	NamespacePlacement kamajik8s.NamespacePlacement
+	// BackupKey returns one project's limited credentials on a platform-managed backup store (the per-project user
+	// the portal created on the internal store). It is required with Backup.PlatformManaged and nil otherwise; the
+	// provider-wide Backup.AccessKey/SecretKey are never used for a platform-managed store.
+	BackupKey func(ctx context.Context, projectID string) (accessKey, secretKey string, err error)
 	// EgressFence (config.database.egressFence) stamps EgressFencePolicyName in each project namespace
 	// EnsureProjectNamespace applies, so a tenant with a shell in its database pod reaches nothing of the cluster it
-	// shares. Off: no such policy is written. Not together with Backup (Validate): the fence has no object-store rule
-	// yet.
+	// shares. Off: no such policy is written. With Backup the fence admits the backup store: the platform's internal
+	// store only (Backup.PlatformManaged: Backup.InternalStoreNamespace on 9000); any other store is refused (Validate).
 	EgressFence bool
 }
 
@@ -181,16 +186,20 @@ func (c Config) Validate() error {
 	if err := c.NamespacePlacement.Validate(); err != nil {
 		return fmt.Errorf("dbaas provider: config.namespacePlacement: %w", err)
 	}
-	// With a store every new PostgreSQL pod archives its WAL there (BuildValues), and the fence has no rule for it:
-	// archiving would fail until pg_wal fills the volume.
-	if c.EgressFence && c.Backup.Enabled() {
-		return fmt.Errorf("dbaas provider: config.database.egressFence does not allow the object store of config.database.backup yet")
+	if p := c.BackupFenceProblem(); p != "" {
+		return fmt.Errorf("dbaas provider: %s", p)
 	}
 	if c.Backup.PlatformManaged {
 		// Only a dedicated PostgreSQL provider can opt in. Do not send the
 		// internal store to any other engine on a mixed provider.
 		if !c.Backup.Enabled() || len(c.Engines) != 1 || len(c.Engines[EnginePostgreSQL].Versions) == 0 {
 			return fmt.Errorf("dbaas provider: platform backups require a configured store and a PostgreSQL-only catalog")
+		}
+		if c.Backup.InternalStoreNamespace == "" {
+			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.storeNamespace")
+		}
+		if c.Backup.Prefix == "" {
+			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.prefix")
 		}
 	}
 	return nil
@@ -319,7 +328,10 @@ func LimitText(field string, minV, maxV int) string {
 // because every operator takes them as a SecretKeySelector and values must stay readable.
 type BackupConfig struct {
 	// PlatformManaged is reserved for the platform's own PostgreSQL backup
-	// store. Neither a customer request nor an existing provider enables it.
+	// store (the internal store's cnpg-backups bucket). Neither a customer
+	// request nor a raw provider JSON enables it: DbaasConfig reads it from a
+	// provider registered by a platform installation (config.platformInstallationId)
+	// whose backup block asks for it.
 	PlatformManaged bool `json:"-"`
 	// Endpoint is the S3 endpoint. Stored WITH a scheme (https://s3.example.com, or a plain
 	// http:// lab endpoint) — the
@@ -338,10 +350,64 @@ type BackupConfig struct {
 	// CACertSecret optionally names a Secret (key ca.crt) holding the endpoint's CA, for an
 	// endpoint behind a private CA.
 	CACertSecret string
+	// InternalStoreNamespace is where the platform's internal object store serves S3 (the BOM's objectstore
+	// component namespace); the egress fence admits that namespace on the store port.
+	InternalStoreNamespace string
+	// AdminEndpoint is the internal store's admin frontend (https://<gateway host>:9444) and CACert its optional CA
+	// bundle: the portal signs each project's backup-user requests with the store's root credential.
+	AdminEndpoint string
+	CACert        string
+	// AdminAccessKey and AdminSecretKey are the internal store's root credential, read from the provider's sealed
+	// secret (never from config, never in an answer or any project namespace).
+	AdminAccessKey string `json:"-"`
+	AdminSecretKey string `json:"-"`
 }
 
 // Enabled reports whether the provider can back anything up at all.
 func (b BackupConfig) Enabled() bool { return b.Bucket != "" && b.Endpoint != "" }
+
+// PrefixFor is the object prefix one project's database backups live under. A platform-managed store gives
+// every project its own prefix (projects/<projectID>), matching the limited IAM user's policy; an operator store
+// keeps its configured prefix.
+func (b BackupConfig) PrefixFor(projectID string) string {
+	if !b.PlatformManaged {
+		return b.Prefix
+	}
+	return strings.TrimSuffix(b.Prefix, "/") + "/" + projectID
+}
+
+// BackupKeyFor returns one project's backup credentials: the provider-wide pair for an operator store, and the
+// project's own limited user for a platform-managed store (never the provider-wide pair).
+func (s *Service) backupKeys(ctx context.Context, projectID string) (string, string, error) {
+	if !s.cfg.Backup.PlatformManaged {
+		return s.cfg.Backup.AccessKey, s.cfg.Backup.SecretKey, nil
+	}
+	if s.cfg.BackupKey == nil {
+		return "", "", fmt.Errorf("dbaas: platform-managed backups need per-project credentials")
+	}
+	return s.cfg.BackupKey(ctx, projectID)
+}
+
+// BackupFenceProblem is the Check of config.database.egressFence beside config.database.backup: "" when the two fit,
+// else one sentence. The fence admits the platform's internal store only (egressFencePolicy, platform-managed backup);
+// with a store every new PostgreSQL pod archives its WAL there (BuildValues), so an operator-configured store behind
+// the fence would fail every archive until pg_wal fills the volume.
+func (c Config) BackupFenceProblem() string {
+	if c.EgressFence && c.Backup.Enabled() && !c.Backup.PlatformManaged {
+		return "config.database.egressFence allows the platform's internal backup store only; an operator-configured object store of config.database.backup is not admitted"
+	}
+	return ""
+}
+
+// InternalStorePort and BarmanPluginPort are the ports the egress fence admits beside its fixed rules: the internal
+// object store's RustFS Service in the installation's configured namespace, and the CloudNativePG barman-cloud plugin
+// server in cnpg-system (the CNPG-I lifecycle endpoint the operator calls; the database-pod rule is kept until the lab
+// drill traces the path).
+const (
+	InternalStorePort = "9000"
+	BarmanPluginPort  = "9090"
+	BarmanNamespace   = "cnpg-system"
+)
 
 // BackupSecretName is the proxcloud-owned Secret holding the object-store credentials for one
 // database. Per database rather than per namespace so a delete cascade takes its credential

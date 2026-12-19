@@ -12,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // storeRunFixture is a BOM with the store components and the gateway, with the values a release's BOM1 gives them:
@@ -50,34 +51,31 @@ func TestStoreRootsGeneratedAndSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, k := range map[string]*S3Key{"tenant": roots.Tenant, "internal": roots.Internal, "backup": roots.Backup} {
+	for name, k := range map[string]*S3Key{"tenant": roots.Tenant, "internal": roots.Internal} {
 		if len(k.AccessKey) != 20 || len(k.SecretKey) != 64 {
 			t.Errorf("%s: access %d chars, secret %d chars", name, len(k.AccessKey), len(k.SecretKey))
 		}
 	}
-	if roots.Tenant.AccessKey == roots.Internal.AccessKey || roots.Tenant.SecretKey == roots.Internal.SecretKey || roots.Backup.SecretKey == roots.Tenant.SecretKey {
+	if roots.Tenant.AccessKey == roots.Internal.AccessKey || roots.Tenant.SecretKey == roots.Internal.SecretKey {
 		t.Fatal("distinct stores got the same credential")
 	}
-	if strings.HasPrefix(roots.Backup.AccessKey, "pcroot") || !strings.HasPrefix(roots.Backup.AccessKey, InternalBucketUser) {
-		t.Fatalf("backup user access key %q", roots.Backup.AccessKey)
-	}
 	// Existing values are kept: a second call generates only what is missing.
-	partial := &StoreRoots{Tenant: roots.Tenant, Internal: roots.Internal}
+	partial := &StoreRoots{Tenant: roots.Tenant}
 	next, err := storeRoots(partial)
-	if err != nil || next.Tenant != roots.Tenant || next.Internal != roots.Internal || next.Backup == nil {
-		t.Fatalf("missing backup user: %v %+v", err, next)
+	if err != nil || next.Tenant != roots.Tenant || next.Internal == nil || next.Internal == roots.Internal {
+		t.Fatalf("partial roots: %v %+v", err, next)
 	}
 	// The store seals every secret key and leaves access keys and nil sets alone.
 	var s Store
 	sealed := s.seal(Secrets{ID: "pi-1", StoreRoots: roots}, func(v string) string { return "E:" + v })
 	if sealed.StoreRoots.Tenant.SecretKey != "E:"+roots.Tenant.SecretKey || sealed.StoreRoots.Tenant.AccessKey != roots.Tenant.AccessKey ||
-		sealed.StoreRoots.Backup.SecretKey != "E:"+roots.Backup.SecretKey || roots.Tenant.SecretKey == "E:"+roots.Tenant.SecretKey {
+		sealed.StoreRoots.Internal.SecretKey != "E:"+roots.Internal.SecretKey || roots.Tenant.SecretKey == "E:"+roots.Tenant.SecretKey {
 		t.Fatal("roots sealing changed the wrong field or the input")
 	}
 	if none := s.seal(Secrets{ID: "pi-1"}, func(v string) string { return "E:" + v }); none.StoreRoots != nil {
 		t.Fatal("sealing created roots")
 	}
-	if !sameStoreRoots(roots, &StoreRoots{Tenant: roots.Tenant, Internal: roots.Internal, Backup: roots.Backup}) || sameStoreRoots(nil, roots) || sameStoreRoots(roots, &StoreRoots{Tenant: roots.Internal}) {
+	if !sameStoreRoots(roots, &StoreRoots{Tenant: roots.Tenant, Internal: roots.Internal}) || sameStoreRoots(nil, roots) || sameStoreRoots(roots, &StoreRoots{Tenant: roots.Internal}) {
 		t.Fatal("sameStoreRoots compared by value wrongly")
 	}
 }
@@ -339,25 +337,6 @@ func TestStoreClassMatch(t *testing.T) {
 	}
 	if storeClass(nil, f.in.Spec.Storage.Boot) {
 		t.Fatal("nil inventory matched")
-	}
-}
-
-func TestInternalBucketPolicy(t *testing.T) {
-	doc := internalBucketPolicy()
-	stmt := doc["Statement"].([]any)
-	if len(stmt) != 2 {
-		t.Fatalf("statements %v", stmt)
-	}
-	allow := stmt[1].(map[string]any)
-	res := allow["Resource"].([]any)
-	if len(res) != 2 || res[0] != "arn:aws:s3:::"+InternalBucket || res[1] != "arn:aws:s3:::"+InternalBucket+"/*" {
-		t.Fatalf("policy resources %v", res)
-	}
-	if _, err := json.Marshal(doc); err != nil {
-		t.Fatal(err)
-	}
-	if InternalBucketUser == "root" || InternalBucketUser == "" {
-		t.Fatal("the backup user must be a limited user, not root")
 	}
 }
 
@@ -654,11 +633,11 @@ func TestStoreRunStages(t *testing.T) {
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
 	var ensured []string
 	p := newPlatform(t, RunApply)
-	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket, user, secret string, policy map[string]any) error {
+	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket string) error {
 		if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.S3Endpoint != "https://s3.example.invalid:9444" || cfg.AdminAccessKey == "" || cfg.AdminSecretKey == "" {
 			t.Errorf("bootstrap config %+v", cfg)
 		}
-		ensured = append(ensured, bucket+"/"+user+"/"+secret)
+		ensured = append(ensured, bucket)
 		return nil
 	}
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
@@ -706,17 +685,21 @@ func TestStoreRunStages(t *testing.T) {
 		t.Fatalf("store apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
 	}
 	_, in, sec := p.state.snapshot()
-	if sec.StoreRoots == nil || sec.StoreRoots.Tenant == nil || sec.StoreRoots.Internal == nil || sec.StoreRoots.Backup == nil {
+	if sec.StoreRoots == nil || sec.StoreRoots.Tenant == nil || sec.StoreRoots.Internal == nil {
 		t.Fatalf("roots not stored: %+v", sec.StoreRoots)
 	}
-	// The secrets are on the workload: root pairs and the backup user, never in the run or logs.
-	for _, tc := range []struct{ ns, name string }{{"store-green", "objectstore-root"}, {"store-blue", "objectstore-internal-root"}, {"store-blue", "objectstore-backup"}} {
+	// The secrets are on the workload: the root pairs only, never a shared backup user (each project has its own
+	// limited user, made when its first database needs a backup), never in the run or logs.
+	for _, tc := range []struct{ ns, name string }{{"store-green", "objectstore-root"}, {"store-blue", "objectstore-internal-root"}} {
 		s := p.wl.obj("/api/v1/namespaces/" + tc.ns + "/secrets/" + tc.name)
 		if s == nil || s["data"] == nil {
 			t.Errorf("secret %s/%s missing: %v", tc.ns, tc.name, s)
 		}
 	}
-	p.leaks(t, sec.StoreRoots.Tenant.SecretKey, sec.StoreRoots.Internal.SecretKey, sec.StoreRoots.Backup.SecretKey)
+	if p.wl.obj("/api/v1/namespaces/store-blue/secrets/objectstore-backup") != nil {
+		t.Error("a shared objectstore-backup Secret was written")
+	}
+	p.leaks(t, sec.StoreRoots.Tenant.SecretKey, sec.StoreRoots.Internal.SecretKey)
 	// The ingress fence is on the cluster for both stores and no bootstrap Job exists.
 	if p.wl.obj("/apis/cilium.io/v2/namespaces/store-green/ciliumnetworkpolicies/proxcloud-objectstore-ingress") == nil ||
 		p.wl.obj("/apis/cilium.io/v2/namespaces/store-blue/ciliumnetworkpolicies/proxcloud-objectstore-ingress") == nil {
@@ -726,7 +709,7 @@ func TestStoreRunStages(t *testing.T) {
 		p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") != nil {
 		t.Error("bootstrap Job or ConfigMap still rendered")
 	}
-	if len(ensured) != 1 || !strings.HasPrefix(ensured[0], InternalBucket+"/"+InternalBucketUser+"/") {
+	if len(ensured) != 1 || ensured[0] != InternalBucket {
 		t.Fatalf("internal bucket bootstrap: %v", ensured)
 	}
 	if !in.Status.StoreBootstrapDone {
@@ -747,6 +730,81 @@ func TestStoreRunStages(t *testing.T) {
 	}
 	if str(found, "secret", "adminSecretKey") != sec.StoreRoots.Tenant.SecretKey {
 		t.Error("provider secret is not the tenant root key")
+	}
+	// The Databases provider carries the platform-managed backup block: the internal store's in-cluster Service in the
+	// BOM's internal namespace, cnpg-backups, projects/, path-style, and the internal store's admin credential sealed in
+	// the row's secret only (the portal creates each project's limited backup user with it).
+	var dbBody map[string]any
+	for _, body := range p.registers {
+		if str(body, "config", "provider") == "dbaas" {
+			dbBody = body
+		}
+	}
+	if dbBody == nil {
+		t.Fatal("the Databases provider was not registered")
+	}
+	block, _ := dig(dbBody, "config", "database", "backup").(map[string]any)
+	if block["endpoint"] != "http://objectstore-internal-svc.store-blue.svc.cluster.local:9000" || block["bucket"] != InternalBucket ||
+		block["pathStyle"] != true || block["platformManaged"] != true || block["region"] != storeRegion || block["prefix"] != "projects" ||
+		block["storeNamespace"] != "store-blue" || block["adminApiUrl"] != "https://s3.example.invalid:9444" {
+		t.Fatalf("database backup block %v", block)
+	}
+	if strings.Contains(fmt.Sprint(dbBody["config"]), sec.StoreRoots.Internal.SecretKey) || strings.Contains(fmt.Sprint(dbBody["config"]), sec.StoreRoots.Internal.AccessKey) {
+		t.Fatal("the internal store's root key reached the database provider config")
+	}
+	if str(dbBody, "secret", "backupAdminAccessKey") != sec.StoreRoots.Internal.AccessKey || str(dbBody, "secret", "backupAdminSecretKey") != sec.StoreRoots.Internal.SecretKey {
+		t.Fatal("the internal store's admin credential is not sealed on the database provider secret")
+	}
+	if dig(dbBody, "secret", "backupAccessKey") != nil || dig(dbBody, "secret", "backupSecretKey") != nil {
+		t.Fatal("a shared backup user's keys are still on the database provider")
+	}
+	// And the provider reads that body as a platform-managed backup store: the fence admits the internal store, the
+	// policy is the platform one, and the row is a PostgreSQL-only provider.
+	var es externalservice.ExternalService
+	if raw, _ := json.Marshal(dbBody); json.Unmarshal(raw, &es) != nil {
+		t.Fatal("database provider body does not decode")
+	}
+	dc := es.DbaasConfig()
+	if !dc.Backup.PlatformManaged || !dc.Backup.Enabled() || !dc.EgressFence || dc.Validate() != nil || dc.BackupPolicy() != "platform-postgresql-v1" {
+		t.Fatalf("built dbaas config: %+v (validate %v)", dc, dc.Validate())
+	}
+}
+
+// Without object storage (or before the run generated the limited user's keys) the Databases provider carries no
+// backup block, and an operator row's JSON cannot opt into the platform-managed policy.
+func TestDatabaseProviderBackupBlockNeedsStoreAndKeys(t *testing.T) {
+	b := storeRunFixture(t)
+	ri := storeRenderInput()
+	keys := &S3Key{AccessKey: "pcintrAK", SecretKey: "secret"}
+	for name, tc := range map[string]struct {
+		store *ObjectStoreSpec
+		keys  *S3Key
+		want  bool
+	}{
+		"store off, keys":   {nil, keys, false},
+		"store on, no keys": {&ObjectStoreSpec{Enabled: true}, nil, false},
+		"store on, keys":    {&ObjectStoreSpec{Enabled: true}, keys, true},
+	} {
+		ri.ObjectStore, ri.StoreBackupAdmin = tc.store, tc.keys
+		if tc.store != nil {
+			tc.store.Host = "s3.example.invalid"
+		}
+		_, db := ProviderBodies(b, ri, plantKubeconfig)
+		has := dig(db, "config", "database", "backup") != nil
+		if has != tc.want || (dig(db, "secret", "backupAdminAccessKey") != nil) != tc.want {
+			t.Errorf("%s: backup block present = %v, want %v", name, has, tc.want)
+		}
+	}
+	// A BOM whose internal store is in another namespace routes to that namespace's Service.
+	b2 := storeRunFixture(t)
+	comp(t, b2, ClusterWorkload, objectStoreInternal).Namespace = "other-internal"
+	ri.ObjectStore, ri.StoreBackupAdmin = &ObjectStoreSpec{Enabled: true, Host: "s3.example.invalid"}, keys
+	_, db := ProviderBodies(b2, ri, plantKubeconfig)
+	if got := dig(db, "config", "database", "backup", "endpoint"); got != "http://objectstore-internal-svc.other-internal.svc.cluster.local:9000" {
+		t.Fatalf("endpoint for a non-default store namespace = %v", got)
+	}
+	if got := dig(db, "config", "database", "backup", "storeNamespace"); got != "other-internal" {
+		t.Fatalf("storeNamespace for a non-default store namespace = %v", got)
 	}
 }
 
@@ -838,5 +896,38 @@ func TestStorePrerequisite404Waits(t *testing.T) {
 	// No Cilium CRD: the fence waits for Cilium.
 	if err := x.storeFence(t.Context(), wl); !errors.As(err, &se) || se.kind != kindWait {
 		t.Fatalf("fence without the CRD: %v", err)
+	}
+}
+
+// Adoption must clear a stored backup block and the internal store's admin credential when the body has no
+// database.backup (object storage off, or before the credential exists): an adopted row must not keep a stale store.
+func TestAdoptProviderClearsStaleBackupBlock(t *testing.T) {
+	b := storeRunFixture(t)
+	ri := storeRenderInput()
+	ri.ObjectStore, ri.StoreBackupAdmin = &ObjectStoreSpec{Enabled: true, Host: "s3.example.invalid"}, &S3Key{AccessKey: "pcintrAK", SecretKey: "secret"}
+	_, on := ProviderBodies(b, ri, plantKubeconfig)
+	ri.ObjectStore, ri.StoreBackupAdmin = nil, nil
+	_, off := ProviderBodies(b, ri, plantKubeconfig)
+	if dig(off, "config", "database", "backup") != nil || dig(off, "secret", "backupAdminAccessKey") != nil {
+		t.Fatal("the off body still carries a backup block")
+	}
+	stored := map[string]any{"_id": "svc-db", "name": str(on, "name"), "status": "PUBLIC",
+		"config": map[string]any{"provider": "dbaas", ProviderMarker: ri.ID,
+			"database": map[string]any{"lbAddressPool": "services", "backup": map[string]any{"bucket": InternalBucket, "prefix": "projects", "platformManaged": true}}},
+		"secret": map[string]any{"kubeconfig": "sealed", "backupAdminAccessKey": "sealed-ak", "backupAdminSecretKey": "sealed-sk"}}
+	row, err := AdoptProvider([]map[string]any{stored}, off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dig(row, "config", "database", "backup") != nil {
+		t.Fatalf("stale backup block survived adoption: %v", dig(row, "config", "database"))
+	}
+	if dig(row, "config", "database", "egressFence") != true {
+		t.Fatalf("the rest of the database block was lost: %v", dig(row, "config", "database"))
+	}
+	// On -> on rewrites the block.
+	row, err = AdoptProvider([]map[string]any{stored}, on)
+	if err != nil || dig(row, "config", "database", "backup", "manual") == nil && dig(row, "config", "database", "backup", "bucket") != InternalBucket {
+		t.Fatalf("backup block not rewritten on adoption: %v %v", dig(row, "config", "database"), err)
 	}
 }

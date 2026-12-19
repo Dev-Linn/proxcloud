@@ -42,7 +42,7 @@ func (s *Service) platformBackupBlock(app map[string]any, projectID, dbID string
 	if project == "" {
 		project = "proxcloud-dbaas"
 	}
-	if !s.cfg.Backup.Enabled() || s.cfg.EgressFence || projectID == "" || dbID == "" ||
+	if !s.cfg.Backup.Enabled() || projectID == "" || dbID == "" ||
 		digStr(app, "metadata", "annotations", backupPolicyAnnotation) != platformBackupPolicy || digStr(app, "spec", "project") != project ||
 		digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "spec", "destination", "namespace") != NamespaceFor(projectID) ||
 		digStr(app, "spec", "destination", "server") != "https://kubernetes.default.svc" || digStr(app, "spec", "source", "targetRevision") == "" ||
@@ -51,7 +51,7 @@ func (s *Service) platformBackupBlock(app map[string]any, projectID, dbID string
 		values["engine"] != EnginePostgreSQL || !slices.Contains(s.cfg.Engines[EnginePostgreSQL].Versions, digStr(values, "engineVersion")) || block["enabled"] != true {
 		return nil, ErrBackupConflict
 	}
-	want := backupValues(s.cfg, EnginePostgreSQL, dbID, BackupSpec{Enabled: true})
+	want := backupValues(s.cfg, EnginePostgreSQL, dbID, projectID, BackupSpec{Enabled: true})
 	if _, err := PlatformRetentionDays(block["retentionDays"]); err != nil || !reflect.DeepEqual(block["s3"], want["s3"]) {
 		return nil, ErrBackupConflict
 	}

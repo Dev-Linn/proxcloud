@@ -115,7 +115,7 @@ func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) 
 	if !s.cfg.EgressFence {
 		return nil
 	}
-	return s.api.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", egressFencePolicy(projectID, s.serviceID))
+	return s.api.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", egressFencePolicy(projectID, s.serviceID, s.cfg))
 }
 
 // EgressFencePolicyName is the namespace-wide egress allow-list config.database.egressFence stamps. Turning the key
@@ -128,11 +128,50 @@ const EgressFencePolicyName = "proxcloud-default-egress"
 const kubeAPIServerPort = "6443"
 
 // egressFencePolicy is the CiliumNetworkPolicy that lets the pods of a project's database namespace reach only that
-// namespace (replication, poolers), kube-dns, and the API server, which the CloudNativePG instance manager needs. All
-// else is dropped: kamaji-etcd, every kubelet, the PVE API, ArgoCD and the internet. A Cilium policy, because a
-// NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. The allow-list is what CloudNativePG
-// needs: another engine, or backups to an object store, needs its own rule first.
-func egressFencePolicy(projectID, serviceID string) map[string]any {
+// namespace (replication, poolers), kube-dns, and the API server, which the CloudNativePG instance manager needs, plus
+// with platformBackup the platform's internal object store (the installation's internal store namespace, port 9000)
+// where the barman-cloud instance sidecar in the database pod runs WAL archiving, base backups and restores, and the
+// CNPG barman-cloud plugin server (cnpg-system, port 9090). The server is the CNPG-I lifecycle endpoint the CNPG
+// operator calls; the instance-side sidecar talks to the API server and the store directly, so the database pods are
+// not known to call it. The rule is kept until the lab drill traces the path end to end (see the changelog fragment).
+// All else is dropped: kamaji-etcd, every kubelet, the PVE API, ArgoCD, the tenant store and the internet. A Cilium
+// policy, because a NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. Nothing else widens:
+// another engine, or backups to any other object store, needs its own rule first.
+func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
+	egress := []any{
+		map[string]any{"toEndpoints": []any{map[string]any{}}},
+		map[string]any{
+			"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
+				"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns",
+			}}},
+			"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "53", "protocol": "ANY"}}}},
+		},
+		map[string]any{
+			"toEntities": []any{"kube-apiserver"},
+			"toPorts":    []any{map[string]any{"ports": []any{map[string]any{"port": kubeAPIServerPort, "protocol": "TCP"}}}},
+		},
+	}
+	if cfg.Backup.PlatformManaged && cfg.Backup.InternalStoreNamespace != "" {
+		// The internal store's RustFS Service, port 9000 only. The store's own ingress fence admits namespaces
+		// labelled proxcloud.io/platform-role: dbaas (StoreFencePolicy), which the provider's namespace placement
+		// stamps on every pc-db-* namespace.
+		egress = append(egress,
+			map[string]any{
+				"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
+					"k8s:io.kubernetes.pod.namespace": cfg.Backup.InternalStoreNamespace,
+				}}},
+				"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": InternalStorePort, "protocol": "TCP"}}}},
+			},
+			// The CloudNativePG barman-cloud plugin server (CNPG-I lifecycle endpoint, port 9090): the CNPG operator
+			// calls it; the instance sidecar in the database pod runs backups and restores locally. Kept until the
+			// lab drill traces the path end to end.
+			map[string]any{
+				"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
+					"k8s:io.kubernetes.pod.namespace": BarmanNamespace,
+				}}},
+				"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": BarmanPluginPort, "protocol": "TCP"}}}},
+			})
+	}
 	return map[string]any{
 		"apiVersion": "cilium.io/v2",
 		"kind":       "CiliumNetworkPolicy",
@@ -147,19 +186,7 @@ func egressFencePolicy(projectID, serviceID string) map[string]any {
 		},
 		"spec": map[string]any{
 			"endpointSelector": map[string]any{},
-			"egress": []any{
-				map[string]any{"toEndpoints": []any{map[string]any{}}},
-				map[string]any{
-					"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
-						"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns",
-					}}},
-					"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "53", "protocol": "ANY"}}}},
-				},
-				map[string]any{
-					"toEntities": []any{"kube-apiserver"},
-					"toPorts":    []any{map[string]any{"ports": []any{map[string]any{"port": kubeAPIServerPort, "protocol": "TCP"}}}},
-				},
-			},
+			"egress":           egress,
 		},
 	}
 }
@@ -744,7 +771,7 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 		// customer started seconds earlier.
 		prev, _ := values["backup"].(map[string]any)
 		engine, _ := values["engine"].(string)
-		next := backupValues(s.cfg, engine, dbID, spec)
+		next := backupValues(s.cfg, engine, dbID, projectID, spec)
 		if runAt, _ := prev["runAt"].(string); runAt != "" {
 			next["runAt"] = runAt
 		}
@@ -874,11 +901,15 @@ func (s *Service) DeleteCustomDomainTLS(ctx context.Context, projectID, dbID str
 // the engines expect (CNPG, Percona, mariadb — see BackupCredKeys). ProxCloud-owned and outside
 // the Application, so values never carry the credentials.
 func (s *Service) applyBackupSecret(ctx context.Context, projectID, dbID string) error {
+	access, secret, err := s.backupKeys(ctx, projectID)
+	if err != nil {
+		return err
+	}
 	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), BackupSecretName(dbID), map[string]string{
-		BackupCredKeys.CNPGAccess: s.cfg.Backup.AccessKey,
-		BackupCredKeys.CNPGSecret: s.cfg.Backup.SecretKey,
-		BackupCredKeys.AWSAccess:  s.cfg.Backup.AccessKey,
-		BackupCredKeys.AWSSecret:  s.cfg.Backup.SecretKey,
+		BackupCredKeys.CNPGAccess: access,
+		BackupCredKeys.CNPGSecret: secret,
+		BackupCredKeys.AWSAccess:  access,
+		BackupCredKeys.AWSSecret:  secret,
 	}, map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
 		nil); err != nil {
 		return fmt.Errorf("dbaas: apply backup credentials: %w", err)

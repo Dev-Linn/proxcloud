@@ -1,6 +1,8 @@
 package externalservice
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
@@ -139,6 +141,44 @@ func TestDbaasConfigNetworkBackupScheduling(t *testing.T) {
 	delete(es.Config["database"].(map[string]any), "backup")
 	if es.DbaasConfig().Backup.Enabled() {
 		t.Error("no backup block must leave backups off")
+	}
+}
+
+// The platform-managed backup policy needs both the installation marker and the backup block's own ask: raw JSON on
+// an operator row never opts in, and the fence beside an operator-configured store is named as a config note.
+func TestDbaasPlatformManagedBackupNeedsPlatformOwner(t *testing.T) {
+	backup := func() map[string]any {
+		return map[string]any{"endpoint": "http://objectstore-internal-svc.objectstore-internal.svc.cluster.local:9000",
+			"bucket": "cnpg-backups", "prefix": "projects", "region": "us-east-1", "pathStyle": true, "platformManaged": true,
+			"storeNamespace": "objectstore-internal", "adminApiUrl": "https://s3.example.invalid:9444"}
+	}
+	db := map[string]any{"egressFence": true, "backup": backup(),
+		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}}}}
+	es := &ExternalService{Config: map[string]any{"provider": "dbaas", "platformInstallationId": "pi-0123abcd",
+		"argocd": map[string]any{"chartRepo": "ghcr.io/mutex-solutions/charts", "chartVersion": "0.5.3"}, "database": db},
+		Secret: map[string]any{"kubeconfig": "kc", "backupAdminAccessKey": "pcintrAK", "backupAdminSecretKey": "sk"}}
+	if cfg := es.DbaasConfig(); !cfg.Backup.PlatformManaged || cfg.Validate() != nil || cfg.Backup.InternalStoreNamespace != "objectstore-internal" ||
+		cfg.Backup.AdminAccessKey != "pcintrAK" || cfg.Backup.AdminSecretKey != "sk" || cfg.Backup.AccessKey != "" {
+		t.Fatalf("platform-owned provider: %+v (%v)", cfg.Backup, cfg.Validate())
+	}
+	// Without the marker the same JSON is an ordinary operator store, and the fence refuses it.
+	es.Config["platformInstallationId"] = ""
+	cfg := es.DbaasConfig()
+	if err := cfg.Validate(); cfg.Backup.PlatformManaged || err == nil || !strings.Contains(err.Error(), "allows the platform's internal backup store only") {
+		t.Fatalf("unmarked provider opted in or was not refused: %+v (%v)", cfg.Backup, err)
+	}
+	if probs := cfg.BackupFenceProblem(); probs == "" {
+		t.Fatal("the fence beside an operator-configured store must be named")
+	}
+	if notes := DbaasConfigNotes(es.Config); len(notes) != 1 || !strings.Contains(notes[0], "allows the platform's internal backup store only") {
+		t.Fatalf("config notes = %v", notes)
+	}
+	if notes := DbaasConfigNotes(map[string]any{"database": db}); len(notes) != 1 || strings.Contains(fmt.Sprint(notes), "cnpg-backupAK") {
+		t.Fatalf("notes without a marker: %v", notes)
+	}
+	es.Config["platformInstallationId"] = "pi-0123abcd"
+	if notes := DbaasConfigNotes(es.Config); len(notes) != 0 {
+		t.Fatalf("notes of the platform-owned provider: %v", notes)
 	}
 }
 

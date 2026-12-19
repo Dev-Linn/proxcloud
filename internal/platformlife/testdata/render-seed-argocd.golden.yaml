@@ -647,6 +647,40 @@ applications:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
         proxcloud.io/bom-release: 0.16.0-dev
+        proxcloud.io/component: barman-cloud
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-barman-cloud
+      namespace: argocd
+    spec:
+      destination:
+        namespace: cnpg-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: plugin-barman-cloud
+        helm:
+          releaseName: barman-cloud
+        repoURL: https://cloudnative-pg.github.io/charts
+        targetRevision: 0.8.1
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.16.0-dev
         proxcloud.io/component: proxmox-csi
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-proxmox-csi
@@ -979,6 +1013,7 @@ projects:
       sourceRepos:
         - ghcr.io/mutex-solutions/charts-mirror
         - ghcr.io/mutex-solutions/charts
+        - https://cloudnative-pg.github.io/charts
   - apiVersion: argoproj.io/v1alpha1
     kind: AppProject
     metadata:

@@ -35,7 +35,8 @@ package externalservice
 //	        "prefix":       "backups",
 //	        "region":       "us-east-1",
 //	        "pathStyle":    true,            // default true
-//	        "caCertSecret": ""               // optional Secret (key ca.crt) on the DB cluster
+//	        "caCertSecret": "",              // optional Secret (key ca.crt) on the DB cluster
+//	        "platformManaged": true          // the platform's internal store; honored only with config.platformInstallationId
 //	      },                                 // credentials: secret.backupAccessKey / backupSecretKey
 //	      "engines": {                       // curated engine catalog (the ONLY engines offered).
 //	        "postgresql": {"versions": ["16","17","18"], "default": "17", "replicas": [1,2,3]},
@@ -62,7 +63,12 @@ package externalservice
 // (MetalLB, from the lbAddressPool services subnet), restricted by loadBalancerSourceRanges.
 
 import (
+	"context"
+	"errors"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
@@ -82,8 +88,10 @@ func (e *ExternalService) DbaasRegion() string {
 
 // dbaasBackupConfig assembles the operator-configured object store. The credentials come from
 // the provider SECRET, never from config: they are as sensitive as the kubeconfig and must be
-// stripped from admin reads by the same machinery.
-func dbaasBackupConfig(db map[string]any, secret map[string]any) dbaas.BackupConfig {
+// stripped from admin reads by the same machinery. PlatformManaged is set only for a provider row
+// registered by a platform installation (config.platformInstallationId) whose backup block asks
+// for it (database.backup.platformManaged): raw JSON on an operator store never opts in.
+func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 	b, _ := db["backup"].(map[string]any)
 	if b == nil {
 		return dbaas.BackupConfig{}
@@ -94,14 +102,20 @@ func dbaasBackupConfig(db map[string]any, secret map[string]any) dbaas.BackupCon
 		pathStyle = v
 	}
 	return dbaas.BackupConfig{
-		Endpoint:     str(b["endpoint"]),
-		Bucket:       str(b["bucket"]),
-		Region:       str(b["region"]),
-		Prefix:       str(b["prefix"]),
-		PathStyle:    pathStyle,
-		CACertSecret: str(b["caCertSecret"]),
-		AccessKey:    str(secret["backupAccessKey"]),
-		SecretKey:    str(secret["backupSecretKey"]),
+		PlatformManaged:        b["platformManaged"] == true && str(cfg["platformInstallationId"]) != "",
+		Endpoint:               str(b["endpoint"]),
+		Bucket:                 str(b["bucket"]),
+		Region:                 str(b["region"]),
+		Prefix:                 str(b["prefix"]),
+		PathStyle:              pathStyle,
+		CACertSecret:           str(b["caCertSecret"]),
+		InternalStoreNamespace: str(b["storeNamespace"]),
+		AdminEndpoint:          str(b["adminApiUrl"]),
+		CACert:                 str(b["caCert"]),
+		AccessKey:              str(secret["backupAccessKey"]),
+		SecretKey:              str(secret["backupSecretKey"]),
+		AdminAccessKey:         str(secret["backupAdminAccessKey"]),
+		AdminSecretKey:         str(secret["backupAdminSecretKey"]),
 	}
 }
 
@@ -221,7 +235,7 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		ChartVersion:       str(argo["chartVersion"]),
 		LBAddressPool:      str(db["lbAddressPool"]),
 		ZoneKey:            zoneKey,
-		Backup:             dbaasBackupConfig(db, e.secretMap()),
+		Backup:             dbaasBackupConfig(db, e.Config, e.secretMap()),
 		StorageClasses:     dbaasStorageClasses(db),
 		Limits:             dbaasLimits(limits),
 		Engines:            engines,
@@ -237,4 +251,38 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		cfg.ChartName = "database-cluster"
 	}
 	return cfg
+}
+
+// DbaasService builds the Managed-Database service for this provider. With a platform-managed backup store the
+// service creates each project's limited backup user once per (project, provider) and re-asserts it on the internal
+// store on every use (dbaascred.Ensure, signed with the store's root credential from the provider's sealed secret),
+// writing that project's keys into the per-database backup Secret; without cred, such a provider cannot create
+// databases with backups.
+func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, error) {
+	cfg := e.DbaasConfig()
+	if cfg.Backup.PlatformManaged && cred != nil {
+		admin := client.ObjectStoreConfig{
+			S3Endpoint: cfg.Backup.AdminEndpoint, AdminURL: cfg.Backup.AdminEndpoint, Region: cfg.Backup.Region,
+			AdminAccessKey: cfg.Backup.AdminAccessKey, AdminSecretKey: cfg.Backup.AdminSecretKey, CABundle: cfg.Backup.CACert,
+		}
+		cfg.BackupKey = func(ctx context.Context, projectID string) (string, string, error) {
+			return cred.Ensure(ctx, admin, cfg.Backup.Bucket, projectID, e.ID)
+		}
+	} else if cfg.Backup.PlatformManaged {
+		cfg.BackupKey = func(context.Context, string) (string, string, error) {
+			return "", "", errors.New("platform-managed database backups need the per-project credential store")
+		}
+	}
+	return dbaas.New(cfg, e.ID)
+}
+
+// DbaasConfigNotes is what an operator should know about a stored dbaas config that the config itself does not say:
+// the egress fence admits the platform's internal backup store only, so an operator-configured store behind the fence
+// is named on the provider row (the Check of config.database.egressFence beside config.database.backup).
+func DbaasConfigNotes(cfg map[string]any) []string {
+	db, _ := cfg["database"].(map[string]any)
+	if p := (dbaas.Config{EgressFence: db["egressFence"] == true, Backup: dbaasBackupConfig(db, cfg, nil)}).BackupFenceProblem(); p != "" {
+		return []string{p}
+	}
+	return nil
 }

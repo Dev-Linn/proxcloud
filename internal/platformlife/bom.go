@@ -134,9 +134,12 @@ const (
 	// FeatureSandbox is the feature of the sandbox chart's component (Component.Feature).
 	FeatureSandbox = "sandbox"
 	// FeatureObjectStore covers both the tenant and the internal store, never one without the other.
-	FeatureObjectStore   = "objectstore"
-	objectStoreTenant    = "objectstore"
-	objectStoreInternal  = "objectstore-internal"
+	FeatureObjectStore  = "objectstore"
+	objectStoreTenant   = "objectstore"
+	objectStoreInternal = "objectstore-internal"
+	// barmanCloud is the CloudNativePG backup plugin component (cnpg-system): the barmancloud.cnpg.io ObjectStore
+	// CRD the database chart renders when backups are on. A release may add it to an installed platform (Classify).
+	barmanCloud          = "barman-cloud"
 	servicesGateway      = "services-gateway"
 	servicesGatewayChart = "proxcloud-services-gateway"
 )

@@ -4,9 +4,10 @@
   `spec.objectStore` enabled and a BOM that declares the store components, an apply renders the two RustFS
   stores and the services gateway as BOM components; creates the pair's data claims through the claim
   journal after checking the `std` StorageClass against the boot storage; generates the root credentials
-  (sealed in `platformSecret`, written only as Kubernetes Secrets) and the limited `cnpg-backup` user of the
-  internal `cnpg-backups` bucket; applies the ingress-fence Cilium policies; creates the internal store's backup
-  bucket, limited user, policy and versioning from the portal process over the gateway's TLS admin port 9444
+  (sealed in `platformSecret`, written only as Kubernetes Secrets) — per-project limited backup users are
+  created later, when a project's first database needs a backup (the shared `cnpg-backup` user and its
+  `objectstore-backup` Secret were removed); applies the ingress-fence Cilium policies; creates the internal
+  store's `cnpg-backups` bucket and versioning from the portal process over the gateway's TLS admin port 9444
   (idempotent, Go SigV4, optional `adminSources` and `caCert`); registers a `rustfs` provider with
   `https://s3.<site>` and `https://s3.<site>:9443` and applies `spec.tenants.attach` to it; and adds Check rows
   for both stores Ready, the admin sources and admin API / bootstrap outcome, system-node free space (omitted once

@@ -16,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -77,6 +78,9 @@ type Handler struct {
 	// cephKeys stores the project's EXTRA S3 access keys (each is its own RGW user, granted onto buckets
 	// via bucket policy). Set via SetCephCreds (nil = the S3-key surface is unavailable).
 	cephKeys *cephcred.KeyRepo
+	// dbaasCreds stores the per-project limited backup-user credentials on the platform's internal object store;
+	// teardown removes the store user and its row. Set via SetDbaasCreds (nil = teardown leaves them).
+	dbaasCreds *dbaascred.Repo
 	// kamajiFor builds the Managed-Kubernetes service for a kamaji provider (management-cluster
 	// client from the provider's kubeconfig). Set via SetKamaji (nil = kamaji provisioning +
 	// cluster writes are unavailable).
@@ -202,6 +206,12 @@ func (h *Handler) SetKamaji(f func(es *externalservice.ExternalService) (*kamaji
 // DATABASE_CLUSTER write surface for dbaas providers).
 func (h *Handler) SetDbaas(f func(es *externalservice.ExternalService) (*dbaas.Service, error)) {
 	h.dbaasFor = f
+}
+
+// SetDbaasCreds wires the per-project database-backup credential store (enables teardown to remove the project's
+// limited backup user on the internal object store and its row).
+func (h *Handler) SetDbaasCreds(r *dbaascred.Repo) {
+	h.dbaasCreds = r
 }
 
 // SetProxmox wires the Proxmox VE service factory (enables proxmox provisioning and the

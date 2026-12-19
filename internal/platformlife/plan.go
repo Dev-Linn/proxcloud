@@ -601,6 +601,21 @@ func Classify(from, to *BOM) []PlanChange {
 		t := &to.Components[i]
 		f := find(from, t.Cluster, t.Name)
 		switch {
+		case f == nil && t.Name == barmanCloud && t.Cluster == ClusterWorkload && t.Namespace != "" && func() bool {
+			cnpg := find(to, ClusterWorkload, "cnpg")
+			return cnpg != nil && t.Namespace == cnpg.Namespace
+		}():
+			// The database backup plugin joins cnpg's namespace on an upgrade: a controller and the barmancloud.cnpg.io
+			// CRDs there (cnpg already owns the namespace's metadata). It starts no engine pod and no database,
+			// and the database chart needs its ObjectStore CRD before any platform-managed backup is rendered.
+			namespace := t.Namespace
+			if c := find(to, ClusterWorkload, "cnpg"); c != nil {
+				namespace = c.Namespace
+			}
+			wave := t.Wave
+			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
+				Impact: "New in this release: the CloudNativePG barman-cloud backup plugin (" + t.Chart.Name + " " + t.Chart.Version + ") is applied in " + namespace + " in its wave, " +
+					"with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."})
 		case f == nil && t.Feature != "" && ownPackage(t.Chart.Repo):
 			// The one addition an upgrade makes: a chart of our own that only an installation whose settings ask for
 			// its feature renders (BOM.For). For every other installation the move changes nothing of it.

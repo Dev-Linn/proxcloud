@@ -183,7 +183,8 @@ func TestDatabaseBackupPolicySyncDrift(t *testing.T) {
 			case "mixed":
 				cfg.Engines[EngineMySQL] = EngineOffer{Versions: []string{"8.4"}}
 			case "fenced":
-				cfg.EgressFence = true
+				// The fence admits a platform-managed store only: an operator-configured store behind it drifts.
+				cfg.EgressFence, cfg.Backup.PlatformManaged = true, false
 			case "no store":
 				cfg.Backup.Bucket = ""
 			case "no uid":

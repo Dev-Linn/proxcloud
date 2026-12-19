@@ -1194,8 +1194,20 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		kubeconfig, _ := secret["kubeconfig"].(string)
 		setSecretLeaf(h, rowSecret, "kubeconfig", kubeconfig)
 		// The store's admin keys too: a re-apply after a Remove mints new root keys, and the row would otherwise
-		// keep the old ones (every admin call then fails 403).
-		for _, key := range []string{"adminAccessKey", "adminSecretKey"} {
+		// keep the old ones (every admin call then fails 403). The database provider's internal-store admin
+		// credential follows the same rule. A body without config.database.backup (object storage off, or before its
+		// credential exists) clears the backup secret keys along with the block: an adopted row must not keep a
+		// stale backup credential.
+		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey"}
+		bodyCfg, _ := body["config"].(map[string]any)
+		bodyDB, _ := bodyCfg["database"].(map[string]any)
+		if _, has := bodyDB["backup"].(map[string]any); has {
+			keys = append(keys, "backupAdminAccessKey", "backupAdminSecretKey")
+		} else {
+			delete(rowSecret, "backupAdminAccessKey")
+			delete(rowSecret, "backupAdminSecretKey")
+		}
+		for _, key := range keys {
 			value, _ := secret[key].(string)
 			setSecretLeaf(h, rowSecret, key, value)
 		}

@@ -1,6 +1,7 @@
 package dbaas
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -14,7 +15,11 @@ func platformRetentionFixture() Config {
 	cfg.Engines = map[string]EngineOffer{EnginePostgreSQL: {Versions: []string{"17", "18"}, Replicas: []int{1, 3}}}
 	cfg.Backup = BackupConfig{
 		PlatformManaged: true, Endpoint: "https://backup.invalid", Bucket: "cnpg-backups",
-		Prefix: "backups", Region: "us-east-1", PathStyle: true, AccessKey: "fixture-only", SecretKey: "fixture-only",
+		Prefix: "projects", Region: "us-east-1", PathStyle: true,
+		InternalStoreNamespace: "platform-store-internal",
+	}
+	cfg.BackupKey = func(_ context.Context, projectID string) (string, string, error) {
+		return "cnpg-backup-" + projectID, "fixture-only-" + projectID, nil
 	}
 	return cfg
 }
@@ -142,10 +147,14 @@ func TestPlatformRetentionScheduleChanges(t *testing.T) {
 func TestPlatformRetentionChart(t *testing.T) {
 	cfg := platformRetentionFixture()
 	cfg.EgressFence = true
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("retention alone must not enable the fenced provider")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the platform-managed store is admitted behind the fence: %v", err)
 	}
-	cfg.EgressFence = false
+	cfg.Backup.PlatformManaged = false
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("an operator-configured store behind the fence was accepted")
+	}
+	cfg = platformRetentionFixture()
 	for _, version := range []string{"17", "18"} {
 		for _, count := range []int{1, 3} {
 			spec := testSpec(EnginePostgreSQL, version)
@@ -163,7 +172,7 @@ func TestPlatformRetentionChart(t *testing.T) {
 			}
 			for _, item := range []struct{ name, id, policy string }{{spec.ID + "-store", spec.ID, "7d"}, {spec.ID + "-restore-store", spec.RestoreFrom.SourceID, ""}} {
 				doc := objects[item.name]
-				if doc == nil || doc["kind"] != "ObjectStore" || digStr(doc, "spec", "configuration", "endpointURL") != cfg.Backup.Endpoint || digStr(doc, "spec", "configuration", "destinationPath") != "s3://cnpg-backups/backups/"+item.id || digStr(doc, "spec", "retentionPolicy") != item.policy {
+				if doc == nil || doc["kind"] != "ObjectStore" || digStr(doc, "spec", "configuration", "endpointURL") != cfg.Backup.Endpoint || digStr(doc, "spec", "configuration", "destinationPath") != "s3://cnpg-backups/projects/"+spec.ProjectID+"/"+item.id || digStr(doc, "spec", "retentionPolicy") != item.policy {
 					t.Fatalf("wrong backup/restore store %s", item.name)
 				}
 				if _, ok := doc["spec"].(map[string]any)["retentionPolicy"]; ok != (item.policy != "") {
@@ -184,5 +193,66 @@ func TestPlatformRetentionChart(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Each project's databases get a backup Secret holding only that project's own limited backup-user keys and land
+// under that project's prefix; two projects never share a key pair or a prefix.
+func TestPlatformRetentionProjectBackupKeys(t *testing.T) {
+	cfg := platformRetentionFixture()
+	api := newFakeAPI()
+	svc := NewWithAPI(api, cfg, "svc")
+	ctx := t.Context()
+	specs := map[string]DatabaseSpec{}
+	for _, project := range []string{"p1", "p2"} {
+		spec := testSpec(EnginePostgreSQL, "17")
+		spec.ProjectID = project
+		spec.ID = "pc-d-" + project + "000000"
+		if _, err := svc.CreateDatabase(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		specs[project] = spec
+	}
+	var keys [2][2]string
+	i := 0
+	for _, project := range []string{"p1", "p2"} {
+		spec := specs[project]
+		data, err := api.GetSecretData(ctx, NamespaceFor(project), BackupSecretName(spec.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		access, secret := string(data[BackupCredKeys.CNPGAccess]), string(data[BackupCredKeys.CNPGSecret])
+		if access != "cnpg-backup-"+project || secret != "fixture-only-"+project || string(data[BackupCredKeys.AWSAccess]) != access || string(data[BackupCredKeys.AWSSecret]) != secret {
+			t.Fatalf("project %s backup Secret holds foreign keys: %q/%q", project, access, secret)
+		}
+		// The other project's keys never appear in this project's Secret.
+		other := "p2"
+		if project == "p2" {
+			other = "p1"
+		}
+		if strings.Contains(access+secret, other) {
+			t.Fatal("foreign project key in a project's backup Secret")
+		}
+		keys[i] = [2]string{access, secret}
+		i++
+		app := api.apps[key(cfg.ArgoNamespace, spec.ID)]
+		if got := digStr(app, "spec", "source", "helm", "valuesObject", "backup", "s3", "prefix"); got != "projects/"+project {
+			t.Fatalf("project %s prefix = %q", project, got)
+		}
+	}
+	if keys[0] == keys[1] {
+		t.Fatal("two projects got the same backup user keys")
+	}
+	// A platform-managed provider without per-project keys refuses to write one.
+	cfg = platformRetentionFixture()
+	cfg.BackupKey = nil
+	api2 := newFakeAPI()
+	svc2 := NewWithAPI(api2, cfg, "svc")
+	spec := testSpec(EnginePostgreSQL, "17")
+	if _, err := svc2.CreateDatabase(ctx, spec); err == nil {
+		t.Fatal("platform-managed backup without per-project keys was accepted")
+	}
+	if data, _ := api2.GetSecretData(ctx, NamespaceFor(spec.ProjectID), BackupSecretName(spec.ID)); len(data) != 0 {
+		t.Fatal("a backup Secret was written without per-project keys")
 	}
 }

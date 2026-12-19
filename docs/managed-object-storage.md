@@ -108,12 +108,11 @@ address, so a store reached directly in-cluster would accept a caller's own clie
 
 A second RustFS instance, `objectstore-internal`, holds the platform's own data; it has no gateway address, DNS
 name or certificate of its own and is reachable only in-cluster, through the admin port for the portal and the
-fence for the database namespaces. The run creates on it the bucket `cnpg-backups`, versioning, and a limited
-user `cnpg-backup` whose policy allows that bucket only (never the root key); its credentials are sealed and
-written as Secret `objectstore-backup`. That bucket is the destination reserved for the platform-managed
-PostgreSQL backups: **database backups to it are not wired in this build** — the `PlatformManaged` backup row
-(`internal/cloud/dbaas`), the barman-cloud component and the backup block in the run come with the database backup
-change, and until then a database provider is registered without a backup store
+fence for the database namespaces. The run creates on it the bucket `cnpg-backups` with versioning; no shared
+user is minted. Each project's databases back up to `cnpg-backups/projects/<projectId>/`: the portal creates one
+limited user `cnpg-backup-<projectId>` per project when its first database needs a backup, whose policy allows
+that prefix only, and writes that pair (never the root key) into the database's backup Secret in the project's
+namespace. The database provider row holds the internal store's admin key, sealed, to create those users
 ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)).
 
 ## Capacity on the system group

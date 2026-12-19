@@ -32,8 +32,8 @@ const (
 	storeSecretKeyKey = "secretkey"
 	// InternalBucket is the bucket the platform's own PostgreSQL backups write to.
 	InternalBucket = "cnpg-backups"
-	// InternalBucketUser is the limited IAM user granted InternalBucket on the internal store; never the root key.
-	InternalBucketUser = "cnpg-backup"
+	// backupPrefix is the bucket root under which each project's backups land (projects/<projectID>/...).
+	backupPrefix = "projects"
 	// storeRegion is the RustFS region the provider row names (RustFS's default SigV4 region).
 	storeRegion = "us-east-1"
 	// storeHeadroomPct is the free space the store pair must leave on each system node's boot store.
@@ -59,14 +59,12 @@ var (
 	errStoreRootSecret = errors.New("platform: the root-credential Secret of an object store is missing")
 )
 
-// StoreRoots is the generated root credentials of both stores and the limited backup user, kept in Secrets (sealed
-// at rest, never logged or returned). A nil field means the run has not generated it yet.
+// StoreRoots is the generated root credentials of both stores, kept in Secrets (sealed at rest, never logged or
+// returned). A nil field means the run has not generated it yet.
 type StoreRoots struct {
 	// Tenant and Internal are each store's root credential: AccessKey and SecretKey.
 	Tenant   *S3Key `json:"tenant,omitempty"`
 	Internal *S3Key `json:"internal,omitempty"`
-	// Backup is the limited user of InternalBucket on the internal store.
-	Backup *S3Key `json:"backup,omitempty"`
 }
 
 // S3Key is one access-key pair. SecretKey is sealed at rest by Store.seal.
@@ -109,11 +107,6 @@ func storeRoots(current *StoreRoots) (*StoreRoots, error) {
 	}
 	if out.Internal == nil {
 		if out.Internal, err = newS3Key("pcintr"); err != nil {
-			return nil, err
-		}
-	}
-	if out.Backup == nil {
-		if out.Backup, err = newS3Key(InternalBucketUser); err != nil {
 			return nil, err
 		}
 	}
@@ -272,19 +265,6 @@ func storeClass(inv *kamajik8s.VolumeInventory, boot string) bool {
 		return false
 	}
 	return pendingStorePair{ClassUID: str(inv.Class, "metadata", "uid")}.matchesClass(inv.Class, boot)
-}
-
-// internalBucketPolicy is the IAM policy of the limited InternalBucketUser: full S3 on the cnpg-backups bucket and its
-// objects only, never bucket create/delete and no access to any other bucket (projectPolicyDoc's shape, one bucket).
-func internalBucketPolicy() map[string]any {
-	arn := "arn:aws:s3:::" + InternalBucket
-	return map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []any{
-			map[string]any{"Effect": "Deny", "Action": []any{"s3:CreateBucket", "s3:DeleteBucket"}, "Resource": []any{"arn:aws:s3:::*"}},
-			map[string]any{"Effect": "Allow", "Action": []any{"s3:*"}, "Resource": []any{arn, arn + "/*"}},
-		},
-	}
 }
 
 // StoreFencePolicy is the CiliumNetworkPolicy that fences a store namespace: ingress is default-denied once selected,
@@ -612,10 +592,10 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	return nil
 }
 
-// storeSecrets writes the object stores' root-credential Secrets and the backup user's Secret on the workload
-// cluster before their charts sync: generated once, sealed in Secrets (never in a message or an answer), and written
-// as Kubernetes Secrets the charts read. The Secret names are the chart's secret.existingSecret
-// (<component>-root); the backup user's Secret is objectstore-backup in the internal store namespace.
+// storeSecrets writes the object stores' root-credential Secrets on the workload cluster before their charts sync:
+// generated once, sealed in Secrets (never in a message or an answer), and written as Kubernetes Secrets the charts
+// read. The Secret names are the chart's secret.existingSecret (<component>-root). No shared backup user exists: each
+// project has its own limited user on the internal store, created by the portal per project.
 func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -630,7 +610,6 @@ func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 	}
 	x.hide(roots.Tenant.SecretKey)
 	x.hide(roots.Internal.SecretKey)
-	x.hide(roots.Backup.SecretKey)
 	if !sameStoreRoots(x.sec.StoreRoots, roots) {
 		if err := x.save(ctx, func(_ *Run, _ *Installation, sec *Secrets) { sec.StoreRoots = roots }); err != nil {
 			return err
@@ -644,14 +623,9 @@ func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 		}
 	}
 	in := x.renderInput()
-	backup := object("v1", "Secret", route.Internal, "objectstore-backup")
-	backup["metadata"].(map[string]any)["labels"] = labels(x.bom, in, objectStoreInternal)
-	backup["type"] = "Opaque"
-	backup["stringData"] = map[string]any{"accesskey": roots.Backup.AccessKey, "secretkey": roots.Backup.SecretKey}
 	for _, s := range []map[string]any{
 		storeRootSecret(x.bom, in, route.Tenant, objectStoreTenant, roots.Tenant),
 		storeRootSecret(x.bom, in, route.Internal, objectStoreInternal, roots.Internal),
-		backup,
 	} {
 		if err := wl.ApplyCore(ctx, "secrets", s); err != nil {
 			return classify(CodeWorkloadUnreachable, err)
@@ -663,7 +637,7 @@ func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 // sameStoreRoots compares two root sets by value (StoreRoots holds pointers).
 func sameStoreRoots(a, b *StoreRoots) bool {
 	eq := func(x, y *S3Key) bool { return x == y || (x != nil && y != nil && *x == *y) }
-	return a == b || (a != nil && b != nil && eq(a.Tenant, b.Tenant) && eq(a.Internal, b.Internal) && eq(a.Backup, b.Backup))
+	return a == b || (a != nil && b != nil && eq(a.Tenant, b.Tenant) && eq(a.Internal, b.Internal))
 }
 
 // storeFence writes the ingress-fence CiliumNetworkPolicies of both store namespaces (StoreFencePolicy): 9000 is
@@ -706,10 +680,10 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	return nil
 }
 
-// ensureInternalBucket prepares the internal store's backup bucket, limited user, policy and versioning from the
-// portal process itself (client.EnsureInternalBucket: Go SigV4 over the internal admin frontend, https://<host>:9444
-// with the gateway certificate, CA from spec.objectStore.caCert when not from a public CA). Every step is idempotent;
-// the outcome is recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
+// ensureInternalBucket creates the internal store's backup bucket (versioned) from the portal process itself
+// (client.EnsureBucketVersioned: Go SigV4 over the internal admin frontend, https://<host>:9444 with the gateway
+// certificate, CA from spec.objectStore.caCert when not from a public CA). Every step is idempotent; the outcome is
+// recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
 func (x *acq) ensureInternalBucket(ctx context.Context) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
@@ -718,15 +692,14 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 	if x.in.Status.StoreBootstrapDone {
 		return nil
 	}
-	if x.sec.StoreRoots == nil || x.sec.StoreRoots.Internal == nil || x.sec.StoreRoots.Backup == nil {
+	if x.sec.StoreRoots == nil || x.sec.StoreRoots.Internal == nil {
 		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the backup bucket %s waits.", InternalBucket)
 	}
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	root, backup := x.sec.StoreRoots.Internal, x.sec.StoreRoots.Backup
+	root := x.sec.StoreRoots.Internal
 	x.hide(root.SecretKey)
-	x.hide(backup.SecretKey)
 	adminURL := fmt.Sprintf("https://%s:%d", s.Host, storeAdminInternalPort)
 	cfg := client.ObjectStoreConfig{
 		S3Endpoint: adminURL, AdminURL: adminURL, Region: storeRegion,
@@ -734,9 +707,9 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 	}
 	ensure := x.r.EnsureBucket
 	if ensure == nil {
-		ensure = client.EnsureInternalBucket
+		ensure = client.EnsureBucketVersioned
 	}
-	if err := ensure(ctx, cfg, InternalBucket, InternalBucketUser, backup.SecretKey, internalBucketPolicy()); err != nil {
+	if err := ensure(ctx, cfg, InternalBucket); err != nil {
 		return waiting(CodeComponentUnhealthy, "The internal store's backup bucket %s is not ready: %s", InternalBucket, clip(err.Error()))
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreBootstrapDone = true })

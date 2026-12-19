@@ -1108,6 +1108,14 @@ func shapeExternalService(d pgdoc.M) {
 			d["configNotes"] = notes
 		}
 	}
+	// A dbaas config the provider's Validate refuses (the egress fence beside an operator-configured backup store)
+	// is named on the row here: the Check row of config.database.egressFence, readable without a cluster. The note
+	// reads config alone and carries no secret.
+	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "dbaas" {
+		if notes := externalservice.DbaasConfigNotes(cfg); len(notes) > 0 {
+			d["configNotes"] = notes
+		}
+	}
 }
 
 // serviceByID handles the external-service view (ADMIN_SERVICE_READ): the external service,

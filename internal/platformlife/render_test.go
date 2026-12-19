@@ -626,6 +626,9 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 			in.Cluster.NodeGroups[2].Nodes = []string{"pve1", "pve2"}
 		}
 		k8sBody, dbBody := ProviderBodies(b, in, plantKubeconfig)
+		if dig(dbBody, "config", "database", "backup") != nil || dig(dbBody, "secret", "backupAccessKey") != nil {
+			t.Errorf("without object storage the database provider gained a backup block: %v", dbBody)
+		}
 		k8s, db := decode(k8sBody), decode(dbBody)
 		kc := k8s.KamajiConfig()
 		if !k8s.IsKamaji() || kc.Validate() != nil || kc.ChartVersion != b.TenantCharts.Kubernetes.Version || len(kc.Defaults.Versions) != 0 ||

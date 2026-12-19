@@ -141,7 +141,9 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   cannot be resized upward, by `RESIZE`, `RESIZE_STORAGE` or the autoscale tick, until the
   operator raises the limit.
 - `config.database.backup` + `secret.backupAccessKey` / `secret.backupSecretKey` — the S3 store
-  (see Backups and restore).
+  (see Backups and restore). For a platform-managed store (`platformManaged: true`) the row secret instead
+  holds the internal store's admin credential (`secret.backupAdminAccessKey` / `secret.backupAdminSecretKey`),
+  sealed and never in config; the portal uses it to create each project's limited backup user.
 - `config.namespacePlacement` (`nodeSelector`, `tolerations`) — optional, API only (a form save keeps
   it). A `pc-db-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and
   `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: dbaas`, so the API
@@ -157,7 +159,13 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   Cilium and `get`, `create` and `patch` on `ciliumnetworkpolicies` for the provider ServiceAccount,
   which `deploy/dbaas-cluster/rbac.yaml` does not grant: without them attaching a project and every
   database create fail with 403. Setting the key back to false leaves the policies in place; delete
-  them by hand. It allows no object store yet, so a provider that sets it together with
+  them by hand. With the platform-managed backup store (`platformManaged` and `platformInstallationId` on the
+  provider) the fence admits the internal store's namespace (`config.database.backup.storeNamespace`, from the
+  BOM's `objectstore-internal` component — not a hard-coded name) on 9000/TCP, and the CloudNativePG
+  barman-cloud plugin server in `cnpg-system` on 9090/TCP (the CNPG-I lifecycle endpoint the operator calls; the
+  instance-side barman-cloud sidecar in the database pod uploads directly, so the database-pod rule is kept until
+  the lab drill traces the path). Any other object store is not admitted, so a provider
+  that sets it together with
   `config.database.backup` is refused when it is built: behind the fence every PostgreSQL pod's WAL
   archiving would fail until `pg_wal` fills its volume.
 - Both keys are stamped on a namespace when it is next ensured: a project's first attach to the
@@ -263,11 +271,26 @@ on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupCo
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
 store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
 
-Operator-configured stores do not advertise a managed policy. For a future platform-managed
+Operator-configured stores do not advertise a managed policy. For the platform-managed
 PostgreSQL store, the console expects `databaseBackupPolicy` on the service and `backup.policy`
 on the database to agree. An `unavailable` policy makes the settings read-only and excludes
 that database from the restore picker. These fields describe configuration, not a completed
-backup. No current provider opts in, and setting a field in the provider JSON cannot enable it.
+backup. A platform run's Databases provider opts in (`config.database.backup.platformManaged` with
+`config.platformInstallationId`, endpoint the internal store's in-cluster Service in the BOM's store namespace,
+bucket `cnpg-backups`, prefix `projects`, `config.database.backup.storeNamespace`, and the internal store's admin
+credential in the row secret); setting the field in an operator provider's JSON cannot enable it.
+
+**Per-project isolation on the platform-managed store.** Each project gets its own limited IAM user on the
+internal store (`cnpg-backup-<projectId>`, from `client.EnsureProjectBackupUser`), created once per (project,
+provider) and re-asserted on use by the portal (`dbaascred.Repo.Ensure`): the stored key pair is set on the user
+again whenever a database needs a backup, so a store that lost the user (object storage off then on, or Remove then
+apply) matches the record, and a new secret is minted only when nothing is stored. Its canned policy allows only
+`arn:aws:s3:::cnpg-backups/projects/<projectId>/*` and `s3:ListBucket` with that prefix condition; the database's
+backups land under `projects/<projectId>/<databaseId>`. The secret key is sealed at rest in the portal database
+(`dbaasBackupCredential`, keyed by project and provider) and written only into that project's own per-database
+backup Secrets. There is no shared backup user, and the internal store's root key never reaches a project namespace
+or an API answer. Project teardown, once the project's databases are gone, removes `cnpg-backup-<projectId>` and its
+policy from the store, then the credential record; if the store refuses, the record stays and teardown retries.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive

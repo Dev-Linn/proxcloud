@@ -717,10 +717,22 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		b.Images.CAPMOX, b.Images.Clusterctl = old.Images.CAPMOX, old.Images.Clusterctl // and 0.8.0's provider images: no provider image row
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
-	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 10 || len(upgrade["blocking"].([]any)) != 0 {
+	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 11 || len(upgrade["blocking"].([]any)) != 0 {
 		t.Fatalf("the plan of the move: %v", upgrade)
 	}
-	if last, _ := upgrade["changes"].([]any)[9].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
+	// The two components a move adds: the sandbox chart (only when the settings ask for it) and the CloudNativePG
+	// barman-cloud backup plugin, whose CRDs the database chart needs before any platform-managed backup renders.
+	added := map[string]map[string]any{}
+	for _, raw := range upgrade["changes"].([]any) {
+		c := raw.(map[string]any)
+		if c["class"] == platformlife.ClassAdded {
+			added[fmt.Sprint(c["name"])] = c
+		}
+	}
+	if b := added["barman-cloud"]; len(added) != 2 || added["sandbox"] == nil || b == nil || b["blocking"] != nil && b["blocking"] != "" {
+		t.Fatalf("the components the move adds: %v", added)
+	}
+	if last, _ := upgrade["changes"].([]any)[10].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)
@@ -1022,6 +1034,116 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 	}
 	if row(id)["status"] != "DISABLED" || row(first)["status"] != "PUBLIC" || row("svc-foreign")["status"] != "PUBLIC" || !sealed(row(id), "kubeconfig-two-0123456789") {
 		t.Fatalf("after Disable: %v %v %v", row(id), row(first), row("svc-foreign"))
+	}
+}
+
+// TestPlatformRegisterDatabaseBackup: the Databases provider row registered with spec.objectStore enabled carries the
+// platform-managed backup block (the internal store in the BOM's namespace, cnpg-backups, projects/, path-style) and
+// the internal store's admin credential sealed in the row secret (never in config). Adopting the row later rewrites
+// the block and the sealed credential; a body without database.backup (object storage off) clears both. The row as
+// the dbaas provider reads it is platform-managed behind the fence.
+func TestPlatformRegisterDatabaseBackup(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	repo := admin.NewRepo(db)
+	esSvc := externalservice.NewService(externalservice.NewRepo(db), enc)
+	h := admin.NewHandler(repo, nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()), esSvc, "", "", "")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "lab"}})
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bom := *cur.BOM
+	bom.Components = slices.Clone(cur.BOM.Components)
+	img := "rustfs/rustfs:1.0.7@sha256:" + strings.Repeat("5", 64)
+	chart := platformlife.Chart{Repo: "ghcr.io/mutex-solutions/charts-mirror", Name: "rustfs", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("1", 64)}
+	wave := bom.Components[len(bom.Components)-1].Wave
+	for _, ns := range []string{"objectstore", "objectstore-internal"} {
+		bom.Components = append(bom.Components, platformlife.Component{Name: ns, Cluster: "workload", Wave: wave, Install: "application", Namespace: "ns-" + ns, Chart: chart,
+			Group: "system", Stateful: true, Feature: "objectstore", Values: map[string]any{"image": map[string]any{"rustfs": map[string]any{"tag": img}}}})
+	}
+	bom.Components[len(bom.Components)-2].Namespace = "store-tenant"
+	bom.Components[len(bom.Components)-1].Namespace = "store-internal"
+	bom.Components = append(bom.Components, platformlife.Component{Name: "services-gateway", Cluster: "workload", Wave: wave + 1, Install: "application", Namespace: "platform-edge",
+		Chart: platformlife.Chart{Repo: "ghcr.io/mutex-solutions/charts", Name: "proxcloud-services-gateway", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("2", 64)}, Group: "system"})
+	if err := bom.Validate(); err != nil {
+		t.Fatalf("fixture BOM: %v", err)
+	}
+	store := &platformlife.ObjectStoreSpec{Enabled: true, Host: "s3.example.invalid"}
+	render := func(accessKey, secretKey string, on bool) platformlife.RenderInput {
+		ri := platformlife.RenderInput{ID: "pi-1", Name: "lab", Region: "lab", RegionName: "Lab", PVEAPIURL: "https://10.200.200.2:8006", ObjectStore: store}
+		if on {
+			ri.StoreBackupAdmin = &platformlife.S3Key{AccessKey: accessKey, SecretKey: secretKey}
+		}
+		return ri
+	}
+	_, first := platformlife.ProviderBodies(&bom, render("pcintrOLDKEY00000001", strings.Repeat("o", 64), true), "kubeconfig-0123456789")
+	id, err := h.PlatformRegister(ctx, first)
+	if err != nil || id == "" {
+		t.Fatalf("create: %q %v", id, err)
+	}
+	row := func() pgdoc.M {
+		t.Helper()
+		r, err := repo.FindDoc(ctx, "externalService", id)
+		if err != nil || r == nil {
+			t.Fatalf("row %s: %v", id, err)
+		}
+		return r
+	}
+	storedSecret := func(r pgdoc.M, key string) string {
+		s, _ := r["secret"].(map[string]any)
+		v, _ := s[key].(string)
+		return v
+	}
+	r := row()
+	if storedSecret(r, "backupAdminAccessKey") == "pcintrOLDKEY00000001" || storedSecret(r, "backupAdminAccessKey") == "" ||
+		storedSecret(r, "backupAdminSecretKey") == "" || storedSecret(r, "backupAdminSecretKey") == strings.Repeat("o", 64) ||
+		enc.Decrypt(storedSecret(r, "backupAdminAccessKey")) != "pcintrOLDKEY00000001" || enc.Decrypt(storedSecret(r, "backupAdminSecretKey")) != strings.Repeat("o", 64) {
+		t.Fatalf("backup admin keys stored unsealed or untouched: %v", r["secret"])
+	}
+	if storedSecret(r, "backupAccessKey") != "" || storedSecret(r, "backupSecretKey") != "" {
+		t.Fatal("a shared backup user's keys reached the row")
+	}
+	cfgOf, _ := r["config"].(map[string]any)
+	dbBlock, _ := cfgOf["database"].(map[string]any)
+	backup, _ := dbBlock["backup"].(map[string]any)
+	if backup["bucket"] != "cnpg-backups" || backup["platformManaged"] != true || backup["pathStyle"] != true || backup["storeNamespace"] != "store-internal" ||
+		backup["endpoint"] != "http://objectstore-internal-svc.store-internal.svc.cluster.local:9000" {
+		t.Fatalf("backup block missing: %v", cfgOf)
+	}
+	if strings.Contains(fmt.Sprint(cfgOf), "pcintrOLDKEY00000001") || strings.Contains(fmt.Sprint(cfgOf), strings.Repeat("o", 64)) {
+		t.Fatal("the internal store's root key reached provider config")
+	}
+	// Adopting after a re-apply with new keys rewrites the block and the sealed credential.
+	_, second := platformlife.ProviderBodies(&bom, render("pcintrNEWKEY00000002", strings.Repeat("n", 64), true), "kubeconfig-0123456789")
+	if again, err := h.PlatformRegister(ctx, second); err != nil || again != id {
+		t.Fatalf("adopt: %q %v", again, err)
+	}
+	r = row()
+	if storedSecret(r, "backupAdminAccessKey") == "pcintrNEWKEY00000002" || enc.Decrypt(storedSecret(r, "backupAdminAccessKey")) != "pcintrNEWKEY00000002" || enc.Decrypt(storedSecret(r, "backupAdminSecretKey")) != strings.Repeat("n", 64) {
+		t.Fatalf("adopted row did not take the new backup admin keys: %v", r["secret"])
+	}
+	// Read as the dbaas provider does: platform-managed, fenced, and valid.
+	stored, err := esSvc.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := stored.DbaasConfig()
+	if !cfg.Backup.PlatformManaged || !cfg.Backup.Enabled() || cfg.Backup.AdminAccessKey != "pcintrNEWKEY00000002" || cfg.Backup.AdminSecretKey != strings.Repeat("n", 64) ||
+		cfg.Backup.Endpoint != "http://objectstore-internal-svc.store-internal.svc.cluster.local:9000" || !cfg.Backup.PathStyle || cfg.Validate() != nil {
+		t.Fatalf("dbaas config of the registered row: %+v (%v)", cfg.Backup, cfg.Validate())
+	}
+	// Adopting a body without database.backup (object storage off) clears the stored block and its secret keys.
+	_, off := platformlife.ProviderBodies(&bom, render("", "", false), "kubeconfig-0123456789")
+	if again, err := h.PlatformRegister(ctx, off); err != nil || again != id {
+		t.Fatalf("adopt off: %q %v", again, err)
+	}
+	r = row()
+	rCfg, _ := r["config"].(map[string]any)
+	rDB, _ := rCfg["database"].(map[string]any)
+	if rDB["backup"] != nil || storedSecret(r, "backupAdminAccessKey") != "" || storedSecret(r, "backupAdminSecretKey") != "" {
+		t.Fatalf("adopting the off body kept the backup block or its keys: %v", r)
 	}
 }
 

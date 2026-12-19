@@ -94,7 +94,7 @@ func New(projects *project.Repo, services *externalservice.Service, cloudRepo *c
 			return kamaji.New(es.KamajiConfig(), es.ID)
 		},
 		dbaasFor: func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-			return dbaas.New(es.DbaasConfig(), es.ID)
+			return es.DbaasService(nil)
 		},
 		pveFor: func(es *externalservice.ExternalService) (*pve.Service, error) {
 			return pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())

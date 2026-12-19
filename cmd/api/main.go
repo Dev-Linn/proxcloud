@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -327,10 +328,12 @@ func run() error {
 	// Ceph RGW (S3) per-project credentials — enables ceph-s3 provisioning + bucket writes.
 	cephCredRepo := cephcred.New(pg, enc)
 	projectH.SetCephCreds(cephCredRepo, cephcred.NewKeyRepo(pg, enc))
+	dbaasCredRepo := dbaascred.New(pg, enc)
+	projectH.SetDbaasCreds(dbaasCredRepo)
 	// Dbaas Managed Databases — enables dbaas provisioning + the DATABASE_CLUSTER write surface
 	// (Application CRs on the provider's DB cluster).
 	projectH.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return dbaas.New(es.DbaasConfig(), es.ID)
+		return es.DbaasService(dbaasCredRepo)
 	})
 	// Sandboxes — enables sandbox provisioning and the SANDBOX surface (Sandbox CRs on the provider's sandbox cluster).
 	// The release gates are wired once the sync job exists, below.
@@ -608,7 +611,7 @@ func run() error {
 		return projectH.ClusterWorkerFirewall(ctx, ks, clusterID)
 	})
 	adminH.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return dbaas.New(es.DbaasConfig(), es.ID)
+		return es.DbaasService(dbaasCredRepo)
 	})
 	adminH.SetPVEFlavors(pveFlavorRepo)
 	adminH.SetSeedArtifacts(pve.NewSeedArtifactRepo(pg))

@@ -52,6 +52,11 @@ type RenderInput struct {
 	// ObjectStore is spec.objectStore when the settings enable it (nil = off). Components of the objectstore feature
 	// and the services gateway render only with it.
 	ObjectStore *ObjectStoreSpec
+	// StoreBackupAdmin is the internal store's root credential (objectstore_run.go), when the run generated it:
+	// ProviderBodies writes it into the Database provider's sealed secret only, so the portal can create each
+	// project's limited backup user there. Never in config, never in a project namespace or an answer. Nil: no
+	// backup block.
+	StoreBackupAdmin *S3Key
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
@@ -563,7 +568,7 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 				"annotations": map[string]any{argoAddressAnnotation: a.Address}, "loadBalancerSourceRanges": sources}}
 		}
 		return part{values: v, pin: group}, nil
-	case "workload/cnpg":
+	case "workload/cnpg", "workload/barman-cloud":
 		return part{pin: group}, nil
 	case "workload/proxmox-csi":
 		node := map[string]any{"tolerations": []any{map[string]any{"operator": "Exists"}}}
@@ -731,11 +736,21 @@ func CSIConfigSecret(b *BOM, in RenderInput, csi PVEToken) (map[string]any, erro
 	return s, nil
 }
 
+// storeInternalService is the RustFS Service the objectstore chart renders (fullnameOverride + "-svc") in its
+// namespace, port 9000. The endpoint is derived from the BOM's internal store namespace so a BOM with another
+// namespace still routes.
+func storeInternalService(namespace string) string {
+	return objectStoreInternal + "-svc." + namespace + ".svc.cluster.local:9000"
+}
+
 // ProviderBodies are the POST /admin/service bodies stage 10 registers, stage 60's loop with the design's changes
 // (§4.2): the BOM's tenant charts, the BOM's Kubernetes version when its node image is published (in.NodeImageLine;
 // none otherwise), namespace placement on the group, the database egress
-// fence, no backup store, PostgreSQL replicas 3 only with three dbaas nodes, held back from new projects, and the
-// marker that adopts a row at the next run. kubeconfig is the workload's proxcloud service account (provider secret).
+// fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
+// internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
+// project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL replicas 3 only
+// with three dbaas nodes, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
+// is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
 	regions := map[string]any{in.Region: map[string]any{"displayName": in.RegionName}}
 	argo := func(project string, c Chart) map[string]any {
@@ -773,21 +788,41 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 		},
 		"secret": map[string]any{"kubeconfig": kubeconfig},
 	}
+	databaseConfig := map[string]any{
+		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true,
+		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": replicas}},
+	}
+	dbSecret := map[string]any{"kubeconfig": kubeconfig}
+	// The platform's internal store, when the run holds its root credential and the BOM names the store. Without
+	// object storage enabled (or before the credential exists) the provider carries no backup block.
+	if in.ObjectStore != nil && in.ObjectStore.enabled() && in.StoreBackupAdmin != nil {
+		if route, err := b.storeGateway(); err == nil && b.Feature(FeatureObjectStore) != nil {
+			bc := map[string]any{
+				"endpoint": "http://" + storeInternalService(route.Internal), "bucket": InternalBucket, "prefix": backupPrefix,
+				"region": storeRegion, "pathStyle": true, "platformManaged": true, "storeNamespace": route.Internal,
+				"adminApiUrl": fmt.Sprintf("https://%s:%d", in.ObjectStore.Host, storeAdminInternalPort),
+			}
+			if in.ObjectStore.CACert != "" {
+				bc["caCert"] = in.ObjectStore.CACert
+			}
+			databaseConfig["backup"] = bc
+			// The internal store's root credential, sealed in the provider secret only: the portal signs the
+			// per-project backup-user requests with it. It never reaches config or any project namespace.
+			dbSecret["backupAdminAccessKey"], dbSecret["backupAdminSecretKey"] = in.StoreBackupAdmin.AccessKey, in.StoreBackupAdmin.SecretKey
+		}
+	}
 	database = map[string]any{
 		"name": in.Name + " Databases", "type": "CLOUD", "status": "PUBLIC",
 		"config": map[string]any{
 			"provider": "dbaas", "region": in.Region, "regions": regions,
-			"services": map[string]any{"database": map[string]any{in.Region: true}},
-			"argocd":   argo("proxcloud-dbaas", b.TenantCharts.Database),
-			"database": map[string]any{
-				"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true,
-				"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": replicas}},
-			},
+			"services":               map[string]any{"database": map[string]any{in.Region: true}},
+			"argocd":                 argo("proxcloud-dbaas", b.TenantCharts.Database),
+			"database":               databaseConfig,
 			"namespacePlacement":     placementValues("dbaas"),
 			"attachToNewProjects":    false,
 			"platformInstallationId": in.ID,
 		},
-		"secret": map[string]any{"kubeconfig": kubeconfig},
+		"secret": dbSecret,
 	}
 	return kubernetes, database
 }

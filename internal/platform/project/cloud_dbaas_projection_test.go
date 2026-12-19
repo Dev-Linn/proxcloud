@@ -23,7 +23,8 @@ func TestDatabaseBackupPolicyServiceDTO(t *testing.T) {
 		{"external", func(c *dbaas.Config) { c.Backup.PlatformManaged = false }, ""},
 		{"no store", func(c *dbaas.Config) { c.Backup = dbaas.BackupConfig{} }, ""},
 		{"incomplete store", func(c *dbaas.Config) { c.Backup.Bucket = "" }, "unavailable"},
-		{"fenced", func(c *dbaas.Config) { c.EgressFence = true }, "unavailable"},
+		{"fenced managed", func(c *dbaas.Config) { c.EgressFence = true }, "platform-postgresql-v1"},
+		{"fenced external", func(c *dbaas.Config) { c.EgressFence, c.Backup.PlatformManaged = true, false }, ""},
 		{"no versions", func(c *dbaas.Config) { c.Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{} }, "unavailable"},
 		{"mixed", func(c *dbaas.Config) { c.Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8"}} }, "unavailable"},
 		{"not postgres", func(c *dbaas.Config) {
@@ -35,7 +36,7 @@ func TestDatabaseBackupPolicyServiceDTO(t *testing.T) {
 				Kubeconfig: "fixture", ChartRepo: "fixture.invalid/charts", ChartVersion: "1.0.0",
 				Engines: map[string]dbaas.EngineOffer{dbaas.EnginePostgreSQL: {Versions: []string{"17"}}},
 				Backup: dbaas.BackupConfig{PlatformManaged: true, Endpoint: "https://backup.invalid", Bucket: "private-bucket",
-					AccessKey: "fixture-access", SecretKey: "fixture-secret"},
+					Prefix: "projects", InternalStoreNamespace: "objectstore-internal", AccessKey: "fixture-access", SecretKey: "fixture-secret"},
 			}
 			tc.change(&cfg)
 			dto := map[string]any{}

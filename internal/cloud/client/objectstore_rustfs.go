@@ -83,14 +83,114 @@ func EnsureInternalBucket(ctx context.Context, cfg ObjectStoreConfig, bucket, us
 	if !adminValueRe.MatchString(bucket) || !adminValueRe.MatchString(user) || secret == "" || policy == nil {
 		return errors.New("rustfs: invalid bucket bootstrap request")
 	}
-	if cfg.S3Endpoint == "" {
-		cfg.S3Endpoint = cfg.AdminURL
-	}
-	cc, err := NewRustFS(ctx, cfg)
+	r, err := internalAdmin(ctx, &cfg)
 	if err != nil {
 		return err
 	}
-	r := cc.objectBackend.(*rustfsBackend)
+	if err := r.ensureBucketVersioned(ctx, bucket); err != nil {
+		return err
+	}
+	var existing map[string]any
+	err = r.adminDo(ctx, "GET", "/user-info", urlValues("accessKey", user), nil, &existing)
+	switch {
+	case isAdminNotFound(err):
+		if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
+			return fmt.Errorf("rustfs: add user %s: %w", user, err)
+		}
+	case err != nil:
+		return fmt.Errorf("rustfs: read user %s: %w", user, err)
+	}
+	return r.putUserPolicy(ctx, user, policy)
+}
+
+// EnsureBucketVersioned creates the bucket when it is missing and turns versioning on, with the admin root key.
+func EnsureBucketVersioned(ctx context.Context, cfg ObjectStoreConfig, bucket string) error {
+	if !adminValueRe.MatchString(bucket) {
+		return errors.New("rustfs: invalid bucket name")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return err
+	}
+	return r.ensureBucketVersioned(ctx, bucket)
+}
+
+// BackupProjectUser is the per-project limited IAM user of the internal backup bucket. Each project has its own
+// user and secret; no shared backup user exists.
+func BackupProjectUser(projectID string) string { return "cnpg-backup-" + projectID }
+
+// BackupProjectPrefix is the object prefix of one project's database backups in the internal bucket.
+func BackupProjectPrefix(projectID string) string { return "projects/" + projectID }
+
+// ProjectBackupPolicy is the canned policy of one project's backup user: full S3 under the project's own prefix
+// only, ListBucket limited to that prefix, and no bucket create/delete anywhere.
+func ProjectBackupPolicy(bucket, projectID string) map[string]any {
+	arn := s3ARNPrefix + bucket
+	prefix := BackupProjectPrefix(projectID)
+	return map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []any{
+			map[string]any{"Effect": "Deny", "Action": []any{"s3:CreateBucket", "s3:DeleteBucket"}, "Resource": []any{"arn:aws:s3:::*"}},
+			map[string]any{"Effect": "Allow", "Action": []any{"s3:ListBucket"}, "Resource": []any{arn},
+				"Condition": map[string]any{"StringLike": map[string]any{"s3:prefix": []any{prefix + "/", prefix + "/*"}}}},
+			map[string]any{"Effect": "Allow", "Action": []any{"s3:*"}, "Resource": []any{arn + "/" + prefix + "/*"}},
+		},
+	}
+}
+
+// EnsureProjectBackupUser creates or re-asserts one project's limited backup user on the internal store: the bucket
+// is created when missing (versioning on), the user exists with this secret (add-user sets or replaces the secret
+// under the same access key), and its canned policy allows only the project's prefix.
+func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, bucket, projectID, secret string) error {
+	user := BackupProjectUser(projectID)
+	if !adminValueRe.MatchString(bucket) || !adminValueRe.MatchString(projectID) || projectID == "" || !adminValueRe.MatchString(user) || secret == "" {
+		return errors.New("rustfs: invalid project backup user request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return err
+	}
+	if err := r.ensureBucketVersioned(ctx, bucket); err != nil {
+		return err
+	}
+	if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
+		return fmt.Errorf("rustfs: set user %s: %w", user, err)
+	}
+	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(bucket, projectID))
+}
+
+// RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
+// (project teardown, after every database of the project is gone). Already-absent user or policy is not an error.
+func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, projectID string) error {
+	user := BackupProjectUser(projectID)
+	if !adminValueRe.MatchString(projectID) || projectID == "" {
+		return errors.New("rustfs: invalid project backup user request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return err
+	}
+	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", user), nil, nil); err != nil && !isAdminNotFound(err) {
+		return fmt.Errorf("rustfs: remove user %s: %w", user, err)
+	}
+	if err := r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", user), nil, nil); err != nil && !isAdminNotFound(err) {
+		return fmt.Errorf("rustfs: remove policy %s: %w", user, err)
+	}
+	return nil
+}
+
+func internalAdmin(ctx context.Context, cfg *ObjectStoreConfig) (*rustfsBackend, error) {
+	if cfg.S3Endpoint == "" {
+		cfg.S3Endpoint = cfg.AdminURL
+	}
+	cc, err := NewRustFS(ctx, *cfg)
+	if err != nil {
+		return nil, err
+	}
+	return cc.objectBackend.(*rustfsBackend), nil
+}
+
+func (r *rustfsBackend) ensureBucketVersioned(ctx context.Context, bucket string) error {
 	if _, err := r.adminS3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &bucket}); err != nil {
 		if !notFound(err, "NotFound", "NoSuchBucket", "StatusCode: 404") {
 			return fmt.Errorf("rustfs: check bucket %s: %w", bucket, err)
@@ -103,21 +203,14 @@ func EnsureInternalBucket(ctx context.Context, cfg ObjectStoreConfig, bucket, us
 		VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}}); err != nil {
 		return fmt.Errorf("rustfs: enable versioning on %s: %w", bucket, err)
 	}
-	var existing map[string]any
-	err = r.adminDo(ctx, "GET", "/user-info", urlValues("accessKey", user), nil, &existing)
-	switch {
-	case isAdminNotFound(err):
-		if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
-			return fmt.Errorf("rustfs: add user %s: %w", user, err)
-		}
-	case err != nil:
-		return fmt.Errorf("rustfs: read user %s: %w", user, err)
-	}
+	return nil
+}
+
+func (r *rustfsBackend) putUserPolicy(ctx context.Context, user string, policy map[string]any) error {
 	if err := r.adminJSON(ctx, "PUT", "/add-canned-policy", urlValues("name", user), policy, nil); err != nil {
 		return fmt.Errorf("rustfs: put policy %s: %w", user, err)
 	}
-	q := urlValues("policyName", user, "userOrGroup", user, "isGroup", "false")
-	if err := r.adminDo(ctx, "PUT", "/set-user-or-group-policy", q, nil, nil); err != nil {
+	if err := r.adminDo(ctx, "PUT", "/set-user-or-group-policy", urlValues("policyName", user, "userOrGroup", user, "isGroup", "false"), nil, nil); err != nil {
 		return fmt.Errorf("rustfs: attach policy %s: %w", user, err)
 	}
 	return nil
