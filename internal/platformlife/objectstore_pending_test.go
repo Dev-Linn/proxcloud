@@ -76,7 +76,7 @@ func TestPendingStorePairOrder(t *testing.T) {
 func TestPendingStorePairRefusals(t *testing.T) {
 	for name, edit := range map[string]func(*pendingFixture){
 		"no BOM":               func(f *pendingFixture) { f.bom = nil },
-		"filtered":             func(f *pendingFixture) { f.bom = f.bom.For(f.in.Spec) },
+		"filtered":             func(f *pendingFixture) { f.bom = f.bom.For(Spec{}) },
 		"namespace changed":    func(f *pendingFixture) { comp(t, f.bom, ClusterWorkload, objectStoreInternal).Namespace = "other" },
 		"no installation":      func(f *pendingFixture) { f.in = nil },
 		"installation drift":   func(f *pendingFixture) { f.in.ID = "pi-deadbeef" },

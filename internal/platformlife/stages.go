@@ -34,6 +34,9 @@ const (
 // failed and leaves the installation's phase as it was (x.unchanged). A run of part seed never reaches stage 7 and is
 // not asked.
 func (x *acq) validate(ctx context.Context) error {
+	if x.run.Part == PartSeed && x.run.DeleteData && x.in.ObjectStoreBlocked() {
+		return permanent(CodeObjectStorePreserved, "%s The part seed touches neither the platform cluster nor its stores.", ErrObjectStorePreserved.Error())
+	}
 	if x.run.Part != PartSeed {
 		if err := x.sandboxRefusal(ctx); err != nil {
 			var se *stageErr
@@ -48,6 +51,9 @@ func (x *acq) validate(ctx context.Context) error {
 	var items []StageItem
 	var bad []Check
 	for _, c := range checks {
+		if c.ID == CodeObjectStorePreserved && x.run.deleteDataAllowed(x.in) {
+			continue // the operator approved deleting the store feature's data for this run
+		}
 		items = append(items, StageItem{ID: c.ID, State: c.Status, Message: clip(c.Message)})
 		if c.Status == CheckFail {
 			bad = append(bad, c)

@@ -120,7 +120,7 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 
 	call("support-sub", http.StatusForbidden, "")
 	call("admin-sub", http.StatusConflict, "no_provider")
-	if _, _, err := store.Update(ctx, in.ID, in.Rev, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	if _, _, err := store.Update(ctx, in.ID, in.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		old.Status.BOM = &platformlife.BOMRef{Release: cur.Release, SHA256: cur.SHA256}
 		old.Status.Providers = &platformlife.ProviderIDs{Kubernetes: "svc-k8s"}
 		return &old, nil

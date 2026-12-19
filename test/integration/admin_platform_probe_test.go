@@ -128,7 +128,7 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.Update(ctx, in.ID, in.Rev, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	if _, _, err := store.Update(ctx, in.ID, in.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		old.Status.BOM = &platformlife.BOMRef{Release: cur.Release, SHA256: cur.SHA256}
 		return &old, nil
 	}); err != nil {
@@ -208,7 +208,7 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 	call("admin-sub", http.MethodPost, `{}`, http.StatusConflict, "probe_running")
 
 	// During a run of the installation nothing else writes to its Proxmox.
-	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false); err != nil {
+	if _, err := store.StartRun(ctx, jobs, in.ID, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false); err != nil {
 		t.Fatal(err)
 	}
 	call("admin-sub", http.MethodPost, `{}`, http.StatusConflict, "run_active")

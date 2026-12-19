@@ -116,7 +116,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 
 // Create stores a new installation in phase draft with a fresh id.
 func (s *Store) Create(ctx context.Context, in *Installation) error {
-	if err := in.Spec.PreserveObjectStore(nil); err != nil {
+	if err := in.Spec.PreserveObjectStore(nil, false); err != nil {
 		return err
 	}
 	var b [4]byte
@@ -162,7 +162,7 @@ func (s *Store) List(ctx context.Context) ([]Installation, error) {
 // Update replaces an installation with what change makes of it, under the lock a run start takes
 // ("platform-run:"+id): it refuses when the stored rev is not rev or a run is not finished. It returns the
 // installation before and after.
-func (s *Store) Update(ctx context.Context, id string, rev int64, change func(old Installation) (*Installation, error)) (before, after *Installation, err error) {
+func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete bool, change func(old Installation) (*Installation, error)) (before, after *Installation, err error) {
 	err = s.DB.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.DB.LockXact(ctx, "platform-run:"+id); err != nil {
 			return err
@@ -196,7 +196,7 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, change func(ol
 		if claims != next.storeClaimContext() || !inventory.matches(&next.Status) {
 			return ErrObjectStorePreserved
 		}
-		if err := next.Spec.PreserveObjectStore(&old.Spec); err != nil {
+		if err := next.Spec.PreserveObjectStore(&old.Spec, approveDelete); err != nil {
 			return err
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()

@@ -29,11 +29,17 @@ func TestStoreGatewayIsNotAnUnconditionalApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sb := range []*SandboxSpec{nil, sharedSandbox(), separateSandbox()} {
-		for _, store := range []*ObjectStoreSpec{nil, {}, {Enabled: true}} {
+		for _, store := range []*ObjectStoreSpec{nil, {}} {
 			spec := Spec{Sandbox: sb, ObjectStore: store}
 			if got, want := b.For(spec), base.For(spec); !reflect.DeepEqual(got, want) {
-				t.Fatalf("a declaration selected the gateway with the stores unavailable, sandbox mode %q", spec.sandboxMode())
+				t.Fatalf("a declaration selected the gateway without the store feature enabled, sandbox mode %q", spec.sandboxMode())
 			}
+		}
+		// An enabled store setting selects both stores and the gateway that fronts them.
+		spec := Spec{Sandbox: sb, ObjectStore: &ObjectStoreSpec{Enabled: true}}
+		got := b.For(spec)
+		if got.Feature(FeatureObjectStore) == nil || !slices.ContainsFunc(got.Components, func(c Component) bool { return c.Name == servicesGateway }) {
+			t.Fatalf("enabled object storage must select both stores and the gateway, sandbox mode %q", spec.sandboxMode())
 		}
 	}
 	if changes := Classify(base, b); len(changes) != 3 || slices.ContainsFunc(changes, func(c PlanChange) bool { return c.Class != ClassRefused }) {

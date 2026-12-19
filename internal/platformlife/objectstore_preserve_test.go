@@ -107,7 +107,7 @@ func TestObjectStorePreserveSettings(t *testing.T) {
 		stored := Spec{ObjectStore: prev}
 		for _, req := range []*ObjectStoreSpec{nil, prev} {
 			s := Spec{ObjectStore: req}
-			if err := s.PreserveObjectStore(&stored); err != nil || !reflect.DeepEqual(s.ObjectStore, prev) || (prev != nil && s.ObjectStore == prev) {
+			if err := s.PreserveObjectStore(&stored, false); err != nil || !reflect.DeepEqual(s.ObjectStore, prev) || (prev != nil && s.ObjectStore == prev) {
 				t.Fatal("settings changed or aliased on PUT", err)
 			}
 			for _, preset := range []string{PresetHomelab, PresetStandard, PresetCustom} {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
@@ -29,9 +31,16 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	ctx := t.Context()
 	db := freshPG(t)
 	enc := textcrypt.New("test-key")
+	// Preflight now runs every check beside the store row: a fake Proxmox that refuses every read makes them fail.
+	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		w.Write([]byte(`{"errors":{"fake":"nothing here"}}`))
+	}))
+	t.Cleanup(fakePVE.Close)
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
-		"provider": "proxmox", "region": "lab", "apiUrl": "https://127.0.0.1:1", "importStorage": "nas-templates",
-		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}})
+		"provider": "proxmox", "region": "lab", "apiUrl": fakePVE.URL, "tokenId": "proxcloud@pve!platform", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}},
+		"secret": pgdoc.M{"tokenSecret": enc.Encrypt("00000000-0000-4000-8000-000000000001")}})
 	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
 	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "support-sub", "role": "SUPPORT"})
 	store := platformlife.NewStore(db, enc)
@@ -46,6 +55,10 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
 	h.SetPlatform(store)
 	h.SetPlatformRuns(jobs)
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		c, err := pve.New(es.PVEConfig())
+		return &pve.Service{C: c, ServiceID: es.ID}, err
+	})
 	router := chi.NewRouter()
 	h.Routes(router)
 	const base = "/admin/platform/installations"
@@ -140,7 +153,7 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	for _, req := range []string{off, strings.Replace(pair, "100,", "99,", 1), strings.Replace(pair, "50,", "51,", 1), strings.Replace(pair, "example.org", "example.net", 1)} {
 		call("admin-sub", "PUT", one, body(before.Rev, req), 409, blocked)
 	}
-	_, _, err := store.Update(ctx, id, before.Rev, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	_, _, err := store.Update(ctx, id, before.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		old.Spec.ObjectStore.TenantSizeGiB++
 		return &old, nil
 	})
@@ -235,7 +248,7 @@ func TestPlatformObjectStoreCallbackRollback(t *testing.T) {
 			t.Fatal("lost tenant path test", err)
 		}
 	}
-	_, _, err = store.Update(ctx, in.ID, in.Rev, func(next platformlife.Installation) (*platformlife.Installation, error) {
+	_, _, err = store.Update(ctx, in.ID, in.Rev, false, func(next platformlife.Installation) (*platformlife.Installation, error) {
 		next.Status.Volumes[0].Component = "other"
 		return &next, nil
 	})
@@ -337,7 +350,7 @@ func TestPlatformStoreClaimJournalPreserved(t *testing.T) {
 		"supply reply":          func(i *platformlife.Installation) { i.Status.StoreClaims.Internal.UID = "new" },
 	}
 	for name, edit := range edits {
-		_, _, err := store.Update(ctx, in.ID, base.Rev, func(next platformlife.Installation) (*platformlife.Installation, error) {
+		_, _, err := store.Update(ctx, in.ID, base.Rev, false, func(next platformlife.Installation) (*platformlife.Installation, error) {
 			edit(&next)
 			return &next, nil
 		})
@@ -345,7 +358,7 @@ func TestPlatformStoreClaimJournalPreserved(t *testing.T) {
 			t.Fatalf("Update did not refuse %s unchanged: %v", name, err)
 		}
 	}
-	before, after, err := store.Update(ctx, in.ID, base.Rev, func(next platformlife.Installation) (*platformlife.Installation, error) {
+	before, after, err := store.Update(ctx, in.ID, base.Rev, false, func(next platformlife.Installation) (*platformlife.Installation, error) {
 		next.Name = "lab-renamed"
 		return &next, nil
 	})
@@ -414,4 +427,139 @@ func TestPlatformStoreClaimJournalPreserved(t *testing.T) {
 	if probe, err := store.Probe(ctx, in.ID); err != nil || probe == nil || probe.Node != "fixture" {
 		t.Fatal("failed remove erased the probe", err)
 	}
+}
+
+// The delete-data approval over the API: any value but the exact phrase is a 400; the phrase lets a save turn an
+// enabled pair off to a bare disabled block and lets a Remove or an apply with the pair off pass the store refusal;
+// it never enables or edits an enabled pair and never accepts a run whose settings keep the pair enabled.
+func TestPlatformDeleteDataApproval(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "proxmox", "region": "lab", "apiUrl": "https://127.0.0.1:1", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}})
+	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
+	store := platformlife.NewStore(db, enc)
+	jobs := durablejobs.New(db)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()),
+		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
+	h.SetPlatform(store)
+	h.SetPlatformRuns(jobs)
+	router := chi.NewRouter()
+	h.Routes(router)
+	const base = "/admin/platform/installations"
+	const pair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","tlsSecretRef":"store-tls","host":"s3.example.org","pathStyle":true}`
+	withDelete := func(rev int64, settings, deleteData string) string {
+		b := platformBody("10.200.200.1", 2, rev)
+		b = strings.Replace(b, `"spec":{`, `"spec":{"objectStore":`+settings+`,`, 1)
+		return strings.Replace(b, `"name":"lab"`, `"name":"lab","deleteData":"`+deleteData+`"`, 1)
+	}
+	call := func(method, path, input string, want int, code string) json.RawMessage {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(input))
+		r = r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "admin-sub"}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		var resp struct {
+			Data   json.RawMessage `json:"data"`
+			Errors struct {
+				Details struct {
+					Code string `json:"code"`
+				} `json:"details"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != want || (code != "" && resp.Errors.Details.Code != code) {
+			t.Fatalf("%s %s: status=%d code=%s, want %d %s, decode=%v", method, path, w.Code, resp.Errors.Details.Code, want, code, err)
+		}
+		return resp.Data
+	}
+	const blocked = platformlife.CodeObjectStorePreserved
+	for _, bad := range []string{"delete", "Delete the data", "delete the data "} {
+		call("POST", base, withDelete(0, pair, bad), 400, "invalid_delete_data")
+		call("POST", base, withDelete(0, `{"enabled":false}`, bad), 400, "invalid_delete_data")
+	}
+	// The approval never enables a pair.
+	call("POST", base, withDelete(0, pair, platformlife.DeleteDataApproval), 409, blocked)
+	var created platformlife.Installation
+	if err := json.Unmarshal(call("POST", base, platformBody("10.200.200.1", 2, 0), 200, ""), &created); err != nil || created.ID == "" {
+		t.Fatal("create", err)
+	}
+	id := created.ID
+	one := base + "/" + id
+	get := func() *platformlife.Installation {
+		t.Helper()
+		in, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"spec.objectStore": func() pgdoc.M {
+		var v pgdoc.M
+		_ = json.Unmarshal([]byte(pair), &v)
+		return v
+	}(), "status.components": []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}}}, nil); err != nil || !ok {
+		t.Fatal("seed", err)
+	}
+	// Without the approval the edit is refused; from the approval only the bare disabled block is accepted (the
+	// unchanged pair is passed through: PreserveObjectStore deliberately accepts identical pairs).
+	rev := get().Rev
+	call("PUT", one, withDelete(rev, `{"enabled":false}`, ""), 409, blocked)
+	call("PUT", one, withDelete(rev, `{"enabled":false,"tenantSizeGiB":100}`, platformlife.DeleteDataApproval), 409, blocked)
+	call("PUT", one, withDelete(rev, strings.Replace(pair, "100,", "99,", 1), platformlife.DeleteDataApproval), 409, blocked)
+	call("PUT", one, withDelete(rev, pair, "nope"), 400, "invalid_delete_data")
+	if after := get(); after.Spec.ObjectStore == nil || !after.Spec.ObjectStore.Enabled {
+		t.Fatal("a refused save changed the pair")
+	}
+	// With the approval a real change (the bare disabled block) is accepted, and the next save uses the fresh rev.
+	call("PUT", one, withDelete(get().Rev, `{"enabled":false}`, platformlife.DeleteDataApproval), 200, "")
+	if got := get(); got.Spec.ObjectStore == nil || got.Spec.ObjectStore.Enabled {
+		t.Fatalf("the approved save did not disable the pair: %+v", got.Spec.ObjectStore)
+	}
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"spec.objectStore": func() pgdoc.M {
+		var v pgdoc.M
+		_ = json.Unmarshal([]byte(pair), &v)
+		return v
+	}()}, nil); err != nil || !ok {
+		t.Fatal("seed on again", err)
+	}
+	// A run start without the approval is refused (components recorded); with the approval it is accepted and recorded.
+	call("POST", one+"/runs", `{"kind":"remove","confirm":"remove lab"}`, 409, blocked)
+	call("POST", one+"/runs", `{"kind":"remove","deleteData":"yes"}`, 400, "invalid_delete_data")
+	call("POST", one+"/runs", `{"kind":"remove","deleteData":"`+platformlife.DeleteDataApproval+`"}`, 202, "")
+	runs, err := store.Runs(ctx, id, 10)
+	if err != nil || len(runs) != 1 || !runs[0].DeleteData || runs[0].Kind != platformlife.RunRemove {
+		t.Fatalf("runs %+v, %v", runs, err)
+	}
+	if fin, err := store.CancelRun(ctx, jobs, id, runs[0].ID); err != nil || fin == nil {
+		t.Fatal("cancel", err)
+	}
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"spec.objectStore": func() pgdoc.M {
+		var v pgdoc.M
+		_ = json.Unmarshal([]byte(`{"enabled":false}`), &v)
+		return v
+	}()}, nil); err != nil || !ok {
+		t.Fatal("seed off", err)
+	}
+	// The approval does not accept a run that keeps the pair enabled, and part seed refuses it too.
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"spec.objectStore": func() pgdoc.M {
+		var v pgdoc.M
+		_ = json.Unmarshal([]byte(pair), &v)
+		return v
+	}()}, nil); err != nil || !ok {
+		t.Fatal("seed on", err)
+	}
+	call("POST", one+"/runs", `{"kind":"apply","deleteData":"`+platformlife.DeleteDataApproval+`"}`, 409, blocked)
+	call("POST", one+"/runs", `{"kind":"apply","part":"seed","targetBom":"`+cur.SHA256+`","deleteData":"`+platformlife.DeleteDataApproval+`"}`, 409, blocked)
 }

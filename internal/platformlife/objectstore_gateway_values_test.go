@@ -51,8 +51,8 @@ func TestStoreGatewayValues(t *testing.T) {
 				if err != nil || marshalErr != nil || !reflect.DeepEqual(again, want) || !reflect.DeepEqual(before, after) {
 					t.Fatal("gateway preview mutated or reused input state")
 				}
-				if !in.ObjectStoreBlocked() || b.For(in.Spec).Feature(FeatureObjectStore) != nil {
-					t.Fatal("preview activated the storage pair")
+				if !in.ObjectStoreBlocked() || b.For(in.Spec).Feature(FeatureObjectStore) == nil {
+					t.Fatal("preview changed the store lifecycle state or the settings did not select the feature")
 				}
 			}
 		}
@@ -107,7 +107,7 @@ func TestStoreGatewayValuesRefused(t *testing.T) {
 	if ns, values, err := storeGatewayValues(b, nil, "example.invalid", image); err == nil || ns != "" || values != nil {
 		t.Fatal("no installation supplied")
 	}
-	for _, incomplete := range []*BOM{nil, embedded(t), b.For(in.Spec), withObjectStores(t, plain(t))} {
+	for _, incomplete := range []*BOM{nil, embedded(t), b.For(Spec{}), withObjectStores(t, plain(t))} {
 		if ns, values, err := storeGatewayValues(incomplete, in, "example.invalid", image); err == nil || ns != "" || values != nil {
 			t.Fatal("a missing or filtered declaration returned a preview")
 		}

@@ -154,6 +154,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadConfirm):
 		platformErr(w, http.StatusBadRequest, "invalid_confirmation", err.Error(), nil)
+	case errors.Is(err, platformlife.ErrBadDeleteData):
+		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoSeed):
 		platformErr(w, http.StatusConflict, "no_seed", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoCluster):
@@ -301,6 +303,9 @@ type installationRequest struct {
 	Layout        string            `json:"layout"`
 	Spec          platformlife.Spec `json:"spec"`
 	Rev           int64             `json:"rev"`
+	// DeleteData is the operator's approval to delete a stateful feature's data: "delete the data" only. On an update
+	// it lets a save turn an enabled store pair off; any other value is refused.
+	DeleteData string `json:"deleteData"`
 }
 
 // siteDefaults is platformSiteDefaults for a saved installation, with its audit record.
@@ -320,8 +325,8 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 
 // checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. stored is
 // the spec an update replaces (nil on a create): what it already holds is not refused by a rule that came later.
-func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, stored *platformlife.Spec) error {
-	if err := in.Spec.PreserveObjectStore(stored); err != nil {
+func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, stored *platformlife.Spec, approveDelete bool) error {
+	if err := in.Spec.PreserveObjectStore(stored, approveDelete); err != nil {
 		return err
 	}
 	if err := platformlife.ApplyPreset(preset, &in.Spec, in.BuildsThree()); err != nil {
@@ -392,13 +397,18 @@ func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictLimited(w, r, &req, 64<<10) || !h.installationGate(w, r, req.Spec) {
 		return
 	}
+	if _, err := platformlife.ConfirmDeleteData(req.DeleteData); err != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
+		return
+	}
 	if h.esSvc == nil {
 		httpx.WriteError(w, serviceNotFoundErr(req.ServiceID))
 		return
 	}
+	// A create never approves a delete: it passes false, so a pair it enables or changes is refused.
 	in := &platformlife.Installation{Name: req.Name, ServiceID: req.ServiceID, ProvisionedBy: req.ProvisionedBy, Layout: req.Layout,
 		Spec: req.Spec, CreatedBy: adminActor(r)}
-	if platformStoreErr(w, h.checked(r, in, req.Preset, nil)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
+	if platformStoreErr(w, h.checked(r, in, req.Preset, nil, false)) || platformStoreErr(w, h.platform.Create(r.Context(), in)) {
 		return
 	}
 	httpx.OK(w, &installationView{Installation: in, SiteChanges: h.siteDefaults(r, in, asSnapshot(in))})
@@ -412,7 +422,12 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeStrictLimited(w, r, &req, 64<<10) || !h.installationGate(w, r, req.Spec) {
 		return
 	}
-	before, after, err := h.platform.Update(r.Context(), chi.URLParam(r, "id"), req.Rev, func(old platformlife.Installation) (*platformlife.Installation, error) {
+	approveDelete, err := platformlife.ConfirmDeleteData(req.DeleteData)
+	if err != nil {
+		platformErr(w, http.StatusBadRequest, "invalid_delete_data", err.Error(), nil)
+		return
+	}
+	before, after, err := h.platform.Update(r.Context(), chi.URLParam(r, "id"), req.Rev, approveDelete, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		next := old
 		next.Name, next.Spec = req.Name, req.Spec
 		if req.ServiceID != "" {
@@ -444,7 +459,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		if code, why := h.functionsOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: code, msg: why, problems: []string{"spec.sandbox.functions.enabled"}}
 		}
-		if err := h.checked(r, &next, req.Preset, &old.Spec); err != nil {
+		if err := h.checked(r, &next, req.Preset, &old.Spec, approveDelete); err != nil {
 			return nil, err
 		}
 		if why := platformlife.ControlPlaneShrink(&old, &next); why != "" {
@@ -681,9 +696,6 @@ func (h *Handler) importedTemplates(ctx context.Context, serviceID string) (func
 
 // PlatformPreflight runs the read-only checks of an installation against its provider; a run's first stage calls it.
 func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Installation) ([]platformlife.Check, error) {
-	if in.ObjectStoreBlocked() {
-		return (platformlife.Preflight{Installation: in}).Run(ctx), nil
-	}
 	if h.esSvc == nil {
 		return nil, serviceNotFoundErr(in.ServiceID)
 	}
@@ -728,7 +740,14 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 			return b != nil, err
 		}
 	}
-	return pf.Run(ctx), nil
+	checks := pf.Run(ctx)
+	if in.ObjectStoreBlocked() {
+		// With no Proxmox connection, Run returns the store row alone; here it is appended to the rest.
+		if !slices.ContainsFunc(checks, func(c platformlife.Check) bool { return c.ID == platformlife.CodeObjectStorePreserved }) {
+			checks = append(checks, platformlife.Check{ID: platformlife.CodeObjectStorePreserved, Status: platformlife.CheckFail, Message: platformlife.ErrObjectStorePreserved.Error()})
+		}
+	}
+	return checks, nil
 }
 
 func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
@@ -858,12 +877,20 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 		// keeps; sandbox-proxy's replicas are then replaced one at a time. Only for an installation whose functions a run
 		// built; recorded on the run and in the audit entry.
 		RotateFunctionWakeToken bool `json:"rotateFunctionWakeToken"`
+		// DeleteData is the operator's approval to delete a stateful feature's data: "delete the data" only. It lets a
+		// Remove, or an apply whose settings turned the store pair off, go past the object_store_preserved refusal.
+		DeleteData string `json:"deleteData"`
 	}
 	if !decodeStrictLimited(w, r, &req, 1<<10) {
 		return
 	}
 	if req.Part != "" && req.Part != platformlife.PartSeed {
 		platformStoreErr(w, platformlife.ErrBadPart)
+		return
+	}
+	deleteData, err := platformlife.ConfirmDeleteData(req.DeleteData)
+	if err != nil {
+		platformStoreErr(w, err)
 		return
 	}
 	backup := platformlife.SeedBackup{Taken: req.SeedBackupTaken}
@@ -885,7 +912,7 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken)
+	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
 	if platformStoreErr(w, err) {
 		return
 	}
@@ -895,6 +922,9 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if run.RotateFunctionWake {
 		before["rotateFunctionWakeToken"], after["rotateFunctionWakeToken"] = false, true
+	}
+	if run.DeleteData {
+		before["deleteData"], after["deleteData"] = false, true
 	}
 	if len(after) > 0 {
 		audit.RecordSnapshots(r.Context(), before, after)

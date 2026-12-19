@@ -1349,12 +1349,21 @@ are several, `errors.details.problems`.
   keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
   none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
   `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
-  If either store has a recorded component or volume, or the pair is enabled, preflight fails and the plan
-  is blocked. Apply and Remove return `409 object_store_preserved` before enqueue, even with confirmation.
-  A queued run resumed by this build stops before provisioning or deleting resources. Use a build that
-  supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
-- `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec` and names
-  the `rev` it read (`409 rev_conflict` otherwise). It is refused during a run
+  If either store has a recorded component or volume, the claim journal is present, or the pair is enabled,
+  preflight fails and the plan is blocked. Apply and Remove return `409 object_store_preserved` before
+  enqueue, even with the typed Remove confirmation (`confirm: "remove <name>"`), unless the request carries
+  the delete-data approval: `deleteData: "delete the data"` (any other value is `400 invalid_delete_data`). On a
+  PUT `deleteData` lets an enabled store block be turned off to a bare `{"enabled": false}` block and nothing
+  else; on `POST …/runs` it lets a Remove, or an apply whose settings no longer enable the pair, go past the
+  refusal, and that run deletes the recorded store volumes, the store Applications (with ArgoCD's resources
+  finalizer) and the store records at stage `cluster` ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+  An apply whose settings keep the pair enabled is refused whatever `deleteData` says; a Remove with the
+  approval deletes the data. `part: "seed"` does not take it. A
+  queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
+  build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
+- `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
+  the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
+  (`400 invalid_delete_data` for any other value) to turn an enabled store block off. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`
   always; once a run succeeded also `provisionedBy` (but a stored `installer`
   may become `portal`), `layout`, `name`,
@@ -1631,7 +1640,7 @@ are several, `errors.details.problems`.
   whether its API does not answer or refuses the stored credential, with the
   seed's address, VMID and node. The stored phase stays `ready`: a seed that
   went down shows only here.
-- `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken}`: `202 {runId}`. A run
+- `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken, deleteData}`: `202 {runId}`. A run
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
   written in one transaction; `409 run_active` while another run of the
   installation is not finished, `409 bom_unsupported` when the installed BOM is
@@ -1657,6 +1666,10 @@ are several, `errors.details.problems`.
   functions a run built and whose settings keep them takes it (`409 no_function_wake_token` otherwise, also on a
   remove and on `part: "seed"`, which ends before the token is made); it is recorded on the run
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
+  `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
+  removes or switches off (`object_store_preserved` is answered without it whenever a store block is recorded);
+  recorded on the run (`deleteData`) and as a change line in the audit entry. It never accepts an apply whose
+  settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.

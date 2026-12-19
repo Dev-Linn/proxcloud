@@ -1751,7 +1751,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `csi-vmid` | Never. It **warns** when a guest of the cluster has VM id 9999, the id proxmox-csi names its volumes after, or when that could not be read | Nothing for the install. Never destroy VM 9999 with "Destroy unreferenced disks owned by guest" ([VM id 9999 and the CSI volumes](#vm-id-9999-and-the-csi-volumes)) |
 | `sandbox` | Present while the settings ask for sandboxes. The portal token lacks, on `/pool/proxcloud-sbx`, `Pool.Allocate` or a privilege of `ProxCloudCAPI` (it holds them through its platform role on `/pool`), or with `separate` the mint role on the platform's boot or ISO store, `/nodes` or the platform network's zone or vnet; the provider's `poolPrefix` is the start of the pool's name; or the pool holds a VM without this installation's tag. The datacenter firewall is off (Proxmox then enforces no VM firewall, so no sandbox machine is ever opened to sandboxes); a LoadBalancer Service of the platform cluster other than `sandbox-system/sandbox-proxy` holds `proxyAddress`. A warning when the ACL row of a built `shared` group is gone. A sandbox pool or sandbox network of another owner on the provider fails the `network` row, and the `capacity` row warns for small `kamaji` machines while a `separate` cluster is not built (its control plane takes about 0.6 GiB there) | Run the managed-services script again as root on a node (it names no sandbox pool: it restores the rows of the portal token that these rights come from); move the foreign VM to another pool; an apply writes a lost row again; switch the datacenter firewall on (Datacenter, Firewall, Options), after reading what else it puts in force; choose a free address |
 | `functions-portal` | Present while `spec.sandbox.functions` is enabled. The certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as `sandbox-proxy` would verify it: a compose portal in TLS mode `internal` fails here until it serves the certificate of its site CA and `portalCA` is that CA. A **warning** when the API got no certificate from there | Give the portal a certificate that names the host (compose TLS mode `acme-http` or `acme-dns-cloudflare`, or `internal` with its site CA `portal-ca.crt`), and set `portalCA` to the certificate that signed it when no public authority did ([The portal's certificate](#functions-on-the-sandbox-machines)) |
-| `capacity` | Before the first install, when a node has less memory than the settings place on it; absent while the CAPI token is not stored. It reads the nodes and their VMs with the CAPI token and counts as CAPMOX counts before each clone: the node's memory less the configured memory of every VM that is not a template and every container on it, running or not (this installation's own machines are part of the plan and are not counted twice). Against that it puts the seed, the control plane machines plus one, and each group's machines on the node: the one more is what a rolling update of the control plane makes before it removes an old machine. A node that holds those and not one more machine of each group on it as well **warns** and does not stop the install. On an installed platform a finding about what a run already placed **warns**, and so does a node whose memory could not be read; the row **fails** there only when the settings ask for more control plane machines than a run built and their node has no room for them (the message names both counts). A VM the CAPI token cannot see is not counted, so `ok` is the scheduler's answer, not a promise that the node has the memory free | Smaller or fewer machines, one control plane machine in place of three, other nodes, or free memory on the node (a stopped VM counts with its configured memory). Then save and check again |
+| `capacity` | Before the first install, when a node has less memory than the settings place on it; absent while the CAPI token is not stored. It reads the nodes and their VMs with the CAPI token and counts as CAPMOX counts before each clone: the node's memory less the configured memory of every VM that is not a template and every container on it, running or not (this installation's own machines are part of the plan and are not counted twice). Against that it puts the seed, the control plane machines plus one, and each group's machines on the node, and on each system node the selected optional stateful components of the `system` group (512 MiB each; none in the shipped BOM): the one more is what a rolling update of the control plane makes before it removes an old machine. A node that holds those and not one more machine of each group on it as well **warns** and does not stop the install. On an installed platform a finding about what a run already placed **warns**, and so does a node whose memory could not be read; the row **fails** there only when the settings ask for more control plane machines than a run built and their node has no room for them (the message names both counts). A VM the CAPI token cannot see is not counted, so `ok` is the scheduler's answer, not a promise that the node has the memory free | Smaller or fewer machines, one control plane machine in place of three, other nodes, or free memory on the node (a stopped VM counts with its configured memory). Then save and check again |
 | `credentials` | A token secret is not stored | Run the root command of step 2 on a node and paste the `PC-ENROLL` line it prints |
 | `machines` | Never, and absent while the installation has no VM. It reads the installation's VMs with the CAPI token and **warns** with one line per VM that is stopped or that does not start when its node boots (`onboot` off) or that the token could not read (the others are still listed, and an apply still sets `onboot` on them), or when the pools could not be read | A stopped VM: start it in Proxmox, or `qm start <vmid>` as root on its node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)). `onboot` off: **Apply this release** sets it at the end of stage 7, or `qm set <vmid> --onboot 1` |
 | `privileges:capi`, `privileges:csi`, `privileges:kubemint` | The CAPI token, the CSI token or the portal token lacks a privilege on a path; the message names both. For a VLAN tag or a routed network `privileges:capi` also reads `SDN.Use` on the path of the machines' NIC (`/sdn/zones/localnetwork/<bridge>/<tag>`, `/sdn/zones/pcplat/<vnet>`) | Run the script again. `privileges:kubemint` reads every path a tenant cluster's token gets a row on, not `/storage` and `/sdn/zones` alone: a line on `/storage/<store>` or `/sdn/zones/<zone>` means a row of the portal's own on that path hides the mint role, and the script adds the role next to each such row ([why, and what the row gives](proxmox-permissions.md#a-row-of-the-portals-own-on-a-store-or-a-zone)); until then a cluster create that uses the path answers `409`, and, as for every failed row, an install or apply run stops at its first stage (`preflight_failed`). A site that had such rows before v0.8.1 passed this row then and fails it after the upgrade: run the script again before the next run. A row the portal's user holds through a group is not found by the script; the same section gives the row to add. On the provider's `importStorage`, when the settings name another import store, the script does not write that row ([what to do](#when-the-providers-import-store-is-the-boot-store)) |
@@ -1771,6 +1771,45 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 A check that cannot be read fails. A warning fails nothing: the page then says "No check failed" with the
 number of warnings and not "Every check passed", the answer's `ok` stays `true`, and a run's first stage
 lists the row as an item in state `warn` and goes on.
+
+#### Optional stateful components: feature selection and the delete-data approval
+
+**The lifecycle rule of a stateful feature is in this build; the shipped bill of materials declares none, and no
+installation can select one from it.** ADR 0009
+([A11](adr/0009-managed-services-platform-lifecycle.md#a11-optional-stateful-platform-components)) is the rule.
+Three pieces are in this build:
+
+- **Feature selection from the settings.** Which optional components of the release's BOM an installation renders
+  follows the settings (`Spec.enabledFeatures`, `BOM.For`): placement `shared` with `spec.sandbox` selects the
+  `sandbox` component; an enabled `spec.objectStore` block selects the two `objectstore` components and the
+  `services-gateway` that fronts them. An unselected feature's components and the gateway are left out of the
+  render. The shipped BOM (`deploy/platform/platform-bom.yaml`) declares no `objectstore` component, so an enabled
+  store block selects nothing until a release's BOM names them, and this build still refuses to provision one
+  (below).
+- **Capacity.** The Check row `capacity` adds the selected optional stateful components of the `system` group to
+  each system node's planned memory, `statefulComponentMiB` (`512` MiB) for each component, on every node of the
+  group (they may share a node). An unselected component adds nothing; the shipped BOM has none selected.
+- **The "delete the data" approval.** A save, an apply or a Remove that would drop a store block the operator's
+  records is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
+  data"` (`DeleteDataApproval`, any other value `400 invalid_delete_data`), after a backup of their own. On a save of
+  an installation whose stored block is enabled, `deleteData` turns it off to a bare `{"enabled":false}` block and
+  nothing else: an approval never enables, resizes or otherwise changes a pair. On a run start (`POST …/runs`,
+  recorded as `deleteData` on the run and in the audit entry), `deleteData` lets a Remove, or an apply whose
+  settings no longer enable the store block, go past the refusal:
+  - a Remove deletes the recorded store volumes with the CSI token, like every recorded volume;
+  - an apply deletes the store Applications on the seed (`pc-platform-objectstore`,
+    `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
+    the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
+    claim journal) at stage `cluster`, before the rest of the reconcile;
+  - an apply whose settings keep the store pair enabled is still refused whatever `deleteData` says; a Remove
+    with the approval deletes the data. `part: "seed"` does not take the approval.
+  This build provisions no store and deletes no store volume at a save: the approval only disposes of records a
+  build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
+  the API field.
+
+The store's own settings (`spec.objectStore`), the gateway chart values, the store storage-capacity check and the
+claim journal exist as unit-tested helpers only; the run path that provisions the stores and the admin settings
+page ship with the release that offers object storage.
 
 #### The isolation check and the provider sync
 
@@ -2292,6 +2331,10 @@ removed installation or during a run. The typed text is the page's own safeguard
 `{"kind":"remove"}` to `POST …/installations/{id}/runs`, and that is the whole body of a plain
 Remove for an API caller too. The API field `confirm` is not a confirmation of every Remove: it
 is the option described below, and a body that carries it asks for that option.
+An installation that holds a store block (an enabled `spec.objectStore`, or a recorded store
+component, volume or claim journal) is refused `409 object_store_preserved` unless the operator
+also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
+features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 The run:
 
 1. refuses with `tenants_exist` while the cluster's ArgoCD holds an Application labelled
@@ -4402,6 +4445,10 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   ([Sandboxes on the platform](#sandboxes-on-the-platform)). Not built for it: an operator's own
   certificate, a sandbox registry with custom templates and template updates between releases, an
   egress address or a network of the sandboxes' own, and an upgrade in place of `pc-sandbox`.
+- **Optional stateful components beyond the sandboxes are not offered.** The lifecycle rule is in this build
+  ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)),
+  but the shipped BOM declares no `objectstore` component, no store is provisioned, and the admin page sends no
+  `deleteData` approval.
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one

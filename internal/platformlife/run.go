@@ -156,6 +156,9 @@ type Run struct {
 	// RotateFunctionWake: the apply was started with rotateFunctionWakeToken, and mints a new wake token of functions in
 	// place of the one every apply keeps (functionWake). Only an apply of an installation whose functions a run built.
 	RotateFunctionWake bool `json:"rotateFunctionWakeToken,omitempty"`
+	// DeleteData: the operator confirmed DeleteDataApproval ("delete the data") when the run was started: the data of
+	// a stateful feature this run removes or switches off may be deleted. It never enables or manages a store.
+	DeleteData bool `json:"deleteData,omitempty"`
 	// Part is "seed" on a run that stops after the seed's own charts (stageIDs); "" on every other run.
 	Part string `json:"part,omitempty"`
 	// DeleteFirst are the units ("group/node") the plan this run was confirmed with replaces by deleting the machine

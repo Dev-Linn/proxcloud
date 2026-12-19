@@ -84,7 +84,7 @@ func stageIDs(kind, part string) []string {
 //
 // rotateWake is rotateFunctionWakeToken: the apply mints a new wake token of functions in place of the one every apply
 // keeps (functionWake). ErrNoFunctionWake on a remove, on part seed, or for an installation without functions a run built.
-func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake bool) (*Run, error) {
+func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installationID, kind, actor, confirm, targetBOM, part string, backup SeedBackup, roll RollRead, rotateWake, deleteData bool) (*Run, error) {
 	if kind != RunApply && kind != RunRemove {
 		return nil, ErrBadKind
 	}
@@ -106,7 +106,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 	}
 	now := time.Now().UTC()
 	run := &Run{ID: "pr-" + hex.EncodeToString(b[:]), InstallationID: installationID, Kind: kind, RequestedBy: actor, State: RunQueued,
-		BOM: BOMRef{Release: cur.Release, SHA256: cur.SHA256}, CreatedAt: now}
+		BOM: BOMRef{Release: cur.Release, SHA256: cur.SHA256}, DeleteData: deleteData, CreatedAt: now}
 	for _, id := range stageIDs(kind, part) {
 		run.Stages = append(run.Stages, Stage{ID: id, State: StagePending})
 	}
@@ -122,7 +122,9 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		}
 		// Even an explicitly confirmed Remove must not discard a partial
 		// installation. Check under the same lock as PUT, before any write.
-		if in.ObjectStoreBlocked() {
+		// Only the operator's deleteData approval lets a Remove, or an apply whose
+		// settings turned the store pair off, delete the store's data and records.
+		if in.ObjectStoreBlocked() && !in.storeDeletionApproved(kind, deleteData) {
 			return ErrObjectStorePreserved
 		}
 		if kind == RunRemove && targetBOM != "" {
@@ -364,6 +366,8 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		settings, inventory := in.Spec.ObjectStore.clone(), in.Status.storeInventory()
 		claims := in.storeClaimContext()
 		originalRun, originalInstallation := run.ID, run.InstallationID
+		// Read before fn: an approved deletion covers the run's own settings, never a pair fn turns on.
+		deleting := run.deleteDataAllowed(in)
 		if err := fn(run, in, sec); err != nil {
 			return err
 		}
@@ -372,7 +376,7 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		if inventory.claims != nil && (run.ID != originalRun || run.InstallationID != originalInstallation) {
 			return ErrObjectStorePreserved
 		}
-		if claims != in.storeClaimContext() || !settings.equal(in.Spec.ObjectStore) || !inventory.matches(&in.Status) {
+		if !settings.equal(in.Spec.ObjectStore) || (!deleting && (claims != in.storeClaimContext() || !inventory.matches(&in.Status))) {
 			return ErrObjectStorePreserved
 		}
 		if err := s.SaveRun(tc, run); err != nil {

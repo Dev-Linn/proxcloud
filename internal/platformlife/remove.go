@@ -116,12 +116,21 @@ func (x *acq) removeCluster(ctx context.Context) error {
 		return err
 	}
 	// The workload answers: its volumes are read again, against the BOM that named its namespaces (the installed
-	// one, else this release's). Otherwise the recorded ones stand.
+	// one, else this release's). Otherwise the recorded ones stand. A recorded store component's volume stays: the
+	// BOM of a build without the store feature names no store namespace, and the operator's deleteData approval
+	// deletes exactly the recorded volumes.
 	bom, err := bomOf(x.in)
 	if wl != nil && err == nil {
-		if vols, err := platformVolumes(ctx, bom, wl); err == nil && !slices.Equal(vols, x.in.Status.Volumes) {
-			if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
-				return err
+		if vols, err := platformVolumes(ctx, bom, wl); err == nil {
+			for _, v := range x.in.Status.Volumes {
+				if isStoreComponent(v.Component) && !slices.Contains(vols, v) {
+					vols = append(vols, v)
+				}
+			}
+			if !slices.Equal(vols, x.in.Status.Volumes) {
+				if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -325,13 +334,26 @@ func (x *acq) deleteVolumes(ctx context.Context) error {
 		}
 		return x.note(ctx, StageItem{ID: "volumes", State: "none recorded", Message: "No volume of the platform's own components was recorded (stage 9 records them), so none was deleted."})
 	}
+	return x.deleteRecordedVolumes(ctx, x.in.Status.Volumes)
+}
+
+// deleteRecordedVolumes deletes the given recorded volumes with the CSI token, by their exact handles, and waits
+// until the store no longer lists one. The volumes are those of the store components switched off with the
+// operator's deleteData approval (objectstore_off.go), or every recorded volume at Remove.
+func (x *acq) deleteRecordedVolumes(ctx context.Context, vols []Volume) error {
+	if len(vols) == 0 {
+		return nil
+	}
+	noted := func(id string) bool {
+		return slices.ContainsFunc(x.run.Stages[x.si].Items, func(it StageItem) bool { return it.ID == id || (id == "" && strings.HasPrefix(it.ID, "volume")) })
+	}
 	csi, err := TokenClient(x.es, x.sec.CSI)
 	if err != nil || csi == nil {
-		return permanent(CodeCredentialsMissing, "The token %s is not stored or not usable, so the platform's %d volumes cannot be deleted: paste it, then Remove again.",
-			pve.CSITokenID, len(x.in.Status.Volumes))
+		return permanent(CodeCredentialsMissing, "The token %s is not stored or not usable, so the platform's %d volumes cannot be deleted: paste it, then run the same Remove or apply again.",
+			pve.CSITokenID, len(vols))
 	}
 	deleted := 0
-	for _, v := range x.in.Status.Volumes {
+	for _, v := range vols {
 		p := strings.SplitN(v.Handle, "/", 4)
 		if len(p) != 4 {
 			return permanent(CodeVolumeDeleteFailed, "The recorded volume handle %q is not region/node/storage/volume.", v.Handle)

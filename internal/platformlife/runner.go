@@ -370,7 +370,7 @@ func (x *acq) execute(ctx context.Context) end {
 	// This build cannot establish that both stores are empty or manage their
 	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
 	// volumes or disabling a provider. Remove confirmation is not data consent.
-	if in.ObjectStoreBlocked() {
+	if in.ObjectStoreBlocked() && !run.deleteDataAllowed(in) {
 		return x.finish(ctx, RunFailed, CodeObjectStorePreserved, ErrObjectStorePreserved.Error())
 	}
 	if run.Kind == RunApply {

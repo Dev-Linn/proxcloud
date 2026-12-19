@@ -171,7 +171,8 @@ func OK(checks []Check) bool {
 // Run runs every check it can and returns one row each.
 func (p Preflight) Run(ctx context.Context) []Check {
 	in := p.Installation
-	if in.ObjectStoreBlocked() {
+	if p.Portal == nil && in.ObjectStoreBlocked() {
+		// With no Proxmox connection the other checks cannot run: the store row alone.
 		return []Check{{ID: CodeObjectStorePreserved, Status: CheckFail, Message: ErrObjectStorePreserved.Error()}}
 	}
 	s := in.Spec
@@ -538,6 +539,11 @@ func (p Preflight) Run(ctx context.Context) []Check {
 			}
 		}
 		row("images", blocked, "Neither BOM image is on the blocklist.")
+	}
+	if in.ObjectStoreBlocked() {
+		// One row among the others: a run holding an approved deleteData drops it (stage validate) and the rest stay
+		// in force.
+		out = append(out, Check{ID: CodeObjectStorePreserved, Status: CheckFail, Message: ErrObjectStorePreserved.Error()})
 	}
 	return out
 }

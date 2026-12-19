@@ -974,6 +974,9 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err := x.sandboxAccess(ctx, seed); err != nil {
 		return err
 	}
+	if err := x.storeOff(ctx, seed); err != nil {
+		return err
+	}
 	apps, err := x.apps(ClusterSeed)
 	if err != nil {
 		return err

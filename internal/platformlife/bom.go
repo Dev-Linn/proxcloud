@@ -151,20 +151,30 @@ func (b *BOM) Feature(name string) *Component {
 	return nil
 }
 
-// For is b as one installation renders it. Only shared sandboxes need a platform Application; separate ones use
-// SandboxClusterValues. No settings select object storage until its values and data removal checks are in place.
-func (b *BOM) For(s Spec) *BOM {
+// enabledFeatures are the optional features the installation settings ask for, from the closed list of
+// Component.Feature: shared sandboxes select "sandbox", and an enabled object store block selects "objectstore".
+// Features the BOM does not declare have no components to keep.
+func (s Spec) enabledFeatures() []string {
+	var out []string
 	if s.sandboxMode() == SandboxShared {
-		return b.forFeatures(FeatureSandbox)
+		out = append(out, FeatureSandbox)
 	}
-	return b.forFeatures()
+	if s.ObjectStore != nil && s.ObjectStore.Enabled {
+		out = append(out, FeatureObjectStore)
+	}
+	return out
+}
+
+// For is b as one installation renders it: the components of the optional features its settings ask for
+// (enabledFeatures). Separate sandboxes use SandboxClusterValues rather than a platform Application.
+func (b *BOM) For(s Spec) *BOM {
+	return b.forFeatures(s.enabledFeatures()...)
 }
 
 // forFeatures keeps all components of each requested feature, in BOM order, without editing the embedded BOM.
 func (b *BOM) forFeatures(enabled ...string) *BOM {
 	skip := func(c Component) bool {
-		// The gateway is not a feature itself. S3 is its only declared route
-		// so far, and no installation setting selects it in this build.
+		// The gateway is not a feature itself: it follows the object store feature it fronts.
 		if c.Name == servicesGateway {
 			return !slices.Contains(enabled, FeatureObjectStore)
 		}

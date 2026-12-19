@@ -503,10 +503,12 @@ else above stands.
 **Change.** A component marked with a `feature` is optional: it stays in the BOM, and
 `BOM.Validate` checks the rule of its feature. Declaring a feature in the BOM does not by
 itself enable it for any installation or upgrade: `BOM.For` keeps a feature's components
-only when the settings ask (shared sandboxes select `sandbox`; no setting selects
-`objectstore`), and in an upgrade `Classify` records a new component of our own chart
-marked with a feature as an added row, rendered only when the settings ask, while
-refusing any other added component. The closed feature list is `sandbox` and
+only when the settings ask (`Spec.enabledFeatures`: placement `shared` with
+`spec.sandbox` selects `sandbox`; an enabled `spec.objectStore` block selects
+`objectstore` together with the services gateway it fronts), and in an upgrade `Classify`
+records a new component of our own chart marked with a feature as an added row,
+rendered only when the settings ask, while refusing any other added component. The
+closed feature list is `sandbox` and
 `objectstore`, and `Validate` refuses any component with a feature outside it. A later
 feature extends the list only through a release, never through a BOM.
 
@@ -540,7 +542,11 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
   group; the `sandbox` feature does add groups (`sandbox` in the platform cluster when
   shared; `sandbox` and `sandbox-system` in the `pc-sandbox` cluster it builds when
   separate). The workload groups the BOM accepts are `""` (system), `all`, `system`,
-  `kamaji` and `dbaas`.
+  `kamaji` and `dbaas`. **Capacity.** The Check row `capacity` counts the selected
+  optional stateful components of the `system` group (`PlannedMemoryMiB`,
+  `statefulComponentMiB` per component) on every system node, like the store pair's
+  storage in `checkStoreCapacity`: the pods may share a node, on `system` or on any other
+  group. An unselected feature's components count nothing.
 - **Prune off.** A component with `stateful: true` is applied with ArgoCD prune off
   ([Delivery](#delivery-helm-through-argocd) says the same; `render.go` renders
   `automated.prune` from `!c.Stateful`). `stateful: true` is set today on `pc-platform`,
@@ -557,13 +563,24 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
 **Removing or disabling.** The decision for when object storage ships: removing or
 disabling a stateful feature is refused while its service holds data — a Remove, an apply
 and a save that turns the feature off — unless the operator approves the loss explicitly,
-confirming "delete the data" after a backup of their own. In this build that refusal
-already exists for any installation with a store block (`spec.objectStore` enabled, or a
-recorded store component, volume or claim journal): a save or a run start answers
+confirming "delete the data" after a backup of their own. In this build the refusal
+applies to any installation with a store block (`spec.objectStore` enabled, or a recorded
+store component, volume or claim journal): a save or a run start answers
 `409 object_store_preserved`, the plan blocks with that code, the preflight returns a
 failing row with it, and a run checkpoint or a running step stops with it. A typed
-Remove confirmation does not override it. The approval is not implemented: no code reads
-"delete the data" yet.
+Remove confirmation (`remove <name>`) does not override it. The approval is the explicit
+field `deleteData: "delete the data"` (`ConfirmDeleteData`, `DeleteDataApproval`), any
+other value refused with `400 invalid_delete_data`: on a save it turns an enabled store
+block off to a bare disabled block (and changes nothing else); on a run start it lets a
+Remove, or an apply whose settings no longer enable the store pair, pass the block, and
+that run deletes the recorded store volumes, the store Applications (with ArgoCD's
+resources finalizer) and the store records — its component rows, volumes and claim
+journal (`dropStoreRecords`) — at stage `cluster`. The approval never enables, resizes
+or manages a store: an apply whose settings keep the pair enabled is still refused; a Remove with the approval
+deletes the data. This build deletes no
+store volume on a save and provisions no store; it only disposes of records a build with
+the store provisioned left. The BOM still offers no way to select object storage
+without a store declaration, and the shipped BOM declares none.
 
 **Why.** Optional stateful features (the object store first, later features after it) add
 data that no upgrade, prune or Remove may lose silently, and each needs the same rules.
@@ -579,13 +596,18 @@ build.
 **What ships.** The declaration rules of `Validate` (`bom.go`) are on `main` since #934
 and #951, and the refusals on an installation with a store block
 (`objectstore_preserve.go`, `job.go`, `store.go`, `plan.go`, `preflight.go`,
-`runner.go`) since #940 and #961. Prune off for `stateful: true` is older, in the
-renderer. The checks those PRs added for a live site have no caller in this build yet —
-gateway chart values (#952), store capacity (#953), pending and bound store claims
-(#955, #956) and the claim-journal match (#961) — and are exercised by unit tests only.
-The shipped BOM (`deploy/platform/platform-bom.yaml`) declares no stateful feature: its
-only `feature` is `sandbox`. No installation selects `objectstore`, and the install
-settings, the run path and the "delete the data" approval ship with the release that
+`runner.go`) since #940 and #961. This build adds the lifecycle rule around them:
+feature selection from the settings (`Spec.enabledFeatures`, `BOM.For`), the "delete the
+data" approval (`ConfirmDeleteData`, `DeleteDataApproval`; `deleteData` on the
+installation save and on a run) with the approved cleanup of store records
+(`objectstore_off.go`), and the `system` group memory count in `PlannedMemoryMiB`. Prune
+off for `stateful: true` is older, in the renderer. The checks the store PRs added for a
+live site have no caller in this build yet — gateway chart values (#952), store storage
+capacity (#953), pending and bound store claims (#955, #956) and the claim-journal match
+(#961) — and are exercised by unit tests only. The shipped BOM
+(`deploy/platform/platform-bom.yaml`) declares no stateful feature: its only `feature` is
+`sandbox`. No installation can select `objectstore` from the shipped BOM, and the store's
+provisioning run path, its admin settings and its Check rows ship with the release that
 offers object storage.
 
 ## Open points for the implementation

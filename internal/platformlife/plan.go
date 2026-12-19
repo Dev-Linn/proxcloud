@@ -604,8 +604,12 @@ func Classify(from, to *BOM) []PlanChange {
 			// The one addition an upgrade makes: a chart of our own that only an installation whose settings ask for
 			// its feature renders (BOM.For). For every other installation the move changes nothing of it.
 			wave := t.Wave
+			setting := t.Feature
+			if t.Feature == FeatureObjectStore {
+				setting = "objectStore"
+			}
 			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
-				Impact: "New in this release, and rendered only when the settings ask for it (feature " + t.Feature + ", spec." + t.Feature + "): nothing is synced for it on a " +
+				Impact: "New in this release, and rendered only when the settings ask for it (feature " + t.Feature + ", spec." + setting + "): nothing is synced for it on a " +
 					"platform whose settings do not. No pod of a tenant restarts and no machine is replaced."})
 		case f == nil:
 			refuse(t, "", t.Chart.Version, "a component is added to an installed platform only by a later release")
