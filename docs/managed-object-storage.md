@@ -1,0 +1,188 @@
+# Managed object storage
+
+Object storage for tenants, on the managed platform: a bucket and S3 access keys per project, served over S3 at
+`s3.<site domain>` through the platform's services gateway. This page says what an operator switches on, what
+tenants get, the admin path, the store the platform keeps for itself, its capacity, its limits, how a site moves to
+it from a release without it, and what the research read at the pinned RustFS.
+
+**State of this page.** The store block, the certificate modes and the run path are in this build
+(`internal/platformlife/objectstore_run.go`, `objectstore_tls.go`); the shipped bill of materials declares no store
+component yet, so an enabled store block is refused until a release's BOM pins the two RustFS components and the
+services gateway. Nothing here has run on a lab yet; what was verified is unit, render and runner tests only.
+
+## What an operator enables
+
+One block of the installation settings, `spec.objectStore`, off by default. The admin page's form sends the fields
+below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
+
+| Field | Meaning |
+|---|---|
+| `enabled` | Switches the pair on. Both RustFS stores and the services gateway render only while it is true. |
+| `tenantSizeGiB` | Size of the tenant store's data claim, 1 to 65536 GiB. Holds the customers' buckets and objects; not a place for backups. |
+| `internalCapacityGiB` | Size of the internal store's data claim, 1 to 65536 GiB, explicit (no default). Holds the platform's own buckets. |
+| `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
+| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool; not ArgoCD's or sandbox-proxy's. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
+| `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
+| `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`. |
+| `pathStyle` | Must be `true` in this release. |
+| `adminSources` | CIDRs that may reach the admin ports 9443 and 9444; empty = `spec.seed.apiSources`. Refused when malformed or when they overlap the tenant pool, a sandbox network or a public network. |
+| `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
+| `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
+
+An enabled block keeps its settings: a save may change only `tls`, and every other diff answers `409
+object_store_preserved`. Sizes cannot be changed or shrunk on an enabled pair. Switching the block off is a
+separate, approved step: the API takes `deleteData: "delete the data"` after the operator's own backup
+([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+
+## The gateway certificate
+
+The gateway serves TLS for the exact host `s3.<site domain>`, also as SNI; a certificate must cover that host,
+not a bare site domain. `spec.objectStore.tls.mode` picks where it comes from:
+
+- **`internal`** (default; absent or empty mode is internal): the platform mints its own CA (`s3-ca`, ten years) and
+  a serving certificate for `s3.<site>`; the CA certificate is exposed in `status.objectStore.tlsCa`/`tlsCaSum`
+  and downloadable at `GET /api/v1/admin/platform/installations/{id}/object-store-ca`. Every client of
+  `https://s3.<site>` must trust that CA in this mode: tenants' SDKs from the downloaded file, and the portal's
+  own admin calls from `spec.objectStore.caCert` (or the installation's CA, which the portal holds). Returning
+  to `internal` after another mode mints a new CA, and clients that pinned the old one must import the new one.
+- **`upload`**: the operator uploads a certificate and key under Certificates (`PUT
+  …/installations/{id}/certificates/s3-gateway`). The first certificate must name `s3.<site>` itself (or a
+  wildcard `*.<site>` that covers it), be in date, and not be a CA. Leaving `upload` keeps the stored certificate;
+  it is re-checked at every apply and an expired one stops the run. A trusted certificate needs a chain a client
+  verifies against its own roots (or an explicitly trusted intermediate); the gateway does not serve a root of
+  its own in this mode.
+- **`acme-dns-cloudflare`**: Let's Encrypt by DNS-01 through the platform's cert-manager. The operator gives the
+  ACME account's contact email (`tls.acmeEmail`) and a Cloudflare API token through `PUT …/store-acme-token`
+  (write-only, sealed). The site's public DNS must carry the Cloudflare zone and `s3.<site>` must point at
+  `gatewayIP`; DNS-01 works on a private address with no port 80, because Let's Encrypt only reads the TXT record
+  through the token. A trusted certificate here needs a public DNS name inside a Cloudflare zone the token may
+  edit; `acme-http` is refused.
+
+Changing only `tls` on an enabled block is allowed; the run reloads the gateway's certificate in place. Two Check
+rows report it, warn-only: `object-store-tls` (mode and state) and `object-store-tls-acme` (a DNS-01 failure's
+reason) ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+
+## What tenants get
+
+The run registers a `rustfs` object-store provider named `<installation> Object Storage`, with `s3Endpoint`
+`https://s3.<site>` and `adminApiUrl` `https://s3.<site>:9443`, and attaches it to projects per
+`spec.tenants.attach`. On the provider its services are `object-store`, region `us-east-1`.
+
+- **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
+  `https://s3.<site>/<bucket>/<key>`. Virtual-host style (`<bucket>.s3.<site>`) is not offered: it needs a
+  wildcard DNS record and certificate for `*.s3.<site>`, which research left for later.
+- **Buckets**: created and deleted on the console's page or through the API and MCP
+  (`list_buckets`, `create_bucket`, `delete_bucket`); each belongs to one project's policy. The project policy
+  denies `s3:CreateBucket` and `s3:DeleteBucket`.
+- **Keys**: per project an IAM user with a generated key pair; extra keys are users with no identity policy,
+  granted only by a bucket policy; rotation gives a new secret with the access key unchanged (`create_s3_key`
+  makes a key). The tenant store's root key is never given to a tenant.
+- **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
+  (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
+  created and it is never a billing guarantee; see `docs/cloud-integration.md`.
+- **Usage and billing**: the store's usage scanner is delayed; an unknown usage keeps the last value. A bucket
+  bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
+
+**`aws:SourceIp`.** RustFS reads the client address from the rightmost `X-Forwarded-For` entry, which the gateway
+sets to the TCP peer it saw: the tenant's address when nothing translates it, the Proxmox node's or the site
+router's NAT address when something does (as with database `allowedCidrs`, [managed-dbaas.md](managed-dbaas.md)).
+A bucket policy with an `aws:SourceIp` condition therefore sees that address, not the tenant's VM. Do not rely on
+it as identity; the project keys and bucket policies are the boundary.
+
+## The admin path
+
+The same gateway carries the RustFS admin API (`/rustfs/admin/v3`, an S3 route, also on the S3 listener's port
+9000 in-cluster) on two TLS ports: **9443** to the tenant store and **9444** to the internal store, both requiring
+the same certificate and SNI as `s3.<site>`. They are restricted to `adminSources` (default the seed's API
+sources) at two layers: the admin Service's `loadBalancerSourceRanges` (MetalLB shares `gatewayIP` with the tenant
+frontend) and HAProxy's source ACL. Tenants never reach them; the tenant frontend (443) refuses the admin paths.
+The portal uses 9443 for the `rustfs` provider row's admin calls and 9444 for the internal store's bootstrap, with
+the root keys it generated and sealed.
+
+The two store namespaces each carry an ingress fence (Cilium), admitting port 9000 only from the admin sources,
+the host (readiness probes) and the gateway namespace; the internal store additionally admits namespaces labelled
+`proxcloud.io/platform-role: dbaas`. This fence is load-bearing: RustFS trusts any internal peer's forwarded
+address, so a store reached directly in-cluster would accept a caller's own client IP.
+
+## The internal store and platform backups
+
+A second RustFS instance, `objectstore-internal`, holds the platform's own data; it has no gateway address, DNS
+name or certificate of its own and is reachable only in-cluster, through the admin port for the portal and the
+fence for the database namespaces. The run creates on it the bucket `cnpg-backups`, versioning, and a limited
+user `cnpg-backup` whose policy allows that bucket only (never the root key); its credentials are sealed and
+written as Secret `objectstore-backup`. That bucket is the destination reserved for the platform-managed
+PostgreSQL backups: **database backups to it are not wired in this build** — the `PlatformManaged` backup row
+(`internal/cloud/dbaas`), the barman-cloud component and the backup block in the run come with the database backup
+change, and until then a database provider is registered without a backup store
+([managed-dbaas.md](managed-dbaas.md#backups-and-restore)).
+
+## Capacity on the system group
+
+Both RustFS stores are single-pod standalone instances on the platform's `system` node group: one Deployment each
+on one proxmox-csi data claim, request 250m CPU and 512 MiB memory, memory limit 2 GiB, no toleration (the group
+is untainted and the pods carry its node selector). On top of them the group runs ArgoCD, cert-manager, the
+database and cluster controllers, MetalLB and the sandbox proxy when shared sandboxes are on.
+
+- The Check row `capacity` counts each selected optional stateful component as 512 MiB on every `system` node.
+- The Check row `object-store-space` requires the pair's whole data claims (`tenantSizeGiB` + `internalCapacityGiB`)
+  to fit each system node's boot store with 15 % kept free, with the `std` StorageClass matching the boot storage.
+  It is omitted once the run has recorded store inventory.
+- Research measured the `homelab` system machine (2 cores, 4 GiB, one machine) with almost 2 GiB of working set
+  before any store, and did not find room for two RustFS pods with headroom. A homelab site that enables the store
+  should grow its `system` machine first. A machine size change is its own apply **before** an upgrade: edited
+  together with an upgrade it fails `unexpected_rollout` ([managed-services.md](managed-services.md#upgrade-between-boms)).
+
+## No copy outside the host
+
+**There is no replica of either store off this platform's storage.** Both stores are kept on the platform's own
+Proxmox storage through proxmox-csi: if that storage is lost, so are they. The Check row `object-store-copy` is
+always a warning that says so. Keep a copy elsewhere (a backup to another S3 endpoint or a mirror job) if the
+data matters; off-host copy is a later decision. Database backups, when they arrive, land on the internal store,
+which is on the same host storage.
+
+## Limits
+
+- **Single node, no replication.** Each store is one RustFS process on one claim; there is no distributed erasure
+  set, no second replica, and no failover inside the store. A RustFS pod restart keeps the objects (the claim
+  survives); a node or storage loss loses them.
+- **Path-style only**, one hostname `s3.<site>`; no virtual-host buckets, no website hosting.
+- **No console, no FTP/FTPS/SFTP/WebDAV.** The console is off; the 1.0.7 build compiles FTPS and WebDAV in, and
+  the run switches them off by environment, with the ingress fence denying every port but 9000.
+- **Gateway limits.** One request body of at most 64 MiB (each multipart part included), 100 requests per second
+  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade` or chunked
+  transfer; the admin paths and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys
+  with repeated or leading slashes are normalised by the store.
+- **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
+- **Settings cannot change on an enabled pair** except the certificate source; the two claims cannot be enlarged.
+- **Single site.** The provider is the installation's own gateway; no cross-site replication.
+
+## Upgrade
+
+Sites moving from a release whose BOM has no object storage (any release before the one that pins the RustFS
+components and services gateway) need no action on the upgrade itself: object storage is off by default, the
+shipped BOM renders nothing for it, and an installation without a stored `spec.objectStore` block continues with
+none.
+
+- **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
+  group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
+  An enabled block on a BOM without the components is refused, and so is any diff of an enabled block's settings.
+- **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
+  pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
+  keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
+  second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
+  the pin.
+- **Removing or switching off**: refused while the pair is enabled; the API takes `deleteData: "delete the data"`
+  (an operator's own backup first). An apply with the approval deletes the store Applications and the recorded
+  volumes; a Remove with it deletes the volumes with the CSI token.
+- **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
+  (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
+
+## Advisories at the pin
+
+Research read the upstream RustFS 1.0.7 advisories before pinning it: all 44 GitHub advisories on the project have
+a vulnerable range ending at or before 1.0.1, each fixed by 1.0.2 or earlier, so none affects 1.0.7 (OSV reports
+none). Two things outside the advisories bear on the design: the default build compiles FTPS/WebDAV code in,
+switched off by environment and fenced on the network as above (they stay off unless enabled), and the binary
+accepts legacy SigV2 and normalises repeated slashes — the gateway's ACLs refuse ambiguous paths and RustFS simple
+mode reads only the gateway's single forwarded address. Most historical advisories were IAM policy-evaluation
+bypasses, which is why the tenants' store and the platform's own store are separate instances.

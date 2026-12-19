@@ -24,7 +24,7 @@ which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries th
 | Server protection | server_protection | — | `size_gb` | $0.00014 / replicated GB / hr |
 | Managed Kubernetes | kubernetes_cluster | — | `existence` | $0.10 / control plane / hr (workers bill as servers) |
 | File share | share | — | `size_gb` | $0.00007 / GB / hr |
-| Object storage | bucket | — | `size_gb` | $0.00007 / GB / hr |
+| Object storage | bucket | — | `size_gb` | $0.0000274 / GB / hr (0.02 / GB-month over 730 h), storage only. The owner's decision, managed object storage on the platform's own store: see [below](#object-storage-managed)
 | Managed databases | database_cluster | `engine eq <engine>` (8 rules: PostgreSQL, MySQL, MariaDB, Valkey, FerretDB, Kafka, OpenSearch, plus an autoscale surcharge on `autoscale_enabled`) | `vcpus_total`, `ram_gb_total`, `storage_gb_total` | DigitalOcean parity, per engine: see the seed |
 | Sandbox CPU + RAM | sandbox (`minute`) | — | `vcpus`, `ram_gb` | $0.00142 / vCPU / min, $0.00018 / GiB / min; the smallest sandbox (1 vCPU, 1 GiB) is $0.00160 / min. The owner's decision of 2026-11-28, modelled on AWS Lambda: see [below](#sandbox-cpu--ram-modelled-on-aws-lambda) |
 | Sandbox GPU | sandbox (`minute`) | — | `gpu_count` | $0.0083 / GPU / min. **Placeholder** |
@@ -151,6 +151,16 @@ What else a reader needs:
   rule and do not add a second one: every matching rule adds up.
 
 `internal/platform/pricing/seed_sandbox_test.go` holds the seed to the two values and to the base minute of 0.00160.
+
+## Object storage (managed)
+
+The seed's rule `Object storage (per GB)` holds the price of managed object storage on the platform's store
+([managed-object-storage.md](managed-object-storage.md)): **0.0000274 per GB-hour**, `size_gb` (used, rounded up to
+whole GB), 0.02 per GB-month over 730 hours. The owner's decision; before it the seed held 0.00007 per GB-hour
+(0.051 per GB-month, two to three times the peers). Storage only: requests and egress are capped at the gateway,
+not billed. The rule's name and shape are unchanged. The seed reaches a site once (or when `seed-operator.py` is
+run again), and a site whose operator set another price in **System → Price plans** keeps it. `internal/platform/pricing/seed_bucket_test.go`
+holds the seed to the value.
 
 ## Functions: the sandbox price
 

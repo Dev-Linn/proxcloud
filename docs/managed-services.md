@@ -58,7 +58,8 @@ what is there.
 | Management cluster | The seed VM, built by the job | The mgmt k3s cluster the installer builds |
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
-| Database backups | None: the database provider is registered without a backup store | To the installer's object store |
+| Database backups | None yet: the database provider is registered without a backup store. Object storage itself is offered when the BOM pins it and the settings enable it ([managed-object-storage.md](managed-object-storage.md)); the internal store holds the `cnpg-backups` bucket the platform-managed PostgreSQL backups will use, and backups to it are not wired in this build | To the installer's object store |
+| Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
 | Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
 
@@ -1174,6 +1175,12 @@ there:
 - **The portal token.** It holds its platform role on the sandbox pool, so a stolen portal token
   reaches a node of the platform cluster through a sandbox machine's console, guest agent or disks,
   where on `proxcloud-system` it holds `NoAccess`.
+- **The object stores are reachable on the pod network.** When `spec.objectStore` is enabled, the
+  two RustFS stores (the tenants' and the platform's internal one) run as pods on the `system`
+  group of the platform cluster. An escaped sandbox as above reaches them on the pod network; the
+  ingress fence admits only the gateway, the admin sources and (on the internal store) the database
+  namespaces, and the stores' own authentication (generated root keys, per-project keys and bucket
+  policies) is what protects them ([managed-object-storage.md](managed-object-storage.md)).
 
 `separate` limits the same escape to the sandbox cluster: other tenants' sandboxes on it, its own
 control plane's API and the internet. `shared` is the homelab choice: one operator, no outside
@@ -1806,6 +1813,8 @@ Three pieces are in this build:
   This build provisions no store and deletes no store volume at a save: the approval only disposes of records a
   build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
   the API field.
+
+What object storage offers an operator and a tenant is in [managed-object-storage.md](managed-object-storage.md).
 
 The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
 the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with

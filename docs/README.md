@@ -120,6 +120,9 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   operator console instead of the installer: the Proxmox identities script, the setup
   steps, the stages of the durable job, every failure code, Retry, Remove, credentials,
   and what is not implemented or not verified on a lab yet.
+- [managed-object-storage.md](managed-object-storage.md) — managed object storage on the
+  platform: what an operator enables, the gateway certificate modes, what tenants get at
+  `s3.<site>`, the admin path, the internal store, capacity, limits and the upgrade path.
 - [managed-sandbox.md](managed-sandbox.md) — gVisor sandboxes on a platform-owned
   Kamaji cluster: isolation, release gates, the public entry and wake, the sandbox
   registry and custom templates, with what ran on the lab.
