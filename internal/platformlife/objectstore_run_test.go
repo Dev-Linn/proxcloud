@@ -971,3 +971,27 @@ func TestAdoptProviderOwnsCACert(t *testing.T) {
 		t.Fatalf("backup block trust: %v", dig(db, "config", "database", "backup"))
 	}
 }
+
+// The store chart's pod carries a sum of its root credential, so a new credential rolls the pod (RustFS reads the
+// Secret only at start); the sum changes with the key and never contains it.
+func TestStoreChartValuesRootSum(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	one, two := &S3Key{AccessKey: "pcroot1", SecretKey: "secret-one"}, &S3Key{AccessKey: "pcroot1", SecretKey: "secret-two"}
+	sum := func(k *S3Key) string {
+		ri.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(k)}
+		v, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreTenant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v["podAnnotations"].(map[string]any)["proxcloud.io/root-credential-sum"].(string)
+	}
+	a, c := sum(one), sum(two)
+	if a == "" || a == c || len(a) != 16 {
+		t.Fatalf("sums %q %q", a, c)
+	}
+	if strings.Contains(a, "secret") || a == storeRootSum(nil) {
+		t.Fatalf("sum leaks or is empty: %q", a)
+	}
+}

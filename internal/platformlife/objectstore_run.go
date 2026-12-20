@@ -11,6 +11,7 @@ package platformlife
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -183,7 +184,9 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 		// The chart's init container (mkdir of the data path) runs the same pinned image: its default is busybox:stable.
 		"image": map[string]any{"rustfs": map[string]any{"repository": repository, "tag": ref},
 			"initImage": map[string]any{"repository": repository, "tag": ref}},
-		"secret":         map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
+		"secret": map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
+		// The pod reads the root Secret only at start: its sum rolls the pod when the run writes a new credential.
+		"podAnnotations": map[string]any{"proxcloud.io/root-credential-sum": in.StoreRootSums[c.Name]},
 		"serviceAccount": map[string]any{"automount": false},
 		"ingress":        map[string]any{"enabled": false},
 		"nodeSelector":   nodeSelector,
@@ -622,6 +625,33 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 // generated once, sealed in Secrets (never in a message or an answer), and written as Kubernetes Secrets the charts
 // read. The Secret names are the chart's secret.existingSecret (<component>-root). No shared backup user exists: each
 // project has its own limited user on the internal store, created by the portal per project.
+// storeMintRoots generates and seals the stores' root credentials once, before stage 9 renders its Applications, so
+// the store charts carry their sums from the first render. No cluster call; storeSecrets writes them later.
+func (x *acq) storeMintRoots(ctx context.Context) error {
+	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
+		return nil
+	}
+	roots, err := storeRoots(x.sec.StoreRoots)
+	if err != nil {
+		return permanent(CodeComponentUnhealthy, "The object stores' credentials could not be generated: no random bytes.")
+	}
+	x.hide(roots.Tenant.SecretKey)
+	x.hide(roots.Internal.SecretKey)
+	if sameStoreRoots(x.sec.StoreRoots, roots) {
+		return nil
+	}
+	return x.save(ctx, func(_ *Run, _ *Installation, sec *Secrets) { sec.StoreRoots = roots })
+}
+
+// storeRootSum is a short sum of a root credential for a pod annotation: changes with the key, reveals nothing of it.
+func storeRootSum(k *S3Key) string {
+	if k == nil {
+		return ""
+	}
+	h := sha256.Sum256([]byte("proxcloud-store-root\x00" + k.AccessKey + "\x00" + k.SecretKey))
+	return hex.EncodeToString(h[:8])
+}
+
 func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil

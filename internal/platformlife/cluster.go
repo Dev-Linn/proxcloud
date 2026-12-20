@@ -174,6 +174,9 @@ func (x *acq) renderInput() RenderInput {
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
 			ControlPlaneReplicas: c.ControlPlane.Count()}}
+	if store != nil && x.sec != nil && x.sec.StoreRoots != nil {
+		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
+	}
 	for _, g := range c.NodeGroups {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, RenderNodeGroup{Name: g.Name, Nodes: g.Nodes, Count: g.Count, Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
 	}
@@ -1470,6 +1473,10 @@ func (x *acq) workloadAccess(ctx context.Context) error {
 func (x *acq) workloadPlatform(ctx context.Context) error {
 	seed, wl, err := x.clusters(ctx)
 	if err != nil {
+		return err
+	}
+	// The stores' root credentials before the Applications render: their sums roll a store's pod when they change.
+	if err := x.storeMintRoots(ctx); err != nil {
 		return err
 	}
 	apps, err := x.apps(ClusterWorkload)

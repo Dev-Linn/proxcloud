@@ -47,6 +47,7 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 	b, in := storeRunFixture(t), storeRunInstallation(t)
 	ri := storeRenderInput()
 	ri.ObjectStore = in.Spec.ObjectStore
+	ri.StoreRootSums = map[string]string{objectStoreTenant: "0123456789abcdef", objectStoreInternal: "fedcba9876543210"}
 	repository, ref := imageRepository(b.Images.Rustfs)
 	pinnedImage := repository + ":" + ref
 	for _, component := range []string{objectStoreTenant, objectStoreInternal} {
@@ -69,6 +70,10 @@ func TestStoreChartValuesRenderRustFS(t *testing.T) {
 		dep := objs["Deployment/"+component]
 		if dep == nil {
 			t.Fatalf("%s: no Deployment; rendered %v", component, slices.Sorted(slices.Values(kinds)))
+		}
+		// The chart puts the credential sum on the pod template, so a new root credential rolls the pod.
+		if ann, _ := dep["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any); ann["proxcloud.io/root-credential-sum"] != ri.StoreRootSums[component] {
+			t.Fatalf("%s: pod template annotations %v", component, ann)
 		}
 		pod := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
 		// One data volume, the run's <component>-data; no logs claim.

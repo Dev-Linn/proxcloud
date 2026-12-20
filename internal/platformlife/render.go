@@ -57,6 +57,10 @@ type RenderInput struct {
 	// project's limited backup user there. Never in config, never in a project namespace or an answer. Nil: no
 	// backup block.
 	StoreBackupAdmin *S3Key
+	// StoreRootSums are short sums of each store's root credential by component (objectstore, objectstore-internal):
+	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
+	// Never the credential itself.
+	StoreRootSums map[string]string
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
