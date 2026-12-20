@@ -366,7 +366,7 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
     )
 
     def run(directory, variables, *options):
-        subprocess.run(["packer", "init", "."], cwd=directory, env=variables, check=True)
+        subprocess.run(["packer", "init", "."], cwd=directory, env=variables, check=True, stdout=sys.stderr)  # stdout is the JSON manifest
         subprocess.run(["packer", "build", *options, "."], cwd=directory, env=variables, check=True, stdout=sys.stderr)
 
     d = os.path.join(HERE, "packer")
