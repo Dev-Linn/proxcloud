@@ -10,7 +10,7 @@ it from a release without it, and what the research read at the pinned RustFS.
 store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
 repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
 `ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
-`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.0). They belong to the `objectstore`
+`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.1). They belong to the `objectstore`
 feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
 on a lab yet; what was verified is unit, render and runner tests only.
 
@@ -27,7 +27,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
 | `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool; not ArgoCD's or sandbox-proxy's. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
-| `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`. |
+| `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`, both for tenants and for the portal: the portal calls the admin ports by this name (`https://s3.<site>:9443` and `:9444`), so the resolver of the host that runs the ProxCloud API must answer it too. |
 | `pathStyle` | Must be `true` in this release. |
 | `adminSources` | CIDRs that may reach the admin ports 9443 and 9444; empty = `spec.seed.apiSources`. Refused when malformed or when they overlap the tenant pool, a sandbox network or a public network. |
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |

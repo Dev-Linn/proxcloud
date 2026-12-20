@@ -51,7 +51,7 @@ known issues. Not for a production site.
 ### Added
 
 - **Managed object storage.** With `spec.objectStore` an apply renders two RustFS 1.0.7 stores, `objectstore` in
-  `store-tenant` and `objectstore-internal` in `store-internal`, and the `proxcloud-services-gateway` 0.3.0 chart in
+  `store-tenant` and `objectstore-internal` in `store-internal`, and the `proxcloud-services-gateway` 0.3.1 chart in
   `platform-edge`: two HAProxy replicas serving one path-style hostname `https://s3.<site>` over TLS, with the admin
   path on TLS 9443 and 9444 restricted to the `adminSources`. Certificate modes `tls.mode` are `internal` (a
   cert-manager SelfSigned chain, CA downloadable as `object-store-ca`), `upload` (the operator's certificate for the
@@ -85,7 +85,7 @@ known issues. Not for a production site.
   (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`), `seed.k3s` to `v1.36.8+k3s1`, `images.kubeVip` to v1.3.2,
   `database-cluster` to 0.5.3, adds `images.capmox` (`proxcloud-capmox:v0.9.2-pc.1`), `images.clusterctl` moves to
   `v1.14.4-2`, and the BOM adds `barman-cloud` 0.8.1, `objectstore` and `objectstore-internal` (chart `rustfs` 1.0.7
-  from its upstream repository, server image `ghcr.io/rustfs/rustfs:1.0.7` by digest) and `services-gateway` 0.3.0.
+  from its upstream repository, server image `ghcr.io/rustfs/rustfs:1.0.7` by digest) and `services-gateway` 0.3.1.
   The sandbox chart moves from 0.2.5 to 0.2.6. The branch carries the BOMs of `0.8.0` to `0.15.3` (44) as previous
   BOMs. It is a release BOM: `bom-verify.yml` compares it with `--release`. The two goldens that carry the release
   label (`render-secrets`, `render-seed-argocd`) follow.

@@ -1844,7 +1844,7 @@ and the row would otherwise keep the old ones. A `rustfs` row whose live connect
 or admin port not answering yet, or the admin key refused) waits for the next look (`ErrObjectStoreUnavailable`); a
 row clash is `provider_conflict`.
 
-The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.0,
+The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.1,
 renders the cert-manager objects per mode, and the run reconciles the rest):
 
 - `internal` (default): the chart renders a SelfSigned Issuer `s3-selfsigned`, the CA Certificate `s3-ca` (Secret
@@ -1882,7 +1882,7 @@ system nodes' free space (omitted once the run recorded store inventory), and a 
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
 them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
 `images.rustfs` as the digest-pinned RustFS server image the renderer writes into `image.rustfs.repository` and
-`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.0). The chart mirror manifest
+`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.1). The chart mirror manifest
 (`deploy/platform/charts-mirror.yaml`) lists `rustfs` 1.0.7; once the mirror publishes it, the BOM components move to
 `ghcr.io/mutex-solutions/charts-mirror/rustfs` with the run's manifest digest.
 
@@ -3465,7 +3465,7 @@ The BOM of the candidate `v0.16.0-rc.1` (`0.16.0-rc.1`), on `release/v0.16` cut 
 pins of the branch: Kubernetes 1.36.8 with its node image and k3s `v1.36.8+k3s1`, kube-vip v1.3.2, sandbox chart
 0.2.6 (from 0.2.5, which updates the warming deny-all policy in place and rolls no pod), `images.capmox`
 new (`proxcloud-capmox:v0.9.2-pc.1`), `images.clusterctl` `v1.14.4-2`, `database-cluster` 0.5.3, and the new
-components `barman-cloud` 0.8.1, `objectstore`, `objectstore-internal` and `services-gateway` 0.3.0, the last three
+components `barman-cloud` 0.8.1, `objectstore`, `objectstore-internal` and `services-gateway` 0.3.1, the last three
 rendered only with `spec.objectStore` enabled. From `0.15.3` and the other 31 kept BOMs on Kubernetes 1.36.6 that pin
 cert-manager v1.21.3 the plan has the `machines` rows, the `seed.k3s` rows and its four `site` rows, the
 `images.capmox` row (kind `provider image`), `images.clusterctl`, `tenantCharts.database`, the new components as class

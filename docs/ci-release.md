@@ -2143,11 +2143,11 @@ branch, so against the branch the release line alone differs. Against `0.15.3` t
 1.36.8 and its node image, `seed.k3s` to `v1.36.8+k3s1`, `images.kubeVip` v0.8.9 to v1.3.2, `tenantCharts.database`
 `database-cluster` 0.5.2 to 0.5.3, adds `images.capmox` (`proxcloud-capmox:v0.9.2-pc.1`), moves `images.clusterctl`
 to `v1.14.4-2`, and adds `barman-cloud` 0.8.1, `objectstore` and `objectstore-internal` (chart `rustfs` 1.0.7 from
-`https://charts.rustfs.com`, server image `ghcr.io/rustfs/rustfs:1.0.7` by digest) and `services-gateway` 0.3.0. The
+`https://charts.rustfs.com`, server image `ghcr.io/rustfs/rustfs:1.0.7` by digest) and `services-gateway` 0.3.1. The
 sandbox chart moves from 0.2.5 to 0.2.6 (#1038, the release pin of the chart fix of #857), whose warming deny-all policy Cilium accepts. No
 chart of the product differs from its newest tag (`git diff` against `proxmox-kamaji-cluster-v0.1.21`,
 `database-cluster-v0.5.3`, `proxcloud-platform-v0.1.4`, `proxcloud-sandbox-v0.2.6` and
-`proxcloud-services-gateway-v0.3.0` prints nothing), so no chart tag is owed. Its `## [0.16.0-rc.1]` section of
+`proxcloud-services-gateway-v0.3.1` prints nothing), so no chart tag is owed. Its `## [0.16.0-rc.1]` section of
 `CHANGELOG.md` and `docs/releases/v0.16.0-rc.1.md` are written from the fragments, and the fragments stay for the
 release. The compiled catalog serial floor stays `20261216020216`: it is not the placeholder and its serial is the
 current published, attestation-verified catalog v1. `PortalVersion` stays `0.16.0-dev` (the tag gate checks its

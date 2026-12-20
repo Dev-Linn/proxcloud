@@ -197,7 +197,7 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.0, digest: "sha256:bf8d62d33629a5a86aa41b1885ea5a65c5ae96495c2028086669882c624a70de"}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.1, digest: "sha256:6bd17ee7d6b9ef4029c994615c6e1ca29c717e2f9fb17157f347e8c1812e731c"}
     group: system
   - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
     cluster: workload
