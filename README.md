@@ -178,8 +178,6 @@ Proxmox is a trademark of Proxmox Server Solutions GmbH. ProxCloud is an indepen
 If ProxCloud is useful to you, **star the repository**, and **watch its releases** (Watch → Custom → Releases)
 to hear when a new version ships.
 
-[![Star history chart](https://api.star-history.com/svg?repos=mutex-solutions/proxcloud&type=Date)](https://star-history.com/#mutex-solutions/proxcloud&Date)
-
 ## License
 
 [Apache-2.0](LICENSE)
