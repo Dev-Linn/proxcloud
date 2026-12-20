@@ -152,10 +152,10 @@ class GatewayTest(unittest.TestCase):
             self.assertNotIn("private-store", json.dumps({k: v for k, v in docs[0].items()}))
             cfg = next(d["data"]["haproxy.cfg"] for d in docs if d["kind"] == "ConfigMap")
             self.assertEqual(re.findall(r"^ *server (.+)$", cfg, re.M),
-                             [f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check",
-                              f"objectstore objectstore.{tenant}.svc.cluster.local:9000 check",
-                              "objectstore-internal objectstore-internal.private-store.svc.cluster.local:9000 check"])
-            self.assertNotIn("objectstore.edge.", cfg)
+                             [f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 check",
+                              f"objectstore objectstore-svc.{tenant}.svc.cluster.local:9000 check",
+                              "objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check"])
+            self.assertNotIn("objectstore-svc.edge.", cfg)
             moved = dict(values, s3=dict(values["s3"], internalNamespace="other-private"))
             moved_docs = render(moved, namespace="edge")
             self.assertEqual([d for d in docs if d["kind"] == "Service"], [d for d in moved_docs if d["kind"] == "Service"])
@@ -275,9 +275,9 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(re.findall(r"^ *use_backend (.+)$", self.cfg, re.M),
                          ["tenant_s3 if tenant_sni tenant_host", "tenant_admin if tenant_sni tenant_host", "internal_admin if tenant_sni tenant_host"])
         self.assertEqual(re.findall(r"^ *server (.+)$", self.cfg, re.M),
-                         ["objectstore objectstore.tenant-store.svc.cluster.local:9000 check",
-                          "objectstore objectstore.tenant-store.svc.cluster.local:9000 check",
-                          "objectstore-internal objectstore-internal.private-store.svc.cluster.local:9000 check"])
+                         ["objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check",
+                          "objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check",
+                          "objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check"])
         self.assertNotRegex(self.cfg, r"(?i)normalize-uri|set-(uri|query|path|method)|replace-|redirect|forwardfor")
         self.assertCountEqual(re.findall(r"http-request \S+-header (\S+)", self.cfg),
                               ["X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host"] * 3)
@@ -327,8 +327,8 @@ class GatewayTest(unittest.TestCase):
             {"name": "admin-tenant", "port": 9443, "targetPort": "admin-tenant"},
             {"name": "admin-internal", "port": 9444, "targetPort": "admin-internal"}])
         for frontend, port, backend, upstream, public in (
-                ("tenant_admin_https", 8444, "tenant_admin", "objectstore.tenant-store.svc.cluster.local:9000", 9443),
-                ("internal_admin_https", 8445, "internal_admin", "objectstore-internal.private-store.svc.cluster.local:9000", 9444)):
+                ("tenant_admin_https", 8444, "tenant_admin", "objectstore-svc.tenant-store.svc.cluster.local:9000", 9443),
+                ("internal_admin_https", 8445, "internal_admin", "objectstore-internal-svc.private-store.svc.cluster.local:9000", 9444)):
             block = self.cfg.split("frontend " + frontend)[1].split("frontend ")[0]
             # A client on a non-default port sends Host with the port (RFC 9110), and SigV4 signs that Host.
             host = VALUES["s3"]["hostname"]

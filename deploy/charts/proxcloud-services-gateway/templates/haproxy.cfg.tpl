@@ -65,7 +65,7 @@ frontend tenant_https
 backend tenant_s3
   filter bwlim-out downloads default-limit 10m default-period 1s
   http-response set-bandwidth-limit downloads
-  server objectstore objectstore.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
+  server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
 
 # Admin ports (9443 tenant store, 9444 internal store): the portal's admin API over the same
 # certificate and SNI host, admitted only from the configured admin sources and never otherwise.
@@ -91,7 +91,7 @@ frontend tenant_admin_https
   use_backend tenant_admin if tenant_sni tenant_host
 
 backend tenant_admin
-  server objectstore objectstore.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
+  server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
 
 frontend internal_admin_https
   bind 0.0.0.0:8445 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
@@ -115,5 +115,5 @@ frontend internal_admin_https
   use_backend internal_admin if tenant_sni tenant_host
 
 backend internal_admin
-  server objectstore-internal objectstore-internal.{{ $s3.internalNamespace }}.svc.cluster.local:9000 check
+  server objectstore-internal objectstore-internal-svc.{{ $s3.internalNamespace }}.svc.cluster.local:9000 check
 {{- end -}}

@@ -123,10 +123,13 @@ func TestStoreChartValues(t *testing.T) {
 		t.Fatalf("name/replicas: %v %v", v["fullnameOverride"], v["replicaCount"])
 	}
 	mode := v["mode"].(map[string]any)
-	if !reflect.DeepEqual(mode, map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}}) {
+	if !reflect.DeepEqual(mode, map[string]any{
+		"standalone":  map[string]any{"enabled": true, "existingClaim": map[string]any{"dataClaim": "objectstore-data"}},
+		"distributed": map[string]any{"enabled": false},
+	}) {
 		t.Fatalf("mode %v", mode)
 	}
-	if v["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-data" || v["secret"].(map[string]any)["existingSecret"] != "objectstore-root" {
+	if _, old := v["existingClaim"]; old || v["secret"].(map[string]any)["existingSecret"] != "objectstore-root" {
 		t.Fatalf("claim/secret %v %v", v["existingClaim"], v["secret"])
 	}
 	if v["serviceAccount"].(map[string]any)["automount"] != false || v["ingress"].(map[string]any)["enabled"] != false {
@@ -160,7 +163,8 @@ func TestStoreChartValues(t *testing.T) {
 	}
 	// Internal store: its own name, claim and root Secret.
 	v2, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreInternal))
-	if err != nil || v2["fullnameOverride"] != objectStoreInternal || v2["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
+	if err != nil || v2["fullnameOverride"] != objectStoreInternal ||
+		v2["mode"].(map[string]any)["standalone"].(map[string]any)["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
 		v2["secret"].(map[string]any)["existingSecret"] != "objectstore-internal-root" {
 		t.Fatalf("internal values %v %v", v2, err)
 	}

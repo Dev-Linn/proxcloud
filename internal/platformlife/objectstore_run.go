@@ -27,9 +27,11 @@ const (
 	// StoreRootSecretSuffix names each store's root-credential Secret: <component>-root in the store namespace. The
 	// gateway validation reserves both names for these Secrets and never uses one as its TLS Secret.
 	storeRootSecretSuffix = "-root"
-	// The keys of a root-credential Secret, as the RustFS chart's secret.existingSecret reads them.
-	storeAccessKeyKey = "accesskey"
-	storeSecretKeyKey = "secretkey"
+	// The keys of a root-credential Secret, as the RustFS chart's secret.existingSecret is mounted: envFrom maps
+	// Secret keys to environment variables, and RustFS reads RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY (the chart's own
+	// secret.yaml writes the same two keys).
+	storeAccessKeyKey = "RUSTFS_ACCESS_KEY"
+	storeSecretKeyKey = "RUSTFS_SECRET_KEY"
 	// InternalBucket is the bucket the platform's own PostgreSQL backups write to.
 	InternalBucket = "cnpg-backups"
 	// backupPrefix is the bucket root under which each project's backups land (projects/<projectID>/...).
@@ -171,9 +173,13 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 	tolerations := placement["tolerations"]
 	return map[string]any{
 		"fullnameOverride": c.Name,
-		"mode":             map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}},
 		"replicaCount":     1,
-		"existingClaim":    map[string]any{"dataClaim": c.Name + "-data"},
+		// The rustfs chart 1.0.7 reads the claim at mode.standalone.existingClaim.dataClaim (templates/pvc.yaml,
+		// templates/deployment.yaml); a top-level existingClaim is ignored and the chart would render its own PVC.
+		"mode": map[string]any{
+			"standalone":  map[string]any{"enabled": true, "existingClaim": map[string]any{"dataClaim": c.Name + "-data"}},
+			"distributed": map[string]any{"enabled": false},
+		},
 		// The chart's init container (mkdir of the data path) runs the same pinned image: its default is busybox:stable.
 		"image": map[string]any{"rustfs": map[string]any{"repository": repository, "tag": ref},
 			"initImage": map[string]any{"repository": repository, "tag": ref}},
