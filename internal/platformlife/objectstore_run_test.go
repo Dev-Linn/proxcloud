@@ -638,6 +638,7 @@ func TestStoreRunStages(t *testing.T) {
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
 	var ensured []string
 	p := newPlatform(t, RunApply)
+	p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
 	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket string) error {
 		if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.S3Endpoint != "https://s3.example.invalid:9444" || cfg.AdminAccessKey == "" || cfg.AdminSecretKey == "" {
 			t.Errorf("bootstrap config %+v", cfg)
@@ -934,5 +935,39 @@ func TestAdoptProviderClearsStaleBackupBlock(t *testing.T) {
 	row, err = AdoptProvider([]map[string]any{stored}, on)
 	if err != nil || dig(row, "config", "database", "backup", "manual") == nil && dig(row, "config", "database", "backup", "bucket") != InternalBucket {
 		t.Fatalf("backup block not rewritten on adoption: %v %v", dig(row, "config", "database"), err)
+	}
+}
+
+// A rustfs row adopted with a body that carries no caCert (the trust moved to a public certificate) loses the pinned
+// CA; one with a caCert takes it. The database backup block carries the same trust.
+func TestAdoptProviderOwnsCACert(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	with := *in.Spec.ObjectStore
+	with.CACert = "-----BEGIN CERTIFICATE-----\nINTERNAL\n"
+	pinned := ObjectStoreProviderBody(b, ri, &with, "AK", "SK")
+	without := *in.Spec.ObjectStore
+	without.CACert = ""
+	public := ObjectStoreProviderBody(b, ri, &without, "AK", "SK")
+	cfg := map[string]any{ProviderMarker: ri.ID}
+	for k, v := range pinned["config"].(map[string]any) {
+		cfg[k] = v
+	}
+	stored := map[string]any{"_id": "svc-s3", "name": str(pinned, "name"), "status": "PUBLIC", "config": cfg}
+	row, err := AdoptProvider([]map[string]any{stored}, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := dig(row, "config", "caCert"); v != nil {
+		t.Fatalf("stale caCert survived adoption: %v", v)
+	}
+	row, err = AdoptProvider([]map[string]any{row}, pinned)
+	if err != nil || dig(row, "config", "caCert") != with.CACert {
+		t.Fatalf("caCert not written on adoption: %v %v", dig(row, "config", "caCert"), err)
+	}
+	ri.ObjectStore, ri.StoreBackupAdmin = &with, &S3Key{AccessKey: "pcintrAK", SecretKey: "secret"}
+	if _, db := ProviderBodies(b, ri, plantKubeconfig); dig(db, "config", "database", "backup", "caCert") != with.CACert {
+		t.Fatalf("backup block trust: %v", dig(db, "config", "database", "backup"))
 	}
 }

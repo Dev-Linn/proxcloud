@@ -111,6 +111,25 @@ func (x *acq) storeTLSPostSync(ctx context.Context, wl *kamajik8s.Client) error 
 	return nil
 }
 
+// refreshStoreCA reads the internal CA again at registration when the end of the workload stage recorded none (the CA
+// Certificate was not issued yet): the admin path cannot be verified without it, so registration waits for it rather
+// than failing on x509 until its deadline. Nothing to do outside internal mode or once a CA is recorded.
+func (x *acq) refreshStoreCA(ctx context.Context, wl *kamajik8s.Client) error {
+	s := x.in.Spec.ObjectStore
+	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil || s.CACert != "" || s.storeTLSMode() != StoreTLSInternal || x.in.storeGatewayCA() != "" {
+		return nil
+	}
+	ns, err := x.gatewayNamespace()
+	if err != nil {
+		return permanent(CodeComponentUnhealthy, "%s", err.Error())
+	}
+	ca, err := readGatewayCA(ctx, wl, ns)
+	if err != nil {
+		return waiting(CodeComponentUnhealthy, "The gateway's internal CA is not issued yet (%s); registration waits for it to verify the store admin path.", clip(err.Error()))
+	}
+	return x.saveStoreCA(ctx, ca, portalCASum(ca), StoreTLSInternal)
+}
+
 // writeUploadTLS writes the operator's stored CertStore certificate as the gateway's kubernetes.io/tls Secret: before
 // the waves so the gateway can become Healthy, and again after them (a switch from a cert-manager mode prunes what
 // was there). refusal ends the sentence when no certificate can be written.
@@ -168,6 +187,15 @@ func (in *Installation) storeGatewayCA() string {
 		return ""
 	}
 	return in.Status.ObjectStore.TLSCA
+}
+
+// storeTrustBundle is the CA bundle the portal verifies the gateway with on the admin path and that the rustfs provider
+// row carries: spec.objectStore.caCert when the operator set one, else in internal mode the CA a run recorded.
+func (in *Installation) storeTrustBundle() string {
+	if s := in.Spec.ObjectStore; s != nil && s.CACert != "" {
+		return s.CACert
+	}
+	return in.storeGatewayCA()
 }
 
 // storeTLSChanges are the plan rows of spec.objectStore.tls for an installed platform whose store block is enabled:

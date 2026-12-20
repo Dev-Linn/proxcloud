@@ -1968,6 +1968,15 @@ func (x *acq) register(ctx context.Context) error {
 		version.State, version.Message = "done", fmt.Sprintf("Kubernetes %s is published on %s and is offered unless the provider already names that version.", x.bom.Kubernetes.Version, line)
 	}
 	items = append(items, version)
+	if err := x.refreshStoreCA(ctx, wl); err != nil {
+		return err
+	}
+	if in.ObjectStore != nil {
+		// The database row's backup admin client trusts what the portal trusts on the store admin path.
+		store := *in.ObjectStore
+		store.CACert = x.in.storeTrustBundle()
+		in.ObjectStore = &store
+	}
 	k8s, db := ProviderBodies(x.bom, in, kubeconfig)
 	for _, p := range []struct {
 		body map[string]any
@@ -2155,6 +2164,11 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 				if db, ok := dig(found, "config", "database").(map[string]any); ok {
 					delete(db, "backup")
 				}
+			}
+			// config.caCert is owned too: a body without it (the trust moved to a public certificate) clears a
+			// pinned CA, which would otherwise replace the system roots and refuse the new certificate.
+			if slices.Equal(path, []string{"caCert"}) {
+				delete(found["config"].(map[string]any), "caCert")
 			}
 			continue
 		}

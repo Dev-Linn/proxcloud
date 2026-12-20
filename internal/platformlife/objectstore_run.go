@@ -513,7 +513,10 @@ func (x *acq) registerObjectStore(ctx context.Context, wl *kamajik8s.Client, ids
 		return "", nil
 	}
 	in := x.renderInput()
-	body := ObjectStoreProviderBody(x.bom, in, s, x.sec.StoreRoots.Tenant.AccessKey, x.sec.StoreRoots.Tenant.SecretKey)
+	// The row trusts what the portal trusts: the operator's caCert, else in internal mode the CA a run recorded.
+	trust := *s
+	trust.CACert = x.in.storeTrustBundle()
+	body := ObjectStoreProviderBody(x.bom, in, &trust, x.sec.StoreRoots.Tenant.AccessKey, x.sec.StoreRoots.Tenant.SecretKey)
 	if p := x.in.Status.Providers; p != nil && p.ObjectStorage != "" {
 		ids.ObjectStorage = p.ObjectStorage
 	}
@@ -726,7 +729,7 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 	adminURL := fmt.Sprintf("https://%s:%d", s.Host, storeAdminInternalPort)
 	cfg := client.ObjectStoreConfig{
 		S3Endpoint: adminURL, AdminURL: adminURL, Region: storeRegion,
-		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: s.CACert,
+		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: x.in.storeTrustBundle(),
 	}
 	ensure := x.r.EnsureBucket
 	if ensure == nil {
