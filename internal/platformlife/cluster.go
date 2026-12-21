@@ -2002,7 +2002,7 @@ func (x *acq) register(ctx context.Context) error {
 	// until then the next apply applies it to both again, the one that took it included.
 	// The sandbox provider after the two others: it needs the sandbox chart's identities, which may still be on their
 	// way, and a wait for them must not hold back the providers tenants already use.
-	if err := x.ensureInternalBucket(ctx); err != nil {
+	if err := x.checkInternalStoreAdmin(ctx); err != nil {
 		return err
 	}
 	if id, err := x.registerObjectStore(ctx, wl, &ids); err != nil {

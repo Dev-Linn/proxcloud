@@ -277,20 +277,34 @@ on the database to agree. An `unavailable` policy makes the settings read-only a
 that database from the restore picker. These fields describe configuration, not a completed
 backup. A platform run's Databases provider opts in (`config.database.backup.platformManaged` with
 `config.platformInstallationId`, endpoint the internal store's in-cluster Service in the BOM's store namespace,
-bucket `cnpg-backups`, prefix `projects`, `config.database.backup.storeNamespace`, and the internal store's admin
-credential in the row secret); setting the field in an operator provider's JSON cannot enable it.
+bucket `cnpg-backups` as the **base name** each project's own bucket is derived from,
+`config.database.backup.storeNamespace`, and the internal store's admin credential in the row secret); setting the
+field in an operator provider's JSON cannot enable it. An operator-configured store keeps its own bucket and prefix
+exactly as configured.
 
-**Per-project isolation on the platform-managed store.** Each project gets its own limited IAM user on the
-internal store (`cnpg-backup-<projectId>`, from `client.EnsureProjectBackupUser`), created once per (project,
-provider) and re-asserted on use by the portal (`dbaascred.Repo.Ensure`): the stored key pair is set on the user
-again whenever a database needs a backup, so a store that lost the user (object storage off then on, or Remove then
-apply) matches the record, and a new secret is minted only when nothing is stored. Its canned policy allows only
-`arn:aws:s3:::cnpg-backups/projects/<projectId>/*` and `s3:ListBucket` with that prefix condition; the database's
-backups land under `projects/<projectId>/<databaseId>`. The secret key is sealed at rest in the portal database
-(`dbaasBackupCredential`, keyed by project and provider) and written only into that project's own per-database
-backup Secrets. There is no shared backup user, and the internal store's root key never reaches a project namespace
-or an API answer. Project teardown, once the project's databases are gone, removes `cnpg-backup-<projectId>` and its
-policy from the store, then the credential record; if the store refuses, the record stays and teardown retries.
+**Per-project isolation on the platform-managed store.** Every project gets its own bucket on the internal store,
+`<bucket>-<projectId>` (`client.BackupProjectBucket`; with the default base that is `cnpg-backups-<projectId>`, 37
+characters), created and versioned by the portal together with the project's limited IAM user
+(`cnpg-backup-<projectId>`, from `client.EnsureProjectBackupUser`), created once per (project, provider) and
+re-asserted on use by the portal (`dbaascred.Repo.Ensure`): the stored key pair is set on the user again whenever a
+database needs a backup, so a store that lost the user (object storage off then on, or Remove then apply) matches
+the record, and a new secret is minted only when nothing is stored. The user cannot create or delete buckets; its
+canned policy allows what barman-cloud needs on the project's own bucket only — `s3:ListBucket` (with no
+`prefix` condition: RustFS 1.0.7 authorizes `HeadBucket`, which barman calls first and which carries no prefix, as
+`s3:ListBucket`), `s3:GetBucketLocation`, `s3:ListBucketMultipartUploads`, `s3:ListBucketVersions` on
+`arn:aws:s3:::<bucket>-<projectId>`, and the object actions (`GetObject`, `PutObject`, `DeleteObject`,
+`AbortMultipartUpload`, `ListMultipartUploadParts` and the versioned forms) on `arn:aws:s3:::<bucket>-<projectId>/*`
+— and explicitly denies bucket create/delete and bucket-configuration writes (policy, versioning, Object Lock, ACL,
+lifecycle, CORS, encryption, tagging, logging, notification, public-access-block, replication) on every bucket. The
+database's backups land under `<databaseId>/` in that bucket (no project prefix). The secret key is sealed at rest
+in the portal database (`dbaasBackupCredential`, keyed by project and provider) and written only into that
+project's own per-database backup Secrets. There is no shared backup user, and the internal store's root key never
+reaches a project namespace or an API answer. Project teardown, once the project's databases are gone, removes
+`cnpg-backup-<projectId>` and its policy from the store, then the credential record; the project's bucket and the
+backups in it remain (as the shared bucket's data did before). If the store refuses, the record stays and teardown
+retries. A shared `cnpg-backups` bucket created by an earlier platform candidate is unused: platform-managed
+backups never write to it. An installer-registered backup store is an operator-configured store (no
+`platformManaged`) and keeps its own `cnpg-backups` bucket and `backups` prefix as before.
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention, because a WAL/binlog archive

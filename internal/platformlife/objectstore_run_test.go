@@ -636,14 +636,14 @@ func TestObjectStoreChecks(t *testing.T) {
 // ConfigMap precedes the Job. The store components come from a BOM with them declared (BOM1).
 func TestStoreRunStages(t *testing.T) {
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
-	var ensured []string
+	var adminChecks int
 	p := newPlatform(t, RunApply)
 	p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
-	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket string) error {
+	p.r.CheckAdmin = func(_ context.Context, cfg client.ObjectStoreConfig) error {
 		if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.S3Endpoint != "https://s3.example.invalid:9444" || cfg.AdminAccessKey == "" || cfg.AdminSecretKey == "" {
-			t.Errorf("bootstrap config %+v", cfg)
+			t.Errorf("admin check config %+v", cfg)
 		}
-		ensured = append(ensured, bucket)
+		adminChecks++
 		return nil
 	}
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
@@ -715,11 +715,11 @@ func TestStoreRunStages(t *testing.T) {
 		p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") != nil {
 		t.Error("bootstrap Job or ConfigMap still rendered")
 	}
-	if len(ensured) != 1 || ensured[0] != InternalBucket {
-		t.Fatalf("internal bucket bootstrap: %v", ensured)
+	if adminChecks != 1 {
+		t.Fatalf("internal store admin check ran %d times", adminChecks)
 	}
 	if !in.Status.StoreBootstrapDone {
-		t.Error("bootstrap not recorded")
+		t.Error("admin check outcome not recorded")
 	}
 	if !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Tenant.Namespace != "store-green" || in.Status.StoreClaims.Internal.Namespace != "store-blue" {
 		t.Errorf("journal %+v", in.Status.StoreClaims)
@@ -738,8 +738,9 @@ func TestStoreRunStages(t *testing.T) {
 		t.Error("provider secret is not the tenant root key")
 	}
 	// The Databases provider carries the platform-managed backup block: the internal store's in-cluster Service in the
-	// BOM's internal namespace, cnpg-backups, projects/, path-style, and the internal store's admin credential sealed in
-	// the row's secret only (the portal creates each project's limited backup user with it).
+	// BOM's internal namespace, cnpg-backups as the base name each project's own bucket is derived from, no project
+	// prefix, path-style, and the internal store's admin credential sealed in the row's secret only (the portal
+	// creates each project's bucket and limited backup user with it).
 	var dbBody map[string]any
 	for _, body := range p.registers {
 		if str(body, "config", "provider") == "dbaas" {
@@ -751,7 +752,7 @@ func TestStoreRunStages(t *testing.T) {
 	}
 	block, _ := dig(dbBody, "config", "database", "backup").(map[string]any)
 	if block["endpoint"] != "http://objectstore-internal-svc.store-blue.svc.cluster.local:9000" || block["bucket"] != InternalBucket ||
-		block["pathStyle"] != true || block["platformManaged"] != true || block["region"] != storeRegion || block["prefix"] != "projects" ||
+		block["pathStyle"] != true || block["platformManaged"] != true || block["region"] != storeRegion || block["prefix"] != nil ||
 		block["storeNamespace"] != "store-blue" || block["adminApiUrl"] != "https://s3.example.invalid:9444" {
 		t.Fatalf("database backup block %v", block)
 	}

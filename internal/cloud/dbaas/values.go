@@ -99,15 +99,18 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 // Credentials come from the new database's own backup Secret, which the create path writes
 // before the Application exists precisely so the bootstrap can read them.
 func restoreValues(cfg Config, dbID, projectID string, src RestoreSource) map[string]any {
+	s3 := map[string]any{
+		"endpoint":  cfg.Backup.Endpoint,
+		"bucket":    cfg.Backup.BucketFor(projectID),
+		"pathStyle": cfg.Backup.PathStyle,
+	}
+	if prefix := cfg.Backup.PrefixFor(projectID); prefix != "" {
+		s3["prefix"] = prefix
+	}
 	out := map[string]any{
 		"sourceId":    src.SourceID,
 		"credsSecret": BackupSecretName(dbID),
-		"s3": map[string]any{
-			"endpoint":  cfg.Backup.Endpoint,
-			"bucket":    cfg.Backup.Bucket,
-			"prefix":    cfg.Backup.PrefixFor(projectID),
-			"pathStyle": cfg.Backup.PathStyle,
-		},
+		"s3":          s3,
 	}
 	if cfg.Backup.Region != "" {
 		out["s3"].(map[string]any)["region"] = cfg.Backup.Region
@@ -152,13 +155,15 @@ func backupValues(cfg Config, engine, dbID, projectID string, spec BackupSpec) m
 	}
 	s3 := map[string]any{
 		"endpoint":    cfg.Backup.Endpoint,
-		"bucket":      cfg.Backup.Bucket,
+		"bucket":      cfg.Backup.BucketFor(projectID),
 		"pathStyle":   cfg.Backup.PathStyle,
 		"credsSecret": BackupSecretName(dbID),
 	}
+	if prefix := cfg.Backup.PrefixFor(projectID); prefix != "" {
+		s3["prefix"] = prefix
+	}
 	for k, v := range map[string]string{
 		"region":       cfg.Backup.Region,
-		"prefix":       cfg.Backup.PrefixFor(projectID),
 		"caCertSecret": cfg.Backup.CACertSecret,
 	} {
 		if v != "" {

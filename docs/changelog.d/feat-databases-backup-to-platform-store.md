@@ -8,14 +8,17 @@
   `deploy/platform/charts-mirror.yaml`).
   With `spec.objectStore` enabled the register stage writes the Databases provider's `config.database.backup` block
   (`platformManaged: true`, endpoint the internal store's in-cluster Service in the BOM's internal store namespace,
-  bucket `cnpg-backups`, prefix `projects`, `storeNamespace`, `adminApiUrl` `https://<s3 host>:9444`, path-style)
+  bucket `cnpg-backups` as the base name of each project's own bucket, no prefix, `storeNamespace`, `adminApiUrl`
+  `https://<s3 host>:9444`, path-style)
   and seals the internal store's admin credential in the row secret (`secret.backupAdminAccessKey` /
   `secret.backupAdminSecretKey`), never in config or any project namespace. Each project gets its own limited IAM
   user on the internal store (`cnpg-backup-<projectId>`, created once per (project, provider) and re-asserted on
-  every use so a store that lost the user matches the record; policy scoped to
-  `arn:aws:s3:::cnpg-backups/projects/<projectId>/*` plus `s3:ListBucket` with that prefix), its secret sealed per
-  project in `dbaasBackupCredential`; backups land under
-  `projects/<projectId>/<databaseId>`, and a project's backup Secret only ever holds that project's keys. The
+  every use so a store that lost the user matches the record; the portal creates a versioned bucket per project
+  (`cnpg-backups-<projectId>`) and the policy allows what barman-cloud needs on that bucket only, with no
+  `s3:prefix` condition (see the Fixed entry below: the first candidate's shared bucket with `projects/<projectId>/`
+  prefixes and a prefix-conditioned `s3:ListBucket` refused barman's `HeadBucket` and was replaced in the same
+  candidate)), its secret sealed per project in `dbaasBackupCredential`; backups land under
+  `<databaseId>/` in the project's bucket, and a project's backup Secret only ever holds that project's keys. The
   shared `cnpg-backup` user and `objectstore-backup` Secret of the object storage install are gone: no project namespace holds a
   credential that can reach another project's backups. The egress fence (`config.database.egressFence`) admits
   the internal store's namespace (`config.database.backup.storeNamespace`, derived from the BOM) on 9000/TCP and

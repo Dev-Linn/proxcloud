@@ -112,12 +112,15 @@ address, so a store reached directly in-cluster would accept a caller's own clie
 
 A second RustFS instance, `objectstore-internal`, holds the platform's own data; it has no gateway address, DNS
 name or certificate of its own and is reachable only in-cluster, through the admin port for the portal and the
-fence for the database namespaces. The run creates on it the bucket `cnpg-backups` with versioning; no shared
-user is minted. Each project's databases back up to `cnpg-backups/projects/<projectId>/`: the portal creates one
-limited user `cnpg-backup-<projectId>` per project when its first database needs a backup, whose policy allows
-that prefix only, and writes that pair (never the root key) into the database's backup Secret in the project's
-namespace. The database provider row holds the internal store's admin key, sealed, to create those users
-([managed-dbaas.md](managed-dbaas.md#backups-and-restore)).
+fence for the database namespaces. The run creates no bucket on it and mints no shared user: each project gets its
+own versioned backup bucket `cnpg-backups-<projectId>` and one limited user `cnpg-backup-<projectId>`, created by
+the portal when the project's first database needs a backup, whose policy allows that bucket only (no shared
+prefix) and denies bucket create/delete and bucket-configuration writes. Backups land under
+`<databaseId>/` in the project's bucket, and the portal writes that pair (never the root key) into the database's
+backup Secret in the project's namespace. The database provider row holds the internal store's admin key, sealed,
+to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`
+bucket created by an earlier platform candidate is left unused. An installer-registered provider (an operator store)
+is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
 
 ## Capacity on the system group
 

@@ -172,7 +172,7 @@ func TestPlatformRetentionChart(t *testing.T) {
 			}
 			for _, item := range []struct{ name, id, policy string }{{spec.ID + "-store", spec.ID, "7d"}, {spec.ID + "-restore-store", spec.RestoreFrom.SourceID, ""}} {
 				doc := objects[item.name]
-				if doc == nil || doc["kind"] != "ObjectStore" || digStr(doc, "spec", "configuration", "endpointURL") != cfg.Backup.Endpoint || digStr(doc, "spec", "configuration", "destinationPath") != "s3://cnpg-backups/projects/"+spec.ProjectID+"/"+item.id || digStr(doc, "spec", "retentionPolicy") != item.policy {
+				if doc == nil || doc["kind"] != "ObjectStore" || digStr(doc, "spec", "configuration", "endpointURL") != cfg.Backup.Endpoint || digStr(doc, "spec", "configuration", "destinationPath") != "s3://cnpg-backups-"+spec.ProjectID+"/"+item.id || digStr(doc, "spec", "retentionPolicy") != item.policy {
 					t.Fatalf("wrong backup/restore store %s", item.name)
 				}
 				if _, ok := doc["spec"].(map[string]any)["retentionPolicy"]; ok != (item.policy != "") {
@@ -196,8 +196,9 @@ func TestPlatformRetentionChart(t *testing.T) {
 	}
 }
 
-// Each project's databases get a backup Secret holding only that project's own limited backup-user keys and land
-// under that project's prefix; two projects never share a key pair or a prefix.
+// Each project's databases get a backup Secret holding only that project's own limited backup-user keys and land in
+// that project's own bucket (base name + project id, no project prefix); two projects never share a key pair or a
+// bucket.
 func TestPlatformRetentionProjectBackupKeys(t *testing.T) {
 	cfg := platformRetentionFixture()
 	api := newFakeAPI()
@@ -236,8 +237,12 @@ func TestPlatformRetentionProjectBackupKeys(t *testing.T) {
 		keys[i] = [2]string{access, secret}
 		i++
 		app := api.apps[key(cfg.ArgoNamespace, spec.ID)]
-		if got := digStr(app, "spec", "source", "helm", "valuesObject", "backup", "s3", "prefix"); got != "projects/"+project {
-			t.Fatalf("project %s prefix = %q", project, got)
+		s3 := dig(app, "spec", "source", "helm", "valuesObject", "backup", "s3").(map[string]any)
+		if got := s3["bucket"]; got != "cnpg-backups-"+project {
+			t.Fatalf("project %s bucket = %v", project, got)
+		}
+		if _, has := s3["prefix"]; has {
+			t.Fatalf("project %s carries a prefix: %v", project, s3)
 		}
 	}
 	if keys[0] == keys[1] {
@@ -254,5 +259,52 @@ func TestPlatformRetentionProjectBackupKeys(t *testing.T) {
 	}
 	if data, _ := api2.GetSecretData(ctx, NamespaceFor(spec.ProjectID), BackupSecretName(spec.ID)); len(data) != 0 {
 		t.Fatal("a backup Secret was written without per-project keys")
+	}
+}
+
+// An operator-configured store keeps its bucket and prefix exactly as configured: no per-project derivation and no
+// project concatenation. Covers both the backup block and the restore source.
+func TestOperatorBackupConfigKeepsBucketAndPrefix(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backup = BackupConfig{Endpoint: "https://store.invalid", Bucket: "operator-bucket", Prefix: "operator/prefix", PathStyle: true}
+	spec := testSpec(EnginePostgreSQL, "17")
+	values := BuildValues(cfg, spec)
+	s3 := dig(values, "backup", "s3").(map[string]any)
+	if s3["bucket"] != "operator-bucket" || s3["prefix"] != "operator/prefix" {
+		t.Fatalf("operator backup s3 = %v", s3)
+	}
+	spec.RestoreFrom = &RestoreSource{SourceID: "pc-d-0abc1234"}
+	values = BuildValues(cfg, spec)
+	rs3 := dig(values, "restore", "s3").(map[string]any)
+	if rs3["bucket"] != "operator-bucket" || rs3["prefix"] != "operator/prefix" {
+		t.Fatalf("operator restore s3 = %v", rs3)
+	}
+	if cfg.Backup.BucketFor("p1") != "operator-bucket" || cfg.Backup.PrefixFor("p1") != "operator/prefix" {
+		t.Fatal("operator config was rewritten")
+	}
+	// A platform-managed config derives the project bucket from the base and drops any configured prefix.
+	managed := platformRetentionFixture()
+	managed.Backup.Bucket, managed.Backup.Prefix = "cnpg-backups", "projects"
+	if managed.Backup.BucketFor("p1") != "cnpg-backups-p1" || managed.Backup.PrefixFor("p1") != "" {
+		t.Fatalf("managed bucket=%q prefix=%q", managed.Backup.BucketFor("p1"), managed.Backup.PrefixFor("p1"))
+	}
+	// The base bucket must be a valid S3 bucket name: the derived name carries its validation.
+	managed.Backup.Bucket = "CNPG_backups"
+	if managed.Validate() == nil {
+		t.Fatal("invalid managed base bucket accepted")
+	}
+}
+
+// A platform-managed restore reads the SOURCE database in the same project's bucket; the restore values carry the
+// project's bucket and no project prefix.
+func TestPlatformRestoreUsesProjectBucket(t *testing.T) {
+	cfg := platformRetentionFixture()
+	spec := testSpec(EnginePostgreSQL, "17")
+	spec.ProjectID = "665f0123456789abcdef0123"
+	spec.RestoreFrom = &RestoreSource{SourceID: "pc-d-0abc1234", TargetTime: "2026-12-11T03:00:00Z"}
+	values := BuildValues(cfg, spec)
+	s3 := dig(values, "restore", "s3").(map[string]any)
+	if s3["bucket"] != "cnpg-backups-665f0123456789abcdef0123" || s3["prefix"] != nil {
+		t.Fatalf("platform restore s3 = %v", s3)
 	}
 }

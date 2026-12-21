@@ -3,8 +3,9 @@ package platformlife
 // objectstore_run.go — the run path that installs object storage when spec.objectStore is enabled: the store pair
 // and the services gateway render from the BOM entries (BOM1 adds them); the pair's data claims are created through
 // the claim receipts and the journal; the stores get generated root credentials, kept sealed and written only as
-// Kubernetes Secrets; the internal store gets the cnpg-backups bucket with a limited user (never the root key); the
-// register stage adds a rustfs provider and applies spec.tenants.attach to it; and the Check rows report the stores.
+// Kubernetes Secrets; the register stage proves the portal reaches the internal store's admin frontend with its root
+// credential (each project's backup bucket and limited user are created per project by the portal later), adds a
+// rustfs provider and applies spec.tenants.attach to it; and the Check rows report the stores.
 //
 // Every helper here lives in this package; the stages call the small acq methods at the bottom.
 
@@ -33,10 +34,10 @@ const (
 	// secret.yaml writes the same two keys).
 	storeAccessKeyKey = "RUSTFS_ACCESS_KEY"
 	storeSecretKeyKey = "RUSTFS_SECRET_KEY"
-	// InternalBucket is the bucket the platform's own PostgreSQL backups write to.
+	// InternalBucket is the base name of the platform's own database backup buckets on the internal store: each
+	// project gets its own bucket "<InternalBucket>-<projectId>" (client.BackupProjectBucket), created by the portal
+	// when its first database needs a backup. The shared bucket of this name is not created and nothing writes to it.
 	InternalBucket = "cnpg-backups"
-	// backupPrefix is the bucket root under which each project's backups land (projects/<projectID>/...).
-	backupPrefix = "projects"
 	// storeRegion is the RustFS region the provider row names (RustFS's default SigV4 region).
 	storeRegion = "us-east-1"
 	// storeHeadroomPct is the free space the store pair must leave on each system node's boot store.
@@ -423,8 +424,8 @@ func podConditions(pod map[string]any) []podCond {
 }
 
 // objectStoreChecks are the Check rows of an enabled store when the platform is installed and readable: both RustFS
-// stores have a Ready pod, the internal store's admin API answered (the run recorded the backup-bucket bootstrap,
-// which needs the admin API with the root key), the admin sources overlap nothing tenants reach, the system nodes
+// stores have a Ready pod, the internal store's admin API answered the portal's signed check with the root key (the
+// run recorded that the admin frontend is reachable, client.CheckRustFS), the admin sources overlap nothing tenants reach, the system nodes
 // have room for the pair with their headroom (omitted once store inventory is recorded), and a warning that there
 // is no copy outside the host. Preflight calls it when the workload cluster is readable; a read that fails
 // warns.
@@ -457,20 +458,22 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 		}
 	}
 	out = append(out, ready)
-	// Admin path: the internal store's root Secret is on the cluster and the run recorded that the portal process
-	// bootstrapped the backup bucket over the admin frontend with it; the admin sources overlap nothing tenants reach.
+	// Admin path: the internal store's root Secret is on the cluster and the run recorded that the admin frontend
+	// answered the portal's signed check with the root key (client.CheckRustFS); the
+	// admin sources overlap nothing tenants reach. The per-project backup buckets and users are created per project
+	// by the portal later, over the same admin port.
 	src := Check{ID: "object-store-admin-sources", Status: CheckOK, Message: "The store admin sources overlap no tenant, sandbox or public network."}
 	if probs := in.ObjectStoreSourceProblems(p.Site); len(probs) > 0 {
 		src.Status, src.Message = CheckFail, strings.Join(probs, "\n")
 	}
 	out = append(out, src)
-	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered: the portal created the backup bucket and its limited user over the admin port."}
+	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered over the admin port; the portal reaches it with the store's root credential to create each project's backup bucket and limited user."}
 	s, serr := p.Workload.GetSecretData(ctx, route.Internal, StoreRootSecretName(objectStoreInternal))
 	switch {
 	case serr != nil || len(s[storeAccessKeyKey]) == 0:
 		admin.Status, admin.Message = CheckWarn, "The internal store's root-credential Secret is missing: "+errStoreRootSecret.Error()
 	case !in.Status.StoreBootstrapDone:
-		admin.Status, admin.Message = CheckWarn, "The backup bucket has not been created yet: the admin API has not answered with the root credential at "+in.Spec.ObjectStore.Host+"."
+		admin.Status, admin.Message = CheckWarn, "The admin frontend has not answered yet: the portal has not reached it with the root credential at "+in.Spec.ObjectStore.Host+"."
 	}
 	out = append(out, admin)
 	// Free space: the pair fits each system node's boot store with the headroom kept free. Once the run has
@@ -736,11 +739,13 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	return nil
 }
 
-// ensureInternalBucket creates the internal store's backup bucket (versioned) from the portal process itself
-// (client.EnsureBucketVersioned: Go SigV4 over the internal admin frontend, https://<host>:9444 with the gateway
-// certificate, CA from spec.objectStore.caCert when not from a public CA). Every step is idempotent; the outcome is
-// recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
-func (x *acq) ensureInternalBucket(ctx context.Context) error {
+// checkInternalStoreAdmin proves the portal reaches the internal store's admin frontend with the store's root
+// credential (client.CheckRustFS: a signed S3 ListBuckets over https://<host>:9444 with the gateway certificate, CA
+// from spec.objectStore.caCert when not from a public CA, then an admin read on the same URL). The run no longer
+// creates a shared backup bucket: every project's backup bucket "<InternalBucket>-<projectId>" and its limited user
+// are created per project by the portal when the first database needs a backup, over this same admin port. The
+// outcome is recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
+func (x *acq) checkInternalStoreAdmin(ctx context.Context) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -749,7 +754,7 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 		return nil
 	}
 	if x.sec.StoreRoots == nil || x.sec.StoreRoots.Internal == nil {
-		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the backup bucket %s waits.", InternalBucket)
+		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the admin frontend check waits.")
 	}
 	if err := x.check(ctx); err != nil {
 		return err
@@ -761,12 +766,12 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 		S3Endpoint: adminURL, AdminURL: adminURL, Region: storeRegion,
 		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: x.in.storeTrustBundle(),
 	}
-	ensure := x.r.EnsureBucket
-	if ensure == nil {
-		ensure = client.EnsureBucketVersioned
+	check := x.r.CheckAdmin
+	if check == nil {
+		check = client.CheckRustFS
 	}
-	if err := ensure(ctx, cfg, InternalBucket); err != nil {
-		return waiting(CodeComponentUnhealthy, "The internal store's backup bucket %s is not ready: %s", InternalBucket, clip(err.Error()))
+	if err := check(ctx, cfg); err != nil {
+		return waiting(CodeComponentUnhealthy, "The internal store's admin frontend is not reachable with the root credential: %s", clip(err.Error()))
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreBootstrapDone = true })
 }

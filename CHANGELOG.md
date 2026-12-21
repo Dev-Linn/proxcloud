@@ -58,12 +58,12 @@ known issues. Not for a production site.
   exact host) and `acme-dns-cloudflare` (Let's Encrypt DNS-01 with a sealed, write-only Cloudflare token);
   `acme-http` is refused. The pair has capacity on the `system` group, a no-copy-outside-the-host warning, a
   dated claim journal with "delete the data" confirmation (`409 object_store_preserved`), install settings in the
-  admin console, Check rows, and an admin path to the internal store's `cnpg-backups` bucket. Object storage is
+  admin console, Check rows, and an admin path to the internal store. Object storage is
   priced 0.0000274 per GB-hour (0.02 per GB-month over 730 hours), `size_gb` only. Limits: single-node RustFS, no
   replication, path-style only. See `docs/managed-object-storage.md`.
 - **Database backups to the platform's internal object store.** With `spec.objectStore` enabled, each project gets
-  its own limited IAM user (`cnpg-backup-<projectId>`) on the internal store, sealed per project, and backups land
-  under `projects/<projectId>/<databaseId>`; the shared `cnpg-backup` user and `objectstore-backup` Secret are gone.
+  its own versioned bucket (`cnpg-backups-<projectId>`) and limited IAM user (`cnpg-backup-<projectId>`) on the
+  internal store, sealed per project, and backups land under `<databaseId>/` in that bucket; the shared `cnpg-backup` user and `objectstore-backup` Secret are gone.
   The BOM adds `database-cluster` 0.5.3 (path-style base restore) and the `barman-cloud` plugin 0.8.1 from the chart
   mirror (`upgradeFrom` adds it to an installed platform as class added).
 - **Customer MCP `list_buckets`, `create_bucket`, `delete_bucket` and `create_s3_key`**. The S3 key is returned once

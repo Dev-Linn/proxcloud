@@ -874,7 +874,7 @@ func TestRegisterObjectStoreUnavailableWaits(t *testing.T) {
 			p := newPlatform(t, RunApply)
 			p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
 			p.only(stageRegister)
-			p.r.EnsureBucket = func(context.Context, client.ObjectStoreConfig, string) error { return nil }
+			p.r.CheckAdmin = func(context.Context, client.ObjectStoreConfig) error { return nil }
 			p.mutate(func(r *Run, in *Installation, sec *Secrets) {
 				in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
 				r.BOM.SHA256 = "store-bom"

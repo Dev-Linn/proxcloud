@@ -58,7 +58,7 @@ what is there.
 | Management cluster | The seed VM, built by the job | The mgmt k3s cluster the installer builds |
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
-| Database backups | When `spec.objectStore` is enabled: to the platform's internal store (`cnpg-backups`, one limited `cnpg-backup-<projectId>` user per project scoped to `projects/<projectId>/*`) through the platform-managed PostgreSQL backup block; otherwise none (the database provider is registered without a backup store) | To the installer's object store |
+| Database backups | When `spec.objectStore` is enabled: to the platform's internal store (one bucket `cnpg-backups-<projectId>` and one limited `cnpg-backup-<projectId>` user per project, the user scoped to that bucket) through the platform-managed PostgreSQL backup block; otherwise none (the database provider is registered without a backup store) | To the installer's object store |
 | Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
 | Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
@@ -1836,7 +1836,7 @@ address for tenants on 443 and for the portal's admin API on 9443 (tenant store)
 second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
 `s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
 ingress-fence policies admit only port 9000 from the admin sources, the host and the gateway namespace on both
-stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, creates the internal `cnpg-backups` bucket and turns its versioning on with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureBucketVersioned`, idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
+stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, proves it reaches the internal store's admin frontend with the store's root credential over `https://s3.<site>:9444` (`client.CheckRustFS`, idempotent; the outcome is `status.storeBootstrapDone`); no shared bucket is created (each project's backup bucket and user are made per project later), then creates or adopts a `rustfs` provider whose `s3Endpoint`
 is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `config.caCert` from
 `spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. An adopted row also takes the body's
 `secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
@@ -1852,8 +1852,8 @@ renders the cert-manager objects per mode, and the run reconciles the rest):
   Secret (`tlsSecretRef`, or the fixed name `s3-gateway-tls` when `tlsSecretRef` is empty). A run reads the CA's
   public certificate from `s3-ca` and records it in `status.objectStore.tlsCa`/`tlsCaSum`; the admin settings show
   its short sum and a **Download CA** link (`GET …/object-store-ca`). Every client of `https://s3.<site>` must trust
-  that CA in this mode. The portal's admin path (the register stage's internal bucket bootstrap and the tenant
-  admin calls, `https://s3.<site>:9443` and `:9444`) is the only portal client that talks to `s3.<site>` over TLS;
+  that CA in this mode. The portal's admin path (the register stage's admin-frontend check on the internal store,
+  `client.CheckRustFS`, and the tenant admin calls, `https://s3.<site>:9443` and `:9444`) is the only portal client that talks to `s3.<site>` over TLS;
   the `caCert` the rustfs provider row takes is the other consumer. Other portal clients (a tenant's own SDKs, the
   functions proxy) are outside the portal and must be given the CA separately.
 - `upload`: the operator uploads the certificate and key under Certificates (`PUT …/certificates/s3-gateway`,
@@ -1877,7 +1877,7 @@ plan has an `object-store-tls` row `old mode → new mode`; returning to `intern
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
 message verbatim. The Check rows report both stores
-Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
+Ready, that the admin sources overlap no tenant, sandbox or public network, whether the portal reached the admin frontend with the root credential, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
 them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
@@ -2914,17 +2914,23 @@ its documentation as remembered, and was not checked in its code or on a node.
   registered without a backup store (and with the egress fence on, `egressFence: true`). With it enabled the
   register stage writes `config.database.backup` with `platformManaged: true`: endpoint the internal store's
   in-cluster Service in the BOM's `objectstore-internal` namespace (`http://objectstore-internal-svc.<storeNamespace>.svc.cluster.local:9000`,
-  derived from the BOM, not a hard-coded name), bucket `cnpg-backups`, prefix `projects`, region `us-east-1`,
+  derived from the BOM, not a hard-coded name), bucket `cnpg-backups` as the base name of every project's bucket,
+  no project prefix, region `us-east-1`,
   path-style addressing, `storeNamespace` and `adminApiUrl` (`https://s3.<site>:9444`), with the internal store's
   admin credential sealed in the row secret (`secret.backupAdminAccessKey`/`backupAdminSecretKey`) — never in
-  config, never in an API answer, never in a project namespace. There is no shared backup user (`cnpg-backup` is
-  not created and does not reach any project namespace; `StoreRoots.Backup` is gone). A project's limited user
-  `cnpg-backup-<projectId>` is created once per (project, provider) and re-asserted on every use: when a database
-  needs a backup the portal calls `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost
-  the user (object storage off then on, or Remove then apply) matches the record, and a new secret is minted only
-  when nothing is stored. Its policy allows only
-  `arn:aws:s3:::cnpg-backups/projects/<projectId>/*` plus `s3:ListBucket` with that prefix, and each database's
-  backups land under `projects/<projectId>/<databaseId>`. The key pair is stored sealed per project in
+  config, never in an API answer, never in a project namespace. There is no shared backup user or shared backup
+  bucket (`cnpg-backup` is not created and does not reach any project namespace; `StoreRoots.Backup` is gone; a
+  shared `cnpg-backups` bucket created by an earlier platform candidate is unused; an installer-registered provider
+  is an operator store and keeps its own `cnpg-backups` bucket and `backups` prefix). Each project gets its own
+  versioned bucket `cnpg-backups-<projectId>` and its own limited user `cnpg-backup-<projectId>`, created once per
+  (project, provider) and re-asserted on every use: when a database needs a backup the portal calls
+  `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost the user (object storage off then
+  on, or Remove then apply) matches the record, and a new secret is minted only when nothing is stored. The user
+  cannot create or delete buckets; its policy allows only `s3:ListBucket` (no prefix condition: barman's HeadBucket
+  is authorized as ListBucket and carries no prefix), `s3:GetBucketLocation`, `s3:ListBucketMultipartUploads` and
+  `s3:ListBucketVersions` on `arn:aws:s3:::cnpg-backups-<projectId>`, the barman-cloud object actions on `.../*`, and denies bucket
+  create/delete and bucket-configuration writes everywhere. Each database's backups land under `<databaseId>/` in
+  the project's bucket. The key pair is stored sealed per project in
   `dbaasBackupCredential` and written only into that project's per-database backup Secret. The egress fence allows
   that one store endpoint (the store namespace on 9000) and the CNPG barman-cloud plugin server (`cnpg-system`,
   9090/TCP; the CNPG-I lifecycle endpoint the operator calls — the instance-side sidecar uploads from the database

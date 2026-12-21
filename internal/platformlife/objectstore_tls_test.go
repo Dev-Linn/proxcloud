@@ -331,7 +331,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 		overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
 		p := newPlatform(t, RunApply)
 		p.r.CertificateKeys = testCertKeys(t)
-		p.r.EnsureBucket = func(context.Context, client.ObjectStoreConfig, string) error {
+		p.r.CheckAdmin = func(context.Context, client.ObjectStoreConfig) error {
 			return nil
 		}
 		p.mutate(func(r *Run, in *Installation, sec *Secrets) {

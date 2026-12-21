@@ -53,7 +53,7 @@ func retentionAction() (*retentionAPI, func(string, map[string]any) *httptest.Re
 	api.app["metadata"].(map[string]any)["annotations"].(map[string]any)["proxcloud.io/backup-policy"] = "platform-postgresql-v1"
 	values["engineVersion"] = "17"
 	values["backup"] = map[string]any{"enabled": true, "schedule": "0 3 * * *", "retentionDays": float64(14), "keepBackups": float64(14), "runAt": "20261201-220500", "futureField": "preserve",
-		"s3": map[string]any{"endpoint": "https://backup.invalid", "bucket": "cnpg-backups", "prefix": "projects/p1", "pathStyle": true, "credsSecret": dbaas.BackupSecretName(cr.ExternalID)}}
+		"s3": map[string]any{"endpoint": "https://backup.invalid", "bucket": "cnpg-backups-p1", "pathStyle": true, "credsSecret": dbaas.BackupSecretName(cr.ExternalID)}}
 	service := dbaas.NewWithAPI(api, cfg, es.ID)
 	h.SetDbaas(func(*externalservice.ExternalService) (*dbaas.Service, error) { return service, nil })
 	return api, func(action string, data map[string]any) *httptest.ResponseRecorder {

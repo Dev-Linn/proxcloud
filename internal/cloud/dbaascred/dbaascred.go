@@ -1,9 +1,9 @@
 // Package dbaascred stores the per-project credentials of the platform's internal object store used by managed
 // database backups. A platform-managed provider gives every project its own limited S3 user on the internal store
-// (client.EnsureProjectBackupUser), scoped to arn:aws:s3:::cnpg-backups/projects/<projectId>/*; its secret key is
-// kept here sealed with the shared encryption key, keyed by (projectId, serviceId). Never in a project document
-// (which is serialized to the client) and never in a project namespace other than the per-database backup Secret
-// derived from it.
+// (client.EnsureProjectBackupUser), scoped to the project's own bucket arn:aws:s3:::<baseBucket>-<projectId>/*; its
+// secret key is kept here sealed with the shared encryption key, keyed by (projectId, serviceId). Never in a
+// project document (which is serialized to the client) and never in a project namespace other than the per-database
+// backup Secret derived from it.
 package dbaascred
 
 import (

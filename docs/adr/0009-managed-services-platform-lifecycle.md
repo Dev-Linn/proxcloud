@@ -535,8 +535,9 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
   refused, and no other workload component may share either namespace. The design intent
   is that the internal store holds the platform's own backups and is not published; with
   `spec.objectStore` enabled the platform registers the internal store as the
-  platform-managed database backup store (per-project users scoped to
-  `projects/<projectId>/*`), and the gateway values name both store namespaces.
+  platform-managed database backup store (one bucket `cnpg-backups-<projectId>` and one
+  limited user per project, scoped to that bucket), and the gateway values name both store
+  namespaces.
 - **Groups.** The stateful feature of this build, `objectstore`, requires the workload
   `system` node group. The `sandbox` component leaves `group` empty, which is the
   `system` group; its chart places its pods itself. Today no stateful feature adds a node

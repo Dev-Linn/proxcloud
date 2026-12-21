@@ -802,7 +802,7 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	if in.ObjectStore != nil && in.ObjectStore.enabled() && in.StoreBackupAdmin != nil {
 		if route, err := b.storeGateway(); err == nil && b.Feature(FeatureObjectStore) != nil {
 			bc := map[string]any{
-				"endpoint": "http://" + storeInternalService(route.Internal), "bucket": InternalBucket, "prefix": backupPrefix,
+				"endpoint": "http://" + storeInternalService(route.Internal), "bucket": InternalBucket,
 				"region": storeRegion, "pathStyle": true, "platformManaged": true, "storeNamespace": route.Internal,
 				"adminApiUrl": fmt.Sprintf("https://%s:%d", in.ObjectStore.Host, storeAdminInternalPort),
 			}

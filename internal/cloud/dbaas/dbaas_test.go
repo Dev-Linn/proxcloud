@@ -685,6 +685,16 @@ func TestEgressFencePlatformBackup(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("platform-managed backup without a store namespace was accepted")
 	}
+	// The base bucket must leave room for "-<24-hex project id>" within the 63-character S3 limit (38 is the most).
+	cfg.Backup.InternalStoreNamespace = "platform-store-internal"
+	cfg.Backup.Bucket = strings.Repeat("b", 38)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a 38-character base bucket was refused: %v", err)
+	}
+	cfg.Backup.Bucket = strings.Repeat("b", 39)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("a 39-character base bucket was accepted: its project buckets would pass 63 characters")
+	}
 }
 func TestEgressFenceGolden(t *testing.T) {
 	const path = "testdata/egress-fence.golden.json"
