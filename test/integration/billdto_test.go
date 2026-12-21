@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -59,4 +60,33 @@ func TestBillListTypedEndToEnd(t *testing.T) {
 		t.Fatalf("BillDto passthrough wrong: %+v", dto)
 	}
 	t.Logf("bill-list typed e2e: net=%s gross=%s", dto.NetAmount, dto.GrossAmount)
+}
+
+func TestAdminAPIBillListUsesExactStatusAndReturnsResourceType(t *testing.T) {
+	db := freshPG(t)
+	for _, bill := range []struct{ status, resourceType, amount string }{
+		{"OPEN", "instance_traffic", "2"},
+		{"SENT", "volume", "7.5"},
+		{"PAID", "instance_traffic", "2"},
+	} {
+		mustInsert(t, db, "bill", pgdoc.M{
+			"_id": "bill-" + bill.status, "status": bill.status,
+			"items": []any{pgdoc.M{"resourceType": bill.resourceType, "netAmount": bill.amount}},
+		})
+	}
+
+	for _, tc := range []struct{ status, want string }{
+		{"OPEN", `{"data":[{"id":"bill-OPEN","status":"OPEN","items":[{"resource_type":"instance_traffic","amount":2}]}]}`},
+		{"SENT", `{"data":[{"id":"bill-SENT","status":"SENT","items":[{"resource_type":"volume","amount":7.5}]}]}`},
+		{"PAID", `{"data":[{"id":"bill-PAID","status":"PAID","items":[{"resource_type":"instance_traffic","amount":2}]}]}`},
+		{"paid", `{"data":[]}`},
+		{"UNKNOWN", `{"data":[]}`},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			code, body := adminAPICall(t, db, http.MethodGet, "/bills?include_items=true&status="+tc.status, "")
+			if code != http.StatusOK || body != tc.want+"\n" {
+				t.Fatalf("bill list: got %d %s, want 200 %s", code, body, tc.want)
+			}
+		})
+	}
 }
