@@ -1,0 +1,208 @@
+# The platform bill of materials (docs/adr/0009-managed-services-platform-lifecycle.md): the exact version and digest of
+# everything the managed-services platform runs. It ships inside each ProxCloud release: deploy/embed.go compiles it
+# into the API, internal/platformlife parses and validates it, and GET /api/v1/admin/platform/bom serves it.
+#
+# Rules (platformlife.Validate):
+# - Exact versions only, never a range or `latest`.
+# - Every chart and image has a digest. A bare OCI repo records the chart's manifest digest; an https:// repo records
+#   the `digest` of that version in the repo's index.yaml (the sha256 of the .tgz).
+# - Third-party charts come from our chart mirror, ghcr.io/mutex-solutions/charts-mirror (docs/ci-release.md, "Chart
+#   mirror"; deploy/platform/charts-mirror.yaml names each chart's upstream source). The digest is the manifest digest
+#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.11.2-edge there (upstream publishes them
+#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.11.2-edge without a
+#   value.
+# - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
+#   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither, and
+#   this file holds neither today. A third-party chart the mirror does not serve yet stays pinned to its upstream
+#   https:// repository and its index digest (as `rustfs` does
+#   for the objectstore components until the mirror publishes it); a follow-up pin change moves it to the mirror with the manifest digest of that
+#   run (docs/ci-release.md, "Chart mirror").
+# - CI compares every pin with what the registry serves (.github/scripts/bom_verify.py, docs/ci-release.md); on a
+#   `v*` tag it also refuses `-dev`, `pending` and `0.0.0+` before any image is built.
+#
+# internal/platformlife/bom_test.go keeps installer/playbooks/group_vars/all/versions.yml and the values of stage 40's
+# ArgoCD and cert-manager equal to this file, but the installer's k3s and pc_defaults.services.k8s_version: those two
+# may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.8 (the
+# installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
+schemaVersion: 1
+release: 0.16.0-rc.1                # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
+kubernetes:
+  version: 1.36.8
+  nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094, digest: "sha256:38e39e9fa1d4f52d5e7227f7993bc4f1638299546e5d2f623652b5fb86ffee7e"}
+seed:
+  image: {package: proxcloud-vm-ubuntu-2604, tag: ubuntu-2604-os-20261116170652-72f0eaa3d0d4, digest: "sha256:d598846a2422cc84b9334972493a26f3fa62144e0324a062f306db8d5d6ea8db"}
+  k3s:
+    version: v1.36.8+k3s1
+    binary: {url: "https://github.com/k3s-io/k3s/releases/download/v1.36.8%2Bk3s1/k3s", sha256: 6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8}
+    installScript: {url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh", sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad}
+images:
+  kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
+  clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-2@sha256:2f5383b1a7e3e3430104e3d0d45a2493cfbf723cac3792573f1dfd91fe220548"   # carries the provider YAMLs of capi.*
+  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
+  rustfs: "ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"   # the RustFS server the objectstore components run: the rustfs chart has no digest field, so the image is pinned here
+capi:
+  seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
+  workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
+tenantCharts:                      # what the providers pin for new tenant clusters and databases
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.21, digest: "sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac"}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.5.3, digest: "sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e"}
+# Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
+# upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
+# group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
+# never deleted by a run; upgradeFrom: the versions this entry may replace in place (none = fresh install only;
+# for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
+# for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
+# of the third-party charts only cert-manager's is read, and only for a move listed in certManagerReads there,
+# TestCertManagerMoveRenders; another third-party chart is refused whatever it lists);
+# feature: the component is rendered only for an installation whose settings ask for it, and is the one component an
+# upgrade adds to an installed platform (class added; only a chart of our own for the workload cluster, and only
+# `sandbox`: spec.sandbox with placement shared; with separate the sandbox cluster's own chart installs the same
+# chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
+# at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
+# separate needs tenantCharts.kubernetes at 0.1.20 or newer, the first that lets Cilium's operator start on the
+# sandbox cluster's tainted system machine (pc-platform stays at 0.1.19: shared needs nothing of 0.1.20).
+# Functions (spec.sandbox.functions, off unless the settings tick them, placement shared only) need the sandbox chart
+# at 0.2.0 or newer, the first with the function objects; 0.2.1 is the first whose sandbox-proxy drains when it stops;
+# 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts; 0.2.3 is the first
+# that lets image adoption read the prepull pods with placement shared (a Role and its binding, no other object);
+# 0.2.4 is the first whose runtime kills a timed-out exec (sandbox-init -exec, the node-setup init image alone);
+# 0.2.5 is the first whose sandbox-proxy and runtime are built with Go 1.27.5 and x/net v0.64.0 (the two image lines);
+# 0.2.6 is the first whose warming deny-all Cilium accepts (one empty ingress and egress rule, the policy alone, #857);
+# values: Helm values the component always gets.
+components:
+  - name: argocd
+    cluster: seed
+    wave: 0
+    install: helmchart
+    namespace: argocd
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: argo-cd, version: 10.14.0, digest: "sha256:c9254e48ee08a246094baedf2df0b2677f0d228bacf8310400d6684deb64bbfb"}
+    values:                        # = valuesContent of installer/playbooks/templates/argocd-helmchart.yml.j2
+      dex: {enabled: false}
+      notifications: {enabled: false}
+      applicationSet: {replicas: 0}        # the chart has no applicationSet.enabled
+      configs: {params: {server.insecure: true}}
+  - name: cert-manager
+    cluster: seed
+    wave: 1
+    namespace: cert-manager
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
+    upgradeFrom: ["v1.20.2"]
+    values: {crds: {enabled: true}}  # = stage 40's Application (installer/playbooks/templates/apps-operators.yml.j2)
+  - name: capi
+    cluster: seed
+    wave: 2
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
+    upgradeFrom: ["0.1.2", "0.1.3"]
+  - name: pc-platform              # the workload cluster
+    cluster: seed
+    wave: 3
+    namespace: pc-platform
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.19, digest: "sha256:476950b5e841c9460c47960b1841ceac17998b5c06c7358c9966585f6602d5fa"}
+    upgradeFrom: ["0.1.13", "0.1.14", "0.1.15", "0.1.16"]
+    stateful: true
+  - name: cilium
+    cluster: workload
+    wave: 0
+    namespace: kube-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.18.16, digest: "sha256:d588295d0f5c6475f140a05da585a5749f992a63493b008ed89535c7f33e2533"}
+    group: all
+  - name: cert-manager
+    cluster: workload
+    wave: 1
+    namespace: cert-manager
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
+    upgradeFrom: ["v1.20.2"]
+    group: system
+  - name: metallb
+    cluster: workload
+    wave: 1
+    namespace: metallb-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: metallb, version: 0.16.2, digest: "sha256:b298850f8c54ffaa5902959dade15babc49d730b5431db1067bcab9f53945f77"}
+    group: system                  # the speaker tolerates every group
+  - name: argocd
+    cluster: workload
+    wave: 1
+    namespace: argocd
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: argo-cd, version: 10.14.0, digest: "sha256:c9254e48ee08a246094baedf2df0b2677f0d228bacf8310400d6684deb64bbfb"}
+    group: system
+  - name: cnpg
+    cluster: workload
+    wave: 1
+    namespace: cnpg-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cloudnative-pg, version: 0.29.1, digest: "sha256:c277b3a44b013c292eb655de9a8d814c47d8fe181fb8077c353d0b830d098c60"}
+    group: system
+  - name: barman-cloud            # mirrored by charts-mirror-v3 (run 50485732454)
+    cluster: workload
+    wave: 1
+    namespace: cnpg-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.8.1, digest: "sha256:7421977ecd9984f2e7a6fb000f27012a776504b328ead1709a9aebc0138c0080"}
+    group: system
+  - name: proxmox-csi
+    cluster: workload
+    wave: 1
+    namespace: csi-proxmox
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.15, digest: "sha256:a9d68723c59ce27b950c9e6d893cdd5eb9ee29660c5c5a0d81617cc65ba7fb4b"}
+    group: system                  # the node DaemonSet tolerates every group
+    stateful: true
+  - name: capi-tenant
+    cluster: workload
+    wave: 2
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
+    upgradeFrom: ["0.1.2", "0.1.3"]
+    group: system
+  - name: kamaji-crds
+    cluster: workload
+    wave: 2
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.11.2-edge, digest: "sha256:531a9658a00432f9c8f679e66dcdbeb07145b6ae9ac217ff469b3eb3714182f8"}
+    group: kamaji
+  - name: kamaji-etcd
+    cluster: workload
+    wave: 2
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-etcd, version: 0.18.1, digest: "sha256:0c39f8c902a757e12bbd91284950a4405677690ed9a246e0a62323eb6cf7cb30"}
+    group: kamaji
+    stateful: true
+  - name: objectstore              # tenant RustFS store, only with spec.objectStore (feature objectstore); chart from upstream until the chart mirror serves rustfs, then pin by mirror digest
+    cluster: workload
+    wave: 2
+    namespace: store-tenant
+    chart: {repo: "https://charts.rustfs.com", name: rustfs, version: 1.0.7, digest: "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5"}
+    group: system
+    stateful: true
+    feature: objectstore
+  - name: objectstore-internal     # internal RustFS store for platform backups, only with spec.objectStore (feature objectstore)
+    cluster: workload
+    wave: 2
+    namespace: store-internal
+    chart: {repo: "https://charts.rustfs.com", name: rustfs, version: 1.0.7, digest: "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5"}
+    group: system
+    stateful: true
+    feature: objectstore
+  - name: kamaji
+    cluster: workload
+    wave: 3
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.11.2-edge, digest: "sha256:540660d51e0f343a2d570c4f8e542915a8a31a2e0f24f08dfc5acc7d6455c8f7"}
+    group: kamaji
+  - name: platform                 # provider RBAC, tenant AppProjects, locked default project, MetalLB pool, repo entry
+    cluster: workload
+    wave: 3
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
+    upgradeFrom: ["0.1.2", "0.1.3"]
+  - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
+    cluster: workload
+    wave: 3
+    namespace: platform-edge
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.1, digest: "sha256:6bd17ee7d6b9ef4029c994615c6e1ca29c717e2f9fb17157f347e8c1812e731c"}
+    group: system
+  - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
+    cluster: workload
+    wave: 4
+    namespace: sandbox-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.6, digest: "sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a"}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]
+    feature: sandbox

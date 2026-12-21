@@ -3072,7 +3072,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is the one component a move may add (a chart of our own marked `feature`); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
-| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every earlier BOM, next to whatever else the move has |
+| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM before 0.16.0-rc.1, none of which names one, next to whatever else the move has |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
 
@@ -3112,10 +3112,12 @@ replacement is finished.
 The BOM of this release (main, `0.16.0-dev`) moves Kubernetes: `kubernetes.version` 1.36.6 to
 1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
 `seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
-together with the node image. Every kept BOM names 1.36.6 or 1.35.10, so a move to it from the 32
+together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 or 1.35.10, so a move to it from the 32
 kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) has the `machines` rows and the
 `seed.k3s` rows, with the rows of the starting BOM beside them
-([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is.
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOM of
+`0.16.0-rc.1` is on 1.36.8 with this build's pins: from it the plan has the release row alone, record only, and no
+machines or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
@@ -3481,6 +3483,12 @@ to 0.10.1 and their candidates) are refused by the pair gate and first move to a
 0.16.0-rc.1`. No move to 0.16.0-rc.1 had run on a lab when the candidate's pull request was opened
 ([ci-release.md](ci-release.md#release-candidates)).
 
+After its tag the branch keeps `0.16.0-rc.1` as a previous BOM and goes back to `0.16.0-dev` with the same pins: from
+0.16.0-rc.1 the plan to it has one row, the release, record only, and a platform on it is taken `spec.sandbox` in both
+placements and `spec.sandbox.functions` with placement `shared`. The phrase is `upgrade <name> to 0.16.0-dev`. The
+candidate's lab round had no managed-services platform move: its platform was installed from the `0.16.0-rc.1` BOM,
+and no move to or from 0.16.0-rc.1 has run on a lab.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is
@@ -3654,8 +3662,9 @@ explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty 
 so kube-vip's own changed defaults do not apply to the render. The lab drill measured the API gap while the
 VIP holder was replaced (the table above).
 
-**The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
-(0.8.0 to 0.10.0 and their candidates). From the 32 kept BOMs that pin cert-manager v1.21.3
+**The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
+(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1 is on 1.36.8 with this build's pins, so from it the plan has the
+release row alone, record only, and replaces no machine. From the 32 kept BOMs on 1.36.6 that pin cert-manager v1.21.3
 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
