@@ -5,7 +5,6 @@ package dbaascred
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,14 +43,30 @@ func pgDB(t *testing.T) *pgdoc.DB {
 // fakeStore is a RustFS admin/S3 endpoint that remembers which users exist and their secrets: a fresh one
 // models a store that lost its state (object storage off then on, or a re-apply).
 type fakeStore struct {
-	mu      sync.Mutex
-	users   map[string]string // accessKey -> secretKey
-	policed map[string]bool
-	bucket  bool
+	mu               sync.Mutex
+	users            map[string]string // accessKey -> secretKey
+	policed          map[string]bool
+	attached         map[string]bool
+	bucket           bool
+	versioned        bool
+	rejectAttachOnce bool
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{users: map[string]string{}, policed: map[string]bool{}}
+	return &fakeStore{users: map[string]string{}, policed: map[string]bool{}, attached: map[string]bool{}}
+}
+
+type storeSnapshot struct {
+	secret              string
+	versioned           bool
+	attached            bool
+	rejectAttachPending bool
+}
+
+func (f *fakeStore) snapshot(user string) storeSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return storeSnapshot{secret: f.users[user], versioned: f.versioned, attached: f.attached[user], rejectAttachPending: f.rejectAttachOnce}
 }
 
 func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -80,10 +95,17 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/rustfs/admin/v3/add-canned-policy":
 			f.policed[r.URL.Query().Get("name")] = true
 		case "/rustfs/admin/v3/set-user-or-group-policy":
-			if !f.policed[r.URL.Query().Get("policyName")] {
-				http.Error(w, "policy missing", http.StatusBadRequest)
+			policy, user := r.URL.Query().Get("policyName"), r.URL.Query().Get("userOrGroup")
+			if policy != user || !f.policed[policy] || f.users[user] == "" {
+				http.Error(w, "expected an existing policy named for the existing user", http.StatusBadRequest)
 				return
 			}
+			if f.rejectAttachOnce {
+				f.rejectAttachOnce = false
+				http.Error(w, "attachment unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			f.attached[user] = true
 		}
 		w.WriteHeader(http.StatusOK)
 		return
@@ -95,6 +117,13 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodPut && r.URL.Query().Has("versioning"):
+		if !f.bucket || !strings.Contains(string(body), "<Status>Enabled</Status>") {
+			http.Error(w, "expected versioning enabled on an existing bucket", http.StatusBadRequest)
+			return
+		}
+		f.versioned = true
+		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodPut:
 		f.bucket = true
 		w.WriteHeader(http.StatusOK)
@@ -102,6 +131,8 @@ func (f *fakeStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}
 }
+
+const fixtureBucket = "fixture-backups"
 
 func fakeAdminCfg(t *testing.T) (client.ObjectStoreConfig, *fakeStore) {
 	t.Helper()
@@ -116,26 +147,58 @@ func fakeAdminCfg(t *testing.T) (client.ObjectStoreConfig, *fakeStore) {
 func TestEnsureReassertsStoredCredentialOnAnEmptyStore(t *testing.T) {
 	ctx := context.Background()
 	repo := New(pgDB(t), textcrypt.New("test-key"))
-	admin, store := fakeAdminCfg(t)
-	ak, sk, err := repo.Ensure(ctx, admin, "cnpg-backups", "p1", "svc-dbaas")
+	admin, initialStore := fakeAdminCfg(t)
+	ak, sk, err := repo.Ensure(ctx, admin, fixtureBucket, "p1", "svc-dbaas")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ak != client.BackupProjectUser("p1") || store.users[ak] != sk {
-		t.Fatalf("first Ensure: ak=%q sk=%q stored=%v", ak, sk, store.users)
+	initial := initialStore.snapshot(ak)
+	correctUser := ak == client.BackupProjectUser("p1")
+	if !correctUser || initial.secret != sk || !initial.versioned || !initial.attached {
+		t.Fatalf("first Ensure: expected user=%t, secret matches=%t, versioned=%t, policy attached=%t; want all true",
+			correctUser, initial.secret == sk, initial.versioned, initial.attached)
 	}
-	// The store lost all state (object storage off then on, or Remove then apply).
-	empty, emptyStore := fakeAdminCfg(t)
-	ak2, sk2, err := repo.Ensure(ctx, empty, "cnpg-backups", "p1", "svc-dbaas")
-	if err != nil {
-		t.Fatal(err)
+	assertRepair := func(t *testing.T, target client.ObjectStoreConfig, store *fakeStore) {
+		t.Helper()
+		ak2, sk2, err := repo.Ensure(ctx, target, fixtureBucket, "p1", "svc-dbaas")
+		if err != nil {
+			t.Fatalf("repair failed: %v", err)
+		}
+		if ak2 != ak || sk2 != sk {
+			t.Fatal("Ensure after the store lost state did not return the stored credential")
+		}
+		if state := store.snapshot(ak); state.secret != sk || !state.versioned || !state.attached {
+			t.Fatalf("repair: secret matches=%t, versioned=%t, policy attached=%t; want all true",
+				state.secret == sk, state.versioned, state.attached)
+		}
 	}
-	if ak2 != ak || sk2 != sk {
-		t.Fatalf("Ensure after the store lost state: got (%q,%q), want stored (%q,%q)", ak2, sk2, ak, sk)
-	}
-	if emptyStore.users[ak] != sk || !emptyStore.policed[ak] {
-		t.Fatalf("stored user not re-asserted on the fresh store: users=%v policed=%v", emptyStore.users, emptyStore.policed)
-	}
+	t.Run("healthy", func(t *testing.T) {
+		empty, store := fakeAdminCfg(t)
+		assertRepair(t, empty, store)
+	})
+	t.Run("interrupted", func(t *testing.T) {
+		empty, store := fakeAdminCfg(t)
+		store.mu.Lock()
+		store.rejectAttachOnce = true
+		store.mu.Unlock()
+		if _, _, err := repo.Ensure(ctx, empty, fixtureBucket, "p1", "svc-dbaas"); err == nil {
+			t.Fatal("a rejected policy attachment was reported as successful")
+		}
+		state := store.snapshot(ak)
+		if state.rejectAttachPending {
+			t.Fatal("repair failed before consuming the injected attachment failure")
+		}
+		stored, err := repo.Get(ctx, "p1", "svc-dbaas")
+		if err != nil {
+			t.Fatalf("read credential after interrupted repair: %v", err)
+		}
+		storedMatches := stored != nil && stored.AccessKey == ak && stored.SecretKey == sk
+		if !storedMatches || state.secret != sk || !state.versioned || state.attached {
+			t.Fatalf("interrupted repair: stored credential matches=%t, store secret matches=%t, versioned=%t, policy attached=%t; want true, true, true, false",
+				storedMatches, state.secret == sk, state.versioned, state.attached)
+		}
+		assertRepair(t, empty, store)
+	})
 }
 
 // Concurrent first Ensures in one project mint one secret and every caller gets it.
@@ -154,7 +217,7 @@ func TestEnsureConcurrentFirstCreatesShareOneSecret(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ak, sk, err := repo.Ensure(ctx, admin, "cnpg-backups", "p2", "svc-dbaas")
+			ak, sk, err := repo.Ensure(ctx, admin, fixtureBucket, "p2", "svc-dbaas")
 			out <- res{ak, sk, err}
 		}()
 	}
@@ -170,14 +233,14 @@ func TestEnsureConcurrentFirstCreatesShareOneSecret(t *testing.T) {
 			continue
 		}
 		if r.ak != first.ak || r.sk != first.sk {
-			t.Fatalf("concurrent Ensure disagreed: got (%q,%q), want (%q,%q)", r.ak, r.sk, first.ak, first.sk)
+			t.Fatal("concurrent Ensure returned different credentials")
 		}
 	}
-	if store.users[first.ak] != first.sk {
-		t.Fatalf("store user secret = %q, want %q (%v)", store.users[first.ak], first.sk, fmt.Sprint(store.users))
+	if store.snapshot(first.ak).secret != first.sk {
+		t.Fatal("store user secret does not match the returned secret")
 	}
 	const docID = "p2_svc-dbaas"
 	if c, err := repo.Get(ctx, "p2", "svc-dbaas"); err != nil || c == nil || c.SecretKey != first.sk {
-		t.Fatalf("stored %s = %+v %v, want secret %q", docID, c, err, first.sk)
+		t.Fatalf("stored %s does not match the returned secret: %v", docID, err)
 	}
 }

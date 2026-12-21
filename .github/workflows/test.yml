@@ -68,7 +68,7 @@ jobs:
         run: python3 .github/scripts/ci_changes.py detect | tee -a "$GITHUB_OUTPUT"
 
   # Units, the integration tests that start no guest, and cmd/api. The real-guest load balancer tests (build tag
-  # `guest`) are the job go-guest, the integration tests of internal/platform the job go-platform. The output go_test
+  # `guest`) are the job go-guest, the platform integration tests the job go-platform. The output go_test
   # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
   # and for a release pull request, always in the merge queue, on main and at night. Every go test of this file runs with -json through
   # .github/scripts/go_test_report.py: a failure is printed when it happens and the 20 slowest tests at the end, and
@@ -326,7 +326,7 @@ jobs:
           EXPECT: ${{ matrix.expect }}
         run: go test -json -count="$COUNT" -tags=integration,guest -timeout "$GO_TIMEOUT" -run "$RUN" -skip "$SKIP" ./test/integration 2>&1 | python3 .github/scripts/go_test_report.py --expect "$EXPECT"
 
-  # The integration tests of internal/platform: one PostgreSQL per test, and the function tests under the race
+  # Platform integration tests: one PostgreSQL per test, and the function tests under the race
   # detector (its build is about 90 seconds of this job).
   go-platform:
     needs: changes
@@ -342,12 +342,13 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
-      - name: Integration tests of internal/platform (testcontainers PostgreSQL)
+      - name: Platform integration tests (testcontainers PostgreSQL)
         run: |
           go test -json -tags=integration ./internal/platform/project -run '^(TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestLBPairApplyOrderAndStatus|TestLBCertificatesReachThePair|TestLBClusterStateConverges|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobLeaseAndStop)$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The sign-in drill (test/sso-drill; docs/ci-release.md, "The sign-in drill"): the Compose install's Keycloak, realm
   # job and seed, the API of this tree and fake identity providers, then every sign-in scenario and two races looped 50
