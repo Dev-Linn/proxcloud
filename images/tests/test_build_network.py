@@ -548,6 +548,34 @@ class BuildTests(unittest.TestCase):
         self.assertIn(9300, pve.rows, "a portal import was pruned")
         self.assertNotIn(9301, pve.rows, "the older pipeline version beyond --keep was not pruned")
 
+    def test_packer_plugin_install_keeps_build_stdout_valid_jsonl(self):
+        a = arguments()
+        pve = FakePVE()
+        manifest, log = io.StringIO(), io.StringIO()
+        env = {"PVE_URL": "https://pve.invalid", "PVE_TOKEN_ID": "fake", "PVE_TOKEN_SECRET": "fake"}
+
+        def run_packer(command, *, env, cwd, check, stdout=manifest):
+            if command == ["packer", "init", "."]:
+                print("Installed plugin", file=stdout)
+                return
+            self.assertEqual(command[:2], ["packer", "build"])
+            base, vmid = int(env["PKR_VAR_base_vmid"]), int(env["PKR_VAR_vmid"])
+            pve.rows[vmid] = dict(pve.rows[base], name=env["PKR_VAR_name"], tags="pc-building", template=1)
+            print("Build finished", file=stdout)
+
+        response = contextlib.closing(io.BytesIO(b'{"data":{"ip":"192.0.2.40"}}'))
+        with patch.dict(os.environ, env, clear=True), patch.object(build.subprocess, "run", side_effect=run_packer), \
+             patch.object(build, "ensure_cloud_image", return_value="import-store:import/source.qcow2"), \
+             patch.object(build.urllib.request, "urlopen", return_value=response), \
+             contextlib.redirect_stdout(manifest), contextlib.redirect_stderr(log):
+            build.cmd_build(pve, a, build.IMAGES[a.os])
+
+        lines = manifest.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        row = json.loads(lines[0])
+        self.assertEqual((row["os"], row["built"], row["vmid"]), ("debian-13", True, 9201))
+        self.assertEqual(log.getvalue().splitlines(), ["Installed plugin", "Build finished"])
+
     def test_vlan_argument_and_packer_propagation(self):
         for value in ("0", "1", "4094"):
             self.assertEqual(build.vlan_arg(value), int(value))
