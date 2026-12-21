@@ -37,6 +37,11 @@ test("a blank or nonnegative balance cannot suspend; an explicit zero warning su
     overwriteSuspension: true,
     suspensionConfiguration: { enabled: true, type: "BALANCE", suspendedAt: { balance: -0.01 }, notifications: [{ balance: 0 }] },
   }])
+  await page.getByRole("tab", { name: "Dashboard" }).click()
+  await expect(warning).not.toBeVisible()
+  await page.getByRole("tab", { name: "Suspend", exact: true }).click()
+  await expect(cutoff).toHaveValue("-0.01")
+  await expect(warning).toHaveValue("0")
 })
 
 test("old zero days need correction; no truncation or blank warnings", async ({ page }) => {
@@ -78,4 +83,25 @@ test("an incomplete policy can be disabled or cleared without manufacturing a ze
   await page.getByRole("button", { name: "Clear override (use platform default)" }).click()
   await expect(page.getByText(/Override cleared/)).toBeVisible()
   expect((await put(page))[1].body).toEqual({ overwriteSuspension: false, suspensionConfiguration: null })
+})
+
+test("a disabled due date override saves a zero warning but omits blank thresholds", async ({ page }) => {
+  const save = await open(page)
+  await page.getByText("Automatic suspension enabled", { exact: true }).click()
+  await page.getByLabel("Suspend by").click()
+  await page.getByRole("option", { name: "Due date" }).click()
+  await page.getByLabel("Warning threshold 1", { exact: true }).fill("0")
+  await page.getByRole("button", { name: "Add threshold" }).click()
+  await save.click()
+  await expect(page.getByText("Suspension override saved")).toBeVisible()
+  expect((await put(page)).map((c) => c.body)).toEqual([{
+    overwriteSuspension: true,
+    suspensionConfiguration: { enabled: false, type: "DUE_DATE", notifications: [{ days: 0 }] },
+  }])
+  await page.getByRole("tab", { name: "Dashboard" }).click()
+  await expect(page.getByLabel("Suspend after days overdue")).not.toBeVisible()
+  await page.getByRole("tab", { name: "Suspend", exact: true }).click()
+  await expect(page.getByLabel("Suspend after days overdue")).toHaveValue("")
+  await expect(page.getByLabel("Warning threshold 1", { exact: true })).toHaveValue("0")
+  await expect(page.getByLabel("Warning threshold 2", { exact: true })).not.toBeVisible()
 })
