@@ -942,6 +942,14 @@ A deposit or charge the gateway says succeeded but whose stored amount is not ab
 window ends. To settle it, correct the amount with the record edit (`PUT /admin/collect-transactions/{id}` for a charge,
 `PUT /admin/account-credit-transactions/{id}` for a deposit, sending the record's fields as stored: see
 [Bank transfers](#bank-transfers)), then re-check it. Close refuses it, since the gateway says it succeeded.
+
+A succeeded charge that still needs to be recorded on a bill stays `PENDING` if its conversion details are incomplete:
+`The charge could not be settled: the charge currency is required.` or
+`A positive exchange rate is required for a cross-currency charge.` Correct the stored currency or rate with the same
+charge edit, then re-check. A same-currency charge needs no exchange rate. If the message is
+`The charge could not be settled: the billing base currency is unavailable.`, restore a readable billing base-currency
+configuration, then re-check. These refusals leave the bill unchanged.
+
 `POST /admin/collect-transactions/{id}/close` ends a charge by hand: one with a gateway reference only when the gateway,
 asked again at that moment, says it did not succeed (declined or never confirmed). A charge that may still capture
 (processing, waiting for authentication or capture) is refused: cancel it at the gateway, then re-check. A charge with no

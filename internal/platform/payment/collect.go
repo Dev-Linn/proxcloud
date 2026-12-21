@@ -3,6 +3,8 @@ package payment
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -616,13 +618,19 @@ func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.Bill
 	_ = s.notifier.SendTemplate(ctx, "notify_customer_has_no_card", to, vars)
 }
 
+var (
+	errBillChargeBaseCurrency = errors.New("The charge could not be settled: the billing base currency is unavailable.")
+	errBillChargeCurrency     = httpx.BadRequest("The charge could not be settled: the charge currency is required.")
+	errBillChargeExchangeRate = httpx.BadRequest("A positive exchange rate is required for a cross-currency charge.")
+)
+
 // applyPaidCollectOnBill records a succeeded charge on its bill under the profile's credit lock, flipping
 // it PAID when nothing is left unpaid (the golden pricing.ApplyPaidCollectOnBill). It returns the bill when
 // this call changed it. A charge the bill already holds is a race with another pass over the same
 // transaction and changes nothing. closed reports a bill paid some other way meanwhile, which takes no more
 // money.
 func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricing.CollectTransaction) (changed *pricing.Bill, closed bool, err error) {
-	baseCcy, _ := s.billing.BaseCurrency(ctx) // tolerated failure: read outside the lock's transaction
+	baseCcy, baseErr := s.billing.BaseCurrency(ctx) // read outside the lock's transaction
 	err = s.billing.WithProfileLock(ctx, txn.BillingProfileID, func(ctx context.Context) error {
 		bill, err := s.billing.BillByID(ctx, txn.BillID)
 		if err != nil || bill == nil { // a vanished bill has nothing to settle
@@ -634,6 +642,18 @@ func (s *CollectService) applyPaidCollectOnBill(ctx context.Context, txn *pricin
 		if bill.Status == pricing.BillStatusPaid {
 			closed = true
 			return nil
+		}
+		if strings.TrimSpace(txn.Currency) == "" {
+			return errBillChargeCurrency
+		}
+		if baseErr != nil {
+			return fmt.Errorf("%w: %v", errBillChargeBaseCurrency, baseErr)
+		}
+		if strings.TrimSpace(baseCcy) == "" {
+			return errBillChargeBaseCurrency
+		}
+		if txn.Currency != baseCcy && (txn.ExchangeRate == nil || !txn.ExchangeRate.IsPositive()) {
+			return errBillChargeExchangeRate
 		}
 		pricing.ApplyPaidCollectOnBill(bill, txn, baseCcy)
 		if err := s.billing.SaveBillDoc(ctx, bill); err != nil {
