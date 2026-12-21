@@ -208,6 +208,62 @@ func TestAdminSetupDefaults_ConcurrentAppliesGiveOnePlan(t *testing.T) {
 	}
 }
 
+func TestAdminSetupDefaults_PreservesOperatorBucketRate(t *testing.T) {
+	ctx := t.Context()
+	db, call := setupDefaultsEnv(t)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "name": "Managed S3", "type": "CLOUD", "status": "PUBLIC",
+		"config": pgdoc.M{"provider": "rustfs", "region": "us-east-1"}})
+	const apply = `{"serviceId":"svc-pve","items":["pricePlan"],"confirmRates":true}`
+	if code, items := call(http.MethodPost, apply); code != 200 || len(items) != 1 || items[0].State != "created" {
+		t.Fatalf("first apply: %d %+v", code, items)
+	}
+	var plan struct {
+		ID string `json:"id"`
+	}
+	if found, err := db.C("pricePlan").FindOne(ctx, nil, &plan); err != nil || !found || plan.ID == "" {
+		t.Fatalf("read seeded plan: found=%t, err=%v", found, err)
+	}
+	type bucketRule struct {
+		ID       string `json:"id"`
+		TimeUnit string `json:"timeUnit"`
+		Prices   []struct {
+			AttributeName string `json:"attributeName"`
+			Tiers         []struct {
+				Value string `json:"value"`
+			} `json:"tiers"`
+		} `json:"prices"`
+	}
+	filter := pgdoc.M{"name": "Object storage (per GB)", "resourceType": "bucket", "pricePlanId": plan.ID}
+	assertRate := func(want string) bucketRule {
+		t.Helper()
+		var rule bucketRule
+		found, err := db.C("pricePlanRule").FindOne(ctx, filter, &rule)
+		if err != nil || !found || rule.ID == "" || len(rule.Prices) != 1 || rule.Prices[0].AttributeName != "size_gb" ||
+			len(rule.Prices[0].Tiers) != 1 || rule.Prices[0].Tiers[0].Value != want {
+			t.Fatalf("expected a size_gb bucket rule at %s, found=%t: %+v (%v)", want, found, rule, err)
+		}
+		if rule.TimeUnit != "hour" {
+			t.Fatalf("bucket rule time unit = %q, want hour", rule.TimeUnit)
+		}
+		if count, err := db.C("pricePlanRule").Count(ctx, pgdoc.M{"resourceType": "bucket", "pricePlanId": plan.ID}); err != nil || count != 1 {
+			t.Fatalf("plan bucket rule count = %d, want 1 (err=%v)", count, err)
+		}
+		return rule
+	}
+	rule := assertRate("0.0000274")
+	const operatorRate = "0.000055"
+	rule.Prices[0].Tiers[0].Value = operatorRate
+	if _, err := db.C("pricePlanRule").SetByID(ctx, rule.ID, pgdoc.M{"prices": rule.Prices}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, items := call(http.MethodPost, apply); code != 200 || len(items) != 1 || items[0].State != "skipped" {
+		t.Fatalf("second apply: %d %+v", code, items)
+	}
+	if after := assertRate(operatorRate); after.ID != rule.ID {
+		t.Fatal("second apply replaced the operator-priced rule")
+	}
+}
+
 // An enabled public plan of the operator's own is left alone and no default is added next to it; a failed apply
 // (unknown provider) writes nothing at all.
 func TestAdminSetupDefaults_ExistingPlanAndUnknownProvider(t *testing.T) {

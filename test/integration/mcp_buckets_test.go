@@ -82,7 +82,7 @@ func callBucketMCP(t *testing.T, router http.Handler, subject, tool string, args
 		} `json:"result"`
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Result.IsError != wantError || len(response.Result.Content) != 1 {
-		t.Fatalf("%s: HTTP %d, %s", tool, w.Code, w.Body.String())
+		t.Fatalf("%s: unexpected MCP envelope (HTTP %d, tool error=%t, content items=%d)", tool, w.Code, response.Result.IsError, len(response.Result.Content))
 	}
 	return response.Result.Content[0].Text
 }

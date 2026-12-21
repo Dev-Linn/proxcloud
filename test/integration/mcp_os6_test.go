@@ -118,7 +118,7 @@ func TestMCPCreateS3Key(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(text), &res); err != nil || res.Data.ID != "p1_s3_backup-app" || res.Data.Name != "backup-app" ||
 		res.Data.RGWUID != "pc-p1-backup-app" || res.Data.AccessKey != "AKNEW" || res.Data.SecretKey != "SKNEW" {
-		t.Fatalf("create_s3_key answer: %v (%s)", err, text)
+		t.Fatal("create_s3_key did not return the expected key metadata and fixture secret")
 	}
 	if seen := rgwSaw.take(); len(seen) != 1 || seen[0] != "pc-p1-backup-app" {
 		t.Fatalf("RGW users asked for = %v, want the project-prefixed child uid once", seen)
@@ -126,7 +126,7 @@ func TestMCPCreateS3Key(t *testing.T) {
 	// The stored key keeps the secret encrypted at rest; no tool lists keys or reads a secret again.
 	keys, err := cephcred.NewKeyRepo(db, textcrypt.New("test-key")).List(ctx, "p1", "s3")
 	if err != nil || len(keys) != 1 || keys[0].SecretKey != "SKNEW" || keys[0].AccessKey != "AKNEW" {
-		t.Fatalf("stored key = %+v, %v", keys, err)
+		t.Fatal("stored key did not round-trip through the encrypted repository")
 	}
 	var raw pgdoc.M
 	if found, err := db.C("cephS3Key").Get(ctx, "p1_s3_backup-app", &raw); err != nil || !found {
@@ -140,7 +140,7 @@ func TestMCPCreateS3Key(t *testing.T) {
 
 	// A member without project:cloud_resource:api_access is refused by the route, and nothing reaches RGW.
 	if got := callBucketMCP(t, router, "fixture-limited", "create_s3_key", map[string]any{"id": "p1", "name": "backup-app"}, true); !strings.HasPrefix(got, "HTTP 403:") {
-		t.Fatalf("member without API access: %s", got)
+		t.Fatal("member without API access did not receive HTTP 403")
 	}
 	if seen := rgwSaw.take(); len(seen) != 0 {
 		t.Fatalf("a refused create reached RGW: %v", seen)
@@ -158,7 +158,7 @@ func TestMCPCreateS3Key(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := callBucketMCP(t, router, "fixture-owner", "create_s3_key", c.args, true); !strings.Contains(got, c.want) {
-				t.Fatalf("want %q, got %q", c.want, got)
+				t.Fatalf("key creation refusal did not contain %q", c.want)
 			}
 		})
 	}

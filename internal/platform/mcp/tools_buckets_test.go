@@ -425,10 +425,10 @@ func TestClientCreateS3Key(t *testing.T) {
 	if !strings.Contains(def.desc, "secretKey") || !strings.Contains(def.desc, "once") {
 		t.Error("create_s3_key: description must say the secret key is returned once")
 	}
-	// No tool lists S3 keys or reads their secret again: only the create route exists here.
+	// Only the create tool may call an S3 credential route; no tool reads an existing secret.
 	for _, d := range clientTools {
-		if d.name != "create_s3_key" && strings.Contains(d.path, "s3-keys") {
-			t.Errorf("%s: only create_s3_key may call the S3-key routes", d.name)
+		if d.name != "create_s3_key" && (strings.Contains(d.path, "s3-keys") || strings.Contains(d.path, "s3-credentials")) {
+			t.Errorf("%s: only create_s3_key may call the S3 credential routes", d.name)
 		}
 	}
 
@@ -445,7 +445,7 @@ func TestClientCreateS3Key(t *testing.T) {
 			t.Errorf("serviceId = %q", got)
 		}
 		if r.Header.Get("Authorization") != "Bearer caller.jwt" {
-			t.Errorf("Authorization = %q, want the caller's credential", r.Header.Get("Authorization"))
+			t.Error("request did not use the caller's credential")
 		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -466,7 +466,7 @@ func TestClientCreateS3Key(t *testing.T) {
 	ctx := context.WithValue(context.Background(), credKey{}, cred{jwt: "caller.jwt"})
 	status, body, err := h.dispatch(ctx, def, map[string]any{"id": "p1", "name": "backup-app"})
 	if err != nil || status != http.StatusOK {
-		t.Fatalf("status=%d err=%v body=%s", status, err, body)
+		t.Fatalf("unexpected key tool response status=%d", status)
 	}
 	var res httpx.Response[struct {
 		ID        string `json:"id"`
@@ -476,16 +476,16 @@ func TestClientCreateS3Key(t *testing.T) {
 		SecretKey string `json:"secretKey"`
 	}]
 	if err := json.Unmarshal(body, &res); err != nil {
-		t.Fatalf("result: %v (%s)", err, body)
+		t.Fatal("invalid key creation response")
 	}
 	if res.Data == nil || res.Data.ID != "p1_s3_backup-app" || res.Data.RGWUID != "pc-p1-backup-app" ||
 		res.Data.AccessKey != "AKIAEXAMPLE" || res.Data.SecretKey != "SECRETSHOWNONCE" {
-		t.Fatalf("result lost data: %s", body)
+		t.Fatal("key creation did not return the complete fixture key")
 	}
 	// A caller without API access (a 403 from the route) gets that refusal unchanged.
 	status, body, err = h.dispatch(ctx, def, map[string]any{"id": "p1", "name": "backup-app", "serviceId": "s3"})
 	if err != nil || status != http.StatusForbidden || !strings.Contains(string(body), "API credential management") {
-		t.Fatalf("status=%d err=%v body=%s", status, err, body)
+		t.Fatalf("unexpected key tool response status=%d", status)
 	}
 	if calls != 2 {
 		t.Fatalf("calls = %d", calls)
