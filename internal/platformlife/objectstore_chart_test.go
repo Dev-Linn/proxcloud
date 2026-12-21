@@ -11,7 +11,7 @@ import (
 )
 
 // rustfsChartArchive is the rustfs 1.0.7 chart the BOM pins, from upstream with the digest the BOM records: once per
-// digest, then from the test chart cache (certManagerChart's pattern for a chart in an https:// repository).
+// digest, then from the test chart cache (thirdPartyArchive's pattern for a chart in an https:// repository).
 func rustfsChartArchive(t *testing.T) string {
 	t.Helper()
 	const version = "1.0.7"

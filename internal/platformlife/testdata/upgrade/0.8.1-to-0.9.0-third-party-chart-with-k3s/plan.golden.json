@@ -1,0 +1,67 @@
+{
+  "from": {
+    "release": "0.8.1",
+    "sha256": "a635bd88d3c39baf5519344088a6fed8dad8cb2b3c2d324655753e8ec55719b3"
+  },
+  "to": {
+    "release": "0.9.0",
+    "sha256": ""
+  },
+  "allowed": false,
+  "changes": [
+    {
+      "name": "release",
+      "from": "0.8.1",
+      "to": "0.9.0",
+      "class": "record only",
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+    },
+    {
+      "name": "seed.k3s",
+      "from": "v1.35.10+k3s1",
+      "to": "v1.35.11+k3s1",
+      "class": "seed",
+      "stage": "seed-k3s",
+      "impact": "The k3s binary on the seed VM is replaced and k3s is restarted. The seed's API is away for about a minute. Meanwhile only reconciliation stops: Cluster API replaces or repairs no machine, the seed's ArgoCD syncs none of the platform's own components, and no platform run goes on. The platform cluster, every tenant cluster, the tenant API servers and the databases keep serving. ArgoCD and Cluster API on the seed keep their state: etcd on the seed's disk is not touched."
+    },
+    {
+      "name": "seed-k3s-job",
+      "to": "Job proxcloud-system/k3s-upgrade-v1-35-11-k3s1 on the seed",
+      "class": "site",
+      "stage": "seed-k3s",
+      "impact": "A privileged Job on the seed downloads the binary, checks its sha256 and restarts k3s. The run deletes the Job after it has read its result."
+    },
+    {
+      "name": "seed-etcd-snapshot",
+      "to": "/var/lib/rancher/k3s/server/db/snapshots/pre-upgrade-v1.35.10-k3s1-\u003cnode\u003e-\u003ctime\u003e",
+      "class": "site",
+      "stage": "seed-k3s",
+      "impact": "The Job first saves a snapshot of the seed's etcd (k3s etcd-snapshot save). It is kept: k3s prunes no snapshot saved on demand."
+    },
+    {
+      "name": "seed-k3s-config",
+      "to": "/etc/rancher/k3s/config.yaml.d/10-proxcloud-leader-elect.yaml",
+      "class": "site",
+      "stage": "seed-k3s",
+      "impact": "Before it replaces the binary the Job writes this k3s config drop-in: leader-elect=false for kube-controller-manager, kube-scheduler and k3s's cloud-controller-manager, which a seed of one server does not need and which ended k3s when a slow disk made one miss its lease. It takes effect with the restart. /etc/rancher/k3s/config.yaml stays as installed. To undo it by hand: delete the file and restart k3s."
+    },
+    {
+      "name": "seed-k3s-binary",
+      "to": "/usr/local/bin/k3s, the previous binary kept as /usr/local/bin/k3s.prev",
+      "class": "site",
+      "stage": "seed-k3s",
+      "impact": "The binary is replaced only after the download passed its sha256. The install script is not run again: the unit stays. The way back if the seed's API does not return, by hand over SSH: `mv /usr/local/bin/k3s.prev /usr/local/bin/k3s \u0026\u0026 systemctl restart k3s`. Not tried on a lab."
+    },
+    {
+      "cluster": "workload",
+      "name": "cilium",
+      "from": "1.18.16",
+      "to": "1.18.17",
+      "class": "refused",
+      "blocking": "not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image, and this one also changes seed.k3s. First finish an upgrade to a release with this one's Kubernetes version (1.35.10), k3s (v1.35.11+k3s1) and node image (ubuntu-2604-k8s-1.35.10-20261116181221-72f0eaa3d0d4), with that release's build, then start this one"
+    }
+  ],
+  "blocking": [
+    "workload/cilium: not supported by this release: a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image, and this one also changes seed.k3s. First finish an upgrade to a release with this one's Kubernetes version (1.35.10), k3s (v1.35.11+k3s1) and node image (ubuntu-2604-k8s-1.35.10-20261116181221-72f0eaa3d0d4), with that release's build, then start this one"
+  ]
+}

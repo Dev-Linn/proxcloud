@@ -349,7 +349,7 @@ func TestChartCacheUnderParallelWriters(t *testing.T) {
 }
 
 // The helpers the release checks take their charts from (TestUpgradeRollsNoMachine, TestChartInTreeRollsNoMachine,
-// TestCertManagerMoveRenders) read the registry once for a chart, however often they are asked for it: they ran one
+// TestThirdPartyMoveRenders) read the registry once for a chart, however often they are asked for it: they ran one
 // `helm pull` per call.
 func TestChartHelpersPullOnce(t *testing.T) {
 	helm, err := exec.LookPath("helm")
@@ -363,7 +363,7 @@ func TestChartHelpersPullOnce(t *testing.T) {
 	t.Setenv(chartCacheEnv, t.TempDir())
 	boms := []*BOM{{Components: []Component{{Name: "cert-manager", Chart: r.chart}}}}
 	for range 3 {
-		if a, b := clusterChart(t, helm, r.chart), certManagerChart(t, helm, boms, r.chart.Version); a != b || filepath.Dir(a) != chartCacheDir() {
+		if a, b := clusterChart(t, helm, r.chart), thirdPartyArchive(t, helm, boms, r.chart.Name, r.chart.Version); a != b || filepath.Dir(a) != chartCacheDir() {
 			t.Fatalf("the cluster chart is %q and cert-manager %q, want the one file of the cache in %s", a, b, chartCacheDir())
 		}
 	}

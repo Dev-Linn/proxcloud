@@ -8,6 +8,7 @@ package platformlife
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -378,13 +379,14 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 
 // carries reports that this build's BOM cur takes the place of the unfinished target mid of an upgrade from from: the
 // two name the same Kubernetes version, node image, kube-vip, k3s, seed image, providers and third-party charts but
-// cert-manager, and differ only in what a run moves without replacing a machine (the release line, the tenant charts,
-// the product's own charts and cert-manager at a version that lists the other in upgradeFrom), and the installed BOM
-// may move to cur as well, because each component stands at one of the two. A cur that moves cert-manager carries no
-// unfinished roll or k3s move: the move from the installed BOM then has machines or seed rows, and Classify's pair gate
-// refuses cert-manager's. Then nothing a run of the unfinished upgrade has reached is rendered otherwise under cur: the
-// seed's k3s, the node image's templates and the roll's step keep their meaning, and the units the roll has not reached
-// render with cur's cluster chart. A development BOM is never a target, so it carries nothing.
+// those thirdPartyMoves allows, and differ only in what a run moves without replacing a machine (the release line,
+// the tenant charts, the product's own charts and an allow-listed third-party chart at a version that lists the other
+// in upgradeFrom), and the installed BOM may move to cur as well, because each component stands at one of the two. A
+// cur that moves a third-party chart carries no unfinished roll or k3s move: the move from the installed BOM then has
+// machines or seed rows, and Classify's pair gate refuses the third-party rows. Then nothing a run of the unfinished
+// upgrade has reached is rendered otherwise under cur: the seed's k3s, the node image's templates and the roll's step
+// keep their meaning, and the units the roll has not reached render with cur's cluster chart. A development BOM is
+// never a target, so it carries nothing.
 func carries(from, mid, cur Embedded) bool {
 	if strings.HasSuffix(cur.Release, "-dev") {
 		return false
@@ -417,13 +419,125 @@ func capmoxSwapImpact(to *BOM) string {
 // later ends the reason of every change this release does not make.
 const later = "not supported by this release: "
 
-// thirdPartyMove reports a third-party component an upgrade may move by its chart version, under the rules of the
-// product's own charts (a version whose entry lists the installed one in upgradeFrom: the release read that pair's
-// upgrade notes and compared the render, TestCertManagerMoveRenders) and only in a pair with no seed or machines row.
-// cert-manager alone, by its component and its chart name: the case before it in Classify holds repo, chart name,
-// values, wave and namespace equal to the installed entry.
+// thirdPartyChart is one third-party component an upgrade may move: its cluster, its component name and its chart's
+// name. All three together match: renaming the component would move its ArgoCD Application too (a new name, the old
+// one pruned), which is not a chart move.
+type thirdPartyChart struct {
+	cluster, name, chart string
+}
+
+// thirdPartyMoves are the third-party charts an upgrade may move (docs/managed-services.md, "Third-party chart
+// moves"): cert-manager on the seed and on the platform cluster, and the platform cluster's cilium, CloudNativePG
+// (component cnpg, chart cloudnative-pg), kamaji, kamaji-etcd and proxmox-csi (chart proxmox-csi-plugin). Each moves
+// under the rules of the product's own charts: to a version whose entry lists the installed one in upgradeFrom (the
+// release read that pair's upgrade notes and compared the render, thirdPartyReads and TestThirdPartyMoveRenders in
+// upgrade_chart_test.go), with every other field of the component unchanged and values changed only by the pair's
+// sanctioned delta (thirdPartyDeltas); and only in a pair that changes no k3s, Kubernetes version or node image (the
+// pair gate in Classify). The tenant charts (tenantCharts) are not components and already move as record only. The
+// other third-party charts (argocd, metallb, kamaji-crds, barman-cloud, rustfs) are refused.
+var thirdPartyMoves = []thirdPartyChart{
+	{ClusterSeed, "cert-manager", "cert-manager"},
+	{ClusterWorkload, "cert-manager", "cert-manager"},
+	{ClusterWorkload, "cilium", "cilium"},
+	{ClusterWorkload, "cnpg", "cloudnative-pg"},
+	{ClusterWorkload, "kamaji", "kamaji"},
+	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"},
+	{ClusterWorkload, "proxmox-csi", "proxmox-csi-plugin"},
+}
+
+// thirdPartyMove reports whether thirdPartyMoves allows an upgrade to move c on its cluster.
 func thirdPartyMove(c *Component) bool {
-	return c.Name == "cert-manager" && c.Chart.Name == "cert-manager"
+	return slices.Contains(thirdPartyMoves, thirdPartyChart{c.Cluster, c.Name, c.Chart.Name})
+}
+
+// thirdPartyNames is the list of charts thirdPartyMoves allows, in the table's order, for the reason every other
+// third-party chart is refused with.
+func thirdPartyNames() string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range thirdPartyMoves {
+		if !seen[m.chart] {
+			seen[m.chart] = true
+			out = append(out, m.chart)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// thirdPartyDelta is the values change an allow-listed third-party move may make besides its chart version: the
+// chart (cluster, component and chart name, as thirdPartyMoves), the installed and the target chart versions, and the
+// values the target BOM entry lays over the installed entry's (applyValuesDelta: a leaf replaces the installed one,
+// nil removes an installed key, a map merges key by key).
+type thirdPartyDelta struct {
+	thirdPartyChart
+	from, to string
+	values   map[string]any
+}
+
+// thirdPartyDeltas are the sanctioned values deltas, one row per move that needs one: a third-party chart sometimes
+// reads a value for the move alone (a compatibility version the chart checks while it upgrades, as Cilium's
+// upgradeCompatibility reads the minor it comes from), and the release that moves it then writes that value into the
+// target BOM entry. The value stays in the installed entry after the move, so the next hop's row carries the next
+// value the same way (1.18 -> 1.19 writes "1.18", then 1.19 -> 1.20 writes "1.19" over it). A move the table has no
+// row for changes no values: any other values change, and a delta row for another pair of versions, is refused as
+// before. No move of this release needs one yet: the pin release that does adds its row.
+var thirdPartyDeltas = []thirdPartyDelta{}
+
+// thirdPartyDeltaFor is the values delta sanctioned for the move of chart from version from to version to: nil when
+// the pair has none. A row never matches the same version twice: a values-only change is no move.
+func thirdPartyDeltaFor(c *Component, from, to string) map[string]any {
+	if from == to {
+		return nil
+	}
+	for _, d := range thirdPartyDeltas {
+		if d.thirdPartyChart == (thirdPartyChart{c.Cluster, c.Name, c.Chart.Name}) && d.from == from && d.to == to {
+			return d.values
+		}
+	}
+	return nil
+}
+
+// applyValuesDelta lays over on base as a sanctioned change: a leaf in over replaces the installed one, a nil
+// removes an installed key and a map merges key by key. base is not modified. (mergeValues refuses a disagreeing
+// leaf, which is right for a run's values against the BOM: a delta is the sanction, so it wins.)
+func applyValuesDelta(base, over map[string]any) map[string]any {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for k, v := range over {
+		if v == nil {
+			delete(out, k)
+			continue
+		}
+		if vm, ok := v.(map[string]any); ok {
+			bm, _ := out[k].(map[string]any)
+			out[k] = applyValuesDelta(bm, vm)
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// thirdPartyValuesOK reports whether t's values are the ones an upgrade from f may move t to: equal to the installed
+// entry's, or, for an allow-listed third-party chart, the installed ones with the pair's sanctioned delta laid over
+// them (applyValuesDelta: a delta leaf replaces the installed value, nil removes a key) and nothing else: a value the
+// delta does not name, in the installed entry or in the target, is not a delta and is refused.
+func thirdPartyValuesOK(f, t *Component) bool {
+	if reflect.DeepEqual(f.Values, t.Values) {
+		return true
+	}
+	d := thirdPartyDeltaFor(t, f.Chart.Version, t.Chart.Version)
+	if d == nil || !thirdPartyMove(t) {
+		return false
+	}
+	out := applyValuesDelta(f.Values, d)
+	// A target entry with no values decodes as nil, while a delta that removes the last installed key leaves {}.
+	if len(out) == 0 && len(t.Values) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(out, t.Values)
 }
 
 // certManagerImpact is the impact of a cert-manager row.
@@ -437,6 +551,20 @@ const certManagerImpact = "cert-manager moves to the new chart version. ArgoCD a
 	"is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and cert-manager documents no " +
 	"downgrade; its upgrade guide advises a backup of the cert-manager resources first (kubectl get certificates,issuers,clusterissuers -A -o yaml " +
 	"on the seed and on the platform cluster)."
+
+// thirdPartyImpact is the impact of an allow-listed third-party chart row. cert-manager's is what its release measured
+// and read (certManagerImpact); the others say what the chart's Application move does and name the release notes of
+// the move for what restarts.
+func thirdPartyImpact(c *Component) string {
+	if c.Chart.Name == "cert-manager" {
+		return certManagerImpact
+	}
+	return c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout " +
+		"replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
+		"\"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. " +
+		"No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. " +
+		"There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+}
 
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.
 func k3sVersion(v string) (n [4]int, err error) {
@@ -475,13 +603,16 @@ func slug(v string) string { return strings.ReplaceAll(v, "+", "-") }
 // Classify lists every difference between two BOMs for a move from from to to, each with its class. This release moves
 // a platform only when the BOMs differ in the product's own charts: the release line, the tenant charts, and the charts
 // of our own repository (proxcloud-platform as capi, capi-tenant and platform; proxmox-kamaji-cluster as pc-platform)
-// at a version whose entry lists the old one in upgradeFrom; in cert-manager (thirdPartyMove) by the same rule, but
-// only in a pair that changes no k3s, Kubernetes version or node image; and in the seed's k3s, by a patch, a k3s build
-// or one minor up (class seed, with what the run writes on the seed as class site). Everything else is refused with its
-// reason: the seed image, clusterctl and the providers, every other third-party chart, and a component that is added,
-// removed or changed in anything but its chart version. The Kubernetes version (never back, at most one minor up), the
-// node image and, together with a new node image, kube-vip are class machines when the target's cluster chart can
-// order a rollout: the run then replaces every machine of the platform cluster (roll.go).
+// at a version whose entry lists the old one in upgradeFrom; in a third-party chart of thirdPartyMoves by the same rule
+// (cluster, component name and chart name together; values changed only by the pair's sanctioned delta,
+// thirdPartyDeltas), but only in a pair that changes no k3s, Kubernetes version or node image; and in the seed's k3s,
+// by a patch, a k3s build or one minor up (class seed, with what the run writes on the seed as class site). Everything
+// else is refused with its reason: the seed image, clusterctl and the providers, a third-party chart not on the
+// allow-list (with upgradeFrom or not), and a component that is added, removed or changed in anything but its chart
+// version (a feature component marked Feature and one of ours or on the allow-list is added, class added). The
+// Kubernetes version (never back, at most one minor up), the node image and, together with a new node image, kube-vip
+// are class machines when the target's cluster chart can order a rollout: the run then replaces every machine of the
+// platform cluster (roll.go).
 func Classify(from, to *BOM) []PlanChange {
 	out := []PlanChange{}
 	pin := func(name, f, t, class, text string) {
@@ -616,11 +747,13 @@ func Classify(from, to *BOM) []PlanChange {
 			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
 				Impact: "New in this release: the CloudNativePG barman-cloud backup plugin (" + t.Chart.Name + " " + t.Chart.Version + ") is applied in " + namespace + " in its wave, " +
 					"with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."})
-		case f == nil && (t.Feature != "" && (ownPackage(t.Chart.Repo) || t.Feature == FeatureObjectStore) || t.Name == servicesGateway && to.Feature(FeatureObjectStore) != nil):
+		case f == nil && (t.Feature != "" && (ownPackage(t.Chart.Repo) || t.Feature == FeatureObjectStore || thirdPartyMove(t)) || t.Name == servicesGateway && to.Feature(FeatureObjectStore) != nil):
 			// An addition an upgrade makes: a chart rendered only for an installation whose settings ask for its
 			// feature (BOM.For). For every other installation the move changes nothing of it. The object store pair is
 			// a third-party chart (rustfs) and its gateway front follows the same feature: the pair is added together
-			// and the gateway only with both stores declared.
+			// and the gateway only with both stores declared. A third-party operator chart (the DB engines' operators)
+			// is added the same way: it is marked with its feature, and it is on thirdPartyMoves, the allow-list of
+			// third-party charts a release reads and moves.
 			wave := t.Wave
 			feature, setting := t.Feature, t.Feature
 			if setting == FeatureObjectStore || feature == "" {
@@ -635,12 +768,12 @@ func Classify(from, to *BOM) []PlanChange {
 		case f == nil:
 			refuse(t, "", t.Chart.Version, "a component is added to an installed platform only by a later release")
 		case f.Wave != t.Wave || f.Install != t.Install || f.Namespace != t.Namespace || f.Group != t.Group || f.Stateful != t.Stateful ||
-			f.Chart.Repo != t.Chart.Repo || f.Chart.Name != t.Chart.Name || !reflect.DeepEqual(f.Values, t.Values):
+			f.Chart.Repo != t.Chart.Repo || f.Chart.Name != t.Chart.Name || !thirdPartyValuesOK(f, t):
 			refuse(t, f.Chart.Version, t.Chart.Version, "the component's wave, install mode, namespace, node group, chart source or values changed, and a run moves only a chart version")
 		case f.Chart.Version == t.Chart.Version && f.Chart.Digest == t.Chart.Digest:
 		case !ownPackage(t.Chart.Repo) && !thirdPartyMove(t):
 			refuse(t, f.Chart.Version+"@"+f.Chart.Digest, t.Chart.Version+"@"+t.Chart.Digest,
-				"a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager)")
+				"a third-party chart is upgraded only by a later release (this one moves the product's own charts and "+thirdPartyNames()+")")
 		case f.Chart.Version == t.Chart.Version:
 			refuse(t, f.Chart.Digest, t.Chart.Digest, "the same chart version with another digest: a published chart version does not change")
 		case !slices.Contains(t.UpgradeFrom, f.Chart.Version):
@@ -664,7 +797,7 @@ func Classify(from, to *BOM) []PlanChange {
 					"an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
 			}
 			if !ownPackage(t.Chart.Repo) {
-				c.Impact = certManagerImpact
+				c.Impact = thirdPartyImpact(t)
 				thirdParty = append(thirdParty, len(out))
 			}
 			out = append(out, c)

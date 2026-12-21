@@ -489,7 +489,7 @@ test("a platform installed by the release before stays on it: the review says so
   await open(page, "previous")
   await expect(page.getByRole("heading", { name: "The platform stays on release 0.6.0" })).toBeVisible()
   await expect(page.getByText(/carries the platform release 0\.7\.0 and does not move this platform to it/)).toBeVisible()
-  await expect(page.getByRole("list", { name: "Why the upgrade is refused" })).toContainText("workload/cilium: not supported by this release")
+  await expect(page.getByRole("list", { name: "Why the upgrade is refused" })).toContainText("workload/metallb: not supported by this release")
   await expect(page.getByRole("button", { name: /^Upgrade to release/ })).toHaveCount(0)
   await expect(page.getByText(/^Release 0\.6\.0 with Kubernetes/)).toBeVisible()
   await expect(page.getByText("Changes from the installed release 0.6.0")).toBeVisible()

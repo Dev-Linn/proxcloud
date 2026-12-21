@@ -1,0 +1,119 @@
+{
+  "from": {
+    "release": "0.8.1",
+    "sha256": "a635bd88d3c39baf5519344088a6fed8dad8cb2b3c2d324655753e8ec55719b3"
+  },
+  "to": {
+    "release": "0.9.0",
+    "sha256": ""
+  },
+  "allowed": true,
+  "confirm": "upgrade lab to 0.9.0",
+  "changes": [
+    {
+      "name": "release",
+      "from": "0.8.1",
+      "to": "0.9.0",
+      "class": "record only",
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+    },
+    {
+      "name": "tenantCharts.kubernetes",
+      "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.13@sha256:ee05c59f8c91974511334df92b1808fcaf657a7e8a3a5f4a629e1b32853b46b7",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.14@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "class": "record only",
+      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+    },
+    {
+      "cluster": "seed",
+      "name": "capi",
+      "from": "0.1.2",
+      "to": "0.1.3",
+      "class": "chart",
+      "stage": "seed-platform",
+      "wave": 2,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs, and runs the chart's clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "seed",
+      "name": "pc-platform",
+      "from": "0.1.13",
+      "to": "0.1.14",
+      "class": "chart",
+      "stage": "cluster",
+      "wave": 3,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs only the Cluster API objects of the platform cluster that the new chart renders differently. Before any sync the run checks that no machine or bootstrap template is new and that the control plane is unchanged, and fails with unexpected_rollout otherwise: no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "cilium",
+      "from": "1.18.16",
+      "to": "1.18.17",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 0,
+      "impact": "cilium moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
+      "name": "cnpg",
+      "from": "0.29.1",
+      "to": "0.29.2",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 1,
+      "impact": "cnpg moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
+      "name": "proxmox-csi",
+      "from": "0.5.15",
+      "to": "0.5.17",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 1,
+      "impact": "proxmox-csi moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
+      "name": "capi-tenant",
+      "from": "0.1.2",
+      "to": "0.1.3",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs, and runs the chart's clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "workload",
+      "name": "kamaji-etcd",
+      "from": "0.18.1",
+      "to": "0.19.0",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "kamaji-etcd moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
+      "name": "kamaji",
+      "from": "26.11.2-edge",
+      "to": "26.12.3-edge",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 3,
+      "impact": "kamaji moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+    },
+    {
+      "cluster": "workload",
+      "name": "platform",
+      "from": "0.1.2",
+      "to": "0.1.3",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 3,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts."
+    }
+  ],
+  "blocking": []
+}

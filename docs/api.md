@@ -1631,8 +1631,11 @@ are several, `errors.details.problems`.
   - `changes[]` lists every difference of the two BOMs:
     `{cluster, name, from, to, class, stage, wave, impact, blocking}`. `class` is
     `chart` (the run syncs a new chart version in `stage`, at `wave`),
-    `added` (a component the target BOM adds that is rendered only for settings that ask for its feature: the sandbox
-    chart; every other added component is `refused`),
+    `added` (a component the target BOM adds that an upgrade may add: a
+    chart marked `feature` that is rendered only for settings that ask for
+    its feature (of ours, `objectstore`, or a third-party chart on the move
+    allow-list), the `services-gateway` with `objectstore`, and the
+    `barman-cloud` plugin; every other added component is `refused`),
     `record only` (nothing of the platform is synced for it), `refused`, `seed` (the entry `seed.k3s`, from and to a
     k3s version: stage `seed-k3s` replaces k3s on the running seed VM), or `site` (a write on the site outside the
     platform's clusters: the entry `pve-api-rule` above, which is no difference of the BOMs, and next to a `seed`
@@ -1643,17 +1646,26 @@ are several, `errors.details.problems`.
     `blocking`, its reason, instead.
   - `allowed` is false when one change is refused or the target is a `-dev` BOM,
     with each reason in `blocking`. This release moves a platform only when the
-    BOMs differ in `release`, `tenantCharts` and the versions of the product's
+    BOMs differ in `release`, `tenantCharts`, the versions of the product's
     own charts (`proxcloud-platform` as `capi`, `capi-tenant` and `platform`;
-    `proxmox-kamaji-cluster` as `pc-platform`), each new version listing the old
-    one in `upgradeFrom`, and in `seed.k3s` when the target's version is newer by
-    a patch, by a k3s build (`+k3sN`) or by exactly one minor. `seed.k3s` is
+    `proxmox-kamaji-cluster` as `pc-platform`) and an allow-listed third-party
+    chart (`thirdPartyMoves`: cert-manager on the seed and the platform cluster;
+    on the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and
+    `proxmox-csi`), each new version listing the old
+    one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
+    (`thirdPartyDeltas`), and in `seed.k3s` when the target's version is newer by
+    a patch, by a k3s build (`+k3sN`) or by exactly one minor. An allow-listed
+    third-party chart moves only in a pair with no `seed.k3s` or machines row;
+    the tenant charts are record only. An added component is class `added`
+    when it is `barman-cloud`, a chart marked `feature` of ours, with
+    `objectstore`, or on the allow-list, or the `services-gateway` with an
+    `objectstore` component in the BOM. `seed.k3s` is
     refused when the target is older ("k3s never goes back"), more than one minor
     ahead ("one minor at a time: go through 1.<n+1> first"), or the same version
     with another sha256 or URL. Everything else is refused: `kubernetes.version`,
     `kubernetes.nodeImage`, `seed.image`, `images.kubeVip`,
     every `capi.*` provider (`images.capmox` and `images.clusterctl` are `provider
-    image` rows, allowed), every third-party chart, and a
+    image` rows, allowed), every other third-party chart, and a
     component that is added, removed or changed in anything but its chart
     version.
   - `confirm` is the phrase a run that starts the upgrade must carry, present

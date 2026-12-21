@@ -736,14 +736,15 @@ on("GET /admin/platform/installations/:id/plan", ({ params }) => {
 })
 
 // The plan of the move from the previous release to this one, as platformlife.Classify answers it: the preset
-// "upgrade" differs in the product's own charts alone, "previous" also in a third-party chart, which refuses it.
+// "upgrade" differs in the product's own charts alone, "previous" also in a third-party chart not on the move
+// allow-list (metallb), which refuses it.
 // stale: an upgrade toward another release than this one's has started and not finished. With `replace` the plan is
 // the move to this release in its place.
 const stale = (in_: Doc) => !!in_.status.targetBom && in_.status.targetBom.sha256 !== bom.sha256
 function upgradePlan(in_: Doc, replace = false) {
   const release = { name: "release", from: previous.release, to: bom.release, class: "record only", impact: "Nothing is synced for it: the platform's record and the labels of its objects name the new release." }
   const chart = { cluster: "workload", name: "platform", from: "0.1.2", to: "0.1.3", class: "chart", stage: "workload-platform", wave: 3, impact: "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts." }
-  const cilium = { cluster: "workload", name: "cilium", from: "1.18.15", to: "1.18.16", class: "refused", blocking: "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts)" }
+  const refusedChart = { cluster: "workload", name: "metallb", from: "0.15.2", to: "0.15.3", class: "refused", blocking: "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, kamaji, kamaji-etcd, proxmox-csi-plugin)" }
   const refused = preset !== "upgrade" && preset !== "upgradek3s" && preset !== "upgradek8s" && preset !== "replace"
   // What platformlife.Classify lists for a newer seed.k3s, and the route's seed-backup row with its blocking line.
   const k3s = preset !== "upgradek3s" ? [] : [
@@ -785,8 +786,8 @@ function upgradePlan(in_: Doc, replace = false) {
   return {
     from: { release: previous.release, sha256: previous.sha256 }, to: inProgress ? in_.status.targetBom : bomRef, allowed: !refused, ...(inProgress ? { inProgress } : {}),
     ...(refused || inProgress ? {} : { confirm: `upgrade ${in_.name} to ${bom.release}` }),
-    changes: refused ? [release, chart, cilium] : [release, ...k3s, chart],
-    blocking: refused ? [`workload/cilium: ${cilium.blocking}`] : k3s.length && !inProgress ? [noBackup] : [],
+    changes: refused ? [release, chart, refusedChart] : [release, ...k3s, chart],
+    blocking: refused ? [`workload/metallb: ${refusedChart.blocking}`] : k3s.length && !inProgress ? [noBackup] : [],
     ...(k3s.length && !inProgress ? { seedBackup: { id: "seed-backup", status: "warn", message: `The portal cannot see backups of seed VM ${vmid} on store nas-backup of node pve1, so whether one exists there is not known to it. Proxmox lists a backup only to a token that may back up its VM (VM.Backup) or that manages the store (Datastore.Allocate), and by design the portal's tokens hold neither for the seed VM there: this is no sign that a backup is missing. It can see them on store local and sees none there. Before an upgrade that replaces the seed's k3s, check in Proxmox that there is an archive of this seed VM (VMID ${vmid}), made after this seed VM was created and younger than 24 hours (vzdump ${vmid} makes one), then confirm it when you start the upgrade.` } } : {}),
   }
 }

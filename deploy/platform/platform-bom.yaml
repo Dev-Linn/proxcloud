@@ -52,11 +52,16 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # never deleted by a run; upgradeFrom: the versions this entry may replace in place (none = fresh install only;
 # for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
 # for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
-# of the third-party charts only cert-manager's is read, and only for a move listed in certManagerReads there,
-# TestCertManagerMoveRenders; another third-party chart is refused whatever it lists);
-# feature: the component is rendered only for an installation whose settings ask for it, and is the one component an
-# upgrade adds to an installed platform (class added; only a chart of our own for the workload cluster, and only
-# `sandbox`: spec.sandbox with placement shared; with separate the sandbox cluster's own chart installs the same
+# of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
+# platform cluster cilium, cnpg, kamaji, kamaji-etcd, proxmox-csi) may move, and only to a version whose move is
+# listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go, TestThirdPartyMoveRenders); a
+# values change in such a move needs a row in thirdPartyDeltas (plan.go); another third-party chart is refused
+# whatever it lists);
+# feature: the component is rendered only for an installation whose settings ask for it. A component marked
+# feature is added to an installed platform as class added when its chart is ours, or has feature objectstore, or
+# is on thirdPartyMoves above; the services-gateway is added with the objectstore feature, and barman-cloud
+# without one (in cnpg's namespace); every other addition is refused. `sandbox`: spec.sandbox with placement
+# shared; with separate the sandbox cluster's own chart installs the same
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
 # separate needs tenantCharts.kubernetes at 0.1.20 or newer, the first that lets Cilium's operator start on the

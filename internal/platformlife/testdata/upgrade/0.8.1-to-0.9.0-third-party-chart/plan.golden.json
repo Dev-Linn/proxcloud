@@ -7,7 +7,8 @@
     "release": "0.9.0",
     "sha256": ""
   },
-  "allowed": false,
+  "allowed": true,
+  "confirm": "upgrade lab to 0.9.0",
   "changes": [
     {
       "name": "release",
@@ -46,10 +47,12 @@
     {
       "cluster": "workload",
       "name": "cilium",
-      "from": "1.18.16@sha256:d588295d0f5c6475f140a05da585a5749f992a63493b008ed89535c7f33e2533",
-      "to": "1.18.17@sha256:d588295d0f5c6475f140a05da585a5749f992a63493b008ed89535c7f33e2533",
-      "class": "refused",
-      "blocking": "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager)"
+      "from": "1.18.16",
+      "to": "1.18.17",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 0,
+      "impact": "cilium moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, \"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
     },
     {
       "cluster": "workload",
@@ -72,7 +75,5 @@
       "impact": "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts."
     }
   ],
-  "blocking": [
-    "workload/cilium: not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager)"
-  ]
+  "blocking": []
 }

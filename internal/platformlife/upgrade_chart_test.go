@@ -207,35 +207,40 @@ func TestNodeDeletionTimeoutChangesNoMachine(t *testing.T) {
 	}
 }
 
-// certManagerReads are the cert-manager moves a release read: upstream's upgrade notes for the pair, and the render of
-// TestCertManagerMoveRenders. removed and added are what the new chart stops and starts rendering with the run's values
-// (ArgoCD prunes the removed: cert-manager is not stateful). A BOM pair whose cert-manager row is class chart must be
-// one of them.
-var certManagerReads = []certManagerRead{
+// thirdPartyReads are the third-party chart moves a release read (thirdPartyMoves in plan.go): upstream's upgrade
+// notes for the pair, and the render of TestThirdPartyMoveRenders. A read is one component of one cluster. removed and
+// added are what the new chart stops and starts rendering with the run's values (ArgoCD prunes the removed when the
+// component is not stateful). A BOM pair whose move of an allow-listed third-party chart is class chart must be one of
+// them.
+var thirdPartyReads = []thirdPartyRead{
 	// website content/docs/releases/upgrading/upgrading-1.20-1.21.md lines 8-19: the chart no longer creates the
 	// controller's tokenrequest Role and RoleBinding. Its other two items (Challenge and Order verbs of
 	// cert-manager-edit, the removed ServiceMonitor and PodMonitor values) touch nothing the product sets or uses.
-	{"v1.20.2", "v1.21.3", []string{"rbac.authorization.k8s.io/v1 Role cert-manager/cert-manager-tokenrequest",
+	{ClusterSeed, "cert-manager", "cert-manager", "v1.20.2", "v1.21.3", []string{"rbac.authorization.k8s.io/v1 Role cert-manager/cert-manager-tokenrequest",
+		"rbac.authorization.k8s.io/v1 RoleBinding cert-manager/cert-manager-tokenrequest"}, nil},
+	{ClusterWorkload, "cert-manager", "cert-manager", "v1.20.2", "v1.21.3", []string{"rbac.authorization.k8s.io/v1 Role cert-manager/cert-manager-tokenrequest",
 		"rbac.authorization.k8s.io/v1 RoleBinding cert-manager/cert-manager-tokenrequest"}, nil},
 }
 
-type certManagerRead struct {
-	from, to       string
-	removed, added []string
+type thirdPartyRead struct {
+	cluster, component, chart string
+	from, to                  string
+	removed, added            []string
 }
 
-// certManagerUpstream is the index digest (the sha256 of the archive) of a version no BOM pins yet: the test takes it
-// from upstream, where the chart mirror takes it (deploy/platform/charts-mirror.yaml), until a BOM pins it from the mirror.
-// Empty while every version of certManagerReads is pinned: both come from the mirror by the BOM's digest.
-var certManagerUpstream = map[string]string{}
+// thirdPartyUpstream is the index digest (the sha256 of the archive) of a version no BOM pins yet: the test takes it
+// from upstream, where the chart mirror takes it (deploy/platform/charts-mirror.yaml), until a BOM pins it from the
+// mirror. Keyed "<chart>@<version>"; empty while every version of thirdPartyReads is pinned: both come from the chart
+// mirror by the BOM's digest.
+var thirdPartyUpstream = map[string]struct{ repo, digest string }{}
 
-// The check a release makes of a cert-manager move, as TestUpgradeRollsNoMachine does of the cluster chart: every
-// cert-manager row a BOM pair allows is a move the release read (certManagerReads), and each read move renders with the
-// values a run gives the seed's and the platform cluster's Application at the BOM's Kubernetes version (the chart's
-// values schema and kubeVersion pass), keeps every CRD at the one version v1, served and stored, and stops and starts
-// rendering exactly the objects the release named. Render only: ArgoCD's server-side apply of the CRDs, the
-// startupapicheck Job and the rolling update are what the lab drill shows.
-func TestCertManagerMoveRenders(t *testing.T) {
+// The check a release makes of every allow-listed third-party chart move, as TestUpgradeRollsNoMachine does of the
+// cluster chart: every row a BOM pair allows for a third-party chart on thirdPartyMoves is a move the release read
+// (thirdPartyReads), and each read move renders with the values a run gives the component's Application at the BOM's
+// Kubernetes version (the chart's values schema and kubeVersion pass) and stops and starts rendering exactly the
+// objects the release named. For cert-manager, also: every CRD stays at the one version v1, served and stored.
+// Render only: ArgoCD's server-side apply of the CRDs, the hooks and the rolling update are what the lab drill shows.
+func TestThirdPartyMoveRenders(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
 	if err != nil {
@@ -245,8 +250,17 @@ func TestCertManagerMoveRenders(t *testing.T) {
 	for _, b := range prev {
 		boms = append(boms, b.BOM)
 		for _, c := range Classify(b.BOM, cur) {
-			if c.Name == "cert-manager" && c.Class == ClassChart && !slices.ContainsFunc(certManagerReads, func(m certManagerRead) bool { return m.from == c.From && m.to == c.To }) {
-				t.Errorf("%s to %s moves %s/cert-manager from %s to %s, which no release read: add the move to certManagerReads", b.Release, cur.Release, c.Cluster, c.From, c.To)
+			if c.Class != ClassChart {
+				continue
+			}
+			target := compBOM(cur, c.Cluster, c.Name)
+			if ownPackage(target.Chart.Repo) {
+				continue
+			}
+			if !slices.ContainsFunc(thirdPartyReads, func(m thirdPartyRead) bool {
+				return m.cluster == c.Cluster && m.component == c.Name && m.from == c.From && m.to == c.To
+			}) {
+				t.Errorf("%s to %s moves %s/%s (%s) from %s to %s, which no release read: add the move to thirdPartyReads", b.Release, cur.Release, c.Cluster, c.Name, target.Chart.Name, c.From, c.To)
 			}
 		}
 	}
@@ -261,76 +275,87 @@ func TestCertManagerMoveRenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var values []string // one file per cert-manager Application: the seed's and the platform cluster's
+	byName := map[string]map[string]any{}
 	for _, a := range apps {
-		if str(a, "spec", "source", "chart") == "cert-manager" {
-			f := filepath.Join(t.TempDir(), str(a, "metadata", "name")+".yaml")
-			if err := os.WriteFile(f, yamlDoc(t, dig(a, "spec", "source", "helm", "valuesObject")), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			values = append(values, f)
+		byName[str(a, "metadata", "name")] = a
+	}
+	for _, m := range thirdPartyReads {
+		appName := m.component
+		if m.cluster == ClusterWorkload {
+			appName = ClusterName + "-" + m.component
 		}
-	}
-	if len(values) != 2 {
-		t.Fatalf("%d cert-manager Applications, want the seed's and the platform cluster's", len(values))
-	}
-	for _, m := range certManagerReads {
-		from, to := certManagerChart(t, helm, boms, m.from), certManagerChart(t, helm, boms, m.to)
-		for _, v := range values {
-			old, now := certManagerRender(t, helm, from, v, cur.Kubernetes.Version), certManagerRender(t, helm, to, v, cur.Kubernetes.Version)
-			var removed, added []string
-			for k := range old {
-				if now[k] == nil {
-					removed = append(removed, k)
-				}
+		a, found := byName[appName]
+		if !found {
+			t.Fatalf("release %s renders no Application %s for the read move %s/%s", cur.Release, appName, m.cluster, m.component)
+		}
+		if got := str(a, "spec", "source", "chart"); got != m.chart {
+			t.Fatalf("Application %s is chart %s, the read names %s", appName, got, m.chart)
+		}
+		values := dig(a, "spec", "source", "helm", "valuesObject")
+		if values == nil {
+			values = map[string]any{}
+		}
+		v := filepath.Join(t.TempDir(), appName+".yaml")
+		if err := os.WriteFile(v, yamlDoc(t, values), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		from, to := thirdPartyArchive(t, helm, boms, m.chart, m.from), thirdPartyArchive(t, helm, boms, m.chart, m.to)
+		ns := compBOM(cur, m.cluster, m.component).Namespace
+		old, now := thirdPartyRender(t, helm, from, m.component, ns, m.from, v, cur.Kubernetes.Version, m.chart == "cert-manager"),
+			thirdPartyRender(t, helm, to, m.component, ns, m.to, v, cur.Kubernetes.Version, m.chart == "cert-manager")
+		var removed, added []string
+		for k := range old {
+			if now[k] == nil {
+				removed = append(removed, k)
 			}
-			for k := range now {
-				if old[k] == nil {
-					added = append(added, k)
-				}
+		}
+		for k := range now {
+			if old[k] == nil {
+				added = append(added, k)
 			}
-			slices.Sort(removed)
-			slices.Sort(added)
-			if !slices.Equal(removed, m.removed) || !slices.Equal(added, m.added) {
-				t.Errorf("%s to %s with %s: removed %q, added %q; the release read removed %q, added %q", m.from, m.to, filepath.Base(v), removed, added, m.removed, m.added)
-			}
+		}
+		slices.Sort(removed)
+		slices.Sort(added)
+		if !slices.Equal(removed, m.removed) || !slices.Equal(added, m.added) {
+			t.Errorf("%s/%s %s to %s with %s: removed %q, added %q; the release read removed %q, added %q", m.cluster, m.component, m.from, m.to, filepath.Base(v), removed, added, m.removed, m.added)
 		}
 	}
 }
 
-// certManagerChart is the archive of cert-manager at version: from the chart mirror by the digest a BOM pins, else
-// from upstream with its index digest in certManagerUpstream. Either way once, then from the test chart cache.
-func certManagerChart(t *testing.T, helm string, boms []*BOM, version string) string {
+// thirdPartyArchive is the archive of chart at version: from the chart mirror by the digest a BOM pins, else from
+// upstream with its index digest in thirdPartyUpstream. Either way once, then from the test chart cache.
+func thirdPartyArchive(t *testing.T, helm string, boms []*BOM, chart, version string) string {
 	t.Helper()
 	for _, b := range boms {
 		for _, c := range b.Components {
-			if c.Name == "cert-manager" && c.Chart.Version == version {
+			if c.Chart.Name == chart && c.Chart.Version == version {
 				return pinnedChart(t, c.Chart)
 			}
 		}
 	}
-	digest, ok := certManagerUpstream[version]
+	up, ok := thirdPartyUpstream[chart+"@"+version]
 	if !ok {
-		t.Fatalf("no BOM pins cert-manager %s, and certManagerUpstream names no digest for it", version)
+		t.Fatalf("no BOM pins %s %s, and thirdPartyUpstream names no digest for it", chart, version)
 	}
-	path, _, err := cachedBlob(chartCacheDir(), digest, func() ([]byte, error) {
-		t.Logf("chart cache: pulling cert-manager %s (%s) from upstream", version, digest)
+	path, _, err := cachedBlob(chartCacheDir(), up.digest, func() ([]byte, error) {
+		t.Logf("chart cache: pulling %s %s (%s) from upstream", chart, version, up.digest)
 		dir := t.TempDir()
-		if out, err := exec.Command(helm, "pull", "cert-manager", "--repo", "https://charts.jetstack.io", "--version", version, "-d", dir).CombinedOutput(); err != nil {
+		if out, err := exec.Command(helm, "pull", chart, "--repo", up.repo, "--version", version, "-d", dir).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("%v\n%s", err, out)
 		}
-		return os.ReadFile(filepath.Join(dir, "cert-manager-"+version+".tgz"))
+		return os.ReadFile(filepath.Join(dir, chart+"-"+version+".tgz"))
 	})
-	return chartOrSkip(t, "cert-manager "+version, path, err)
+	return chartOrSkip(t, chart+" "+version, path, err)
 }
 
-// certManagerRender renders chart with values at Kubernetes version kube, by object (objectKey), and fails on a CRD
-// that is not at the one version v1, served and stored.
-func certManagerRender(t *testing.T, helm, chart, values, kube string) map[string]map[string]any {
+// thirdPartyRender renders chart with values at Kubernetes version kube, by object (objectKey), with the release name
+// name and in namespace ns (the Application's releaseName and destination). With v1CRDs (the cert-manager chart, whose
+// CRDs are one version v1 and served and stored) it fails on a CRD that is not, and on a render with no CRD.
+func thirdPartyRender(t *testing.T, helm, chart, name, ns, version, values, kube string, v1CRDs bool) map[string]map[string]any {
 	t.Helper()
-	out, err := exec.Command(helm, "template", "cert-manager", chart, "-n", "cert-manager", "-f", values, "--kube-version", kube).CombinedOutput()
+	out, err := exec.Command(helm, "template", name, chart, "-n", ns, "-f", values, "--kube-version", kube).CombinedOutput()
 	if err != nil {
-		t.Fatalf("helm template %s -f %s --kube-version %s: %v\n%s", filepath.Base(chart), filepath.Base(values), kube, err, out)
+		t.Fatalf("helm template %s %s -f %s --kube-version %s: %v\n%s", name, version, filepath.Base(values), kube, err, out)
 	}
 	objs, crds := map[string]map[string]any{}, 0
 	for _, o := range yamlObjects(t, out) {
@@ -344,12 +369,15 @@ func certManagerRender(t *testing.T, helm, chart, values, kube string) map[strin
 		if len(versions) == 1 {
 			v, _ = versions[0].(map[string]any)
 		}
-		if v["name"] != "v1" || v["served"] != true || v["storage"] != true {
-			t.Errorf("%s: CRD %s has versions %v, want v1 alone, served and stored", filepath.Base(chart), str(o, "metadata", "name"), versions)
+		if v1CRDs && (v["name"] != "v1" || v["served"] != true || v["storage"] != true) {
+			t.Errorf("%s %s: CRD %s has versions %v, want v1 alone, served and stored", name, version, str(o, "metadata", "name"), versions)
 		}
 	}
-	if crds == 0 {
-		t.Fatalf("%s renders no CRD with %s: crds.enabled is gone from the values", filepath.Base(chart), filepath.Base(values))
+	if v1CRDs && crds == 0 {
+		t.Fatalf("%s %s renders no CRD with %s: crds.enabled is gone from the values", name, version, filepath.Base(values))
+	}
+	if len(objs) == 0 {
+		t.Fatalf("%s %s renders no object with %s", name, version, filepath.Base(values))
 	}
 	return objs
 }

@@ -2822,8 +2822,11 @@ pair is a previous BOM under `deploy/platform/previous/` and the BOM of the
 commit. `platformlife.Classify` decides per pair whether the move is allowed:
 the release line, the tenant charts and the versions of the product's own
 charts may differ, and so may the seed's k3s and the Kubernetes version with
-its node image, each by a patch or by one minor up; and cert-manager's version,
-in a pair that changes no k3s, Kubernetes version or node image. `go test
+its node image, each by a patch or by one minor up; and the versions of the
+allow-listed third-party charts (`thirdPartyMoves` in `plan.go`: cert-manager on
+both clusters; `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and `proxmox-csi` on
+the platform cluster), in a pair that changes no k3s, Kubernetes version or node
+image. `go test
 ./internal/platformlife` holds the rest:
 
 - **`upgradeFrom` is a statement the release makes.** A component of the
@@ -2880,18 +2883,21 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   cluster chart then only in the add-on's HelmChartProxy. List a version in
   `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
   chart version needs the comparison from every version it lists.
-- **A cert-manager move was read (`TestCertManagerMoveRenders`).** Every
-  cert-manager row a pair allows must be a move listed in `certManagerReads`
+- **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
+  row a pair allows for a third-party chart on the move allow-list
+  (`thirdPartyMoves` in `plan.go`) must be a move listed in `thirdPartyReads`
   (`upgrade_chart_test.go`), where the release records what it read in
-  upstream's upgrade notes for that pair. The test takes both chart versions
+  upstream's upgrade notes for that pair and what the new chart stops and
+  starts rendering. The test takes both chart versions
   (from the chart mirror by the BOM's digest; a version no BOM pins yet from
   upstream by its index digest; each once, the test chart cache, below),
-  renders each with the values a run gives the
-  seed's and the platform cluster's Application at the BOM's Kubernetes
-  version, requires every CRD at the one version `v1`, served and stored, and
+  renders each with the values a run gives the component's Application at the
+  BOM's Kubernetes version, requires every CRD that the chart renders at the
+  one version `v1`, served and stored (cert-manager), and
   the objects the new chart stops and starts rendering to be exactly the ones
-  listed. List the old version in cert-manager's `upgradeFrom` only with such
-  an entry.
+  listed. List the old version in the chart's `upgradeFrom` only with such
+  an entry, and add a sanctioned values delta to `thirdPartyDeltas` in the
+  same pull request when the move changes a value.
 - **The test chart cache (`chartcache_test.go`).** The three tests above read a
   published chart from the registry once per digest per machine, not once per
   call. The cache is `proxcloud-test-charts` under the user's cache directory
@@ -2909,11 +2915,16 @@ in a pair that changes no k3s, Kubernetes version or node image. `go test
   directory is safe: the next run pulls again.
 - **The plan as the operator reads it (`TestUpgradePlanGolden`).** Goldens under
   `testdata/upgrade/0.8.1-to-<case>/plan.golden.json`: 0.8.1 to a next release
-  with the own charts bumped (allowed), with a third-party chart or a node image
-  bumped next to them (refused), with cert-manager alone (allowed) and with
-  cert-manager next to a k3s or a node image move (refused). They are fixtures, built from the 0.8.1 BOM, and
+  with the own charts bumped (allowed), with an allow-listed third-party chart
+  (`cilium`; and every allow-listed one) bumped next to them (allowed), with a
+  third-party chart not on the allow-list (`metallb`) or a node image bumped
+  next to them (refused), with cert-manager alone (allowed), with an allow-listed
+  third-party chart next to a k3s move (refused) and with cert-manager next to a
+  k3s or a node image move (refused). They are fixtures, built from the 0.8.1 BOM, and
   do not move with the BOM on `main`. `TestClassifyRefuses` has one case per kind
-  of refused entry.
+  of refused entry; `TestThirdPartyMovesPlan`, `TestThirdPartyValuesDelta`,
+  `TestThirdPartyFeatureAddition` and `TestThirdPartyMoveAllowList` hold the
+  allow-list, the values delta and the feature-add path.
 - **A `-dev` BOM is never a target.** The BOM on `main` is refused as a target
   until the release commit drops `-dev`.
 
@@ -2934,12 +2945,16 @@ What a release must do when it changes a pin, before its tag:
    BOM and never ahead of it (the kubectl in the clusterctl image follows the
    second one and is supported one minor from the API server).
 3. cert-manager: read upstream's upgrade notes for the pair (one minor at a
-   time), add the move to `certManagerReads`, and list the old version in
+   time), add the move to `thirdPartyReads`, and list the old version in
    `upgradeFrom` of both entries. A release that also moves k3s, Kubernetes or
    the node image refuses it: move cert-manager in a release of its own.
-4. Any other pin (an image, a provider, another third-party chart): every platform of
-   an earlier release is refused the move. Say so in the release notes; the
-   platforms keep working on their BOM.
+4. Any other third-party chart: only one on the move allow-list (`thirdPartyMoves`: `cilium`, `cnpg`,
+   `kamaji`, `kamaji-etcd`, `proxmox-csi` on the platform cluster) moves in an upgrade. Read upstream's upgrade notes
+   for the pair, add it to `thirdPartyReads` in `upgrade_chart_test.go`, list the old version in its `upgradeFrom`,
+   and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value; a release that also
+   moves k3s, Kubernetes or the node image refuses it like cert-manager. A third-party chart not on the allow-list,
+   and any other pin (an image, a provider): every platform of an earlier release is refused the move. Say so in
+   the release notes; the platforms keep working on their BOM.
 5. Read the plan the release gives a platform of each earlier release: on a
    build of the release commit, `GET …/plan` of such an installation, or
    `PlanFor` in a test.
@@ -3585,7 +3600,7 @@ The pairs of the BOM on `main` before the candidate (the eleven below and 0.10.1
 `tenantCharts.kubernetes` and `pc-platform` 0.1.15 to 0.1.16, five. The nine BOMs on Kubernetes 1.35.10 are refused:
 the pair moves k3s, Kubernetes and the node image too, and both cert-manager rows carry the pair gate's sentence.
 `TestPreviousBOMsMoveCertManager` states each answer by name; `TestUpgradeRollsNoMachine` compares the three allowed
-pairs and passes, `TestCertManagerMoveRenders` pulls both cert-manager versions from the mirror by digest and
+pairs and passes, `TestThirdPartyMoveRenders` pulls both cert-manager versions from the mirror by digest and
 passes, and `TestPreviousBOMsMoveAsTheirPinsDiffer` holds each allowed pair to its split (2026-11-21). A development BOM carries nothing:
 on a build of `main`, an installation that stands in the replacement of its machines toward 0.10.1-rc.1,
 0.10.1-rc.2 or 0.10.1 goes on to that target with a Retry, by the kept file, with nothing to confirm
