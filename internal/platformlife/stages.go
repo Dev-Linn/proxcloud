@@ -834,6 +834,16 @@ func (x *acq) removeSeed(ctx context.Context) error {
 				items = append(items, *it)
 			}
 		}
+		tokens, err := x.removePlatformTokens(ctx)
+		if err != nil {
+			return err
+		}
+		// A token already gone is what a Remove with nothing built leaves: not noted, so the stage stays skipped.
+		for _, it := range tokens {
+			if it.State != "gone" {
+				items = append(items, it)
+			}
+		}
 		if len(items) == 0 {
 			return errSkipped
 		}
@@ -874,6 +884,14 @@ func (x *acq) removeSeed(ctx context.Context) error {
 			items = append(items, *it)
 		}
 	}
+	// And after the seed and its CD, which the CAPI token deletes: the two platform tokens the root command of step 2
+	// made for this installation, with the comment mark it gave them. A token already gone (or of another comment) is
+	// noted and nothing is sent for it.
+	tokens, err := x.removePlatformTokens(ctx)
+	if err != nil {
+		return err
+	}
+	items = append(items, tokens...)
 	return x.note(ctx, items...)
 }
 
@@ -883,7 +901,7 @@ func (x *acq) removeSecrets(ctx context.Context) error {
 		*sec = Secrets{ID: sec.ID}
 		in.Status = Status{Phase: in.Status.Phase, Providers: in.Status.Providers} // the rows stay, DISABLED
 		run.Stages[x.si].Items = []StageItem{{ID: "secrets", State: "deleted", Message: "The stored secrets of both tokens, the seed's credential and tokens, the recorded status and the last tenant path test. " +
-			"The tokens themselves still exist in Proxmox, and the provider rows stay, disabled."}}
+			"The provider rows stay, disabled."}}
 	})
 }
 

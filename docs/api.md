@@ -1805,7 +1805,16 @@ are several, `errors.details.problems`.
   and 9, the node templates (`template-<vmid>`: `ok` or `not checked`) and
   machines of stage 7, and in a remove what was deleted, left or not checked
   (`tenants`, one item per machine, `cluster`, `volume-<name>`, `volumes`,
-  `vm-<vmid>`, `cds`, `secrets`). A stage keeps its items when it is done.
+  `vm-<vmid>`, `cds`, `token-capi`, `token-csi`, `secrets`). A stage keeps its items when it is done.
+  A remove deletes the two platform tokens `capmox@pve!capi` and `csi@pve!csi` the root command of
+  step 2 made for the installation, when each carries its comment `proxcloud:<installation id>`, with
+  the ACL rows the portal token may modify (its `ProxCloudKubeToken` `User.Modify` on the group
+  `proxcloud-kube` lets it list and delete the two users' tokens; the rows on `/`, `/pool/proxcloud-system`
+  and `/pool/proxcloud-seed` are not listed to it and stay in Proxmox's `user.cfg` until its next write,
+  harmless lines Proxmox warns about; the next install's root command makes that write); a token with
+  another comment is left and its item says so; a token already gone is `gone`; a portal token that
+  may not list them is `not checked`. Any other failure is `platform_token_delete_failed` at
+  `remove-seed`.
   On a run that replaces machines stage 7 has `progress` `step n of m`, one item per machine with its unit and
   where it stands, and the receipt field `rollChecked` (the last step whose comparison was read). A Node object
   the run deleted because no Machine owned it is the item `node/<name>` with state `deleted`, kept until the run

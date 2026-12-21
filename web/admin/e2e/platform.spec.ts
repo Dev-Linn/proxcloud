@@ -472,8 +472,10 @@ test("Remove asks for the typed name and sends the confirmation only for the for
   await expect(page.locator(":focus")).toHaveText("Removal")
   await shot(page, "removing")
   await expect(page.getByText("Managed services “lab” were removed")).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByLabel("token removal commands", { exact: true })).toContainText("pveum user token remove capmox@pve capi")
-  await expect(page.getByLabel("token removal commands", { exact: true })).toContainText("pveum user token remove csi@pve csi")
+  await expect(page.getByText(/The two platform tokens this installation made were deleted from Proxmox/)).toBeVisible()
+  // The finished removal keeps its stages and their items: a token left in place (or not checked) is named there.
+  await expect(stages.locator('[data-stage="remove-seed"]')).toContainText("2 items")
+  await expect(stages.locator('[data-stage="remove-seed"]')).toContainText("capmox@pve!capi")
   await expect(page.getByRole("button", { name: "Remove managed services" })).toHaveCount(0)
   // The header follows the stored phase, not the live answer of the ready page; and what was built is forgotten, so
   // the settings are a draft again.

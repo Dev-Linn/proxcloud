@@ -1,7 +1,9 @@
 package pve
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"os"
 	"os/exec"
@@ -231,4 +233,57 @@ func TestEnrollScriptRuns(t *testing.T) {
 			t.Errorf("a token was changed:\n%s", calls)
 		}
 	})
+}
+
+// The reinstall path: a platform Remove deletes the two tokens the root command of step 2 minted for the old
+// installation (RevokePlatformTokens, comment mark proxcloud:<old id>). A new installation on the same Proxmox cluster
+// then runs its own root command: the tokens of the fixed ids are absent, so it stops on nothing and mints them anew
+// under its own mark. Had Remove left them, the same command would stop on both (still marked for the old
+// installation, and the portal holds no secret for the new one).
+func TestReinstallEnrollsAfterRemoveDeletedTheTokens(t *testing.T) {
+	const oldID, newID = "pi-0a1b2c3d", "pi-11112222"
+	f, c := platformTokensPVE(t, map[string]string{
+		CAPITokenID: PlatformTokenMarker(oldID),
+		CSITokenID:  PlatformTokenMarker(oldID),
+	}, nil, nil)
+	res, err := c.RevokePlatformTokens(context.Background(), oldID)
+	if err != nil || len(res) != 2 || res[0].State != PlatformTokenDeleted || res[1].State != PlatformTokenDeleted {
+		t.Fatalf("Remove: %+v, %v", res, err)
+	}
+	// The tokens Proxmox lists after the Remove, as the root command of step 2 reads them (pveum user token list):
+	// every live token of the two users, with its comment. The fake keeps a deleted token out of f.tokens, as PVE
+	// lists none; the rows of the deleted tokens that the portal token could not modify stay as dead lines (they stop
+	// nothing: the root command reads pveum user token list, not acl list).
+	lists := map[string]string{}
+	for _, user := range []string{"capmox@pve", "csi@pve"} {
+		live := []map[string]any{}
+		for _, token := range f.tokens {
+			if u, name, _ := cutToken(token); u == user {
+				live = append(live, map[string]any{"tokenid": name, "comment": f.comments[token]})
+			}
+		}
+		b, _ := json.Marshal(live)
+		lists[user] = string(b)
+	}
+	out, calls, err := runEnroll(t, Enrollment{InstallationID: newID}, lists)
+	if err != nil {
+		t.Fatalf("the new installation's root command failed: %v\n%s", err, out)
+	}
+	enrolled := payload(t, out)
+	if strings.Contains(out, "STOP:") || enrolled == "" || !strings.Contains(enrolled, "1:"+newID+":") {
+		t.Fatalf("the new installation did not enroll cleanly: payload %q\n%s", enrolled, out)
+	}
+	if !strings.Contains(calls, "user token add capmox@pve capi --privsep 1 --comment "+PlatformTokenMarker(newID)) ||
+		!strings.Contains(calls, "user token add csi@pve csi --privsep 1 --comment "+PlatformTokenMarker(newID)) {
+		t.Errorf("the new tokens were not minted with the new mark:\n%s", calls)
+	}
+	// Control: without the Remove (tokens left under the old mark), the same command stops before any change.
+	left := map[string]string{
+		"capmox@pve": `[{"tokenid":"capi","privsep":1,"comment":"` + PlatformTokenMarker(oldID) + `"}]`,
+		"csi@pve":    `[{"tokenid":"csi","privsep":1,"comment":"` + PlatformTokenMarker(oldID) + `"}]`,
+	}
+	if out, calls, err := runEnroll(t, Enrollment{InstallationID: newID}, left); err == nil || !strings.Contains(out, "STOP: the token "+CAPITokenID) ||
+		strings.Contains(calls, "user token add") {
+		t.Fatalf("a token left by an earlier installation must stop the new command: err %v\n%s\n%s", err, out, calls)
+	}
 }

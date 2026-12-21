@@ -820,8 +820,10 @@ export default function PlatformPage() {
   if (list.error) return <>{header}<ErrorNote title="Managed services could not be read" error={list.error} /></>
 
   const ready = phase === "ready"
-  // The last run is shown until it succeeded: after that the Ready or the Removed card says what there is to say.
-  const showRun = !!stored && !!run.data && !((ready || phase === "removed") && run.data.state === "succeeded")
+  // The last run is shown until it succeeded: after that the Ready card says what there is to say. A finished removal
+  // keeps its run card: its stages and items are what the removed card points to (a token left in place, one not
+  // checked).
+  const showRun = !!stored && !!run.data && !(ready && run.data.state === "succeeded")
   return (
     <>
       {header}
@@ -834,9 +836,8 @@ export default function PlatformPage() {
         {ready && stored ? <Ready installation={stored} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={services.data?.data ?? []} /> : null}
         {phase === "removed" && stored ? (
           <Section title={`Managed services “${stored.name}” were removed`} state="removed">
-            <p className="text-sm">The two tokens are yours to end. Run this as root on one Proxmox node:</p>
-            <CopyBlock text={"pveum user token remove capmox@pve capi\npveum user token remove csi@pve csi"} label="token removal commands" />
-            <p className="text-sm text-muted-foreground">To install again, go through the steps below. Both token secrets must be pasted again.</p>
+            <p className="text-sm">The two platform tokens this installation made were deleted from Proxmox, with the ACL rows the portal token may modify (the remaining rows of those tokens stay as harmless lines in Proxmox's user.cfg until its next write, which the next install's root command makes). A token that was not this installation's, or one the portal token could not check, was left in place and is named under the removal's stages below, with the command that removes it.</p>
+            <p className="text-sm text-muted-foreground">To install again, go through the steps below: the root command of step 2 makes the two tokens anew and prints the PC-ENROLL line; no token has to be removed by hand.</p>
           </Section>
         ) : null}
         {showRun ? (

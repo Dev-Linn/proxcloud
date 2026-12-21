@@ -72,7 +72,9 @@ const (
 	CodeObjectStorePreserved = "object_store_preserved"
 	// CodeVolumeDeleteFailed: a recorded volume of the platform could not be deleted at Remove.
 	CodeVolumeDeleteFailed = "volume_delete_failed"
-	CodeCredentialsMissing = "credentials_missing"
+	// CodePlatformTokenDeleteFailed: a platform token (capmox@pve!capi or csi@pve!csi) could not be listed or deleted at Remove.
+	CodePlatformTokenDeleteFailed = "platform_token_delete_failed"
+	CodeCredentialsMissing        = "credentials_missing"
 	// CodeSeedLost: a seed that became ready is gone or no longer ours. It is never rebuilt automatically, because a
 	// new, empty seed would orphan the workload's Cluster API state.
 	CodeSeedLost = "seed_lost"

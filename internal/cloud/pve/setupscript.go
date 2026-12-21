@@ -134,7 +134,7 @@ func setupScript(tokenID string, gpu bool, importStorage string, managed []Manag
 		line("# the two platform tokens have fixed ids. One that exists and was not made for this installation may be in use by")
 		line("# something else: this command never deletes or changes it, and stops here, before it changes anything")
 		line("PC_INSTALL=%s", q(enroll.InstallationID))
-		line("PC_MARK=%s", q("proxcloud:"+enroll.InstallationID))
+		line("PC_MARK=%s", q(PlatformTokenMarker(enroll.InstallationID)))
 		line("pc_state() { # user token-name: absent, ours (the comment is PC_MARK) or foreign")
 		line(`  pveum user token list "$1" --output-format json 2>/dev/null | perl -MJSON::PP -e %s "$2" "$PC_MARK"`, q(tokenState))
 		line("}")

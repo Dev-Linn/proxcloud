@@ -229,6 +229,10 @@ function tick(run: Doc): Doc {
     Object.assign(s, { startedAt: t(i), deadline: t(i + 1800), progress: PROGRESS[s.id] })
     if (s.id === "validate") s.items = checks(in_).map((c) => ({ id: c.id, state: c.status, message: c.message }))
     if (s.id === "seed-vm") s.receipt = { vmid: 9100, name: `pc-seed-${in_.id}`, generation: 1 }
+    if (s.id === "remove-seed") s.items = [
+      { id: "token-capi", state: "deleted", message: "The token capmox@pve!capi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
+      { id: "token-csi", state: "deleted", message: "The token csi@pve!csi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
+    ]
     if (s.id === run.failAt) {
       Object.assign(s, { state: "failed", finishedAt: t(i + 1), retries: 3, code: "seed_api_unreachable", message: `The seed's API at ${in_.spec.seed.address}:6443 did not answer in time: dial tcp: i/o timeout.` })
       end("failed", "failed", s.code, s.message)

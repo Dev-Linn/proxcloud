@@ -263,13 +263,19 @@ type fakePVE struct {
 	probe   *probeEnv // the tenant path test's routes (tenantprobe_test.go)
 	keepVM  bool      // a VM delete is refused
 	// Pools made, ACL writes ("<path> <role> <token> delete=<0|1>") and tokens ("<user>!<name>") that exist, as the
-	// sandbox code writes them; refuseACL answers the next ACL write with 403.
-	pools     []string
-	acl       []string
-	tokens    []string
-	refuseACL bool
-	failed    []string // the requests of the above that Proxmox answered with a 500
-	maxMem    int64    // every node's memory in bytes (0: the nodes report none)
+	// sandbox code writes them; refuseACL answers the next ACL write with 403. tokenComments holds each token's
+	// comment (my comment is the mark the root command of step 2 puts on the platform tokens), and refuseTokenList /
+	// refuseTokenDelete answer the token list / delete of a user with 403 (a portal token without User.Modify).
+	pools             []string
+	acl               []string
+	tokens            []string
+	tokenComments     map[string]string
+	refuseTokenList   map[string]bool
+	refuseTokenDelete map[string]bool
+	deny              map[string]int // "METHOD path" → a permanent status answered every time (a refused or failed delete)
+	refuseACL         bool
+	failed            []string // the requests of the above that Proxmox answered with a 500
+	maxMem            int64    // every node's memory in bytes (0: the nodes report none)
 	// The sandbox fence's generations in the cluster firewall (security groups and IP sets by name, each with the
 	// sandbox comment), and the datacenter firewall's switch.
 	fwGroups, fwSets []string
@@ -433,6 +439,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		delete(f.failOnce, r.Method+" "+path)
 		w.WriteHeader(http.StatusInternalServerError)
 		fmt.Fprint(w, body)
+		return
+	}
+	if st, ok := f.deny[r.Method+" "+path]; ok {
+		w.WriteHeader(st)
+		fmt.Fprint(w, `{"data":null,"message":"fake: denied"}`)
 		return
 	}
 	_ = r.ParseForm()
@@ -769,18 +780,33 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 			f.tokens = append(f.tokens, id)
 			data(map[string]any{"full-tokenid": id, "value": "minted-" + strings.TrimPrefix(parts[1], "/") + "-secret-0001"})
 		case http.MethodDelete:
+			if f.refuseTokenDelete[parts[0]] {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"data":null,"message":"Permission check failed (/access/groups/proxcloud-kube, User.Modify)"}`)
+				return
+			}
 			if !slices.Contains(f.tokens, id) {
 				f.failed = append(f.failed, "DELETE "+path)
 				pveDies(w, fmt.Sprintf("no such token '%s' for user '%s'", strings.TrimPrefix(parts[1], "/"), parts[0]))
 				return
 			}
 			f.tokens = slices.DeleteFunc(f.tokens, func(t string) bool { return t == id })
+			delete(f.tokenComments, id)
 			data(nil)
 		default:
+			if f.refuseTokenList[parts[0]] {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"data":null,"message":"Permission check failed (/access/groups/proxcloud-kube, User.Modify)"}`)
+				return
+			}
 			list := []any{}
 			for _, t := range f.tokens {
 				if user, name, _ := strings.Cut(t, "!"); user == parts[0] {
-					list = append(list, map[string]any{"tokenid": name})
+					item := map[string]any{"tokenid": name}
+					if c, ok := f.tokenComments[t]; ok {
+						item["comment"] = c
+					}
+					list = append(list, item)
 				}
 			}
 			data(list)

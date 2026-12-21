@@ -776,6 +776,7 @@ const CODE_ACTION: Record<string, string> = {
   machine_delete_stuck: "Delete the VM named in the message in Proxmox, then start Remove again.",
   tenants_exist: "Tenant clusters or databases still run on the platform. Delete them, then start Remove again.",
   volume_delete_failed: `Check ${CSI_TOKEN} and the storage named in the message, then start Remove again.`,
+  platform_token_delete_failed: "Proxmox did not list or delete the platform tokens through the portal token. Check that the portal token can create and delete the tokens of the two users, then start Remove again.",
   credentials_missing: "Run the root command of step 2 and paste the PC-ENROLL line it prints, then Retry.",
   stage_unavailable: "This release cannot run this stage for this installation.",
   platform_disabled: "Turn managed services on with ./proxcloud-up.sh install --managed-services.",

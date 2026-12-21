@@ -2376,6 +2376,7 @@ stage is still trying.
 | `sandbox_access_failed` | 7 | Proxmox refused pool `proxcloud-sbx`, the ACL row of the sandbox group or the token of the sandbox cluster. The portal token writes them with the rights the setup scripts gave it. Nothing of the cluster was changed | The Check's `sandbox` row names what is missing: run the managed-services script again as root on a node, then **Retry** |
 | `machine_delete_stuck` | Remove | Cluster API is still deleting machines after 45 minutes, or (missing seed) a tagged VM could not be stopped or deleted | Delete the VM the message names in Proxmox, **Remove again** |
 | `volume_delete_failed` | Remove | A recorded volume could not be deleted with the CSI token | Check `csi@pve!csi` and the storage the message names, **Remove again** |
+| `platform_token_delete_failed` | Remove | A platform token (`capmox@pve!capi` or `csi@pve!csi`) could not be listed or deleted through the portal token (Proxmox did not answer, or answered an error other than a refusal). What was deleted is noted; a refusal (403) is `not checked`, not this code | Check that the portal token holds `User.Modify` on `/access/groups/proxcloud-kube` (the Check's `privileges:kubemint` row, and `mint-scope` for a user outside the group) and that Proxmox answers, then **Remove again** |
 | `<stage>_timeout` | any | A stage's time limit passed while it had stored no code, for example `validate_timeout` | **Retry** |
 
 A failed permission, network or ISO store check has no code of its own: it ends stage 1 as
@@ -2430,13 +2431,29 @@ The run:
 5. deletes the seed VM (only when its VMID, pool and name are this installation's and no tag names
    another one) and every `pcplat-<id>-*` CD; then every vnet with this installation's alias
    (a network of mode `routed`, also one the settings no longer name) with its subnet, and the
-   zone `pcplat` when no other vnet is in it, with one SDN Apply;
+   zone `pcplat` when no other vnet is in it, with one SDN Apply; then the two platform tokens,
+   `capmox@pve!capi` and `csi@pve!csi`, **when each carries this installation's comment mark**
+   `proxcloud:<installation id>` (the mark the root command of step 2 puts on the tokens it made),
+   each with the ACL rows the portal token may modify (the rows of `/`, `/pool/proxcloud-system` and
+   `/pool/proxcloud-seed` are not listed to the portal token and stay as harmless lines in Proxmox's
+   `user.cfg`, which Proxmox warns about until it next writes that file — the next install's root
+   command does). A token of that fixed id with another comment (or none) is not this
+   installation's and is left in place, with the `pveum user token remove` command in the stage's
+   item. A token already gone sends no delete and is noted `gone`, so a Remove started again reads
+   the same; a portal token that may not list them (no `User.Modify` on `/access/groups/proxcloud-kube`;
+   the Check's `privileges:kubemint` and `mint-scope` rows name it)
+   notes them `not checked` and does not fail the Remove;
 6. wipes the stored secrets, the recorded status and the last tenant path test.
 
-Afterwards the page prints the two `pveum user token remove` commands; ending the tokens is yours to
-do. Remove leaves in place: the tokens, users, roles, ACL rows and pools of the script; the two
+Because the two tokens the install's root command made are gone, a new install on the same Proxmox
+cluster runs its own root command and enrolls: that command stops only on a token of the fixed id
+whose comment is not its own and whose secret the portal does not hold. Remove leaves in place: the
+users, roles, the ACL rows of the script that are not of the two deleted tokens (and the rows of the
+deleted tokens the portal token could not modify, which stay as harmless lines in `user.cfg` until the
+next install's root command writes it) and pools of the script; the two
 provider rows, disabled; the image templates in `pc-templates`; and the installation record in phase
-`removed`, from which the same steps install again (both secrets must be pasted again).
+`removed`, from which the same steps install again (both secrets must be pasted again — the root
+command makes them anew and prints the `PC-ENROLL` line).
 
 A Remove deletes no rule of the cluster firewall, except the installation's own rule for the Proxmox
 API, and takes none of the blocked networks a save added off the provider. The provider's `proxcloud:isolation` or
@@ -2462,6 +2479,7 @@ The stages of a Remove list what happened, and the list stays on the finished ru
 | | `vm-<vmid>` (seed gone) | `deleted`: a tagged VM the run deleted itself. `left`: a VM of the pool it did not delete |
 | `remove-seed` | `vm-<vmid>` | `gone`: Proxmox no longer has the seed VM; it was deleted with its disk and firewall rules, by this run or an earlier Remove. `left`: the VM at that VMID is not this installation's seed |
 | | `cds` | `gone`: no `pcplat-<id>-*` CD is on the ISO store |
+| | `token-capi`, `token-csi` | `deleted`: the platform token carried this installation's comment mark and was deleted, with the ACL rows the portal token may modify (the rows on `/`, `/pool/proxcloud-system` and `/pool/proxcloud-seed` are not listed to it and stay as harmless lines in `user.cfg` until its next write, which the next install's root command makes). `gone`: Proxmox has no such token. `left`: the token exists with another comment and was not touched (the item names the `pveum user token remove` command). `not checked`: the portal token lacks `User.Modify` on `/access/groups/proxcloud-kube` (the Check's `privileges:kubemint` row names what to run; `mint-scope` for a user outside the group) |
 | `remove-secrets` | `secrets` | `deleted`: the stored token secrets, the seed's credential, the recorded status and the last tenant path test |
 
 **The option "Go on even when the seed VM is gone or the platform cluster does not answer"** sends

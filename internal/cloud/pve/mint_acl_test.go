@@ -19,10 +19,11 @@ import (
 // rights intersected with its own), and an ACL write by PVE::RPCEnvironment::check_perm_modify (Permissions.Modify on
 // the path, or Datastore.Allocate on a store, or Pool.Allocate on a pool), refused in PVE's words.
 type mintPVE struct {
-	acl    []ACLEntry
-	roles  map[string][]string
-	tokens []string // the tokens created and not deleted
-	gone   []string // the tokens deleted
+	acl      []ACLEntry
+	roles    map[string][]string
+	tokens   []string          // the tokens created and not deleted
+	comments map[string]string // token id → comment, as GET /access/users/{user}/token lists it
+	gone     []string          // the tokens deleted
 }
 
 // dead are the rows of deleted tokens. PVE keeps them as "acl:" lines of user.cfg until the file is written again,
@@ -132,6 +133,18 @@ func (f *mintPVE) serve(w http.ResponseWriter, r *http.Request) {
 		for _, a := range f.acl {
 			if ok, _ := f.mayModify(caller, a.Path); ok && !slices.Contains(f.gone, a.UGID) {
 				rows = append(rows, a)
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"data": rows})
+		_, _ = w.Write(b)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/access/users/") && strings.HasSuffix(path, "/token"):
+		// GET /access/users/{user}/token: the user's live tokens. The portal token reaches capmox@pve and csi@pve
+		// through proxcloud-kube (User.Modify, ManagedACLs).
+		user := strings.TrimSuffix(strings.TrimPrefix(path, "/access/users/"), "/token")
+		rows := []map[string]any{}
+		for _, t := range f.tokens {
+			if u, name, _ := strings.Cut(t, "!"); u == user {
+				rows = append(rows, map[string]any{"tokenid": name, "comment": f.comments[t]})
 			}
 		}
 		b, _ := json.Marshal(map[string]any{"data": rows})
