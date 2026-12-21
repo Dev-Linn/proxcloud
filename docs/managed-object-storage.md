@@ -33,6 +33,11 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
 
+Installation saves reject newly enabled settings with invalid claim sizes or a storage profile other than `std`,
+also when a save enables a block on an installation that had none. An otherwise valid API `PUT` that edits other
+fields or only `tls` can retain invalid claim settings from an earlier release. The console may block submission
+when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
+
 An enabled block keeps its settings: a save may change only `tls`, and every other diff answers `409
 object_store_preserved`. Sizes cannot be changed or shrunk on an enabled pair. Switching the block off is a
 separate, approved step: the API takes `deleteData: "delete the data"` after the operator's own backup
@@ -160,6 +165,7 @@ which is on the same host storage.
   with repeated or leading slashes are normalised by the store.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
 - **Settings cannot change on an enabled pair** except the certificate source; the two claims cannot be enlarged.
+  Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
 - **Single site.** The provider is the installation's own gateway; no cross-site replication.
 
 ## Upgrade
@@ -177,6 +183,14 @@ none.
   keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
+- **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or
+  `internalCapacityGiB` is outside 1 to 65536 GiB, or whose `storageProfile` is not `std`. The portal upgrade keeps
+  it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls`; the console
+  may block TLS edits on an invalid block. Apply preflight names each invalid field, and new applies stop at
+  validation, including certificate changes and upgrades (including the seed part). A resumed run that already
+  passed validation does not repeat that stage. The settings cannot be corrected on an enabled pair.
+  Before upgrading the portal, read `spec.objectStore` (`GET /api/v1/admin/platform/installations/{id}`); if it
+  holds such settings, contact the maintainers before you upgrade.
 - **Removing or switching off**: refused while the pair is enabled; the API takes `deleteData: "delete the data"`
   (an operator's own backup first). An apply with the approval deletes the store Applications and the recorded
   volumes; a Remove with it deletes the volumes with the CSI token.

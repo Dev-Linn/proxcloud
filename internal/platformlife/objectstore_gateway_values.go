@@ -112,9 +112,6 @@ func storeGatewayValues(b *BOM, in *Installation, siteDomain, image string) (nam
 		return "", nil, errors.New("platform: invalid installation for the gateway preview")
 	}
 	s := in.Spec.ObjectStore
-	if _, ok := s.storePairBytes(); !ok {
-		return "", nil, errors.New("platform: both stores need explicit capacities on std")
-	}
 	domain := strings.TrimSuffix(strings.TrimSpace(siteDomain), ".")
 	if !s.PathStyle || len(domain) > 250 || !storeSiteDomain.MatchString(domain) || s.Host != "s3."+domain {
 		return "", nil, errors.New("platform: expected path-style S3 at the site hostname")

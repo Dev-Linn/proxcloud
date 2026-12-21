@@ -357,7 +357,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	defaultPortalURL(&in.Spec, h.apiBaseURL)
 	in.Normalize()
 	var problems []string
-	if err := in.Validate(); err != nil {
+	if err := in.ValidateForSave(stored); err != nil {
 		problems = strings.Split(err.Error(), "\n")
 	}
 	problems = append(problems, in.ArgoSourceProblems(stored)...)
