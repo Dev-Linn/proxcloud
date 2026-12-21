@@ -34,11 +34,12 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
 
-// fakeJobs is the job store: every Checkpoint from the loseAt-th on (and every Renew after it) reports a lost lease
-// without running its function, as a commit that fails its lease check rolls back.
+// fakeJobs is the job store: loseAt counts checkpoints; loseWhen can target a persisted boundary. Once lost,
+// Checkpoint and Renew report lease loss without running the checkpoint function.
 type fakeJobs struct {
 	mu          sync.Mutex
 	loseAt      int
+	loseWhen    func() bool
 	checkpoints int
 	lost        bool
 	renewErr    error // what Renew answers while the lease is not lost
@@ -61,7 +62,7 @@ func (f *fakeJobs) Renew(context.Context, *durablejobs.Job, time.Duration) error
 func (f *fakeJobs) Checkpoint(ctx context.Context, _ *durablejobs.Job, fn func(context.Context) error) error {
 	f.mu.Lock()
 	f.checkpoints++
-	if f.loseAt > 0 && f.checkpoints >= f.loseAt && !f.lost {
+	if !f.lost && ((f.loseAt > 0 && f.checkpoints >= f.loseAt) || (f.loseWhen != nil && f.loseWhen())) {
 		f.lost = true
 		if f.onLose != nil {
 			f.onLose()
@@ -805,9 +806,10 @@ type fakeSeed struct {
 	deny      []denial // answered to the service account's next requests, one each, instead of serving them
 	calls     []string
 	// A small Kubernetes for the service account: objects by URL path, lists by collection path and label selector.
-	objs     map[string]map[string]any
-	extra    map[string]bool // more tokens that are the service account's (rotated ones)
-	unsynced map[string]bool // Applications ArgoCD does not sync
+	objs          map[string]map[string]any
+	listEnvelopes map[string]map[string]any // optional list envelopes by collection path; items come from the named objects
+	extra         map[string]bool           // more tokens that are the service account's (rotated ones)
+	unsynced      map[string]bool           // Applications ArgoCD does not sync
 	// resources is what ArgoCD's comparison lists per Application (status.resources). pruneOnly are Applications that
 	// stay OutOfSync after a sync that succeeded (they never prune): "current" = the last sync was of the source the
 	// Application has, anything else = it was of an earlier one. applied is every Application apply, <name>@<revision>.
@@ -817,8 +819,9 @@ type fakeSeed struct {
 	syncs     []string       // Applications a sync operation was started on
 	lastOp    map[string]any // the operation of the last one
 	onSync    func(name string)
-	writes    []string // every request of the service account that is not a GET or an access review
-	tokens    []string // TokenRequest tokens, with ttls the seconds each was asked for
+	onRead    func(path string) // observes object GETs under mu
+	writes    []string          // every request of the service account that is not a GET or an access review
+	tokens    []string          // TokenRequest tokens, with ttls the seconds each was asked for
 	ttls      []float64
 	grant     time.Duration // when set, the life every TokenRequest token gets instead of the one asked for
 	uids      int
@@ -828,7 +831,8 @@ type fakeSeed struct {
 	argo     func(app map[string]any) map[string]map[string]any
 	tracked  map[string]map[string]bool // per Application: every path a sync of it wrote
 	rendered map[string]map[string]bool // per Application: the paths of its last render
-	// refuse answers "DELETE <path>" with the denial for as long as it is listed: an admission webhook.
+	// refuse denies matching DELETE and PVC POST requests for as long as they are listed.
+	// A denied PVC POST is recorded in writes; a denied DELETE returns before recording.
 	refuse map[string]denial
 }
 
@@ -1202,6 +1206,8 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+path)
+	} else if f.onRead != nil {
+		f.onRead(path)
 	}
 	switch {
 	case strings.HasPrefix(path, "/apis/cilium.io/") && f.objs["/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io"] == nil &&
@@ -1211,19 +1217,30 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/persistentvolumeclaims"):
+		if d, ok := f.refuse[r.Method+" "+path]; ok {
+			w.WriteHeader(d.status)
+			answer(map[string]any{"message": d.message})
+			return
+		}
 		// CreateStoreClaim: a strict 201 with the pending claim the request asked for.
 		ns := strings.Split(strings.TrimPrefix(path, "/api/v1/namespaces/"), "/")[0]
+		name := str(body, "metadata", "name")
+		if f.objs[path+"/"+name] != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		f.uids++
 		uid := fmt.Sprintf("%08x-%04x-4%03x-8%03x-%012x", f.uids, f.uids, f.uids&0xfff, f.uids&0xfff, f.uids)
 		ann := dig(body, "metadata", "annotations")
 		obj := map[string]any{
 			"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-			"metadata": map[string]any{"name": str(body, "metadata", "name"), "namespace": ns, "uid": uid, "resourceVersion": "rv-claim-" + uid, "annotations": ann},
+			"metadata": map[string]any{"name": name, "namespace": ns, "uid": uid, "resourceVersion": "rv-claim-" + uid, "annotations": ann},
 			"spec":     dig(body, "spec"), "status": map[string]any{"phase": "Pending"},
 		}
 		w.Header().Set("Content-Type", "application/json")
+		f.objs[path+"/"+name] = obj
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(obj)
+		answer(obj)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/token"):
 		token := fmt.Sprintf("requested-token-%d-0123456789", len(f.tokens)+1)
 		secs, _ := dig(body, "spec", "expirationSeconds").(float64)
@@ -1353,7 +1370,10 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		for _, k := range keys {
 			items = append(items, f.objs[k])
 		}
-		answer(map[string]any{"items": items})
+		page := map[string]any{}
+		maps.Copy(page, f.listEnvelopes[path])
+		page["items"] = items
+		answer(page)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"not found"}`)

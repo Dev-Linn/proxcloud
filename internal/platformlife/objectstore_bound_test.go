@@ -22,6 +22,20 @@ func storeAffinity(zone string) map[string]any {
 	}}}}}
 }
 
+func boundStorePV(meta map[string]any, name, uid, handle, size string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name, "uid": uid, "resourceVersion": "pv-version"},
+		"status":   map[string]any{"phase": "Bound"},
+		"spec": map[string]any{
+			"claimRef":   map[string]any{"uid": meta["uid"], "name": meta["name"], "namespace": meta["namespace"]},
+			"volumeMode": "Filesystem", "storageClassName": "std", "accessModes": []any{"ReadWriteOnce"},
+			"capacity": map[string]any{"storage": size}, "persistentVolumeReclaimPolicy": "Delete",
+			"csi":          map[string]any{"driver": csiDriver, "volumeHandle": handle, "fsType": "ext4"},
+			"nodeAffinity": storeAffinity("pve1"),
+		},
+	}
+}
+
 func newBoundFixture(t *testing.T) boundFixture {
 	t.Helper()
 	f := boundFixture{pendingFixture: newPendingFixture(t), region: "az1"}
@@ -47,17 +61,7 @@ func newBoundFixture(t *testing.T) boundFixture {
 		claim["spec"].(map[string]any)["volumeName"] = allocation.PVName
 		size := []string{"100Gi", "1024Gi"}[i]
 		claim["status"] = map[string]any{"phase": "Bound", "capacity": map[string]any{"storage": size}}
-		f.inv.PVs = append(f.inv.PVs, map[string]any{
-			"metadata": map[string]any{"name": allocation.PVName, "uid": allocation.PVUID, "resourceVersion": "pv-version"},
-			"status":   map[string]any{"phase": "Bound"},
-			"spec": map[string]any{
-				"claimRef":   map[string]any{"uid": meta["uid"], "name": meta["name"], "namespace": meta["namespace"]},
-				"volumeMode": "Filesystem", "storageClassName": "std", "accessModes": []any{"ReadWriteOnce"},
-				"capacity": map[string]any{"storage": size}, "persistentVolumeReclaimPolicy": "Delete",
-				"csi":          map[string]any{"driver": csiDriver, "volumeHandle": allocation.Handle, "fsType": "ext4"},
-				"nodeAffinity": storeAffinity("pve1"),
-			},
-		})
+		f.inv.PVs = append(f.inv.PVs, boundStorePV(meta, allocation.PVName, allocation.PVUID, allocation.Handle, size))
 	}
 	return f
 }

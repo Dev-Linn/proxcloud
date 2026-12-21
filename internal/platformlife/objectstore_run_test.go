@@ -631,6 +631,15 @@ func TestObjectStoreChecks(t *testing.T) {
 	}
 }
 
+func stdStorageClass(resourceVersion string) map[string]any {
+	return map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": resourceVersion},
+		"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
+		"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"},
+	}
+}
+
 // The stores' Secrets, fence and bootstrap at the workload-machinery level: generated root credentials are sealed
 // in Secrets, written as Kubernetes Secrets (never logged), the fence policy is applied, and the bootstrap Job's
 // ConfigMap precedes the Job. The store components come from a BOM with them declared (BOM1).
@@ -661,11 +670,7 @@ func TestStoreRunStages(t *testing.T) {
 			p.wl.put("/apis/apiextensions.k8s.io/v1/customresourcedefinitions/ciliumnetworkpolicies.cilium.io", map[string]any{
 				"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "ciliumnetworkpolicies.cilium.io"}})
 		case "proxmox-csi-plugin":
-			p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", map[string]any{
-				"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-				"metadata":    map[string]any{"name": "std", "uid": "33333333-3333-4333-8333-333333333333", "resourceVersion": "rv-1"},
-				"provisioner": csiDriver, "volumeBindingMode": "WaitForFirstConsumer", "reclaimPolicy": "Delete", "allowVolumeExpansion": true,
-				"parameters": map[string]any{"storage": "local-lvm", "csi.storage.k8s.io/fstype": "ext4"}})
+			p.wl.put("/apis/storage.k8s.io/v1/storageclasses/std", stdStorageClass("rv-1"))
 		}
 		return nil
 	}
