@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"slices"
@@ -16,11 +17,27 @@ var (
 	errStoreCapacityShort   = errors.New("platform: insufficient space for both stores and storage headroom")
 )
 
+// storeClaimProblems names each claim setting outside 1 to 65536 GiB on std.
+func (s *ObjectStoreSpec) storeClaimProblems() []string {
+	var out []string
+	for _, c := range []struct {
+		field string
+		gib   int
+	}{{"tenantSizeGiB", s.TenantSizeGiB}, {"internalCapacityGiB", s.InternalCapacityGiB}} {
+		if c.gib < 1 || c.gib > 65536 {
+			out = append(out, fmt.Sprintf("spec.objectStore.%s %d is not from 1 to 65536 GiB", c.field, c.gib))
+		}
+	}
+	if s.StorageProfile != "std" {
+		out = append(out, "spec.objectStore.storageProfile must be std")
+	}
+	return out
+}
+
 // storePairBytes is the full size of both data claims. Check the bounds before
 // adding or shifting, even on builds where int is smaller than int64.
 func (s *ObjectStoreSpec) storePairBytes() (int64, bool) {
-	if s == nil || !s.Enabled || s.StorageProfile != "std" || s.TenantSizeGiB < 1 || s.TenantSizeGiB > 65536 ||
-		s.InternalCapacityGiB < 1 || s.InternalCapacityGiB > 65536 {
+	if s == nil || !s.Enabled || len(s.storeClaimProblems()) != 0 {
 		return 0, false
 	}
 	return (int64(s.TenantSizeGiB) + int64(s.InternalCapacityGiB)) << 30, true

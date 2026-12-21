@@ -26,6 +26,14 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+func platformObjectStoreBody(rev int64, block string) string {
+	b := platformBody("10.200.200.1", 2, rev)
+	if block == "" {
+		return b
+	}
+	return strings.Replace(b, `"spec":{`, `"spec":{"objectStore":`+block+`,`, 1)
+}
+
 // A reader deployed before the provisioning release must not discard a stored
 // pair, start a run that ignores it, or accept a new one from an admin client.
 func TestPlatformObjectStorePreservation(t *testing.T) {
@@ -71,13 +79,6 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	h.Routes(router)
 	const base = "/admin/platform/installations"
 	const pair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","tlsSecretRef":"store-tls","host":"s3.example.org","pathStyle":true}`
-	body := func(rev int64, settings string) string {
-		b := platformBody("10.200.200.1", 2, rev)
-		if settings == "" {
-			return b
-		}
-		return strings.Replace(b, `"spec":{`, `"spec":{"objectStore":`+settings+`,`, 1)
-	}
 	call := func(sub, method, path, input string, want int, code string) json.RawMessage {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(input))
@@ -98,11 +99,11 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 		return resp.Data
 	}
 	const blocked = platformlife.CodeObjectStorePreserved
-	call("support-sub", "POST", base, body(0, pair), 403, "")
-	call("admin-sub", "POST", base, body(0, `{"enabled":true,"rootKey":"must-not-echo"}`), 400, "")
-	call("admin-sub", "POST", base, body(0, pair), 409, blocked)
+	call("support-sub", "POST", base, platformObjectStoreBody(0, pair), 403, "")
+	call("admin-sub", "POST", base, platformObjectStoreBody(0, `{"enabled":true,"rootKey":"must-not-echo"}`), 400, "")
+	call("admin-sub", "POST", base, platformObjectStoreBody(0, pair), 409, blocked)
 	var created platformlife.Installation
-	if err := json.Unmarshal(call("admin-sub", "POST", base, body(0, ""), 200, ""), &created); err != nil || created.ID == "" || created.Spec.ObjectStore != nil {
+	if err := json.Unmarshal(call("admin-sub", "POST", base, platformObjectStoreBody(0, ""), 200, ""), &created); err != nil || created.ID == "" || created.Spec.ObjectStore != nil {
 		t.Fatal("failed to create legacy draft", err)
 	}
 	id := created.ID
@@ -128,8 +129,8 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 			t.Fatal("GET changed the pair", err)
 		}
 	}
-	call("admin-sub", "PUT", one, body(1, pair), 409, blocked)
-	call("admin-sub", "PUT", one, body(1, `{"enabled":false,"tlsSecretRef":"must-not-echo"}`), 200, "")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(1, pair), 409, blocked)
+	call("admin-sub", "PUT", one, platformObjectStoreBody(1, `{"enabled":false,"tlsSecretRef":"must-not-echo"}`), 200, "")
 	checkBlock(`{"enabled":false}`)
 	set := func(fields pgdoc.M) {
 		t.Helper()
@@ -148,18 +149,18 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	off := strings.Replace(pair, "true", "false", 1)
 	seed(off)
 	for _, req := range []string{"", "null", `{"enabled":false}`} {
-		call("admin-sub", "PUT", one, body(get().Rev, req), 200, "")
+		call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, req), 200, "")
 		checkBlock(off)
 	}
 	seed(pair)
 	for _, req := range []string{"", "null", pair} {
-		call("admin-sub", "PUT", one, body(get().Rev, req), 200, "")
+		call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, req), 200, "")
 		checkBlock(pair)
 	}
 	before := get()
-	call("admin-sub", "PUT", one, body(before.Rev-1, ""), 409, "rev_conflict")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(before.Rev-1, ""), 409, "rev_conflict")
 	for _, req := range []string{off, strings.Replace(pair, "100,", "99,", 1), strings.Replace(pair, "50,", "51,", 1), strings.Replace(pair, "example.org", "example.net", 1)} {
-		call("admin-sub", "PUT", one, body(before.Rev, req), 409, blocked)
+		call("admin-sub", "PUT", one, platformObjectStoreBody(before.Rev, req), 409, blocked)
 	}
 	_, _, err := store.Update(ctx, id, before.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		old.Spec.ObjectStore.TenantSizeGiB++
@@ -196,7 +197,7 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	}
 	testRuns()
 	set(pgdoc.M{"status": pgdoc.M{"phase": "ready", "bom": pgdoc.M{"release": cur.Release, "sha256": cur.SHA256}}})
-	call("admin-sub", "PUT", one, body(get().Rev, ""), 200, "")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, ""), 200, "")
 	checkBlock(pair)
 	testRuns()
 	seed(off)
@@ -215,7 +216,7 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	if j := prior.Status.StoreClaims; j == nil || !j.Tenant.Sent || j.Tenant.UID != "" {
 		t.Fatal("expected a recorded send with no reply")
 	}
-	call("admin-sub", "PUT", one, body(prior.Rev, ""), 200, "")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(prior.Rev, ""), 200, "")
 	if next := get(); next.Rev != prior.Rev+1 || !reflect.DeepEqual(next.Status.StoreClaims, prior.Status.StoreClaims) {
 		t.Fatal("a legacy PUT discarded the uncertain claim")
 	}
@@ -471,8 +472,7 @@ func TestPlatformDeleteDataApproval(t *testing.T) {
 	const base = "/admin/platform/installations"
 	const pair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","tlsSecretRef":"store-tls","host":"s3.example.org","pathStyle":true}`
 	withDelete := func(rev int64, settings, deleteData string) string {
-		b := platformBody("10.200.200.1", 2, rev)
-		b = strings.Replace(b, `"spec":{`, `"spec":{"objectStore":`+settings+`,`, 1)
+		b := platformObjectStoreBody(rev, settings)
 		return strings.Replace(b, `"name":"lab"`, `"name":"lab","deleteData":"`+deleteData+`"`, 1)
 	}
 	call := func(method, path, input string, want int, code string) json.RawMessage {
@@ -576,4 +576,164 @@ func TestPlatformDeleteDataApproval(t *testing.T) {
 	}
 	call("POST", one+"/runs", `{"kind":"apply","deleteData":"`+platformlife.DeleteDataApproval+`"}`, 409, blocked)
 	call("POST", one+"/runs", `{"kind":"apply","part":"seed","targetBom":"`+cur.SHA256+`","deleteData":"`+platformlife.DeleteDataApproval+`"}`, 409, blocked)
+}
+
+func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected site write: %s", r.Method)
+		}
+		http.Error(w, `{"errors":{"fixture":"unavailable"}}`, http.StatusInternalServerError)
+	}))
+	t.Cleanup(fakePVE.Close)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "proxmox", "region": "lab", "apiUrl": fakePVE.URL, "tokenId": "proxcloud@pve!platform", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt(portalToken)}})
+	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
+	store := platformlife.NewStore(db, enc)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil,
+		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
+	h.SetPlatform(store)
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		c, err := pve.New(es.PVEConfig())
+		return &pve.Service{C: c, ServiceID: es.ID}, err
+	})
+	router := chi.NewRouter()
+	h.Routes(router)
+
+	const base = "/admin/platform/installations"
+	const pair = `{"enabled":true,"tenantSizeGiB":1,"internalCapacityGiB":65536,"storageProfile":"std","gatewayIP":"10.200.200.205","host":"s3.example.org","pathStyle":true}`
+	const blocked = platformlife.CodeObjectStorePreserved
+	const invalid = "invalid_installation"
+	call := func(t *testing.T, method, path, input string, want int, code string) json.RawMessage {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(input))
+		r = r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "admin-sub"}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		var resp struct {
+			Data   json.RawMessage `json:"data"`
+			Errors struct {
+				Details struct{ Code string } `json:"details"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != want || (code != "" && resp.Errors.Details.Code != code) {
+			t.Fatalf("%s: status %d code %q, want %d %q (decode %v)", method, w.Code, resp.Errors.Details.Code, want, code, err)
+		}
+		return resp.Data
+	}
+
+	legacy := strings.Replace(pair, `"internalCapacityGiB":65536,`, "", 1)
+	invalidBlocks := []struct{ name, block string }{
+		{"missing internal capacity", legacy},
+		{"oversized tenant claim", strings.Replace(pair, `"tenantSizeGiB":1`, `"tenantSizeGiB":65537`, 1)},
+		{"wrong profile", strings.Replace(pair, `"std"`, `"other"`, 1)},
+	}
+	for _, tc := range invalidBlocks {
+		t.Run("new/"+tc.name, func(t *testing.T) {
+			call(t, http.MethodPost, base, platformObjectStoreBody(0, tc.block), http.StatusBadRequest, invalid)
+		})
+	}
+	var created platformlife.Installation
+	if err := json.Unmarshal(call(t, http.MethodPost, base, platformObjectStoreBody(0, pair), http.StatusOK, ""), &created); err != nil || created.ID == "" ||
+		created.Spec.ObjectStore == nil || created.Spec.ObjectStore.TenantSizeGiB != 1 || created.Spec.ObjectStore.InternalCapacityGiB != 65536 {
+		t.Fatal("failed to save the valid size boundaries", err)
+	}
+	one := base + "/" + created.ID
+	get := func(t *testing.T) *platformlife.Installation {
+		t.Helper()
+		in, err := store.Get(ctx, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	var legacyBlock pgdoc.M
+	if err := json.Unmarshal([]byte(legacy), &legacyBlock); err != nil {
+		t.Fatal(err)
+	}
+	// seed stores the block as an older build saved it, or none when block is nil, so no subtest depends on another.
+	seed := func(t *testing.T, block pgdoc.M) *platformlife.Installation {
+		t.Helper()
+		set := pgdoc.M{"name": "lab"}
+		var unset []string
+		if block == nil {
+			unset = []string{"spec.objectStore"}
+		} else {
+			set["spec.objectStore"] = block
+		}
+		if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, created.ID, set, unset); err != nil || !ok {
+			t.Fatal("seed the saved store block", err)
+		}
+		return get(t)
+	}
+	for _, tc := range invalidBlocks {
+		t.Run("absent/"+tc.name, func(t *testing.T) {
+			before := seed(t, nil)
+			call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, tc.block), http.StatusBadRequest, invalid)
+			if before.Spec.ObjectStore != nil || !reflect.DeepEqual(before, get(t)) {
+				t.Fatal("a refused save of newly enabled settings changed the record")
+			}
+		})
+	}
+	withTLS := func(mode string) string { return strings.TrimSuffix(legacy, "}") + `,"tls":{"mode":"` + mode + `"}}` }
+	for _, tc := range []struct {
+		name, block string
+		wantTLS     *platformlife.StoreTLS
+	}{
+		{name: "omitted", block: ""},
+		{name: "null", block: "null"},
+		{name: "unchanged", block: legacy},
+		{name: "TLS only", block: withTLS("internal"), wantTLS: &platformlife.StoreTLS{Mode: platformlife.StoreTLSInternal}},
+	} {
+		t.Run("legacy/"+tc.name, func(t *testing.T) {
+			before := seed(t, legacyBlock)
+			input := strings.Replace(platformObjectStoreBody(before.Rev, tc.block), `"name":"lab"`, `"name":"renamed"`, 1)
+			call(t, http.MethodPut, one, input, http.StatusOK, "")
+			after := get(t)
+			want := *before.Spec.ObjectStore
+			want.TLS = tc.wantTLS
+			if before.Name != "lab" || after.Name != "renamed" || after.Rev != before.Rev+1 ||
+				!reflect.DeepEqual(after.Spec.ObjectStore, &want) || want.InternalCapacityGiB != 0 {
+				t.Fatal("the save did not keep the historical claim settings and apply the other edit")
+			}
+		})
+	}
+	t.Run("preflight names stored invalid claim settings", func(t *testing.T) {
+		before := seed(t, legacyBlock)
+		var reply struct {
+			OK     bool                 `json:"ok"`
+			Checks []platformlife.Check `json:"checks"`
+		}
+		err := json.Unmarshal(call(t, http.MethodPost, one+"/preflight", "", http.StatusOK, ""), &reply)
+		if err != nil || reply.OK || !slices.ContainsFunc(reply.Checks, func(c platformlife.Check) bool {
+			return c.ID == "spec" && c.Status == platformlife.CheckFail && strings.Contains(c.Message, "spec.objectStore.internalCapacityGiB 0")
+		}) || !reflect.DeepEqual(before, get(t)) {
+			t.Fatal("preflight did not name the invalid claim setting or changed the saved record", err)
+		}
+	})
+	t.Run("forbidden changes leave the record intact", func(t *testing.T) {
+		before := seed(t, legacyBlock)
+		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, withTLS("acme-http")), http.StatusBadRequest, invalid)
+		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, pair), http.StatusConflict, blocked)
+		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, `{"enabled":false}`), http.StatusConflict, blocked)
+		if !reflect.DeepEqual(before, get(t)) {
+			t.Fatal("a refused edit changed the saved record")
+		}
+	})
+	t.Run("approved switch-off and disabled save", func(t *testing.T) {
+		input := strings.Replace(platformObjectStoreBody(seed(t, legacyBlock).Rev, `{"enabled":false}`), `"spec":`, `"deleteData":"delete the data","spec":`, 1)
+		call(t, http.MethodPut, one, input, http.StatusOK, "")
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, ""), http.StatusOK, "")
+		if !reflect.DeepEqual(get(t).Spec.ObjectStore, &platformlife.ObjectStoreSpec{}) {
+			t.Fatal("the approved switch-off did not leave a disabled block")
+		}
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, pair), http.StatusConflict, blocked)
+	})
 }

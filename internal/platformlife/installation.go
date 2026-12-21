@@ -421,6 +421,16 @@ func (in *Installation) ArgoSourceProblems(stored *Spec) []string {
 // Validate checks an installation on its own, without the site: every rule of design §8.3 to §8.5 that needs nothing
 // but the record. It returns every problem it finds.
 func (in *Installation) Validate() error {
+	return in.validate(nil)
+}
+
+// ValidateForSave permits the claim settings of a preserved enabled object store to stay as stored, even if invalid.
+// Call it after PreserveObjectStore, which still refuses edits to those settings. All other validation still applies.
+func (in *Installation) ValidateForSave(stored *Spec) error {
+	return in.validate(stored)
+}
+
+func (in *Installation) validate(stored *Spec) error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 	if !nameRE.MatchString(in.Name) {
@@ -444,6 +454,11 @@ func (in *Installation) Validate() error {
 		bad("layout %q is not shared", in.Layout)
 	}
 	s := in.Spec
+	if store := s.ObjectStore; store.enabled() && (stored == nil || !store.equalWithoutTLS(stored.ObjectStore)) {
+		for _, p := range store.storeClaimProblems() {
+			bad("%s", p)
+		}
+	}
 	if u, err := url.Parse(s.PVEAPIURL); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		bad("spec.pveApiUrl %q is not an https:// URL with a host", s.PVEAPIURL)
 	}
