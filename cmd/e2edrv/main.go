@@ -163,13 +163,21 @@ func main() {
 
 	// --- 4. power ops ---
 	step(4, "Power lifecycle: STOP → START → reboot")
-	if err := svc.PowerAction(ctx, pid, vmExtID, "STOP"); err != nil {
+	up, err := svc.PowerAction(ctx, pid, vmExtID, "STOP")
+	if err != nil {
 		fatal(err, "stop")
+	}
+	if err := svc.C.WaitTask(ctx, up); err != nil {
+		fatal(err, "wait stop")
 	}
 	st, _ := reResolveStatus(ctx, svc, pid, vmExtID)
 	ok("stopped: %s", st)
-	if err := svc.PowerAction(ctx, pid, vmExtID, "START"); err != nil {
+	up, err = svc.PowerAction(ctx, pid, vmExtID, "START")
+	if err != nil {
 		fatal(err, "start")
+	}
+	if err := svc.C.WaitTask(ctx, up); err != nil {
+		fatal(err, "wait start")
 	}
 	st, _ = reResolveStatus(ctx, svc, pid, vmExtID)
 	ok("started: %s", st)

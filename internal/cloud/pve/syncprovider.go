@@ -171,6 +171,12 @@ func (p *ServerSyncProvider) Superseded(cached, fresh *cloud.CloudResource) bool
 	return vmUUIDChanged(cached, fresh) || supersededByIdentity(cached, fresh, serverIdentity)
 }
 
+// MergeCached carries over what a fresh list of the project's servers does not know: a power task's fault
+// (CarryServerFault), written on the row by the power job runner until a new power action replaces it.
+func (p *ServerSyncProvider) MergeCached(cached, fresh map[string]any) {
+	CarryServerFault(cached, fresh)
+}
+
 func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	var err error
 	p.inventory, err = p.svc.readVMInventory(ctx, p.projectID, p.Type(), p.sampled, p.isSampled)
@@ -293,7 +299,7 @@ func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
 					specs = m
 				}
 			}
-			for _, k := range []string{"protection", "snapshots"} {
+			for _, k := range []string{"protection", "snapshots", "fault"} {
 				if v, ok := srv[k]; ok {
 					carried[k] = v
 				}

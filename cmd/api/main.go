@@ -1054,6 +1054,22 @@ func run() error {
 	scDone := make(chan struct{})
 	go func() { defer close(scDone); scRunner.Run(scCtx) }()
 	defer stopSC() // the shutdown below waits for it; an error return does not
+	// A Proxmox power action answers when Proxmox accepts the task (cloud_server_power_job.go); this runner follows the
+	// task to its end and writes a failure on the server's row. Always on; at a stop a look is cut at its lease and the
+	// next process takes the job.
+	projectH.SetServerPowerJobs(jobStore)
+	pwRunner := &project.ServerPowerRunner{Jobs: jobStore, Handler: projectH, Workers: 4, Poll: cfg.Jobs.PollInterval, Log: log}
+	pwCtx, stopPW := context.WithCancel(ctx)
+	pwDone := make(chan struct{})
+	go func() { defer close(pwDone); pwRunner.Run(pwCtx) }()
+	defer func() {
+		stopPW()
+		select {
+		case <-pwDone:
+		case <-time.After(cfg.Server.ShutdownGrace):
+			log.Warn("shutdown: power task runner did not return; its jobs resume elsewhere")
+		}
+	}()
 	// GHCR template updates (docs/template-updates.md): discovery always; the VM import runner only
 	// when PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true. Every GitHub call uses the GitHub
 	// integration's token (decrypted per call, never logged).

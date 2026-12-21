@@ -447,7 +447,7 @@ func TestResolveVMRefusesABuild(t *testing.T) {
 	if !errors.Is(err, ErrBuilding) || !errors.Is(err, ErrNotInProject) {
 		t.Fatalf("err = %v, want ErrBuilding (a missing server to the tenant)", err)
 	}
-	if err := s.PowerAction(context.Background(), "p1", "500", "START"); !errors.Is(err, ErrBuilding) || b.started != 0 {
+	if _, err := s.PowerAction(context.Background(), "p1", "500", "START"); !errors.Is(err, ErrBuilding) || b.started != 0 {
 		t.Fatalf("PowerAction: err = %v, starts = %d", err, b.started)
 	}
 	b.name = "web-1"

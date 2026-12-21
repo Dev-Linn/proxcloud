@@ -233,7 +233,7 @@ func TestFilteredServerKeepsDropAcrossOtherWrites(t *testing.T) {
 			return s.AttachSecurityGroup(ctx, "p1", "101", group)
 		},
 		"group detach": func() error { return s.DetachSecurityGroup(ctx, "p1", "101", group) },
-		"power action": func() error { return s.PowerAction(ctx, "p1", "101", "REBOOT") },
+		"power action": func() error { _, err := s.PowerAction(ctx, "p1", "101", "REBOOT"); return err },
 		"sync read":    func() error { _, err := s.ReadEgress(ctx, "pve1", 101); return err },
 	} {
 		if err := step(); err != nil {

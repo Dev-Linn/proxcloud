@@ -136,6 +136,22 @@ attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`
 row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
 `cleaned_up`. Never replayed (`409`): the tenant creates the server again.
 
+`pve.server.power/v1` follows one Proxmox power task a server action answered at acceptance
+([api.md](api.md), "Server power actions answer at acceptance", `cloud_server_power_job.go`). The request queues it
+with key = the task's UPID, once Proxmox accepted the task; a refusal Proxmox answers at once never queues a job.
+Its runner (`project.ServerPowerRunner`, always on, 4 workers per process) claims one job at a time with a 5-minute
+lease (bounded to three quarters of it), waits for the task (`pve.Service.FollowPowerTask`, which for a Protected
+server also waits for the VM to reach the state) and writes a failed task's reason on the server's row
+(`data.server.fault.message`), while the row still carries that task's digest (`powerTask`, `pve.UPID.Digest`): a task an older action
+left behind, or one a newer accepted action took over, does not put its failure on the row. A task that ended OK has
+the row refreshed with the live state instead (unless a newer action's task took the row over). A look that cannot
+read what it needs is returned to `pending` through `Store.Defer` (5 s), no attempt spent, for up to 20 minutes; its
+`last_error` code is `task_unreadable` (the task's end could not be read), `provider_unreadable`/`provider_unavailable`
+(the provider or its client) or `row_unreadable` (the row could not be written). Past the 20 minutes the job fails
+with that code and the row says the outcome is not known (when it still carries this task), and the next sync shows
+the real state. A provider that no longer exists fails the job at once (`provider_gone`). Never replayed (`409`): the
+tenant runs the power action again. No dead-job pass: waiting spends none (`Defer`), a crash spends one of 10 attempts.
+
 ## Status, selftest and replay
 
 - `GET /api/v1/admin/durable-jobs`: `admin:bill:read`; primary authorization first,

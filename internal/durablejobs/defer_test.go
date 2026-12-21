@@ -2,6 +2,7 @@ package durablejobs
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -16,6 +17,17 @@ func TestDeferRefusesNonExternalKinds(t *testing.T) {
 	}
 	if err := s.Defer(context.Background(), &Job{Kind: TemplateUpdateSmoke}, 0, "Bad Code"); err == nil {
 		t.Error("free-form code accepted")
+	}
+}
+
+// The power task follow is an external kind whose waits go through Defer (a lookup that could not ask Proxmox), so it
+// must never be taken by the DB-only worker and must have no cleanup pass: a crash spends an attempt, waiting none.
+func TestServerPowerKind(t *testing.T) {
+	if !External(ServerPower) || !known(ServerPower) {
+		t.Fatal("ServerPower must be a known external kind")
+	}
+	if slices.Contains(ClaimDeadKinds, ServerPower) {
+		t.Fatal("ServerPower has no dead-job cleanup pass")
 	}
 }
 

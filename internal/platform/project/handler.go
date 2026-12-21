@@ -115,6 +115,9 @@ type Handler struct {
 	// nil: a create builds its server inside the request.
 	serverJobs   *durablejobs.Store
 	serverBuilds *pgdoc.Store
+	// powerJobs follows accepted Proxmox power tasks (SetServerPowerJobs, cloud_server_power_job.go). nil: the request
+	// waits for the task.
+	powerJobs powerJobs
 	// seeds holds Proxmox server seeds (SetSeeds; nil = user-data is refused).
 	seeds *SeedRepo
 	// csiGW gives new Kubernetes clusters block volumes through the CSI gateway (SetCSIGateway; nil = none, except

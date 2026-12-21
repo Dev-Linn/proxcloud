@@ -729,6 +729,9 @@ func (s *Service) StampProtection(ctx context.Context, r ClusterResource, data m
 	}
 }
 
+// powerHAPowerPoll is the interval of waitHAPower's reads. Variables for tests.
+var powerHAPowerPoll = 2 * time.Second
+
 // waitHAPower: for an HA-managed VM the power task only asks the HA stack and returns at once (lab: 2 s, the VM
 // changed state up to 20 s later), so a row refreshed right after would say the opposite of what the tenant just did.
 // Best effort: after a minute the row just follows at the next sample. Says whether the VM got there.
@@ -748,7 +751,7 @@ func (s *Service) waitHAPower(ctx context.Context, vm *ClusterResource, verb str
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(2 * time.Second):
+		case <-time.After(powerHAPowerPoll):
 		}
 	}
 	return false

@@ -257,7 +257,8 @@ func vmConfigUUID(cfg VMConfig) string {
 // config and stored already holds: the VM's smbios uuid, and the identity taken from `meta` for a VM without a stamp
 // tag. A refresh of the row after an action (or a look at the server) used to drop both until the next full sync:
 // in between, a VMID that changed hands was not told from the old VM (Superseded needs both uuids) and a sampled sync
-// could not use its sample for the row.
+// could not use its sample for the row. It also keeps a power task's fault (CarryServerFault): only the power task
+// runner writes it and no fresh read of the VM knows it.
 func KeepRowIdentity(stored, fresh map[string]any) {
 	for _, k := range []string{vmUUIDKey, dataIdentity} {
 		if v, had := stored[k]; had {
@@ -266,6 +267,7 @@ func KeepRowIdentity(stored, fresh map[string]any) {
 			}
 		}
 	}
+	CarryServerFault(stored, fresh)
 }
 
 func vmRowUUID(cr *cloud.CloudResource) string {

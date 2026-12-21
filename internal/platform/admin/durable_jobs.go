@@ -86,6 +86,12 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 409, 409, "A server create is not replayed: the tenant creates the server again")
 		return
 	}
+	// A power task follow is never replayed: the task's outcome reaches the row at the next sync, and the tenant runs
+	// the action again.
+	if kind == durablejobs.ServerPower {
+		httpx.Err(w, 409, 409, "A power task is not replayed: run the power action again")
+		return
+	}
 	// A smoke test is never replayed: its result is per run (a new one is queued from the page).
 	if kind == durablejobs.TemplateUpdateSmoke {
 		httpx.Err(w, 409, 409, "A smoke test is not replayed: run a new smoke test from Template updates")

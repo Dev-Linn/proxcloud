@@ -304,6 +304,11 @@ by sync and the charge loop.
   `console.go`) — project-scoped IaaS: ensure the project pool, create, delete,
   resize, power and rename servers, project templates, volumes (add, extend,
   detach, attach, retype, delete detached), GPU slot picking, VNC/serial console.
+  `PowerAction` answers once Proxmox accepted the task (its UPID) and returns it; a verb Proxmox refuses at once (not
+  running, node down, lock) is still an error there. `FollowPowerTask` waits for the task (and for an HA-managed VM to
+  reach the state) and maps a failed task to the tenant-facing fault: a timeout keeps the words the request gave
+  before ("Server … did not respond in time…"), a lock answers busy, any other failure a general message (never
+  Proxmox's own words, which may hold a path or a UPID).
 - **Networks** (`network.go`, `sdn.go`) — tenant vnets and subnets carved from
   `cidrPool`, the ownership alias, cluster firewall isolation rules, per-project
   EVPN zones, staged SDN changes plus apply (serialized platform-wide by the SDN apply
@@ -564,6 +569,38 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   user-data does not run again. Rebuild delivers it with a new instance id: the new disk runs it once.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
+
+### Server power actions
+
+`START`, `STOP`/`SHUTOFF`/`SHUTDOWN`, `REBOOT`/`SOFTREBOOT` and `HARDREBOOT` on a SERVER. `pve.Service.PowerAction`
+resolves the VM and sends the verb; the request answers `200` with the row as soon as Proxmox accepts the task (the
+UPID exists) instead of waiting for it (a soft stop takes up to 60 s for the guest, a soft reboot about as long when
+the guest does not react). What Proxmox refuses synchronously keeps its answer: `409` for a down host, a VM not
+running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
+
+- **Following the task.** `pveAction` clears the row's last power fault, refreshes it and queues `pve.server.power/v1`
+  (`cloud_server_power_job.go`, `ServerPowerRunner`, always on, 4 workers, key = the task's UPID). The runner calls
+  `pve.Service.FollowPowerTask`: it waits for the task (`WaitTask`; up to 5 minutes) and, for a Protected server, for
+  the VM to reach the state (`waitHAPower`). On success it refreshes the row (`pveRefreshServerRow`) so the row shows
+  the state the VM got to instead of waiting for the next sample. On a failed task it writes `data.server.fault.message`
+  on the row (`cloud.Repo.SetServerFault`, by id, only while the row still carries that task); the
+  provider's own exit status is logged (`pve power: task failed`), never shown (a path or UPID). A timeout keeps
+  the 409's words, a lock answers busy, anything else a general message. The job is never replayed (admin replay
+  answers `409`).
+- **A fault survives until the next accepted action.** `pve.CarryServerFault` copies `data.server.fault` from the
+  stored row into a fresh read of the VM; `pve.ServerSyncProvider.MergeCached` (the 15-minute sync),
+  `ServerSyncProvider.sampledData` (the per-minute sample) and `pve.KeepRowIdentity` (a refresh after an action or a
+  read of the server) call it. `pveAction` records the accepted task on the row (`cloud.Repo.SetPowerTask`,
+  `powerTask` = `pve.UPID.Digest`, the sha256 of the task's UPID: a UPID names the node and the PVE user, so the
+  tenant sees the digest, never the UPID) and clears the fault (`pve.ClearServerFault`) once `PowerAction` did not
+  refuse (a no-op unsets it). A job writes its fault and refreshes the row only while `powerTask` still equals its
+  own task's digest, so a task of an earlier action that ends after a newer action went through cannot land on the
+  row. When recording the task fails (the database away), the request follows the task itself instead of queuing a
+  job: a job would find the row without its task and drop its fault as stale.
+- **No job store (tools, tests).** The request follows the task itself; a timeout still answers `409` as before
+  (`SetServerPowerJobs(nil)` leaves this synchronous path).
+- **Outcome unknown.** A task whose end cannot be read for 20 minutes writes "The outcome of the power action is not
+  known. Check the server's state; it updates at the next sync"; the sync puts the row in the real state next.
 
 ### Server actions beyond power
 
@@ -1337,7 +1374,10 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   and does not replicate it. A later migrate back would abort on "volume already exists", so the route refuses with the
   `pvesm free` to run. Removing it from the API takes `Datastore.Allocate` on the storage, more than the platform token
   should hold.
-- **Power actions** on a managed VM return once the VM has reached the state, not when the HA request was accepted.
+- **Power actions** answer when Proxmox accepted the task, not when the HA request took effect; the durable job
+  `pve.server.power/v1` (`cloud_server_power_job.go`) follows the task, then waits for a managed VM to reach the state
+  (`waitHAPower`), and refreshes the row with the state the VM got to. A failed task is shown on the row as
+  `data.server.fault.message`.
 
 Limits: a volume on another storage cannot be attached to a protected server without breaking its job; rollback of a
 VM snapshot older than the last sync can force a full resync (unverified). There is no alert on `degraded` yet; the state

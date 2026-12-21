@@ -188,7 +188,7 @@ func TestPendingDisplayIsRefusedByTheStrictReaders(t *testing.T) {
 func TestStartSetsTheGraphicalDisplayFirst(t *testing.T) {
 	ctx := context.Background()
 	f, s := newPendingCluster(t, pendingPage())
-	if err := s.PowerAction(ctx, "p1", "102", "START"); err != nil {
+	if _, err := s.PowerAction(ctx, "p1", "102", "START"); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"config 102 vga=std", "start 102"}; !slices.Equal(f.writes, want) {

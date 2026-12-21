@@ -95,6 +95,12 @@ type CloudResource struct {
 	// ExternalIDSince is when the resource took its current external id, on a row that followed a rename (a retyped disk).
 	// Only ChangeExternalID writes it, so a sync's update leaves it alone.
 	ExternalIDSince *time.Time `json:"externalIdSince,omitempty"`
+	// PowerTask is the digest (pve.UPID.Digest) of the last power task Proxmox accepted for a SERVER row: a power
+	// job writes its fault only while the row still carries its own task's digest, so a task from an earlier action
+	// that ends later cannot overwrite the row after a newer action went through. A digest, not the UPID: a UPID
+	// names the node and the PVE user, and this field is echoed in the tenant's JSON. Only SetPowerTask writes it:
+	// toDbRecord leaves it out, so a sync or a refresh keeps it.
+	PowerTask string `json:"powerTask,omitempty"`
 	// MovingSince is set while the portal moves the resource to a new external id (a retype, an attach to another
 	// server, a server's delete that keeps the volume). A sync that meanwhile finds the old id gone keeps the row, so
 	// the move can carry it over (ChangeExternalID). Only MarkMoving, MarkMovingIfUnchanged and ChangeExternalID

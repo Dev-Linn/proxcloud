@@ -670,26 +670,29 @@ func (s *Service) DeleteServer(ctx context.Context, projectID, externalID string
 	return s.C.WaitTask(ctx, up)
 }
 
-// PowerAction runs one FE power verb. Returns the post-action status string.
-func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb string) error {
+// PowerAction runs one FE power verb. It answers once Proxmox has accepted the task and returns its UPID; a refusal
+// Proxmox answers at once (a 403, a VM that is not running, a host that is down, a lock "got timeout") is still an
+// error here. An UPID of "" is a no-op (the VM is already in the state asked for). FollowPowerTask waits for the
+// task; the API answers at acceptance and shows a later failure on the server's row.
+func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb string) (UPID, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if vm == nil {
-		return fmt.Errorf("pve: vm %s not found", externalID)
+		return "", fmt.Errorf("pve: vm %s not found", externalID)
 	}
 	if vm.NodeDown { // what follows reads a stop of a VM that is not running as already done
-		return conflictf("The host of this server is down. Try again when it is back")
+		return "", conflictf("The host of this server is down. Try again when it is back")
 	}
 	running := vm.Status == "running"
 	var up UPID
 	switch verb {
 	case "START":
 		if running {
-			return nil
+			return "", nil
 		}
 		if vm.Status == "paused" { // a resume that did not reach it: a project that can start things is not held
 			up, err = s.C.ResumeVM(ctx, vm.Node, vm.VMID)
@@ -698,33 +701,95 @@ func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb s
 		up, err = s.C.StartVM(ctx, vm.Node, vm.VMID)
 	case "STOP", "SHUTOFF", "SHUTDOWN":
 		if !vm.PoweredOn() {
-			return nil
+			return "", nil
 		}
 		up, err = s.C.ShutdownVM(ctx, vm.Node, vm.VMID, 60) // forceStop: PVE stops a paused VM at once
 	case "REBOOT_SOFT", "SOFTREBOOT", "REBOOT":
 		if !running {
-			return conflictf("Server %s is not running", vm.Name)
+			return "", conflictf("Server %s is not running", vm.Name)
 		}
 		up, err = s.C.RebootVM(ctx, vm.Node, vm.VMID)
 	case "REBOOT_HARD", "HARDREBOOT":
 		if !running {
-			return conflictf("Server %s is not running", vm.Name)
+			return "", conflictf("Server %s is not running", vm.Name)
 		}
 		up, err = s.C.ResetVM(ctx, vm.Node, vm.VMID)
 	default:
-		return fmt.Errorf("pve: unsupported power verb %q", verb)
+		return "", fmt.Errorf("pve: unsupported power verb %q", verb)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	err = s.C.WaitTask(ctx, up)
-	if err != nil && strings.Contains(err.Error(), "got timeout") {
-		return conflictf("Server %s did not respond in time. If it is still booting, try again when it is up", vm.Name)
+	return up, nil
+}
+
+// FollowPowerTask waits for a power task PowerAction accepted and returns the tenant-facing fault text of a task
+// Proxmox ended failed ("" when it succeeded). err reports that the outcome is not yet known (ctx ended, or a poll
+// that failed for good): the caller asks again later. For an HA-managed VM the task only asks the HA stack and ends
+// at once (lab: 2 s, the VM changed state up to 20 s later), so it then waits for the VM to reach the state as
+// waitHAPower does (best effort: after a minute the row follows at the next sample).
+func (s *Service) FollowPowerTask(ctx context.Context, projectID, externalID string, up UPID, verb string) (fault string, err error) {
+	if up == "" {
+		return "", nil
 	}
-	if err == nil && HasTag(vm.Tags, tagProtected) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout) // the task, then the HA wait when the VM is HA-managed
+	defer cancel()
+	werr := s.C.WaitTask(ctx, up)
+	if werr != nil {
+		var tf *TaskFailedError
+		if errors.As(werr, &tf) {
+			vm, rerr := s.ResolveVM(ctx, projectID, externalID)
+			name := externalID
+			if rerr == nil && vm != nil && vm.Name != "" {
+				name = vm.Name
+			}
+			// The provider's own words are for the log only: they can carry an internal path or a UPID, so the
+			// row gets the sanitized fault below.
+			slog.Warn("pve power: task failed", "project", projectID, "server", externalID, "upid", tf.UPID, "exitStatus", tf.ExitStatus)
+			return powerTaskFault(name, tf.ExitStatus), nil
+		}
+		return "", werr
+	}
+	if vm, rerr := s.ResolveVM(ctx, projectID, externalID); rerr == nil && vm != nil && HasTag(vm.Tags, tagProtected) {
 		s.waitHAPower(ctx, vm, verb)
 	}
-	return err
+	return "", nil
+}
+
+// powerTaskFault is the tenant-facing text of a power task Proxmox ended failed. The provider's own words go to the
+// log (FollowPowerTask), not the row: they can carry an internal path or a UPID.
+func powerTaskFault(name, exitStatus string) string {
+	switch {
+	case strings.Contains(exitStatus, "can't lock file") || strings.Contains(exitStatus, "VM is locked"):
+		return fmt.Sprintf("Server %s was busy with another operation. Try again in a moment", name)
+	case strings.Contains(exitStatus, "got timeout"):
+		// The same words the request answered 409 with before power actions stopped waiting.
+		return fmt.Sprintf("Server %s did not respond in time. If it is still booting, try again when it is up", name)
+	}
+	return fmt.Sprintf("The power action on server %s did not complete. Try again, or open its console to check it", name)
+}
+
+// ClearServerFault drops a power task's fault (data.server.fault) from a server row's data: a power action that
+// Proxmox takes replaces what the last one left. The sync and the refreshes keep the fault until then (CarryServerFault).
+func ClearServerFault(data map[string]any) {
+	if srv, ok := data["server"].(map[string]any); ok {
+		delete(srv, "fault")
+	}
+}
+
+// CarryServerFault copies a server's power fault (data.server.fault) from the stored row into a fresh read of the VM.
+// Only the power task runner writes it; a full sync, a sample or a refresh after an action does not know it.
+func CarryServerFault(stored, fresh map[string]any) {
+	old, _ := stored["server"].(map[string]any)
+	cur, _ := fresh["server"].(map[string]any)
+	if old == nil || cur == nil {
+		return
+	}
+	if f, ok := old["fault"]; ok {
+		if _, has := cur["fault"]; !has {
+			cur["fault"] = f
+		}
+	}
 }
 
 // ResizeServer applies a new flavor: graceful stop when running, set cores/memory + flavor tag, grow the root disk when the

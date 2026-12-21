@@ -45,6 +45,10 @@ const (
 	// or takes what a run that stopped left. Never replayed: a failed create shows ERROR and the tenant creates again.
 	// A job that died without ending its create (lease_expired) is ended by the runner's dead-job pass (ClaimDead).
 	ServerCreate = "pve.server.create/v1"
+	// ServerPower follows one Proxmox power task (start, stop, reboot) a server action answered at acceptance, and
+	// writes its failure on the server's row (project.ServerPowerRunner). External-effect kind, never replayed: the tenant
+	// runs the action again. Waiting goes through Defer, so no cleanup pass is needed and a crash spends an attempt.
+	ServerPower = "pve.server.power/v1"
 )
 
 var (
@@ -88,7 +92,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == ServerPower
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's

@@ -1167,12 +1167,40 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	}
 	switch action {
 	case "START", "STOP", "SHUTOFF", "SHUTDOWN", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD":
-		if err := ps.PowerAction(ctx, proj.ID, cr.ExternalID, action); err != nil {
+		up, err := ps.PowerAction(ctx, proj.ID, cr.ExternalID, action)
+		if err != nil {
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}
+		// A new action that Proxmox takes replaces what the last power task left: the row takes this task's digest
+		// (pve.UPID.Digest: a UPID names the node and the PVE user, never shown to the tenant) as its last accepted
+		// task and the old fault goes before the row is refreshed (KeepRowIdentity would otherwise carry the old
+		// fault over). A job of an earlier task writes its fault only while the row still carries that task's
+		// digest (cloud.Repo.SetServerFault), so its late failure cannot land on the row after this action.
+		task := up.Digest()
+		recordErr := h.cloud.SetPowerTask(ctx, cr.ID, task)
+		if recordErr != nil {
+			slog.Warn("pve power: record the accepted task", "server", cr.ExternalID, "err", recordErr)
+		} else {
+			cr.PowerTask = task
+		}
+		pve.ClearServerFault(cr.Data)
 		h.pveRefreshServerRow(ctx, ps, proj, cr)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+		// The task was accepted: follow it in the background. Without the job store (tools, tests), or when the row
+		// could not take the task (a job would then have its fault dropped as stale), this request waits for the
+		// task, and a timeout keeps its 409.
+		if up != "" && (recordErr != nil || !h.serverPowerQueue(ctx, es, proj, cr.ID, cr.ExternalID, string(up), action)) {
+			fault, ferr := ps.FollowPowerTask(ctx, proj.ID, cr.ExternalID, up, action)
+			if ferr != nil {
+				slog.Warn("pve power: task not followed", "server", cr.ExternalID, "err", ferr)
+			}
+			if fault != "" {
+				h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fault))
+				return true
+			}
+			h.pveRefreshServerRow(ctx, ps, proj, cr)
+		}
 		httpx.OK(w, map[string]any{"result": *cr})
 		return true
 

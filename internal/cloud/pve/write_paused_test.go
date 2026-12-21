@@ -31,7 +31,7 @@ func TestStopAndDeleteReachAPausedVM(t *testing.T) {
 		var calls []string
 		_, c := fakePVE(t, routes(&calls))
 		s := &Service{C: c, PoolPrefix: "tp-"}
-		if err := s.PowerAction(context.Background(), "p1", "101", "STOP"); err != nil {
+		if _, err := s.PowerAction(context.Background(), "p1", "101", "STOP"); err != nil {
 			t.Fatal(err)
 		}
 		if fmt.Sprint(calls) != "[shutdown]" {
@@ -115,7 +115,10 @@ func TestPausedVMNeedsStoppingBeforeItsConfigChanges(t *testing.T) {
 		}
 	})
 	t.Run("start resumes it", func(t *testing.T) {
-		got := run(t, func(s *Service) error { return s.PowerAction(context.Background(), "p1", "101", "START") })
+		got := run(t, func(s *Service) error {
+			_, err := s.PowerAction(context.Background(), "p1", "101", "START")
+			return err
+		})
 		if got != "[resume]" {
 			t.Fatalf("calls %s", got)
 		}

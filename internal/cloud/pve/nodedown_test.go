@@ -106,7 +106,7 @@ func TestDownNodeRefusals(t *testing.T) {
 	var ce *ConflictError
 	// The switch below would answer STOP on a VM that does not read as running with a success.
 	for _, verb := range []string{"STOP", "START", "REBOOT"} {
-		if err := s.PowerAction(ctx, "p1", "103", verb); !errors.As(err, &ce) {
+		if _, err := s.PowerAction(ctx, "p1", "103", verb); !errors.As(err, &ce) {
 			t.Fatalf("%s: err = %v, want a refusal", verb, err)
 		}
 	}

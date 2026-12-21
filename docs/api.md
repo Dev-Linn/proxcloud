@@ -641,6 +641,40 @@ the console offers it under More actions). `SHOW_CONSOLE_OUTPUT` answers an
 empty string on Proxmox: the Proxmox API has no call that returns a VM's past
 serial output, so there is no console log tail. Use the serial console.
 
+**Server power actions answer at acceptance (Proxmox).** `POST
+/api/v1/project/{id}/cloud/{resourceId}/action` with `START`, `STOP`, `REBOOT`
+or `HARDREBOOT` answers **`200`** with the server's row as soon as Proxmox
+accepts the task (its UPID exists), not when the power change is over: a soft
+`STOP` gives the guest up to 60 seconds to shut down and then powers it off, and
+a soft `REBOOT` waits for the guest to react, both in the background. A change
+Proxmox refuses at once keeps its error at the call: `409` for a server that is
+not running (`REBOOT`, `HARDREBOOT`) or whose host is down, `409` "The server is
+busy with another operation" for a lock timeout, `502` for a provider error. A
+power action on a server already in the state asked for (`START` of a running
+server, `STOP` of a stopped one) is a no-op `200`.
+
+- When the task ends, the row takes the live state (for a Protected server,
+  after its HA stack has moved it, up to a minute). The next state sample (about
+  a minute) or a full sync does so as well.
+- A task that ends failed sets `data.server.fault.message` on the row, with the
+  reason: the former 409 words ("Server … did not respond in time…") when
+  Proxmox ended the task on a timeout, a busy message for a lock timeout, or a
+  general "The power action on server … did not complete" otherwise. Only the
+  latest accepted power action of a server reports its outcome: a later
+  accepted action supersedes an earlier one, so the earlier task's failure is
+  not written on the row and its outcome is ignored (its late state refresh is
+  skipped too). A sync or a refresh carries the fault over (so a later read
+  still shows it), and the next power action that Proxmox takes (including a
+  no-op) clears it.
+- If the API process that accepted the task stops, another process follows it
+  (the durable job `pve.server.power/v1`, [durable-jobs.md](durable-jobs.md));
+  when the outcome could not be read for 20 minutes the row says the outcome is
+  not known, and the next sync puts the row in the state the server really is
+  in.
+- On a server without the job store wired (tools, tests) the request waits for
+  the task itself, as it did before: a task ended on a timeout answers `409`
+  "Server … did not respond in time…".
+
 Proxmox connection test: `POST /api/v1/admin/service/proxmox/auth`
 (`admin:service:read`) tests a connection and stores nothing. The body takes
 `apiUrl`, `apiUrls` (other nodes or a VIP to fail over to), `tokenId`,

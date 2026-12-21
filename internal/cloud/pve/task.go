@@ -2,6 +2,8 @@ package pve
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +26,17 @@ func (u UPID) Node() string {
 		return ""
 	}
 	return parts[1]
+}
+
+// Digest is the UPID as the tenant may see it: a sha256 hex digest. A UPID names the node, the task and the PVE user
+// (the platform's token or an operator's account), which the tenant sees never; the digest is opaque and still
+// identifies one task (the tenant's events use one too, pveServerEvents).
+func (u UPID) Digest() string {
+	if u == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(u))
+	return hex.EncodeToString(sum[:])
 }
 
 // TaskStatus is GET /nodes/{node}/tasks/{upid}/status.
@@ -81,6 +94,17 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// TaskFailedError is WaitTask's answer for a task Proxmox ended with an exit status other than OK. Its message keeps
+// the shape callers match on ("pve: task <upid> failed: <exitstatus>").
+type TaskFailedError struct {
+	UPID       UPID
+	ExitStatus string
+}
+
+func (e *TaskFailedError) Error() string {
+	return fmt.Sprintf("pve: task %s failed: %s", e.UPID, e.ExitStatus)
+}
+
 // WaitTask polls a task until it stops, then returns nil iff exitstatus is OK.
 // The poll interval starts fast (VM state flips are usually sub-second) and backs
 // off to 2s; the caller bounds the total wait via ctx. A poll that fails in passing
@@ -121,7 +145,7 @@ func (c *Client) WaitTask(ctx context.Context, upid UPID) error {
 			if st.ExitStatus == "OK" {
 				return nil
 			}
-			return fmt.Errorf("pve: task %s failed: %s", upid, st.ExitStatus)
+			return &TaskFailedError{UPID: upid, ExitStatus: st.ExitStatus}
 		}
 		if !sleepCtx(ctx, delay) {
 			return fmt.Errorf("pve: wait %s: %w", upid, ctx.Err())

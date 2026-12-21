@@ -48,11 +48,20 @@ func (vm *buildFakeVM) templateFlag() int {
 type buildFake struct {
 	mu      sync.Mutex
 	vms     map[int]*buildFakeVM
-	tasks   map[string]int // UPID → the vmid of a clone still running (0: done)
+	tasks   map[string]int    // UPID → the vmid of a clone still running (0: done)
+	exits   map[string]string // UPID → exitstatus of a finished task when not OK (a failed power task)
 	n       int
 	hold    bool
 	clones  int
 	deletes int
+	// holdPower makes the power tasks the fake hands out run until the test ends them (f.finish).
+	holdPower bool
+	// powerExit, when set, makes every power task end at once with that exit status (not OK) instead of OK.
+	powerExit string
+	// taskPolls counts the task status reads served: a power action answer must not poll its task.
+	taskPolls int
+	// powerUPIDs records the UPIDs powerTask handed out, in order (the last one = the latest accepted task).
+	powerUPIDs []string
 	// nodeDown makes pve1 offline in the node list. gate, when set, sees each request before it is served, and may
 	// hold it: false answers it with an error.
 	nodeDown bool
@@ -72,6 +81,45 @@ func (f *buildFake) task(kind string, vmid int, running bool) string {
 		f.tasks[upid] = vmid
 	}
 	return upid
+}
+
+// powerTask makes a task UPID for a power verb; running marks a task that has not ended yet (-1), one that ends at
+// once is finished by the caller through finish. PVE's power verbs return their task at once.
+func (f *buildFake) powerTask(kind string, vmid int, running bool) string {
+	f.n++
+	upid := fmt.Sprintf("UPID:pve1:%08X:00000000:00000000:%s:%d:root@pam:", f.n, kind, vmid)
+	f.powerUPIDs = append(f.powerUPIDs, upid)
+	if running {
+		f.tasks[upid] = -1
+	} else {
+		f.tasks[upid] = 0
+	}
+	if f.powerExit != "" {
+		f.exits[upid] = f.powerExit
+	}
+	return upid
+}
+
+// lastPower is the latest power UPID the fake handed out.
+func (f *buildFake) lastPower() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.powerUPIDs[len(f.powerUPIDs)-1]
+}
+
+// polls is how many task status reads the fake has served.
+func (f *buildFake) polls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.taskPolls
+}
+
+// finish ends a running power task with the given exit status ("OK" or the provider's failure).
+func (f *buildFake) finish(upid, exit string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tasks, upid)
+	f.exits[upid] = exit
 }
 
 func (f *buildFake) release() {
@@ -146,9 +194,12 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		say(rows)
 	case fakeTaskPath.MatchString(p):
+		f.taskPolls++
 		upid := fakeTaskPath.FindStringSubmatch(p)[1]
-		if f.tasks[upid] != 0 {
+		if f.tasks[upid] != 0 { // a clone still running, or a power task marked -1
 			say(map[string]any{"status": "running"})
+		} else if ex, ok := f.exits[upid]; ok {
+			say(map[string]any{"status": "stopped", "exitstatus": ex})
 		} else {
 			say(map[string]any{"status": "stopped", "exitstatus": "OK"})
 		}
@@ -187,10 +238,13 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			say(map[string]any{"status": vm.status, "qmpstatus": vm.status, "name": vm.name, "lock": vm.lock, "tags": vm.tags})
 		case "POST /status/start":
 			vm.status = "running"
-			say(f.task("qmstart", id, false))
+			say(f.powerTask("qmstart", id, false))
 		case "POST /status/stop":
 			vm.status = "stopped"
-			say(f.task("qmstop", id, false))
+			say(f.powerTask("qmstop", id, false))
+		case "POST /status/shutdown", "POST /status/reboot", "POST /status/reset":
+			// a soft stop, a reboot or a reset: the task runs until the test ends it (f.finish), as a soft stop does
+			say(f.powerTask("qm"+strings.TrimPrefix(m[2], "/status/"), id, f.holdPower))
 		case "DELETE ":
 			if vm.lock != "" {
 				http.Error(w, `{"data":null,"message":"VM is locked (`+vm.lock+`)"}`, http.StatusInternalServerError)

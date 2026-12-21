@@ -311,6 +311,33 @@ func (r *Repo) SetPendingData(ctx context.Context, res *CloudResource, data map[
 	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"data": data, "updatedAt": t}, nil)
 }
 
+// SetServerFault writes data.server.fault.message on a server row, by its id, while the row still carries task as
+// the last accepted power task (CloudResource.PowerTask, a task digest): the one reason the row shows for a power
+// task that failed after the API accepted it. false when a newer power action went through since: the stale task's
+// fault is dropped. It touches nothing else of the row and ignores updatedAt (the fault is the latest word on the
+// task, whatever clock stamped the row last); a sync carries it over (pve.CarryServerFault).
+func (r *Repo) SetServerFault(ctx context.Context, id, task, message string) (bool, error) {
+	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": id, "powerTask": task}, pgdoc.M{"data.server.fault": map[string]any{"message": message}}, nil)
+}
+
+// SetPowerTask records task ("" for a no-op: unset) as the last accepted power task of a server row, by its id, and
+// drops data.server.fault: a new power action took over, so an older task's late fault is dropped by the filter in
+// SetServerFault and the old fault goes with its task. ErrRowGone when no row took it: the caller must then not leave
+// the task to a job, whose fault would be dropped as stale.
+func (r *Repo) SetPowerTask(ctx context.Context, id, task string) error {
+	set, unset := pgdoc.M(nil), []string{"data.server.fault"}
+	if task == "" {
+		unset = append(unset, "powerTask")
+	} else {
+		set = pgdoc.M{"powerTask": task}
+	}
+	ok, err := r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": id}, set, unset)
+	if err == nil && !ok {
+		return ErrRowGone
+	}
+	return err
+}
+
 // SetDataSince records how old the resource's data is (CloudResource.DataSince).
 func (r *Repo) SetDataSince(ctx context.Context, res *CloudResource, t time.Time) error {
 	if _, err := r.resources.SetByID(ctx, res.ID, pgdoc.M{"dataSince": t}, nil); err != nil {

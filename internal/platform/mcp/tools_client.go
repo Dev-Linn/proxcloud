@@ -186,7 +186,7 @@ var clientComputeTools = []toolDef{
 	},
 	{
 		name:   "server_action",
-		desc:   "Run a power action on a server. action: one of REBOOT (soft), HARDREBOOT, START, STOP. The call answers when the action is over: STOP waits up to 60 seconds for the guest to shut down and then powers it off; REBOOT answers 409 after about 60 seconds when the guest does not react (for example while it still boots), and HARDREBOOT does not wait for the guest. Backups, snapshots, restores and protection have their own tools.",
+		desc:   "Run a power action on a server. action: one of REBOOT (soft), HARDREBOOT, START, STOP. On Proxmox the call answers once Proxmox accepts the task (within a second), not when the power change is over: a soft STOP lets the guest shut down for up to 60 seconds and a soft REBOOT waits for the guest to react, both in the background. A change Proxmox refuses at once (the server is not running, its host is down, the server is busy) still answers 409 at the call. A task that fails later is shown on the server: read get_cloud_resource (data.server.status, and data.server.fault.message once the task failed); the server's row then follows at the next state sample (about a minute). Backups, snapshots, restores and protection have their own tools.",
 		method: "POST",
 		path:   "/api/v1/project/{id}/cloud/{resourceId}/action",
 		params: []param{
