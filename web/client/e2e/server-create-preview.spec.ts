@@ -43,3 +43,35 @@ test("a flavor the plans rate at zero shows no price, not $0.00", async ({ page 
   await expect(medium).not.toContainText("$")
   await expect(medium).not.toContainText("/mo")
 })
+
+test("password create warns for root and clears the warning for a normal username", async ({ page }) => {
+  await page.goto("/docs")
+  await page.getByRole("heading").first().waitFor()
+  // Start outside the project so its first init read sees a provider that supports custom usernames.
+  await page.evaluate(async () => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const { setMockHandler } = await import(/* @vite-ignore */ apiPath)
+    const { dispatch } = await import(/* @vite-ignore */ routerPath)
+    setMockHandler(async (path: string, opts: { method?: string }) => {
+      const answer = await dispatch(path, opts)
+      if (path === "/init/prj-aurora") {
+        answer.data.features["svc-proxmox-1"].push("userData")
+      }
+      return answer
+    })
+    history.pushState({}, "", "/p/prj-aurora/servers/new")
+    dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await page.getByRole("button", { name: /Ubuntu 24\.04/ }).click()
+  await page.getByRole("button", { name: /m1\.small/ }).click()
+  await page.getByRole("button", { name: "Password", exact: true }).click()
+
+  const username = page.getByLabel("Username (optional)")
+  const warning = page.getByTestId("root-login-warning")
+  await username.fill(" root ")
+  await expect(warning).toBeVisible()
+  await expect(warning).toContainText(/accept root's password over SSH/)
+
+  await username.fill("rooty")
+  await expect(warning).toHaveCount(0)
+})
