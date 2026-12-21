@@ -655,11 +655,10 @@ func probe(e entry) error {
 		return err
 	}
 	defer cs.Close()
-	lt, err := cs.ListTools(ctx, nil)
-	if err != nil {
-		return err
-	}
-	for _, tool := range lt.Tools {
+	for tool, err := range cs.Tools(ctx, nil) {
+		if err != nil {
+			return err
+		}
 		if tool.InputSchema == nil {
 			continue // serve gives it {"type":"object"}
 		}
