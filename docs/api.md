@@ -1390,7 +1390,10 @@ are several, `errors.details.problems`.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
-  it is not from a public CA).
+  it is not from a public CA). The host that runs the API must resolve `host` (`s3.<site>`) to `gatewayIP` and
+  reach it on TCP 443, 9443 and 9444 from an address in `adminSources`; without it stage 10 stays waiting with
+  `component_unhealthy` and `object-store-admin` stays a warning
+  ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
   separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
   of an enabled store block a save may change; any other diff is still `409 object_store_preserved`):

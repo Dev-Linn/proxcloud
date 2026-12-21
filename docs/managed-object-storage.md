@@ -113,6 +113,88 @@ the host (readiness probes) and the gateway namespace; the internal store additi
 `proxcloud.io/platform-role: dbaas`. This fence is load-bearing: RustFS trusts any internal peer's forwarded
 address, so a store reached directly in-cluster would accept a caller's own client IP.
 
+## Network and DNS
+
+The gateway is one IPv4 address (`gatewayIP`) from the platform network's load balancer range, answering on
+three TLS ports for the exact name `s3.<site>`: 443 to the tenant store, 9443 to the tenant store's admin API
+and 9444 to the internal store's admin API. All three require the same certificate and SNI `s3.<site>`; the
+Host header is `s3.<site>` (or `s3.<site>:443`) on 443 and `s3.<site>:9443` or `s3.<site>:9444` on the admin
+ports. A request by the bare address, or with another name, fails.
+
+**The DNS record.** One `A` record `s3.<site>` pointing at `gatewayIP`; no wildcard is needed (`*.s3.<site>` is
+not offered, path-style only). Two kinds of clients must get an answer:
+
+- customers' clients, from tenant networks; and
+- the resolver of the host or pod that runs the ProxCloud API: the portal calls the gateway by this name on
+  all three ports and verifies the certificate for it.
+
+**From the portal to the gateway.** Allow outbound TCP from the API host to `gatewayIP`:
+
+| Port | Path | What the portal uses it for |
+|---|---|---|
+| 443 | Tenant S3, `https://s3.<site>` | The S3 leg of the `rustfs` provider row's live connection check when the row is created (a `ListBuckets` with the store's root key), and the console's object reads and writes with a project's keys. |
+| 9443 | Tenant store admin, `https://s3.<site>:9443` (`/rustfs/admin/v3`) | The row check's admin leg; root-keyed bucket create, delete and versioning, quotas, IAM users, keys and bucket policies, and the usage read the bucket sync uses (the provider row's `adminApiUrl`). |
+| 9444 | Internal store admin, `https://s3.<site>:9444` (`/rustfs/admin/v3`) | The register stage's bootstrap check (`client.CheckRustFS`, recorded as `status.storeBootstrapDone`), and each project's backup bucket and limited user when a project's first database needs a backup. |
+
+The source address the gateway sees must be in `spec.objectStore.adminSources` (one to 16 IPv4 CIDRs narrower
+than `/0`; empty uses `spec.seed.apiSources`, which already has to include the address the portal reaches the
+seed from). If something translates the portal's address on the way to the platform network, list the
+translated address; on Compose the container usually leaves with the host's address. The admin Service's
+`loadBalancerSourceRanges` drops other sources, and HAProxy's `src` ACL answers them `403`. `adminSources` may
+overlap no tenant pool, sandbox network or public network; the Check row `object-store-admin-sources` fails when
+one does. The route is the same one the API host already needs to the platform network (the seed and the
+cluster's API on 6443); only the name and the ports 443, 9443 and 9444 are new.
+
+**From customers' clients.** A customer's S3 client needs the DNS record for `s3.<site>` and TCP 443 only, from
+a tenant network (which may reach the load balancer range). It never needs 9443 or 9444: tenants are not in the
+admin sources, and the 443 frontend refuses the admin paths and the reserved first path components. In
+`internal` mode the client trusts the downloaded CA; in the other modes the certificate must cover `s3.<site>`
+([the gateway certificate](#the-gateway-certificate)).
+
+**What the Check rows show.** `object-store-admin` and `object-store-tls` are warnings, never failures: a
+missing path does not fail a check, and none of the object-store rows opens a connection to the gateway.
+
+- `object-store-admin` is `warn` with "The admin frontend has not answered yet: the portal has not reached it
+  with the root credential at s3.<site>." until a run recorded `status.storeBootstrapDone` from a successful
+  9444 check; it also warns when the internal store's root-credential Secret is missing. It reads the cluster
+  and the recorded status only, so a warning that stays after an install points at the DNS record, the route or
+  `adminSources`.
+- `object-store-tls` is warn-only, like `certificates`, and reads the gateway's certificate state in the
+  platform cluster: in `internal` mode the `Certificate s3-gateway` and CA Secret `s3-ca` in the gateway
+  namespace, with the CA sha256 sum and a warning within 30 days of the serving certificate's expiry; in
+  `upload` mode the stored uploaded certificate (none stored, expiring or expired); in `acme-dns-cloudflare`
+  mode it states the mode, while `object-store-tls-acme` reads the ACME `Certificate s3-gateway` and prints a
+  solver failure's reason verbatim (pointing at `kubectl describe challenge -n <gateway namespace>` when
+  empty). That solver failure is about the DNS-01 challenge and the Cloudflare token, not the `s3.<site>` `A`
+  record. A blocked admin path leaves the row as it was, possibly `ok`.
+- `object-store-admin-sources` is `fail` when an `adminSources` CIDR overlaps a tenant pool, a sandbox network
+  or a public network.
+
+**The error when the admin ports are blocked.** In stage 10 (`register`, 5-minute limit), the run first proves
+the internal store's admin path on `https://s3.<site>:9444` with the root key (until
+`status.storeBootstrapDone` is recorded), then creates or adopts the `rustfs` provider; creating the row runs
+its live check against `https://s3.<site>` (443) and `https://s3.<site>:9443`. A call that fails
+does not end the run at once: the stage stays waiting with code `component_unhealthy` and one of these messages,
+which carries the client error:
+
+- "The internal store's admin frontend is not reachable with the root credential: …" for the 9444 check, which
+  signs an S3 `ListBuckets` with the root key on `https://s3.<site>:9444` and then reads the admin API there.
+  The client error is, for example, `Admin API https://s3.<site>:9444/rustfs/admin/v3: object store admin GET
+  /list-canned-policies: 403 …` (a source the admin Service or HAProxy refused), an `S3 endpoint
+  https://s3.<site>:9444: …` or `x509: …` TLS error (the certificate or SNI of `s3.<site>`), or a dial error:
+  `no such host` for a missing DNS record, `connection refused` or a timeout when a firewall or the admin
+  Service's `loadBalancerSourceRanges` drops the port.
+- "The object store provider could not be checked yet: object store connection check failed: Object store check
+  failed: …" for the provider row's check. Its error names `S3 endpoint https://s3.<site>` (443) or `Admin API
+  https://s3.<site>:9443/rustfs/admin/v3` (the admin leg).
+
+If the stage's time limit passes, the run fails with code `component_unhealthy` and "The stage did not finish
+before its deadline. …" plus the last message above (`register_timeout` only when the stage had no code yet).
+Fix the DNS record, the route, the firewall or `adminSources`, then **Retry**: the checks are idempotent and the
+bootstrap check is skipped once `status.storeBootstrapDone` is recorded. After an install, **Test connection** on
+the provider's Connection tab runs the same check on the stored row and answers `400 Object store check failed:
+…`; creating a row, or changing its connection (endpoints, region or keys), runs it too.
+
 ## The internal store and platform backups
 
 A second RustFS instance, `objectstore-internal`, holds the platform's own data; it has no gateway address, DNS

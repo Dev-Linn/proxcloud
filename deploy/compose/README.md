@@ -278,6 +278,15 @@ feature off. The last lines of `install` (also with `--dry-run`) say what is on.
   token secrets and presses Install. The steps, the stages of the job, every failure code, Remove and
   the limits of this stack are in [managed-services.md](../../docs/managed-services.md).
 
+  **Object storage on this stack.** With `spec.objectStore` enabled, the gateway is served on the
+  platform network's load balancer range at `s3.<site>`, so the API container must resolve that name
+  (the container resolves through the Docker host's resolvers, not its `/etc/hosts`) and reach the
+  gateway address on TCP 443 (tenant S3) and on the admin ports 9443 and 9444, with its source
+  address in `spec.objectStore.adminSources` (default `spec.seed.apiSources`). The host itself only
+  needs the container's name resolution and route; customers' S3 clients need the DNS record and
+  TCP 443 only. The full rules, the Check rows that report a missing path, and the error an install
+  shows are in [managed-object-storage.md](../../docs/managed-object-storage.md#network-and-dns).
+
   No release before v0.8.0 reads `PROXCLOUD_PLATFORM_ENABLED`. A platform was built from this stack
   on the published images of v0.8.0 once, on a lab (2026-11-18), and on those of the candidate
   v0.9.0-rc.2 once (the same lab, 2026-11-19); not on those of v0.8.1, v0.8.2, v0.9.0, v0.9.1, v0.10.0, v0.10.1, v0.10.2, v0.11.0, v0.11.1, v0.12.0 or v0.13.0 (the other
