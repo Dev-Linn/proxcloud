@@ -325,6 +325,17 @@ The API marks these answers `X-Accel-Buffering: no`, which nginx obeys; where a
 proxy or CDN ignores the header, turn response buffering off for the API host
 (see the note at `api.ingress` in `values.yaml`).
 
+**Managed object storage is egress from the API pod, not ingress.** When the
+managed-services platform's `spec.objectStore` is enabled, the API pod must
+resolve `s3.<site>` to the store gateway address (the pod's DNS server, the
+cluster resolver, must know it) and reach that address on TCP 443 (tenant S3),
+9443 (tenant store admin) and 9444 (internal store admin); the pod's source
+address must be in `spec.objectStore.adminSources` (default
+`spec.seed.apiSources`). The chart adds no NetworkPolicy or `hostAliases` for
+this: the site's own DNS and routing must carry it. Rules, the Check rows and
+the error an install shows are in
+[`docs/managed-object-storage.md`](../../../docs/managed-object-storage.md#network-and-dns).
+
 ## Upgrading
 
 **Read [the migration runbook](../../../docs/postgres-jobs-migration.md) first.**
