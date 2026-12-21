@@ -136,6 +136,24 @@ func TestPGCatalogDecisionLifecycle(t *testing.T) {
 		row.decision.Deprecated == nil || row.decision.Deprecated.Reason != "Example only" || row.decision.DisplayName != "Debian 14 desktop" {
 		t.Fatal(row)
 	}
+	// A fresh reader without a registry response can only recover this decision from persistence.
+	reloaded := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+		return catalogBytes{}, errors.New("catalog_unreachable")
+	})}
+	status, err := reloaded.CatalogStatus(ctx, false)
+	if err != nil || status.Source != "last_good" || status.Digest != first.seen.Digest {
+		t.Fatalf("reloaded catalog: %+v %v", status, err)
+	}
+	var approvedEntry CatalogEntry
+	for _, entry := range status.Entries {
+		if entry.Package == decisionPkg {
+			approvedEntry = entry
+		}
+	}
+	if approvedEntry.State != stateApproved || approvedEntry.Revision != row.revision || approvedEntry.TrustHash != choice.TrustHash ||
+		approvedEntry.ApprovedBy != row.decision.Actor || approvedEntry.ApprovedAt != row.decision.At.UTC().Format(time.RFC3339) {
+		t.Fatalf("reloaded approval: %+v", approvedEntry)
+	}
 	event := decisionLog(t, s, 1)[0]
 	if event.Before != nil || event.After == nil || event.After.TrustHash != choice.TrustHash || event.Action != "approve" {
 		t.Fatal(event)
