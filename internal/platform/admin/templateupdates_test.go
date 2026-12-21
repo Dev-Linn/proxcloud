@@ -248,6 +248,7 @@ func TestTemplateUpdatesPublishAllGates(t *testing.T) {
 	d := "sha256:" + strings.Repeat("a", 64)
 	for _, body := range []string{
 		`{"serviceId":"s","package":"proxcloud-vm-ubuntu-2604-k8s","digest":"` + d + `","confirmDigest":""}`,
+		`{"serviceId":"s","package":"proxcloud-vm-ubuntu-2604-k8s","digest":"` + d + `","confirmDigest":"sha256:` + strings.Repeat("b", 64) + `"}`,
 		`{"serviceId":"s","package":"","digest":"` + d + `","confirmDigest":"` + d + `"}`,
 		`{"serviceId":"s","package":"p","digest":"` + d + `","confirmDigest":"` + d + `","node":"pve1"}`,
 	} {
