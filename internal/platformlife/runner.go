@@ -83,9 +83,9 @@ type Runner struct {
 	// OnNodeDeleted records the audit entry of a Node object of the platform cluster a run deleted because no Machine
 	// owned it (nodes); why is the text of the run's item.
 	OnNodeDeleted func(in *Installation, node, why, actor string)
-	// EnsureBucket prepares the internal store's backup bucket (nil: client.EnsureBucketVersioned).
-	// Tests replace it to avoid an outbound connection.
-	EnsureBucket func(ctx context.Context, cfg client.ObjectStoreConfig, bucket string) error
+	// CheckAdmin proves the portal reaches the internal store's admin frontend with the root key (nil:
+	// client.CheckRustFS). Tests replace it to avoid an outbound connection.
+	CheckAdmin func(ctx context.Context, cfg client.ObjectStoreConfig) error
 	// Register creates or adopts one provider row of the installation from a stage 10 body and answers its id
 	// (ErrProviderConflict when a row that is not the installation's is in the way; ErrObjectStoreUnavailable when an
 	// object-store row was refused by its live connection check). Disable sets the installation's provider rows

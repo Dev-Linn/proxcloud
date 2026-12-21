@@ -87,26 +87,21 @@ func depositAmountSeed(t *testing.T, transferStatus string) *pgdoc.DB {
 
 const depositAmountRefusal = "Amount is required and must be positive."
 
-// TestBankTransferApproveCustomerDepositRoundedToZero: a customer's bank transfer request for 0.004 is accepted and
-// stored as 0; its approval is refused and the transfer stays pending, to be rejected.
+// TestBankTransferApproveCustomerDepositRoundedToZero: a customer's bank transfer request for 0.004 rounds to 0 and is
+// refused at the request, and nothing is stored.
 func TestBankTransferApproveCustomerDepositRoundedToZero(t *testing.T) {
 	ctx := context.Background()
 	db := creditAmountProfile(t)
 	mustInsert(t, db, "thirdPartyIntegration", pgdoc.M{"_id": "gw-bank", "name": "Bank", "thirdParty": "BankTransfer"})
 	repo := billing.NewRepo(db)
 	amt := decimalOf(t, "0.004")
-	resp, err := payment.NewAddFundsService(repo, pricing.NewRepo(db), nil).AddFunds(ctx,
+	_, err := payment.NewAddFundsService(repo, pricing.NewRepo(db), nil).AddFunds(ctx,
 		&billing.BillingProfile{ID: "bp-1", Currency: "USD"}, payment.AddFundsRequest{PaymentGatewayID: "gw-bank", Amount: &amt})
-	if err != nil || resp.NetAmount != "0" {
-		t.Fatalf("customer request of 0.004: %+v, %v; want accepted with an amount of 0", resp, err)
+	if err == nil || !strings.Contains(err.Error(), depositAmountRefusal) {
+		t.Fatalf("customer request of 0.004: %v; want refused with %q", err, depositAmountRefusal)
 	}
-	code, out := depositAmountConsoleCall(t, db, http.MethodPost, "/admin/bank-transfer/"+resp.ExternalPaymentID+"/approve", "")
-	_, transfer := creditConsoleCall(t, db, http.MethodGet, "/admin/bank-transfer/"+resp.ExternalPaymentID, "")
-	credits, _ := repo.AccountCreditsByProfile(ctx, "bp-1")
-	if code != http.StatusBadRequest || !strings.Contains(out, depositAmountRefusal) || len(credits) != 0 ||
-		!strings.Contains(transfer, `"status":"PENDING"`) {
-		t.Errorf("approve: %d %s; credits %d, transfer %s; want 400 %q, no credit, PENDING",
-			code, out, len(credits), transfer, depositAmountRefusal)
+	if n, _ := db.C("accountCreditTransaction").Count(ctx, pgdoc.M{}); n != 0 {
+		t.Errorf("a refused request stored %d transactions", n)
 	}
 }
 
@@ -126,6 +121,22 @@ func TestBankTransferApproveDepositAmountAboveZero(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			db := depositAmountSeed(t, "PENDING")
+			if c.amountJSON == "-100" || c.amountJSON == "0" || c.amountJSON == "-0" {
+				// A non-positive amount is refused at the edit itself and the stored amount stays 10.
+				if code, out := creditConsoleCall(t, db, http.MethodPut, "/admin/account-credit-transactions/txn-1",
+					`{"status":"PENDING","currency":"USD","amount":`+c.amountJSON+`}`); code != http.StatusBadRequest ||
+					!strings.Contains(out, depositAmountRefusal) {
+					t.Fatalf("edit to %s: %d %s, want 400 %q", c.amountJSON, code, out, depositAmountRefusal)
+				}
+				// The stored amount is still 10 and approves as before.
+				if code, out := depositAmountConsoleCall(t, db, http.MethodPost, "/admin/bank-transfer/bt-1/approve", ""); code != http.StatusOK {
+					t.Fatalf("approve after the refused edit: %d %s, want 200", code, out)
+				}
+				if _, bal, deposit, _ := depositAmountState(t, db); bal != "10" || !strings.Contains(deposit, `"status":"SUCCESS"`) {
+					t.Fatalf("after the approve: balance %s, deposit %s; want 10 and SUCCESS", bal, deposit)
+				}
+				return
+			}
 			depositAmountEdit(t, db, c.amountJSON)
 
 			code, out := depositAmountConsoleCall(t, db, http.MethodPost, "/admin/bank-transfer/bt-1/approve", "")
@@ -203,7 +214,14 @@ func TestDepositRecheckMakesNoCreditNotAboveZero(t *testing.T) {
 	for _, c := range []struct{ name, amountJSON string }{{"negative", "-100"}, {"zero", "0"}, {"no amount", ""}} {
 		t.Run(c.name, func(t *testing.T) {
 			db := depositAmountSeed(t, "APPROVED")
-			depositAmountEdit(t, db, c.amountJSON)
+			// An edit refuses a non-positive amount, so the bad stored value is written straight to the row.
+			set, unset := pgdoc.M{"amount": decimalOf(t, "-100")}, []string{"amount"}
+			if c.name != "no amount" {
+				set["amount"], unset = map[string]any{"negative": decimalOf(t, "-100"), "zero": decimal.NewFromInt(0)}[c.name], nil
+			}
+			if _, err := db.C("accountCreditTransaction").SetFieldsOne(context.Background(), pgdoc.M{"_id": "txn-1"}, set, unset); err != nil {
+				t.Fatal(err)
+			}
 			code, out := depositAmountConsoleCall(t, db, http.MethodGet, "/admin/account-credit-transactions/txn-1/sync", "")
 			credits, bal, deposit, _ := depositAmountState(t, db)
 			if code != http.StatusBadRequest || !strings.Contains(out, depositAmountRefusal) || strings.Contains(credits, `"id"`) ||
@@ -328,5 +346,44 @@ func TestCardChargeAmountNotAboveZeroStaysPending(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDepositScanGoesOnPastAnUnsettleableCharge: a stored card charge whose currency is blank (an operator's edit that
+// left currency and exchangeRate out) cannot be converted and panics the settle; the scan pass goes on to the next
+// record and the operator's re-check answers 400 naming the record instead of 500. Once corrected, the re-check settles it.
+func TestDepositScanGoesOnPastAnUnsettleableCharge(t *testing.T) {
+	ctx := context.Background()
+	db := creditAmountProfile(t)
+	mustInsert(t, db, "thirdPartyIntegration", pgdoc.M{"_id": "gw-card", "name": "Stripe", "thirdParty": "Stripe"})
+	mustInsert(t, db, "bill", pgdoc.M{"_id": "bill-1", "status": "SENT", "billingProfileId": "bp-1", "invoiceCurrency": "USD",
+		"items": []any{pgdoc.M{"netAmount": decimalOf(t, "10")}}})
+	ten := decimalOf(t, "10")
+	id := depositAmountCharge(t, db, &ten, "", "bill-1")
+	if _, err := db.C("collectTransaction").SetFieldsOne(ctx, pgdoc.M{"_id": id}, pgdoc.M{"currency": ""}, []string{"exchangeRate"}); err != nil {
+		t.Fatal(err)
+	}
+	ten2 := decimalOf(t, "10")
+	good := depositAmountCharge(t, db, &ten2, "", "")
+	panicked := depositAmountScan(t, db)
+	charge, _ := billing.NewRepo(db).CollectTransactionByID(ctx, id)
+	okCharge, _ := billing.NewRepo(db).CollectTransactionByID(ctx, good)
+	if panicked != nil || charge.Status != pricing.CollectTransactionStatusPending || charge.ErrorMessage == "" ||
+		okCharge.Status != pricing.CollectTransactionStatusSuccess {
+		t.Errorf("scan: panic %v; bad charge %s %q, good charge %s; want no panic, bad PENDING with a reason, good SUCCESS",
+			panicked, charge.Status, charge.ErrorMessage, okCharge.Status)
+	}
+	code, out := depositAmountConsoleCall(t, db, http.MethodGet, "/admin/collect-transactions/"+id+"/sync", "")
+	if code != http.StatusOK || !strings.Contains(out, "could not be settled") || !strings.Contains(out, `"status":"PENDING"`) {
+		t.Errorf("re-check of the bad charge: %d %s, want 200 with PENDING and the reason", code, out)
+	}
+	one := decimalOf(t, "1")
+	if _, err := db.C("collectTransaction").SetFieldsOne(ctx, pgdoc.M{"_id": id},
+		pgdoc.M{"currency": "USD", "exchangeRate": one}, nil); err != nil {
+		t.Fatal(err)
+	}
+	code, out = depositAmountConsoleCall(t, db, http.MethodGet, "/admin/collect-transactions/"+id+"/sync", "")
+	if bill := depositAmountBill(t, db, "bill-1"); code != http.StatusOK || bill != "PAID" {
+		t.Errorf("re-check after correcting: %d %s, bill %s; want 200 and PAID", code, out, bill)
 	}
 }

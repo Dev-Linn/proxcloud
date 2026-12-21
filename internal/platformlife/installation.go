@@ -176,8 +176,9 @@ type Status struct {
 	Providers         *ProviderIDs      `json:"providers,omitempty"`
 	// StoreClaims survives a failed run, even before a single volume exists.
 	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
-	// StoreBootstrapDone records that a run prepared the internal store's backup bucket, limited user, policy and
-	// versioning (objectstore_run.go). Cleared with the store records.
+	// StoreBootstrapDone records that a run proved the portal reaches the internal store's admin frontend with the
+	// root credential (client.CheckRustFS, objectstore_run.go); no shared backup bucket is created. Cleared with the
+	// store records.
 	StoreBootstrapDone bool `json:"storeBootstrapDone,omitempty"`
 	// TenantsAttach is the spec.tenants.attach the register stage applied last ("" = none was): a run acts on the
 	// choice only when it differs, so an apply never undoes what the operator changed on a provider since.

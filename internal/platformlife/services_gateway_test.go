@@ -52,8 +52,8 @@ func TestServicesGatewayNamespaces(t *testing.T) {
 			}
 		}
 	}
-	if len(objects) != 9 || len(servers) != 3 || servers[0] != "server objectstore objectstore.tenant-store.svc.cluster.local:9000 check" ||
-		servers[2] != "server objectstore-internal objectstore-internal.private-store.svc.cluster.local:9000 check" {
+	if len(objects) != 9 || len(servers) != 3 || servers[0] != "server objectstore objectstore-svc.tenant-store.svc.cluster.local:9000 check" ||
+		servers[2] != "server objectstore-internal objectstore-internal-svc.private-store.svc.cluster.local:9000 check" {
 		t.Fatalf("unexpected gateway resources or upstream: %d, %v", len(objects), servers)
 	}
 }

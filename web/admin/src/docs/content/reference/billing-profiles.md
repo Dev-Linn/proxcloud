@@ -100,7 +100,7 @@ Creates a billing profile. The new profile starts in status `NEW` and becomes th
 | `region` | string | no | Region / county. |
 | `country` | string | no | Country. |
 | `phone` | string | no | Phone number. |
-| `currency` | string | no | Invoice currency. Defaults to the platform base currency (blank while none is configured); a value of only spaces counts as none. |
+| `currency` | string | no | Invoice currency, folded to upper case; must be a known currency code (ISO 4217). Defaults to the platform base currency (blank while none is configured); a value of only spaces counts as none. |
 
 Response `200`: `{ "data": { ...profile } }`.
 
@@ -108,7 +108,7 @@ Errors (a refused create writes nothing, the organization it would make included
 
 | Status | Condition |
 |---|---|
-| `400 BAD_REQUEST` | Malformed body, `Only 1 billing profile member is supported.`, or `The billing profile could not be saved. Send the request again.` (a database failure). |
+| `400 BAD_REQUEST` | Malformed body, `Only 1 billing profile member is supported.`, `currency is not a known currency code`, or `The billing profile could not be saved. Send the request again.` (a database failure). |
 | `404 NOT_FOUND` | `Organization not found`, or `User not found` (member `sub`). |
 | `409 CONFLICT` | With an `organization_id`: a project of that organization with no billing profile of its own holds something billable, which would go unbilled on a `NEW` profile. The message names the project. |
 | `503 SERVICE_UNAVAILABLE` | With an `organization_id`: a provider of such a project cannot say what the project runs there. |
@@ -125,7 +125,7 @@ Updates a billing profile. The body uses the same fields (and the same member ru
 
 Response `200`: `{ "data": { ...profile } }`.
 
-Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`, or `The billing profile could not be saved. Send the request again.` when reading the member fails).
+Errors: `404 NOT_FOUND` (profile, or `User not found`), `400 BAD_REQUEST` (`Only 1 billing profile member is supported.`, `currency is not a known currency code`, or `The billing profile could not be saved. Send the request again.` when reading the member fails).
 
 ## POST /admin-api/v1/billing_profiles/{id}/activate
 

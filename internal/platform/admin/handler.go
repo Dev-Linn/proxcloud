@@ -1119,8 +1119,8 @@ func shapeExternalService(d pgdoc.M) {
 }
 
 // serviceByID handles the external-service view (ADMIN_SERVICE_READ): the external service,
-// or HTTP 400 with errors.code 404 "Cloud provider is not found. Please contact support." (the
-// odd status/code split — replicated exactly).
+// or HTTP 404 "Cloud provider is not found. Please contact support." like the neighbouring admin
+// reads.
 func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") {
 		return
@@ -1130,7 +1130,7 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if doc == nil {
-		httpx.WriteError(w, httpx.NewError(http.StatusBadRequest, http.StatusNotFound, "Cloud provider is not found. Please contact support."))
+		httpx.WriteError(w, httpx.NotFound("Cloud provider is not found. Please contact support."))
 		return
 	}
 	shapeExternalService(doc)

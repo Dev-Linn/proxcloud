@@ -123,11 +123,23 @@ func (s *TransactionScanner) scanRefunds(ctx context.Context, since time.Time) i
 			continue
 		}
 		n++
-		if err := s.addFunds.ReconcileRefund(ctx, t); err != nil {
+		if err := s.reconcileRefundSafe(ctx, t); err != nil {
 			s.log.Error("txn-scan: reconcile refund", "txn", t.ID, "err", err)
 		}
 	}
 	return n
+}
+
+// reconcileRefundSafe is ReconcileRefund with a per-record panic guard: a bad stored record is logged and the
+// pass goes on to the refunds after it.
+func (s *TransactionScanner) reconcileRefundSafe(ctx context.Context, t *billing.AccountCreditTransaction) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("txn-scan: reconcile refund panicked", "txn", t.ID, "panic", r)
+			err = fmt.Errorf("the stored record could not be reconciled (%v)", r)
+		}
+	}()
+	return s.addFunds.ReconcileRefund(ctx, t)
 }
 
 // scanAccountCredits re-drives each stuck PENDING deposit with an externalId through ProcessAddFunds. A
@@ -158,7 +170,7 @@ func (s *TransactionScanner) scanAccountCredits(ctx context.Context, from, to ti
 			continue // blank externalId — nothing to poll at the gateway
 		}
 		n++
-		if _, err := s.addFunds.ProcessAddFunds(ctx, t.ID); err != nil {
+		if _, err := s.processAddFundsSafe(ctx, t.ID); err != nil {
 			status, msg := "PENDING", ""
 			if intentGone(err) {
 				status, msg = "FAILED", err.Error()
@@ -189,9 +201,40 @@ func (s *TransactionScanner) scanCollects(ctx context.Context, from, to time.Tim
 			continue
 		}
 		n++
-		s.scanOneCollect(ctx, t)
+		s.scanOneCollectSafe(ctx, t)
 	}
 	return n, nil
+}
+
+// processAddFundsSafe calls ProcessAddFunds and turns a panic on one stored record into an error, so the
+// record stays PENDING with the reason and the pass goes on to the records after it. A panic after the
+// PENDING→PROCESSING claim is released back to PENDING so the caller records the reason on it.
+func (s *TransactionScanner) processAddFundsSafe(ctx context.Context, id string) (txn *billing.AccountCreditTransaction, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("txn-scan: deposit settle panicked", "txn", id, "panic", r)
+			if rerr := s.billing.ReleaseAccountCreditTransaction(ctx, id); rerr != nil {
+				s.log.Error("txn-scan: release panicked txn", "txn", id, "err", rerr)
+			}
+			err = fmt.Errorf("the stored record could not be settled (%v)", r)
+		}
+	}()
+	return s.addFunds.ProcessAddFunds(ctx, id)
+}
+
+// scanOneCollectSafe is scanOneCollect with a per-record panic guard: a bad stored record leaves that
+// charge PENDING with the reason and the pass goes on to the records after it.
+func (s *TransactionScanner) scanOneCollectSafe(ctx context.Context, t *pricing.CollectTransaction) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("txn-scan: charge settle panicked", "txn", t.ID, "panic", r)
+			if serr := s.billing.UpdatePendingCollectTransaction(ctx, t.ID, pricing.CollectTransactionStatusPending,
+				fmt.Sprintf("the stored record could not be settled (%v)", r)); serr != nil {
+				s.log.Error("txn-scan: save collect txn", "txn", t.ID, "err", serr)
+			}
+		}
+	}()
+	s.scanOneCollect(ctx, t)
 }
 
 // RecheckCollect is the operator's re-check of one charge, past the scan window too: it asks the gateway the way a scan
@@ -205,7 +248,7 @@ func (s *TransactionScanner) RecheckCollect(ctx context.Context, id string) (*pr
 	if t.ExternalID == "" {
 		return nil, httpx.NewError(409, 409, fmt.Sprintf("This charge has no gateway reference, so the gateway cannot be asked about it. Look for reference %s at the gateway. If nothing was charged, close it.", id))
 	}
-	s.scanOneCollect(ctx, t)
+	s.scanOneCollectSafe(ctx, t)
 	return s.billing.CollectTransactionByID(ctx, id)
 }
 

@@ -597,14 +597,22 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		}
 		const proxy = " Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the " +
 			"replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are " +
-			"replaced one node at a time. Running sandboxes stay, and no machine is replaced."
+			"replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty " +
+			"egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
+		// 0.2.5 to 0.2.6 changes that policy alone: the move restarts nothing.
+		const warming = " This move changes only the CiliumNetworkPolicy sandbox-warming-deny-all, which gains one empty ingress and one empty egress rule so " +
+			"Cilium accepts it: the policy is updated in place, no pod is restarted. Running sandboxes stay, and no machine is replaced."
+		after := proxy
+		if row.From == "0.2.5" {
+			after = warming
+		}
 		switch mode {
 		case SandboxShared:
-			row.Impact = "The Application " + ClusterName + "-" + c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently." + proxy
+			row.Impact = "The Application " + ClusterName + "-" + c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently." + after
 		case SandboxSeparate:
 			row.Wave = nil
 			row.Impact = "The sandbox chart is an add-on of the cluster " + SandboxClusterName + ": the run writes the new version into that cluster's Application on the seed " +
-				"(addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside " + SandboxClusterName + " in place." + proxy
+				"(addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside " + SandboxClusterName + " in place." + after
 		default:
 			continue // no sandboxes built: nothing of the chart runs for this installation, so the move changes nothing of it
 		}

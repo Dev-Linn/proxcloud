@@ -123,10 +123,13 @@ func TestStoreChartValues(t *testing.T) {
 		t.Fatalf("name/replicas: %v %v", v["fullnameOverride"], v["replicaCount"])
 	}
 	mode := v["mode"].(map[string]any)
-	if !reflect.DeepEqual(mode, map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}}) {
+	if !reflect.DeepEqual(mode, map[string]any{
+		"standalone":  map[string]any{"enabled": true, "existingClaim": map[string]any{"dataClaim": "objectstore-data"}},
+		"distributed": map[string]any{"enabled": false},
+	}) {
 		t.Fatalf("mode %v", mode)
 	}
-	if v["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-data" || v["secret"].(map[string]any)["existingSecret"] != "objectstore-root" {
+	if _, old := v["existingClaim"]; old || v["secret"].(map[string]any)["existingSecret"] != "objectstore-root" {
 		t.Fatalf("claim/secret %v %v", v["existingClaim"], v["secret"])
 	}
 	if v["serviceAccount"].(map[string]any)["automount"] != false || v["ingress"].(map[string]any)["enabled"] != false {
@@ -160,7 +163,8 @@ func TestStoreChartValues(t *testing.T) {
 	}
 	// Internal store: its own name, claim and root Secret.
 	v2, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreInternal))
-	if err != nil || v2["fullnameOverride"] != objectStoreInternal || v2["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
+	if err != nil || v2["fullnameOverride"] != objectStoreInternal ||
+		v2["mode"].(map[string]any)["standalone"].(map[string]any)["existingClaim"].(map[string]any)["dataClaim"] != "objectstore-internal-data" ||
 		v2["secret"].(map[string]any)["existingSecret"] != "objectstore-internal-root" {
 		t.Fatalf("internal values %v %v", v2, err)
 	}
@@ -632,13 +636,14 @@ func TestObjectStoreChecks(t *testing.T) {
 // ConfigMap precedes the Job. The store components come from a BOM with them declared (BOM1).
 func TestStoreRunStages(t *testing.T) {
 	overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
-	var ensured []string
+	var adminChecks int
 	p := newPlatform(t, RunApply)
-	p.r.EnsureBucket = func(_ context.Context, cfg client.ObjectStoreConfig, bucket string) error {
+	p.wl.put("/api/v1/namespaces/platform-edge/secrets/s3-ca", map[string]any{"data": map[string]any{"tls.crt": b64("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")}})
+	p.r.CheckAdmin = func(_ context.Context, cfg client.ObjectStoreConfig) error {
 		if cfg.AdminURL != "https://s3.example.invalid:9444" || cfg.S3Endpoint != "https://s3.example.invalid:9444" || cfg.AdminAccessKey == "" || cfg.AdminSecretKey == "" {
-			t.Errorf("bootstrap config %+v", cfg)
+			t.Errorf("admin check config %+v", cfg)
 		}
-		ensured = append(ensured, bucket)
+		adminChecks++
 		return nil
 	}
 	p.mutate(func(r *Run, in *Installation, _ *Secrets) {
@@ -710,11 +715,11 @@ func TestStoreRunStages(t *testing.T) {
 		p.wl.obj("/api/v1/namespaces/store-blue/configmaps/objectstore-backup-policy") != nil {
 		t.Error("bootstrap Job or ConfigMap still rendered")
 	}
-	if len(ensured) != 1 || ensured[0] != InternalBucket {
-		t.Fatalf("internal bucket bootstrap: %v", ensured)
+	if adminChecks != 1 {
+		t.Fatalf("internal store admin check ran %d times", adminChecks)
 	}
 	if !in.Status.StoreBootstrapDone {
-		t.Error("bootstrap not recorded")
+		t.Error("admin check outcome not recorded")
 	}
 	if !storeJournalComplete(in.Status.StoreClaims) || in.Status.StoreClaims.Tenant.Namespace != "store-green" || in.Status.StoreClaims.Internal.Namespace != "store-blue" {
 		t.Errorf("journal %+v", in.Status.StoreClaims)
@@ -733,8 +738,9 @@ func TestStoreRunStages(t *testing.T) {
 		t.Error("provider secret is not the tenant root key")
 	}
 	// The Databases provider carries the platform-managed backup block: the internal store's in-cluster Service in the
-	// BOM's internal namespace, cnpg-backups, projects/, path-style, and the internal store's admin credential sealed in
-	// the row's secret only (the portal creates each project's limited backup user with it).
+	// BOM's internal namespace, cnpg-backups as the base name each project's own bucket is derived from, no project
+	// prefix, path-style, and the internal store's admin credential sealed in the row's secret only (the portal
+	// creates each project's bucket and limited backup user with it).
 	var dbBody map[string]any
 	for _, body := range p.registers {
 		if str(body, "config", "provider") == "dbaas" {
@@ -746,7 +752,7 @@ func TestStoreRunStages(t *testing.T) {
 	}
 	block, _ := dig(dbBody, "config", "database", "backup").(map[string]any)
 	if block["endpoint"] != "http://objectstore-internal-svc.store-blue.svc.cluster.local:9000" || block["bucket"] != InternalBucket ||
-		block["pathStyle"] != true || block["platformManaged"] != true || block["region"] != storeRegion || block["prefix"] != "projects" ||
+		block["pathStyle"] != true || block["platformManaged"] != true || block["region"] != storeRegion || block["prefix"] != nil ||
 		block["storeNamespace"] != "store-blue" || block["adminApiUrl"] != "https://s3.example.invalid:9444" {
 		t.Fatalf("database backup block %v", block)
 	}
@@ -930,5 +936,63 @@ func TestAdoptProviderClearsStaleBackupBlock(t *testing.T) {
 	row, err = AdoptProvider([]map[string]any{stored}, on)
 	if err != nil || dig(row, "config", "database", "backup", "manual") == nil && dig(row, "config", "database", "backup", "bucket") != InternalBucket {
 		t.Fatalf("backup block not rewritten on adoption: %v %v", dig(row, "config", "database"), err)
+	}
+}
+
+// A rustfs row adopted with a body that carries no caCert (the trust moved to a public certificate) loses the pinned
+// CA; one with a caCert takes it. The database backup block carries the same trust.
+func TestAdoptProviderOwnsCACert(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	with := *in.Spec.ObjectStore
+	with.CACert = "-----BEGIN CERTIFICATE-----\nINTERNAL\n"
+	pinned := ObjectStoreProviderBody(b, ri, &with, "AK", "SK")
+	without := *in.Spec.ObjectStore
+	without.CACert = ""
+	public := ObjectStoreProviderBody(b, ri, &without, "AK", "SK")
+	cfg := map[string]any{ProviderMarker: ri.ID}
+	for k, v := range pinned["config"].(map[string]any) {
+		cfg[k] = v
+	}
+	stored := map[string]any{"_id": "svc-s3", "name": str(pinned, "name"), "status": "PUBLIC", "config": cfg}
+	row, err := AdoptProvider([]map[string]any{stored}, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := dig(row, "config", "caCert"); v != nil {
+		t.Fatalf("stale caCert survived adoption: %v", v)
+	}
+	row, err = AdoptProvider([]map[string]any{row}, pinned)
+	if err != nil || dig(row, "config", "caCert") != with.CACert {
+		t.Fatalf("caCert not written on adoption: %v %v", dig(row, "config", "caCert"), err)
+	}
+	ri.ObjectStore, ri.StoreBackupAdmin = &with, &S3Key{AccessKey: "pcintrAK", SecretKey: "secret"}
+	if _, db := ProviderBodies(b, ri, plantKubeconfig); dig(db, "config", "database", "backup", "caCert") != with.CACert {
+		t.Fatalf("backup block trust: %v", dig(db, "config", "database", "backup"))
+	}
+}
+
+// The store chart's pod carries a sum of its root credential, so a new credential rolls the pod (RustFS reads the
+// Secret only at start); the sum changes with the key and never contains it.
+func TestStoreChartValuesRootSum(t *testing.T) {
+	b, in := storeRunFixture(t), storeRunInstallation(t)
+	ri := renderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	one, two := &S3Key{AccessKey: "pcroot1", SecretKey: "secret-one"}, &S3Key{AccessKey: "pcroot1", SecretKey: "secret-two"}
+	sum := func(k *S3Key) string {
+		ri.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(k)}
+		v, err := storeChartValues(b, ri, *comp(t, b, ClusterWorkload, objectStoreTenant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v["podAnnotations"].(map[string]any)["proxcloud.io/root-credential-sum"].(string)
+	}
+	a, c := sum(one), sum(two)
+	if a == "" || a == c || len(a) != 16 {
+		t.Fatalf("sums %q %q", a, c)
+	}
+	if strings.Contains(a, "secret") || a == storeRootSum(nil) {
+		t.Fatalf("sum leaks or is empty: %q", a)
 	}
 }

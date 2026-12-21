@@ -217,22 +217,24 @@ func TestCABundleVerifiesGatewayCertificate(t *testing.T) {
 	}
 }
 
-// ProjectBackupPolicy is scoped to one project's prefix in the internal bucket: objects only under
-// projects/<projectID>/*, ListBucket only with that prefix, and no bucket create/delete anywhere.
-func TestProjectBackupPolicyScopedToProjectPrefix(t *testing.T) {
-	raw, _ := json.Marshal(ProjectBackupPolicy("cnpg-backups", "p1"))
-	blob := string(raw)
-	for _, want := range []string{
-		`"arn:aws:s3:::cnpg-backups/projects/p1/*"`,
-		`"StringLike"`, `"s3:prefix"`, `"projects/p1/"`, `"projects/p1/*"`,
-	} {
-		if !strings.Contains(blob, want) {
-			t.Errorf("policy lacks %s: %s", want, blob)
+// BackupProjectBucket names one bucket per project from the configured base name: "<base>-<projectId>". With the
+// default base that is 37 characters, a valid S3 bucket name; distinct projects never share one.
+func TestBackupProjectBucket(t *testing.T) {
+	got := BackupProjectBucket("cnpg-backups", "665f0123456789abcdef0123")
+	if got != "cnpg-backups-665f0123456789abcdef0123" || len(got) != 37 || !ValidBucketName(got) {
+		t.Fatalf("bucket = %q", got)
+	}
+	if BackupProjectBucket("cnpg-backups", "p1") == BackupProjectBucket("cnpg-backups", "p2") {
+		t.Fatal("two projects share a bucket")
+	}
+	for _, bad := range []string{"", "a", "A", "ab", "-a", "a-", "a..b", "10.0.0.1", "a_b", "x/y"} {
+		if ValidBucketName(bad) {
+			t.Errorf("ValidBucketName(%q) = true", bad)
 		}
 	}
-	for _, bad := range []string{`"arn:aws:s3:::cnpg-backups/*"`, "projects/p2/", "p12"} {
-		if strings.Contains(blob, bad) {
-			t.Errorf("policy grants %s: %s", bad, blob)
+	for _, ok := range []string{"cnpg-backups-p1", "abc", "a.b-c", "cnpg-backups-665f0123456789abcdef0123"} {
+		if !ValidBucketName(ok) {
+			t.Errorf("ValidBucketName(%q) = false", ok)
 		}
 	}
 	if BackupProjectUser("p1") == BackupProjectUser("p2") || !strings.HasPrefix(BackupProjectUser("p1"), "cnpg-backup-") {
@@ -240,8 +242,80 @@ func TestProjectBackupPolicyScopedToProjectPrefix(t *testing.T) {
 	}
 }
 
-// EnsureProjectBackupUser creates the bucket when missing, sets the user's secret, and attaches a policy named
-// after that project's user only.
+// ProjectBackupPolicy is the exact canned policy of one project's backup user: the project's own bucket gets what
+// barman-cloud needs with NO prefix condition on ListBucket (RustFS 1.0.7 authorizes HeadBucket as ListBucket and a
+// HeadBucket carries no prefix), every other bucket is unreachable, and bucket create/delete plus bucket-config
+// writes are denied everywhere. No action outside RustFS 1.0.7's action list is named (the admin API refuses
+// unknown ones).
+func TestProjectBackupPolicyExact(t *testing.T) {
+	raw, err := json.Marshal(ProjectBackupPolicy("cnpg-backups", "p1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Version   string `json:"Version"`
+		Statement []struct {
+			Effect    string   `json:"Effect"`
+			Action    []string `json:"Action"`
+			Resource  []string `json:"Resource"`
+			Condition any      `json:"Condition"`
+		} `json:"Statement"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Version != "2012-10-17" || len(doc.Statement) != 3 {
+		t.Fatalf("policy = %s", raw)
+	}
+	deny, bucket, object := doc.Statement[0], doc.Statement[1], doc.Statement[2]
+	if deny.Effect != "Deny" || strings.Join(deny.Resource, ",") != "arn:aws:s3:::*" {
+		t.Fatalf("deny = %+v", deny)
+	}
+	for _, a := range []string{"s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "s3:PutBucketLifecycle", "s3:PutBucketAcl"} {
+		if !slices.Contains(deny.Action, a) {
+			t.Errorf("deny lacks %s", a)
+		}
+	}
+	if bucket.Effect != "Allow" || strings.Join(bucket.Resource, ",") != "arn:aws:s3:::cnpg-backups-p1" || bucket.Condition != nil {
+		t.Fatalf("bucket statement = %+v", bucket)
+	}
+	for _, a := range []string{"s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions"} {
+		if !slices.Contains(bucket.Action, a) {
+			t.Errorf("bucket statement lacks %s", a)
+		}
+	}
+	if object.Effect != "Allow" || strings.Join(object.Resource, ",") != "arn:aws:s3:::cnpg-backups-p1/*" {
+		t.Fatalf("object statement = %+v", object)
+	}
+	for _, a := range []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"} {
+		if !slices.Contains(object.Action, a) {
+			t.Errorf("object statement lacks %s", a)
+		}
+	}
+	// No wildcard action and no access to another project's bucket or the old prefix shape.
+	blob := string(raw)
+	for _, bad := range []string{`"s3:*"`, `"projects/`, `projects/p1`, "cnpg-backups-p2", "cnpg-backups/*", "p12"} {
+		if strings.Contains(blob, bad) {
+			t.Errorf("policy grants %s: %s", bad, blob)
+		}
+	}
+	// Every action named is one RustFS 1.0.7's policy parser accepts (crates/policy/src/policy/action.rs):
+	// s3:PutLifecycleConfiguration, the AWS name, is not one of them.
+	rustfsActions := map[string]bool{}
+	for _, a := range []string{"s3:CreateBucket", "s3:DeleteBucket", "s3:ForceDeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration", "s3:PutBucketAcl", "s3:PutBucketLifecycle", "s3:DeleteBucketCors", "s3:PutBucketCors", "s3:PutBucketEncryption", "s3:PutBucketTagging", "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketPublicAccessBlock", "s3:DeleteBucketPublicAccessBlock", "s3:PutReplicationConfiguration", "s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:GetObjectAttributes", "s3:GetObjectVersion", "s3:DeleteObjectVersion", "s3:GetObjectVersionAttributes"} {
+		rustfsActions[a] = true
+	}
+	for _, st := range doc.Statement {
+		for _, a := range st.Action {
+			if !rustfsActions[a] {
+				t.Errorf("action %q not in the RustFS 1.0.7 set", a)
+			}
+		}
+	}
+}
+
+// EnsureProjectBackupUser creates the PROJECT's bucket when missing, sets the user's secret, and attaches a policy
+// named after that project's user only.
 func TestEnsureProjectBackupUser(t *testing.T) {
 	fa := &fakeAdmin{}
 	srv := httptest.NewServer(fa)
@@ -252,6 +326,7 @@ func TestEnsureProjectBackupUser(t *testing.T) {
 	}
 	joined := strings.Join(fa.calls, "\n")
 	for _, want := range []string{
+		"HEAD /cnpg-backups-p1", "PUT /cnpg-backups-p1?versioning",
 		"add-user?accessKey=cnpg-backup-p1&format=json",
 		"add-canned-policy?format=json&name=cnpg-backup-p1",
 		"set-user-or-group-policy?", "userOrGroup=cnpg-backup-p1",
@@ -260,15 +335,24 @@ func TestEnsureProjectBackupUser(t *testing.T) {
 			t.Errorf("missing %q in %s", want, joined)
 		}
 	}
+	if strings.Contains(joined, "HEAD /cnpg-backups?") || strings.Contains(joined, "HEAD /cnpg-backups\n") {
+		t.Fatalf("the shared base bucket was touched: %s", joined)
+	}
 	if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", "p2", "S2"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(fa.calls, "\n"), "userOrGroup=cnpg-backup-p2") {
-		t.Fatal("second project did not get its own user")
+	joined = strings.Join(fa.calls, "\n")
+	if !strings.Contains(joined, "userOrGroup=cnpg-backup-p2") || !strings.Contains(joined, "HEAD /cnpg-backups-p2") {
+		t.Fatal("second project did not get its own user and bucket")
 	}
-	// Invalid project ids are refused before any request.
-	if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", "../p1", "S"); err == nil {
-		t.Fatal("unsafe project id accepted")
+	// Invalid project ids and derived bucket names are refused before any request.
+	for _, bad := range []string{"../p1", "", "p1/../x"} {
+		if err := EnsureProjectBackupUser(context.Background(), cfg, "cnpg-backups", bad, "S"); err == nil {
+			t.Errorf("unsafe project id %q accepted", bad)
+		}
+	}
+	if err := EnsureProjectBackupUser(context.Background(), cfg, "CNPG", "p1", "S"); err == nil {
+		t.Fatal("invalid base bucket accepted")
 	}
 }
 

@@ -1464,7 +1464,8 @@ are several, `errors.details.problems`.
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
-  recorded the backup-bucket bootstrap; `warn` before it), `object-store-space` (the pair fits each system
+  recorded that the portal reached the internal store's admin frontend with the root credential
+  (`client.CheckRustFS`, `status.storeBootstrapDone`); `warn` before it), `object-store-space` (the pair fits each system
   node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory),
   `object-store-tls` (the certificate source and its state: `internal` reads the gateway `Certificate s3-gateway`
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
@@ -1857,12 +1858,13 @@ spans fewer than three PVE nodes), the kubeconfig, the object store's
 the status and every other key. With `spec.objectStore` enabled the database
 body carries `config.database.backup` (`platformManaged: true`, endpoint the
 internal store's in-cluster Service in the BOM's store namespace, bucket
-`cnpg-backups`, prefix `projects`, `storeNamespace`, path-style) and the
+`cnpg-backups` as the base name each project's own bucket is derived from, no
+prefix, `storeNamespace`, path-style) and the
 internal store's admin credential in the row secret (`secret.backupAdminAccessKey`
 / `secret.backupAdminSecretKey`); without object storage it carries no backup
 block and adoption clears a stored one, with its secret keys. Each project's
-backups use that project's own limited user on the internal store, created when
-its first database needs one. A provider row's `config.database.backup.platformManaged`
+backups use its own bucket (`cnpg-backups-<projectId>`) and limited user on the
+internal store, created when its first database needs one. A provider row's `config.database.backup.platformManaged`
 counts only beside `config.platformInstallationId`; an operator row's JSON cannot opt in,
 and an egress fence beside an operator-configured backup store is named in `configNotes` on the row
 (`Validate` still refuses that provider when built). A body the provider validation refuses fails

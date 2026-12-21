@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.3.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
+Chart 0.3.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts; no platform BOM entry,
 run or installer selects it yet. This is an offline chart contract, not an instruction to expose a store.
 
@@ -57,8 +57,8 @@ provenance or availability:
   them in `loadBalancerSourceRanges` and HAProxy denies every other source with a `src` ACL, at both layers. The
   admin frontends speak TLS with the same certificate and SNI host as the tenant frontend.
 
-The tenant upstream is HTTP `objectstore.<tenant namespace>.svc.cluster.local:9000`; the internal admin frontend
-(9444) reaches `objectstore-internal.<internal namespace>.svc.cluster.local:9000` and nothing else does. The
+The tenant upstream is HTTP `objectstore-svc.<tenant namespace>.svc.cluster.local:9000`; the internal admin frontend
+(9444) reaches `objectstore-internal-svc.<internal namespace>.svc.cluster.local:9000` and nothing else does. The
 platform applies the Cilium ingress fence (`objectstore_run.go`, `StoreFencePolicy`) and the admin Services that
 select these pods; the chart does not provision or verify them. The tenant frontend blocks the admin paths, the
 console and every reserved first path component; the admin frontends keep the method, HTTP/1.1 and header limits.

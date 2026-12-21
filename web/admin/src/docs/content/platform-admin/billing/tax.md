@@ -12,7 +12,7 @@ Go to **System → Taxes** and use **Create tax rate**.
 
 | Field | Meaning |
 |---|---|
-| Name | Identifies the rate in the console, e.g. `VAT`. The invoice PDF labels tax lines by percentage, e.g. `GST 19%`, not by name. |
+| Name | Identifies the rate in the console, e.g. `VAT`. The invoice PDF labels each tax line with the name and the percentage, e.g. `VAT 19%`; a rate with no name prints `Tax 19%`. |
 | Percentage | The percentage, a whole number, e.g. `19`. |
 | Country | The country this rate applies to. Leave it empty for a fallback rate where no country-specific rate applies. |
 | Applies to | Required. `ALL`, `BUSINESS_ONLY` (billing profiles of a company) or `CONSUMERS_ONLY` (the others). |

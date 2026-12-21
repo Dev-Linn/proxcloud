@@ -331,7 +331,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 		overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
 		p := newPlatform(t, RunApply)
 		p.r.CertificateKeys = testCertKeys(t)
-		p.r.EnsureBucket = func(context.Context, client.ObjectStoreConfig, string) error {
+		p.r.CheckAdmin = func(context.Context, client.ObjectStoreConfig) error {
 			return nil
 		}
 		p.mutate(func(r *Run, in *Installation, sec *Secrets) {
@@ -518,5 +518,28 @@ func TestStoreTLSPlanRow(t *testing.T) {
 	in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSInternal}
 	if rows := in.storeTLSChanges(); len(rows) != 1 || rows[0].To != "internal CA" {
 		t.Fatalf("missing CA row: %+v", rows)
+	}
+}
+
+// The portal's admin path and the rustfs row trust the operator's caCert when set, else in internal mode the CA a
+// run recorded: without it the register stage cannot verify a gateway the platform certified itself.
+func TestStoreTrustBundle(t *testing.T) {
+	in := &Installation{}
+	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
+	if got := in.storeTrustBundle(); got != "" {
+		t.Fatalf("no CA recorded yet: %q", got)
+	}
+	in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSInternal, TLSCA: "RECORDED"}
+	if got := in.storeTrustBundle(); got != "RECORDED" {
+		t.Fatalf("internal mode: %q", got)
+	}
+	in.Spec.ObjectStore.CACert = "OPERATOR"
+	if got := in.storeTrustBundle(); got != "OPERATOR" {
+		t.Fatalf("operator caCert wins: %q", got)
+	}
+	in.Spec.ObjectStore.CACert = ""
+	in.Spec.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSUpload}
+	if got := in.storeTrustBundle(); got != "" {
+		t.Fatalf("upload mode trusts the system roots: %q", got)
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
-	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 type ActivationService struct {
@@ -115,8 +114,7 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 	}
 	s.log.Info("billing profile activated", "id", bp.ID, "source", source)
 	s.systemEvent("ACTIVATE", bp, source)
-	s.signUpBonus(ctx, bp)
-	s.provisionPromotionalCredits(ctx, bp)
+	s.repo.afterActivation(ctx, bp)
 	if s.activateProjects != nil {
 		if err := s.activateProjects(ctx, bp.ID); err != nil {
 			// bootstrap runs per-project in isolation — never fail the activation.
@@ -218,58 +216,4 @@ func (s *ActivationService) currentBalance(ctx context.Context, bpID string) dec
 		return decimal.Zero
 	}
 	return b
-}
-
-// signUpBonus grants the affiliate sign-up bonus: an affiliate-referred profile gets a one-time
-// 10-credit (60-day) promotional credit, stamped in customInfo so it never re-applies.
-func (s *ActivationService) signUpBonus(ctx context.Context, bp *BillingProfile) {
-	const bonusKey = "CFYAFF_BONUS_VALUE"
-	if bp.AffiliateID == "" {
-		return
-	}
-	if bp.CustomInfo != nil {
-		if _, done := bp.CustomInfo[bonusKey]; done {
-			return
-		}
-	}
-	if err := s.createPromoCredit(ctx, bp.ID, decimal.NewFromInt(10), 60); err != nil {
-		s.log.Error("signUpBonus promo credit", "billingProfile", bp.ID, "err", err)
-		return
-	}
-	if bp.CustomInfo == nil {
-		bp.CustomInfo = map[string]any{}
-	}
-	bp.CustomInfo[bonusKey] = 10
-	_, _ = s.repo.Update(ctx, bp)
-}
-
-// provisionPromotionalCredits mints the provisioning promotional credits:
-// billingConfiguration.provisioningSettings.promotionals[{amount,daysValidity}] each mint a
-// promotional credit for the newly-activated profile. Best-effort.
-func (s *ActivationService) provisionPromotionalCredits(ctx context.Context, bp *BillingProfile) {
-	promos, err := s.repo.ProvisioningPromotionals(ctx)
-	if err != nil {
-		s.log.Error("provisioning promotionals read", "err", err)
-		return
-	}
-	for _, p := range promos {
-		if err := s.createPromoCredit(ctx, bp.ID, p.Amount, p.DaysValidity); err != nil {
-			s.log.Error("provisioning promotional credit", "billingProfile", bp.ID, "err", err)
-		}
-	}
-}
-
-// createPromoCredit creates a promotional credit (bpId, amount, daysValid, nil):
-// daysValid must be >0 and amount >0 (a non-positive amount is silently skipped in saveCredit).
-func (s *ActivationService) createPromoCredit(ctx context.Context, bpID string, amount decimal.Decimal, daysValid int) error {
-	if daysValid <= 0 || !amount.IsPositive() {
-		return nil
-	}
-	now := time.Now().UTC()
-	exp := now.AddDate(0, 0, daysValid)
-	_, err := s.repo.InsertPromotionalCredit(ctx, &pricing.PromotionalCredit{
-		BillingProfileID: bpID, InitialAmount: &amount, RemainingAmount: &amount,
-		ExpirationDate: &exp, CreatedAt: &now, UpdatedAt: &now,
-	})
-	return err
 }

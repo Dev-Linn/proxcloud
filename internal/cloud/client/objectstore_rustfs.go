@@ -23,7 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -103,47 +105,80 @@ func EnsureInternalBucket(ctx context.Context, cfg ObjectStoreConfig, bucket, us
 	return r.putUserPolicy(ctx, user, policy)
 }
 
-// EnsureBucketVersioned creates the bucket when it is missing and turns versioning on, with the admin root key.
-func EnsureBucketVersioned(ctx context.Context, cfg ObjectStoreConfig, bucket string) error {
-	if !adminValueRe.MatchString(bucket) {
-		return errors.New("rustfs: invalid bucket name")
-	}
-	r, err := internalAdmin(ctx, &cfg)
-	if err != nil {
-		return err
-	}
-	return r.ensureBucketVersioned(ctx, bucket)
-}
-
 // BackupProjectUser is the per-project limited IAM user of the internal backup bucket. Each project has its own
 // user and secret; no shared backup user exists.
 func BackupProjectUser(projectID string) string { return "cnpg-backup-" + projectID }
 
-// BackupProjectPrefix is the object prefix of one project's database backups in the internal bucket.
-func BackupProjectPrefix(projectID string) string { return "projects/" + projectID }
+// BackupProjectBucket is the one bucket a project's database backups live in on the internal store: the configured
+// base bucket name with the project id appended ("cnpg-backups-<projectID>"). One bucket per project, so the
+// project's limited user needs no prefix condition on ListBucket: RustFS 1.0.7 authorizes HeadBucket as
+// s3:ListBucket with the request's query values, a HeadBucket carries no prefix, and a prefix-conditioned
+// ListBucket Allow therefore refused every backup (barman calls HeadBucket first). The configured
+// config.database.backup.bucket stays the base name.
+func BackupProjectBucket(baseBucket, projectID string) string { return baseBucket + "-" + projectID }
 
-// ProjectBackupPolicy is the canned policy of one project's backup user: full S3 under the project's own prefix
-// only, ListBucket limited to that prefix, and no bucket create/delete anywhere.
-func ProjectBackupPolicy(bucket, projectID string) map[string]any {
-	arn := s3ARNPrefix + bucket
-	prefix := BackupProjectPrefix(projectID)
+// bucketNameRE is the S3 bucket name shape (3 to 63 lower-case letters, digits, dots and hyphens, starting and
+// ending with a letter or digit); ValidBucketName adds the no-adjacent-dots and not-an-IP rules.
+var bucketNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+
+// ValidBucketName reports whether name is a valid S3 bucket name.
+func ValidBucketName(name string) bool {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return false
+	}
+	return bucketNameRE.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// BackupProjectPolicyDeny lists the bucket-level actions the per-project backup user may never take, on any bucket:
+// the limited user of a database pod must not create or delete buckets, and must not rewrite bucket policy,
+// versioning, Object Lock, ACL or lifecycle (RustFS accepts s3:PutBucketLifecycle; s3:PutLifecycleConfiguration
+// is not in its action list and would make the admin API refuse the policy).
+var BackupProjectPolicyDeny = []any{
+	"s3:CreateBucket", "s3:DeleteBucket", "s3:ForceDeleteBucket",
+	"s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning", "s3:PutBucketObjectLockConfiguration",
+	"s3:PutBucketAcl", "s3:PutBucketLifecycle", "s3:PutBucketCors", "s3:DeleteBucketCors", "s3:PutBucketEncryption",
+	"s3:PutBucketTagging", "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketPublicAccessBlock",
+	"s3:DeleteBucketPublicAccessBlock", "s3:PutReplicationConfiguration",
+}
+
+// BackupProjectPolicyBucket lists the own-bucket actions barman-cloud needs with a bucket ARN, no condition:
+// ListBucket (RustFS 1.0.7 also authorizes HeadBucket as ListBucket), GetBucketLocation, ListBucketMultipartUploads
+// and ListBucketVersions (backup-delete on the versioned bucket).
+var BackupProjectPolicyBucket = []any{
+	"s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions",
+}
+
+// BackupProjectPolicyObject lists the own-bucket object actions barman-cloud calls (backup, wal-archive,
+// backup-delete, restore, wal-restore): put (single and multipart), read, delete and the versioned forms.
+var BackupProjectPolicyObject = []any{
+	"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
+	"s3:GetObjectAttributes", "s3:GetObjectVersion", "s3:DeleteObjectVersion", "s3:GetObjectVersionAttributes",
+}
+
+// ProjectBackupPolicy is the canned policy of one project's backup user: what barman-cloud needs on the project's
+// OWN bucket (BackupProjectBucket(baseBucket, projectID)) and nothing on any other bucket, plus explicit Deny of
+// bucket create/delete and bucket-configuration writes everywhere. No condition on ListBucket: HeadBucket has no
+// prefix to match.
+func ProjectBackupPolicy(baseBucket, projectID string) map[string]any {
+	arn := s3ARNPrefix + BackupProjectBucket(baseBucket, projectID)
 	return map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []any{
-			map[string]any{"Effect": "Deny", "Action": []any{"s3:CreateBucket", "s3:DeleteBucket"}, "Resource": []any{"arn:aws:s3:::*"}},
-			map[string]any{"Effect": "Allow", "Action": []any{"s3:ListBucket"}, "Resource": []any{arn},
-				"Condition": map[string]any{"StringLike": map[string]any{"s3:prefix": []any{prefix + "/", prefix + "/*"}}}},
-			map[string]any{"Effect": "Allow", "Action": []any{"s3:*"}, "Resource": []any{arn + "/" + prefix + "/*"}},
+			map[string]any{"Effect": "Deny", "Action": BackupProjectPolicyDeny, "Resource": []any{"arn:aws:s3:::*"}},
+			map[string]any{"Effect": "Allow", "Action": BackupProjectPolicyBucket, "Resource": []any{arn}},
+			map[string]any{"Effect": "Allow", "Action": BackupProjectPolicyObject, "Resource": []any{arn + "/*"}},
 		},
 	}
 }
 
-// EnsureProjectBackupUser creates or re-asserts one project's limited backup user on the internal store: the bucket
-// is created when missing (versioning on), the user exists with this secret (add-user sets or replaces the secret
-// under the same access key), and its canned policy allows only the project's prefix.
-func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, bucket, projectID, secret string) error {
+// EnsureProjectBackupUser creates or re-asserts one project's limited backup user on the internal store: the
+// project's own bucket (BackupProjectBucket(bucket, projectID)) is created when missing (versioning on), the user
+// exists with this secret (add-user sets or replaces the secret under the same access key), and its canned policy
+// allows only that bucket. baseBucket is the configured bucket name (config.database.backup.bucket).
+func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, baseBucket, projectID, secret string) error {
 	user := BackupProjectUser(projectID)
-	if !adminValueRe.MatchString(bucket) || !adminValueRe.MatchString(projectID) || projectID == "" || !adminValueRe.MatchString(user) || secret == "" {
+	bucket := BackupProjectBucket(baseBucket, projectID)
+	if !adminValueRe.MatchString(baseBucket) || !adminValueRe.MatchString(projectID) || projectID == "" || !adminValueRe.MatchString(user) || secret == "" || !ValidBucketName(bucket) {
 		return errors.New("rustfs: invalid project backup user request")
 	}
 	r, err := internalAdmin(ctx, &cfg)
@@ -156,11 +191,12 @@ func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, bucket,
 	if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
 		return fmt.Errorf("rustfs: set user %s: %w", user, err)
 	}
-	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(bucket, projectID))
+	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(baseBucket, projectID))
 }
 
 // RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
-// (project teardown, after every database of the project is gone). Already-absent user or policy is not an error.
+// (project teardown, after every database of the project is gone). The project's bucket and the backup data in it
+// remain, as with the shared bucket before it. Already-absent user or policy is not an error.
 func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, projectID string) error {
 	user := BackupProjectUser(projectID)
 	if !adminValueRe.MatchString(projectID) || projectID == "" {

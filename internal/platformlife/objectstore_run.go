@@ -3,14 +3,16 @@ package platformlife
 // objectstore_run.go — the run path that installs object storage when spec.objectStore is enabled: the store pair
 // and the services gateway render from the BOM entries (BOM1 adds them); the pair's data claims are created through
 // the claim receipts and the journal; the stores get generated root credentials, kept sealed and written only as
-// Kubernetes Secrets; the internal store gets the cnpg-backups bucket with a limited user (never the root key); the
-// register stage adds a rustfs provider and applies spec.tenants.attach to it; and the Check rows report the stores.
+// Kubernetes Secrets; the register stage proves the portal reaches the internal store's admin frontend with its root
+// credential (each project's backup bucket and limited user are created per project by the portal later), adds a
+// rustfs provider and applies spec.tenants.attach to it; and the Check rows report the stores.
 //
 // Every helper here lives in this package; the stages call the small acq methods at the bottom.
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -27,13 +29,15 @@ const (
 	// StoreRootSecretSuffix names each store's root-credential Secret: <component>-root in the store namespace. The
 	// gateway validation reserves both names for these Secrets and never uses one as its TLS Secret.
 	storeRootSecretSuffix = "-root"
-	// The keys of a root-credential Secret, as the RustFS chart's secret.existingSecret reads them.
-	storeAccessKeyKey = "accesskey"
-	storeSecretKeyKey = "secretkey"
-	// InternalBucket is the bucket the platform's own PostgreSQL backups write to.
+	// The keys of a root-credential Secret, as the RustFS chart's secret.existingSecret is mounted: envFrom maps
+	// Secret keys to environment variables, and RustFS reads RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY (the chart's own
+	// secret.yaml writes the same two keys).
+	storeAccessKeyKey = "RUSTFS_ACCESS_KEY"
+	storeSecretKeyKey = "RUSTFS_SECRET_KEY"
+	// InternalBucket is the base name of the platform's own database backup buckets on the internal store: each
+	// project gets its own bucket "<InternalBucket>-<projectId>" (client.BackupProjectBucket), created by the portal
+	// when its first database needs a backup. The shared bucket of this name is not created and nothing writes to it.
 	InternalBucket = "cnpg-backups"
-	// backupPrefix is the bucket root under which each project's backups land (projects/<projectID>/...).
-	backupPrefix = "projects"
 	// storeRegion is the RustFS region the provider row names (RustFS's default SigV4 region).
 	storeRegion = "us-east-1"
 	// storeHeadroomPct is the free space the store pair must leave on each system node's boot store.
@@ -171,13 +175,19 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 	tolerations := placement["tolerations"]
 	return map[string]any{
 		"fullnameOverride": c.Name,
-		"mode":             map[string]any{"standalone": map[string]any{"enabled": true}, "distributed": map[string]any{"enabled": false}},
 		"replicaCount":     1,
-		"existingClaim":    map[string]any{"dataClaim": c.Name + "-data"},
+		// The rustfs chart 1.0.7 reads the claim at mode.standalone.existingClaim.dataClaim (templates/pvc.yaml,
+		// templates/deployment.yaml); a top-level existingClaim is ignored and the chart would render its own PVC.
+		"mode": map[string]any{
+			"standalone":  map[string]any{"enabled": true, "existingClaim": map[string]any{"dataClaim": c.Name + "-data"}},
+			"distributed": map[string]any{"enabled": false},
+		},
 		// The chart's init container (mkdir of the data path) runs the same pinned image: its default is busybox:stable.
 		"image": map[string]any{"rustfs": map[string]any{"repository": repository, "tag": ref},
 			"initImage": map[string]any{"repository": repository, "tag": ref}},
-		"secret":         map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
+		"secret": map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
+		// The pod reads the root Secret only at start: its sum rolls the pod when the run writes a new credential.
+		"podAnnotations": map[string]any{"proxcloud.io/root-credential-sum": in.StoreRootSums[c.Name]},
 		"serviceAccount": map[string]any{"automount": false},
 		"ingress":        map[string]any{"enabled": false},
 		"nodeSelector":   nodeSelector,
@@ -414,8 +424,8 @@ func podConditions(pod map[string]any) []podCond {
 }
 
 // objectStoreChecks are the Check rows of an enabled store when the platform is installed and readable: both RustFS
-// stores have a Ready pod, the internal store's admin API answered (the run recorded the backup-bucket bootstrap,
-// which needs the admin API with the root key), the admin sources overlap nothing tenants reach, the system nodes
+// stores have a Ready pod, the internal store's admin API answered the portal's signed check with the root key (the
+// run recorded that the admin frontend is reachable, client.CheckRustFS), the admin sources overlap nothing tenants reach, the system nodes
 // have room for the pair with their headroom (omitted once store inventory is recorded), and a warning that there
 // is no copy outside the host. Preflight calls it when the workload cluster is readable; a read that fails
 // warns.
@@ -448,20 +458,22 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 		}
 	}
 	out = append(out, ready)
-	// Admin path: the internal store's root Secret is on the cluster and the run recorded that the portal process
-	// bootstrapped the backup bucket over the admin frontend with it; the admin sources overlap nothing tenants reach.
+	// Admin path: the internal store's root Secret is on the cluster and the run recorded that the admin frontend
+	// answered the portal's signed check with the root key (client.CheckRustFS); the
+	// admin sources overlap nothing tenants reach. The per-project backup buckets and users are created per project
+	// by the portal later, over the same admin port.
 	src := Check{ID: "object-store-admin-sources", Status: CheckOK, Message: "The store admin sources overlap no tenant, sandbox or public network."}
 	if probs := in.ObjectStoreSourceProblems(p.Site); len(probs) > 0 {
 		src.Status, src.Message = CheckFail, strings.Join(probs, "\n")
 	}
 	out = append(out, src)
-	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered: the portal created the backup bucket and its limited user over the admin port."}
+	admin := Check{ID: "object-store-admin", Status: CheckOK, Message: "The internal store's admin API answered over the admin port; the portal reaches it with the store's root credential to create each project's backup bucket and limited user."}
 	s, serr := p.Workload.GetSecretData(ctx, route.Internal, StoreRootSecretName(objectStoreInternal))
 	switch {
 	case serr != nil || len(s[storeAccessKeyKey]) == 0:
 		admin.Status, admin.Message = CheckWarn, "The internal store's root-credential Secret is missing: "+errStoreRootSecret.Error()
 	case !in.Status.StoreBootstrapDone:
-		admin.Status, admin.Message = CheckWarn, "The backup bucket has not been created yet: the admin API has not answered with the root credential at "+in.Spec.ObjectStore.Host+"."
+		admin.Status, admin.Message = CheckWarn, "The admin frontend has not answered yet: the portal has not reached it with the root credential at "+in.Spec.ObjectStore.Host+"."
 	}
 	out = append(out, admin)
 	// Free space: the pair fits each system node's boot store with the headroom kept free. Once the run has
@@ -507,7 +519,10 @@ func (x *acq) registerObjectStore(ctx context.Context, wl *kamajik8s.Client, ids
 		return "", nil
 	}
 	in := x.renderInput()
-	body := ObjectStoreProviderBody(x.bom, in, s, x.sec.StoreRoots.Tenant.AccessKey, x.sec.StoreRoots.Tenant.SecretKey)
+	// The row trusts what the portal trusts: the operator's caCert, else in internal mode the CA a run recorded.
+	trust := *s
+	trust.CACert = x.in.storeTrustBundle()
+	body := ObjectStoreProviderBody(x.bom, in, &trust, x.sec.StoreRoots.Tenant.AccessKey, x.sec.StoreRoots.Tenant.SecretKey)
 	if p := x.in.Status.Providers; p != nil && p.ObjectStorage != "" {
 		ids.ObjectStorage = p.ObjectStorage
 	}
@@ -613,6 +628,33 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 // generated once, sealed in Secrets (never in a message or an answer), and written as Kubernetes Secrets the charts
 // read. The Secret names are the chart's secret.existingSecret (<component>-root). No shared backup user exists: each
 // project has its own limited user on the internal store, created by the portal per project.
+// storeMintRoots generates and seals the stores' root credentials once, before stage 9 renders its Applications, so
+// the store charts carry their sums from the first render. No cluster call; storeSecrets writes them later.
+func (x *acq) storeMintRoots(ctx context.Context) error {
+	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
+		return nil
+	}
+	roots, err := storeRoots(x.sec.StoreRoots)
+	if err != nil {
+		return permanent(CodeComponentUnhealthy, "The object stores' credentials could not be generated: no random bytes.")
+	}
+	x.hide(roots.Tenant.SecretKey)
+	x.hide(roots.Internal.SecretKey)
+	if sameStoreRoots(x.sec.StoreRoots, roots) {
+		return nil
+	}
+	return x.save(ctx, func(_ *Run, _ *Installation, sec *Secrets) { sec.StoreRoots = roots })
+}
+
+// storeRootSum is a short sum of a root credential for a pod annotation: changes with the key, reveals nothing of it.
+func storeRootSum(k *S3Key) string {
+	if k == nil {
+		return ""
+	}
+	h := sha256.Sum256([]byte("proxcloud-store-root\x00" + k.AccessKey + "\x00" + k.SecretKey))
+	return hex.EncodeToString(h[:8])
+}
+
 func (x *acq) storeSecrets(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.in.Spec.ObjectStore.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -697,11 +739,13 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 	return nil
 }
 
-// ensureInternalBucket creates the internal store's backup bucket (versioned) from the portal process itself
-// (client.EnsureBucketVersioned: Go SigV4 over the internal admin frontend, https://<host>:9444 with the gateway
-// certificate, CA from spec.objectStore.caCert when not from a public CA). Every step is idempotent; the outcome is
-// recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
-func (x *acq) ensureInternalBucket(ctx context.Context) error {
+// checkInternalStoreAdmin proves the portal reaches the internal store's admin frontend with the store's root
+// credential (client.CheckRustFS: a signed S3 ListBuckets over https://<host>:9444 with the gateway certificate, CA
+// from spec.objectStore.caCert when not from a public CA, then an admin read on the same URL). The run no longer
+// creates a shared backup bucket: every project's backup bucket "<InternalBucket>-<projectId>" and its limited user
+// are created per project by the portal when the first database needs a backup, over this same admin port. The
+// outcome is recorded in status.storeBootstrapDone. A failed call waits with the error body so Retry tries again.
+func (x *acq) checkInternalStoreAdmin(ctx context.Context) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
 		return nil
@@ -710,7 +754,7 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 		return nil
 	}
 	if x.sec.StoreRoots == nil || x.sec.StoreRoots.Internal == nil {
-		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the backup bucket %s waits.", InternalBucket)
+		return waiting(CodeComponentUnhealthy, "The internal store's root credentials are not generated yet; the admin frontend check waits.")
 	}
 	if err := x.check(ctx); err != nil {
 		return err
@@ -720,14 +764,14 @@ func (x *acq) ensureInternalBucket(ctx context.Context) error {
 	adminURL := fmt.Sprintf("https://%s:%d", s.Host, storeAdminInternalPort)
 	cfg := client.ObjectStoreConfig{
 		S3Endpoint: adminURL, AdminURL: adminURL, Region: storeRegion,
-		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: s.CACert,
+		AdminAccessKey: root.AccessKey, AdminSecretKey: root.SecretKey, CABundle: x.in.storeTrustBundle(),
 	}
-	ensure := x.r.EnsureBucket
-	if ensure == nil {
-		ensure = client.EnsureBucketVersioned
+	check := x.r.CheckAdmin
+	if check == nil {
+		check = client.CheckRustFS
 	}
-	if err := ensure(ctx, cfg, InternalBucket); err != nil {
-		return waiting(CodeComponentUnhealthy, "The internal store's backup bucket %s is not ready: %s", InternalBucket, clip(err.Error()))
+	if err := check(ctx, cfg); err != nil {
+		return waiting(CodeComponentUnhealthy, "The internal store's admin frontend is not reachable with the root credential: %s", clip(err.Error()))
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreBootstrapDone = true })
 }

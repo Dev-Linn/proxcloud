@@ -67,6 +67,7 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # that lets image adoption read the prepull pods with placement shared (a Role and its binding, no other object);
 # 0.2.4 is the first whose runtime kills a timed-out exec (sandbox-init -exec, the node-setup init image alone);
 # 0.2.5 is the first whose sandbox-proxy and runtime are built with Go 1.27.5 and x/net v0.64.0 (the two image lines);
+# 0.2.6 is the first whose warming deny-all Cilium accepts (one empty ingress and egress rule, the policy alone, #857);
 # values: Helm values the component always gets.
 components:
   - name: argocd
@@ -196,12 +197,12 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.0, digest: "sha256:bf8d62d33629a5a86aa41b1885ea5a65c5ae96495c2028086669882c624a70de"}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.1, digest: "sha256:6bd17ee7d6b9ef4029c994615c6e1ca29c717e2f9fb17157f347e8c1812e731c"}
     group: system
   - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.5, digest: "sha256:02e6d58d3941e71fc40050a81f0f810ec5292bbf6d4d0c5dc7d8a46471293b81"}
-    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.6, digest: "sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a"}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"]
     feature: sandbox

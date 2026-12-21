@@ -174,6 +174,9 @@ func (x *acq) renderInput() RenderInput {
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
 			ControlPlaneReplicas: c.ControlPlane.Count()}}
+	if store != nil && x.sec != nil && x.sec.StoreRoots != nil {
+		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
+	}
 	for _, g := range c.NodeGroups {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, RenderNodeGroup{Name: g.Name, Nodes: g.Nodes, Count: g.Count, Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
 	}
@@ -1472,6 +1475,10 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The stores' root credentials before the Applications render: their sums roll a store's pod when they change.
+	if err := x.storeMintRoots(ctx); err != nil {
+		return err
+	}
 	apps, err := x.apps(ClusterWorkload)
 	if err != nil {
 		return err
@@ -1968,6 +1975,15 @@ func (x *acq) register(ctx context.Context) error {
 		version.State, version.Message = "done", fmt.Sprintf("Kubernetes %s is published on %s and is offered unless the provider already names that version.", x.bom.Kubernetes.Version, line)
 	}
 	items = append(items, version)
+	if err := x.refreshStoreCA(ctx, wl); err != nil {
+		return err
+	}
+	if in.ObjectStore != nil {
+		// The database row's backup admin client trusts what the portal trusts on the store admin path.
+		store := *in.ObjectStore
+		store.CACert = x.in.storeTrustBundle()
+		in.ObjectStore = &store
+	}
 	k8s, db := ProviderBodies(x.bom, in, kubeconfig)
 	for _, p := range []struct {
 		body map[string]any
@@ -1986,7 +2002,7 @@ func (x *acq) register(ctx context.Context) error {
 	// until then the next apply applies it to both again, the one that took it included.
 	// The sandbox provider after the two others: it needs the sandbox chart's identities, which may still be on their
 	// way, and a wait for them must not hold back the providers tenants already use.
-	if err := x.ensureInternalBucket(ctx); err != nil {
+	if err := x.checkInternalStoreAdmin(ctx); err != nil {
 		return err
 	}
 	if id, err := x.registerObjectStore(ctx, wl, &ids); err != nil {
@@ -2155,6 +2171,11 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 				if db, ok := dig(found, "config", "database").(map[string]any); ok {
 					delete(db, "backup")
 				}
+			}
+			// config.caCert is owned too: a body without it (the trust moved to a public certificate) clears a
+			// pinned CA, which would otherwise replace the system roots and refuse the new certificate.
+			if slices.Equal(path, []string{"caCert"}) {
+				delete(found["config"].(map[string]any), "caCert")
 			}
 			continue
 		}

@@ -10,7 +10,7 @@ it from a release without it, and what the research read at the pinned RustFS.
 store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
 repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
 `ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
-`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.0). They belong to the `objectstore`
+`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.1). They belong to the `objectstore`
 feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
 on a lab yet; what was verified is unit, render and runner tests only.
 
@@ -27,7 +27,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
 | `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool; not ArgoCD's or sandbox-proxy's. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
-| `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`. |
+| `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`, both for tenants and for the portal: the portal calls the admin ports by this name (`https://s3.<site>:9443` and `:9444`), so the resolver of the host that runs the ProxCloud API must answer it too. |
 | `pathStyle` | Must be `true` in this release. |
 | `adminSources` | CIDRs that may reach the admin ports 9443 and 9444; empty = `spec.seed.apiSources`. Refused when malformed or when they overlap the tenant pool, a sandbox network or a public network. |
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
@@ -112,12 +112,15 @@ address, so a store reached directly in-cluster would accept a caller's own clie
 
 A second RustFS instance, `objectstore-internal`, holds the platform's own data; it has no gateway address, DNS
 name or certificate of its own and is reachable only in-cluster, through the admin port for the portal and the
-fence for the database namespaces. The run creates on it the bucket `cnpg-backups` with versioning; no shared
-user is minted. Each project's databases back up to `cnpg-backups/projects/<projectId>/`: the portal creates one
-limited user `cnpg-backup-<projectId>` per project when its first database needs a backup, whose policy allows
-that prefix only, and writes that pair (never the root key) into the database's backup Secret in the project's
-namespace. The database provider row holds the internal store's admin key, sealed, to create those users
-([managed-dbaas.md](managed-dbaas.md#backups-and-restore)).
+fence for the database namespaces. The run creates no bucket on it and mints no shared user: each project gets its
+own versioned backup bucket `cnpg-backups-<projectId>` and one limited user `cnpg-backup-<projectId>`, created by
+the portal when the project's first database needs a backup, whose policy allows that bucket only (no shared
+prefix) and denies bucket create/delete and bucket-configuration writes. Backups land under
+`<databaseId>/` in the project's bucket, and the portal writes that pair (never the root key) into the database's
+backup Secret in the project's namespace. The database provider row holds the internal store's admin key, sealed,
+to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`
+bucket created by an earlier platform candidate is left unused. An installer-registered provider (an operator store)
+is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
 
 ## Capacity on the system group
 

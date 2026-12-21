@@ -58,6 +58,8 @@ Keep passing each response's `next_marker` back as `marker` until `next_marker` 
 | `403` | — | Authenticated, but the credential isn't allowed on the Admin API (empty body). |
 | `404` | `NOT_FOUND` | The resource doesn't exist, or no endpoint has this path. |
 | `405` | `METHOD_NOT_ALLOWED` | The path exists, but not with this method; the `Allow` header lists the methods it has. |
+| `413` | `PAYLOAD_TOO_LARGE` | The request body is larger than the route accepts (16 MiB on the Admin API). |
+| `429` | `TOO_MANY_REQUESTS` | Too many mutating requests from this principal; `Retry-After` says how many seconds to wait. |
 | `409` | `CONFLICT` | A state conflict (duplicate email, last owner, existing member). |
 | `501` | `NOT_IMPLEMENTED` | The operation isn't supported on this deployment. |
 | `502` | `BAD_GATEWAY` | The identity provider did not create or remove the login (user create and delete). |

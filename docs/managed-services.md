@@ -58,7 +58,7 @@ what is there.
 | Management cluster | The seed VM, built by the job | The mgmt k3s cluster the installer builds |
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
 | Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
-| Database backups | When `spec.objectStore` is enabled: to the platform's internal store (`cnpg-backups`, one limited `cnpg-backup-<projectId>` user per project scoped to `projects/<projectId>/*`) through the platform-managed PostgreSQL backup block; otherwise none (the database provider is registered without a backup store) | To the installer's object store |
+| Database backups | When `spec.objectStore` is enabled: to the platform's internal store (one bucket `cnpg-backups-<projectId>` and one limited `cnpg-backup-<projectId>` user per project, the user scoped to that bucket) through the platform-managed PostgreSQL backup block; otherwise none (the database provider is registered without a backup store) | To the installer's object store |
 | Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
 | Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
@@ -1836,7 +1836,7 @@ address for tenants on 443 and for the portal's admin API on 9443 (tenant store)
 second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
 `s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
 ingress-fence policies admit only port 9000 from the admin sources, the host and the gateway namespace on both
-stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, creates the internal `cnpg-backups` bucket and turns its versioning on with the Go SigV4 client over `https://s3.<site>:9444` (`client.EnsureBucketVersioned`, idempotent; the outcome is `status.storeBootstrapDone`), then creates or adopts a `rustfs` provider whose `s3Endpoint`
+stores, plus namespaces labelled `proxcloud.io/platform-role: dbaas` on the internal store. The portal process itself, in the register stage, proves it reaches the internal store's admin frontend with the store's root credential over `https://s3.<site>:9444` (`client.CheckRustFS`, idempotent; the outcome is `status.storeBootstrapDone`); no shared bucket is created (each project's backup bucket and user are made per project later), then creates or adopts a `rustfs` provider whose `s3Endpoint`
 is `https://s3.<site>` and `adminApiUrl` is `https://s3.<site>:9443` (with `config.caCert` from
 `spec.objectStore.caCert` when set) and applies `spec.tenants.attach` to it. An adopted row also takes the body's
 `secret.adminAccessKey` and `secret.adminSecretKey` (sealed): after a Remove the store's generated root keys are new,
@@ -1844,7 +1844,7 @@ and the row would otherwise keep the old ones. A `rustfs` row whose live connect
 or admin port not answering yet, or the admin key refused) waits for the next look (`ErrObjectStoreUnavailable`); a
 row clash is `provider_conflict`.
 
-The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.0,
+The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.1,
 renders the cert-manager objects per mode, and the run reconciles the rest):
 
 - `internal` (default): the chart renders a SelfSigned Issuer `s3-selfsigned`, the CA Certificate `s3-ca` (Secret
@@ -1852,8 +1852,8 @@ renders the cert-manager objects per mode, and the run reconciles the rest):
   Secret (`tlsSecretRef`, or the fixed name `s3-gateway-tls` when `tlsSecretRef` is empty). A run reads the CA's
   public certificate from `s3-ca` and records it in `status.objectStore.tlsCa`/`tlsCaSum`; the admin settings show
   its short sum and a **Download CA** link (`GET …/object-store-ca`). Every client of `https://s3.<site>` must trust
-  that CA in this mode. The portal's admin path (the register stage's internal bucket bootstrap and the tenant
-  admin calls, `https://s3.<site>:9443` and `:9444`) is the only portal client that talks to `s3.<site>` over TLS;
+  that CA in this mode. The portal's admin path (the register stage's admin-frontend check on the internal store,
+  `client.CheckRustFS`, and the tenant admin calls, `https://s3.<site>:9443` and `:9444`) is the only portal client that talks to `s3.<site>` over TLS;
   the `caCert` the rustfs provider row takes is the other consumer. Other portal clients (a tenant's own SDKs, the
   functions proxy) are outside the portal and must be given the CA separately.
 - `upload`: the operator uploads the certificate and key under Certificates (`PUT …/certificates/s3-gateway`,
@@ -1877,12 +1877,12 @@ plan has an `object-store-tls` row `old mode → new mode`; returning to `intern
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
 message verbatim. The Check rows report both stores
-Ready, that the admin sources overlap no tenant, sandbox or public network, the admin API / bootstrap outcome, the
+Ready, that the admin sources overlap no tenant, sandbox or public network, whether the portal reached the admin frontend with the root credential, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
 them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
 `images.rustfs` as the digest-pinned RustFS server image the renderer writes into `image.rustfs.repository` and
-`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.0). The chart mirror manifest
+`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.1). The chart mirror manifest
 (`deploy/platform/charts-mirror.yaml`) lists `rustfs` 1.0.7; once the mirror publishes it, the BOM components move to
 `ghcr.io/mutex-solutions/charts-mirror/rustfs` with the run's manifest digest.
 
@@ -2914,17 +2914,23 @@ its documentation as remembered, and was not checked in its code or on a node.
   registered without a backup store (and with the egress fence on, `egressFence: true`). With it enabled the
   register stage writes `config.database.backup` with `platformManaged: true`: endpoint the internal store's
   in-cluster Service in the BOM's `objectstore-internal` namespace (`http://objectstore-internal-svc.<storeNamespace>.svc.cluster.local:9000`,
-  derived from the BOM, not a hard-coded name), bucket `cnpg-backups`, prefix `projects`, region `us-east-1`,
+  derived from the BOM, not a hard-coded name), bucket `cnpg-backups` as the base name of every project's bucket,
+  no project prefix, region `us-east-1`,
   path-style addressing, `storeNamespace` and `adminApiUrl` (`https://s3.<site>:9444`), with the internal store's
   admin credential sealed in the row secret (`secret.backupAdminAccessKey`/`backupAdminSecretKey`) — never in
-  config, never in an API answer, never in a project namespace. There is no shared backup user (`cnpg-backup` is
-  not created and does not reach any project namespace; `StoreRoots.Backup` is gone). A project's limited user
-  `cnpg-backup-<projectId>` is created once per (project, provider) and re-asserted on every use: when a database
-  needs a backup the portal calls `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost
-  the user (object storage off then on, or Remove then apply) matches the record, and a new secret is minted only
-  when nothing is stored. Its policy allows only
-  `arn:aws:s3:::cnpg-backups/projects/<projectId>/*` plus `s3:ListBucket` with that prefix, and each database's
-  backups land under `projects/<projectId>/<databaseId>`. The key pair is stored sealed per project in
+  config, never in an API answer, never in a project namespace. There is no shared backup user or shared backup
+  bucket (`cnpg-backup` is not created and does not reach any project namespace; `StoreRoots.Backup` is gone; a
+  shared `cnpg-backups` bucket created by an earlier platform candidate is unused; an installer-registered provider
+  is an operator store and keeps its own `cnpg-backups` bucket and `backups` prefix). Each project gets its own
+  versioned bucket `cnpg-backups-<projectId>` and its own limited user `cnpg-backup-<projectId>`, created once per
+  (project, provider) and re-asserted on every use: when a database needs a backup the portal calls
+  `client.EnsureProjectBackupUser` with the stored key pair, so a store that lost the user (object storage off then
+  on, or Remove then apply) matches the record, and a new secret is minted only when nothing is stored. The user
+  cannot create or delete buckets; its policy allows only `s3:ListBucket` (no prefix condition: barman's HeadBucket
+  is authorized as ListBucket and carries no prefix), `s3:GetBucketLocation`, `s3:ListBucketMultipartUploads` and
+  `s3:ListBucketVersions` on `arn:aws:s3:::cnpg-backups-<projectId>`, the barman-cloud object actions on `.../*`, and denies bucket
+  create/delete and bucket-configuration writes everywhere. Each database's backups land under `<databaseId>/` in
+  the project's bucket. The key pair is stored sealed per project in
   `dbaasBackupCredential` and written only into that project's per-database backup Secret. The egress fence allows
   that one store endpoint (the store namespace on 9000) and the CNPG barman-cloud plugin server (`cnpg-system`,
   9090/TCP; the CNPG-I lifecycle endpoint the operator calls — the instance-side sidecar uploads from the database
@@ -3066,7 +3072,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is the one component a move may add (a chart of our own marked `feature`); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
-| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every earlier BOM, next to whatever else the move has |
+| `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM before 0.16.0-rc.1, none of which names one, next to whatever else the move has |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
 
@@ -3106,10 +3112,12 @@ replacement is finished.
 The BOM of this release (main, `0.16.0-dev`) moves Kubernetes: `kubernetes.version` 1.36.6 to
 1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
 `seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
-together with the node image. Every kept BOM names 1.36.6 or 1.35.10, so a move to it from the 32
+together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 or 1.35.10, so a move to it from the 32
 kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) has the `machines` rows and the
 `seed.k3s` rows, with the rows of the starting BOM beside them
-([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is.
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOM of
+`0.16.0-rc.1` is on 1.36.8 with this build's pins: from it the plan has the release row alone, record only, and no
+machines or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
@@ -3461,6 +3469,26 @@ After the tag `v0.15.3` the branch keeps `0.15.3` as a previous BOM and moves to
 0.15.3 the plan to it has one row, the release, record only, and the phrase is `upgrade <name> to 0.15.4-dev`. No move
 to or from 0.15.3 has run on a lab.
 
+The BOM of the candidate `v0.16.0-rc.1` (`0.16.0-rc.1`), on `release/v0.16` cut from `main` at `37d2f5ec`, has the
+pins of the branch: Kubernetes 1.36.8 with its node image and k3s `v1.36.8+k3s1`, kube-vip v1.3.2, sandbox chart
+0.2.6 (from 0.2.5, which updates the warming deny-all policy in place and rolls no pod), `images.capmox`
+new (`proxcloud-capmox:v0.9.2-pc.1`), `images.clusterctl` `v1.14.4-2`, `database-cluster` 0.5.3, and the new
+components `barman-cloud` 0.8.1, `objectstore`, `objectstore-internal` and `services-gateway` 0.3.1, the last three
+rendered only with `spec.objectStore` enabled. From `0.15.3` and the other 31 kept BOMs on Kubernetes 1.36.6 that pin
+cert-manager v1.21.3 the plan has the `machines` rows, the `seed.k3s` rows and its four `site` rows, the
+`images.capmox` row (kind `provider image`), `images.clusterctl`, `tenantCharts.database`, the new components as class
+added rows, and the chart and sandbox rows of the starting BOM; the 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0
+to 0.10.1 and their candidates) are refused by the pair gate and first move to a BOM that pins v1.21.3
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) gives the steps). The phrase is `upgrade <name> to
+0.16.0-rc.1`. No move to 0.16.0-rc.1 had run on a lab when the candidate's pull request was opened
+([ci-release.md](ci-release.md#release-candidates)).
+
+After its tag the branch keeps `0.16.0-rc.1` as a previous BOM and goes back to `0.16.0-dev` with the same pins: from
+0.16.0-rc.1 the plan to it has one row, the release, record only, and a platform on it is taken `spec.sandbox` in both
+placements and `spec.sandbox.functions` with placement `shared`. The phrase is `upgrade <name> to 0.16.0-dev`. The
+candidate's lab round had no managed-services platform move: its platform was installed from the `0.16.0-rc.1` BOM,
+and no move to or from 0.16.0-rc.1 has run on a lab.
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is
@@ -3634,8 +3662,9 @@ explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty 
 so kube-vip's own changed defaults do not apply to the render. The lab drill measured the API gap while the
 VIP holder was replaced (the table above).
 
-**The plan, from every kept BOM.** Every kept BOM names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
-(0.8.0 to 0.10.0 and their candidates). From the 32 kept BOMs that pin cert-manager v1.21.3
+**The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
+(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1 is on 1.36.8 with this build's pins, so from it the plan has the
+release row alone, record only, and replaces no machine. From the 32 kept BOMs on 1.36.6 that pin cert-manager v1.21.3
 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
@@ -4458,7 +4487,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0` and that of v0.15.1 is `0.15.1` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1` and `v0.15.3-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1` and `0.15.3-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2` and that of v0.15.3 is `0.15.3` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1` and `v0.16.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1` and `0.16.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;

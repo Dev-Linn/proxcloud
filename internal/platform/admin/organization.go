@@ -489,6 +489,9 @@ func (h *Handler) organizationUpdateMemberRole(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, httpx.NotFound("Organization not found"))
 		return
 	}
+	if httpx.WriteError(w, h.repo.orgs.RequireKnownRole(r.Context(), id, req.Role)) {
+		return
+	}
 	was, err := h.repo.orgs.ChangeMemberRole(r.Context(), id, userSub, req.Role, nil)
 	if httpx.WriteError(w, err) {
 		return
@@ -557,6 +560,9 @@ func (h *Handler) organizationAddMember(w http.ResponseWriter, r *http.Request) 
 	}
 	if resolved == nil {
 		httpx.WriteError(w, httpx.BadRequest("User with sub "+sub+" not found"))
+		return
+	}
+	if httpx.WriteError(w, h.repo.orgs.RequireKnownRole(r.Context(), id, req.Role)) {
 		return
 	}
 	if _, err := h.repo.orgs.AddMember(r.Context(), id, sub, req.Role); httpx.WriteError(w, err) {

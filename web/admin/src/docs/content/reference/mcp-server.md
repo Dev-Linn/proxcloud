@@ -140,7 +140,7 @@ On top of those, the admin toolset exposes the platform's configuration surfaces
 | Integrations | `list/create/update/delete_integration` (secrets are write-only, never returned) |
 | Observability | `get_admin_stats`, `search_audit_log` |
 
-Update tools that replace a stored document wholesale (`update_platform_configuration`, `update_billing_configuration`, `set_provider_default_quota`, `set_provider_features`, `set_project_quota`) say so in their descriptions — read first, merge, write back.
+Update tools that replace a stored document wholesale (`update_platform_configuration`, `set_platform_regions`, `update_billing_configuration`, `set_provider_default_quota`, `set_provider_features`, `set_project_quota`, `set_project_public_networks`, `update_price_plan`, `update_price_plan_rule`, `update_image_category`, `update_image_group`, `update_flavor_category`, `update_instance_metadata_option`, `update_message_template`, `update_tax`, `update_menu_item`, `update_savings_plan`, `update_promotion_code`, `update_price_adjustment_rule`, `update_integration`, `update_project`) say so in their descriptions — read first, merge, write back. They are marked destructive (`destructiveHint: true`), like the customer whole-set tools (`set_kubernetes_node_groups`, `set_database_access`, `set_database_parameters`, `set_dns_record`), because a field left out of the body is removed.
 
 ## Good to know
 

@@ -21,6 +21,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
@@ -198,8 +199,13 @@ func (c Config) Validate() error {
 		if c.Backup.InternalStoreNamespace == "" {
 			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.storeNamespace")
 		}
-		if c.Backup.Prefix == "" {
-			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.prefix")
+		// The configured bucket is the BASE name: every project gets its own bucket, "<bucket>-<projectId>".
+		if !client.ValidBucketName(c.Backup.Bucket) {
+			return fmt.Errorf("dbaas provider: config.database.backup.bucket %q is not a valid S3 bucket name", c.Backup.Bucket)
+		}
+		// A project id is 24 hex characters: the derived name must still fit the 63-character S3 limit.
+		if !client.ValidBucketName(client.BackupProjectBucket(c.Backup.Bucket, strings.Repeat("0", 24))) {
+			return fmt.Errorf("dbaas provider: config.database.backup.bucket %q is too long: each project's bucket appends 25 characters and must stay within 63", c.Backup.Bucket)
 		}
 	}
 	return nil
@@ -328,16 +334,18 @@ func LimitText(field string, minV, maxV int) string {
 // because every operator takes them as a SecretKeySelector and values must stay readable.
 type BackupConfig struct {
 	// PlatformManaged is reserved for the platform's own PostgreSQL backup
-	// store (the internal store's cnpg-backups bucket). Neither a customer
-	// request nor a raw provider JSON enables it: DbaasConfig reads it from a
-	// provider registered by a platform installation (config.platformInstallationId)
-	// whose backup block asks for it.
+	// store (the internal store; one bucket per project, "cnpg-backups-<projectId>"
+	// by default). Neither a customer request nor a raw provider JSON enables it:
+	// DbaasConfig reads it from a provider registered by a platform installation
+	// (config.platformInstallationId) whose backup block asks for it.
 	PlatformManaged bool `json:"-"`
 	// Endpoint is the S3 endpoint. Stored WITH a scheme (https://s3.example.com, or a plain
 	// http:// lab endpoint) — the
 	// engines disagree about the shape, so normalising is the chart's job (mariadb wants
 	// host:port with no scheme and derives TLS from a flag; CNPG and Percona want the URL).
-	Endpoint  string
+	Endpoint string
+	// Bucket is the configured bucket. For an operator store it is the bucket; for a platform-managed store it is
+	// the BASE name every project's own bucket is derived from (client.BackupProjectBucket).
 	Bucket    string
 	Region    string
 	Prefix    string
@@ -366,14 +374,24 @@ type BackupConfig struct {
 // Enabled reports whether the provider can back anything up at all.
 func (b BackupConfig) Enabled() bool { return b.Bucket != "" && b.Endpoint != "" }
 
-// PrefixFor is the object prefix one project's database backups live under. A platform-managed store gives
-// every project its own prefix (projects/<projectID>), matching the limited IAM user's policy; an operator store
-// keeps its configured prefix.
+// BucketFor is the bucket one project's database backups land in. A platform-managed store gives every project its
+// own bucket, client.BackupProjectBucket(baseBucket, projectID), matching the limited IAM user's policy; an operator
+// store keeps its configured bucket.
+func (b BackupConfig) BucketFor(projectID string) string {
+	if !b.PlatformManaged {
+		return b.Bucket
+	}
+	return client.BackupProjectBucket(b.Bucket, projectID)
+}
+
+// PrefixFor is the object prefix one project's database backups live under. A platform-managed store has no
+// project prefix (the project is the bucket: BucketFor), so every database's folder is "<databaseId>" at the bucket
+// root: the configured prefix is ignored there. An operator store keeps its configured prefix.
 func (b BackupConfig) PrefixFor(projectID string) string {
 	if !b.PlatformManaged {
 		return b.Prefix
 	}
-	return strings.TrimSuffix(b.Prefix, "/") + "/" + projectID
+	return ""
 }
 
 // BackupKeyFor returns one project's backup credentials: the provider-wide pair for an operator store, and the

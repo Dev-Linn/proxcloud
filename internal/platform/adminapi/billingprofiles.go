@@ -142,12 +142,19 @@ func (h *Handler) mapBPRequest(w http.ResponseWriter, r *http.Request, req *bpRe
 		apiNotFoundMsg(w, "User not found")
 		return nil, false
 	}
+	// The currency is folded to upper case and must be one the platform knows; blank stays blank (create takes the
+	// base currency, update leaves the stored one).
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if currency != "" && !billing.CurrencyKnown(currency) {
+		badRequest(w, "currency is not a known currency code")
+		return nil, false
+	}
 	return &billing.BillingProfile{
 		Sub: u.Sub, OrganizationID: req.OrganizationID,
 		FirstName: req.FirstName, LastName: req.LastName, Email: req.Email,
 		Company: req.Company, CompanyName: req.CompanyName, VatCode: req.TaxNumber,
 		Address: req.Address, City: req.City, ZipCode: req.ZipCode,
-		County: req.Region, Country: req.Country, Phone: req.Phone, Currency: req.Currency,
+		County: req.Region, Country: req.Country, Phone: req.Phone, Currency: currency,
 		Contacts: []billing.Contact{{Email: req.Email, Name: req.FirstName + " " + req.LastName}},
 	}, true
 }
