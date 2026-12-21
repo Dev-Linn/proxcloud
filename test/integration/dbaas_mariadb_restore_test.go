@@ -185,8 +185,8 @@ func TestDatabaseMariaDBRestoreRefusals(t *testing.T) {
 			}
 			k.mu.Lock()
 			defer k.mu.Unlock()
-			if len(k.apps) != 0 {
-				t.Fatal("refused restore submitted an Application")
+			if k.createWrites != 0 || len(k.apps) != 0 {
+				t.Fatal("refused restore wrote to the destination cluster")
 			}
 		})
 	}

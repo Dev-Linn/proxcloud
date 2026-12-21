@@ -159,6 +159,12 @@ type dbResource struct {
 // project routes. call makes a request as the project's owner, who owns project p2 on the same services too.
 func dbRig(t *testing.T, services ...string) (call func(method, path, body string) (int, string), kubes map[string]*dbKube, rows *cloud.Repo) {
 	t.Helper()
+	request, kubes, rows := dbRigInRegions(t, nil, services...)
+	return func(method, path, body string) (int, string) { return request(method, path, body, "") }, kubes, rows
+}
+
+func dbRigInRegions(t *testing.T, regions map[string]string, services ...string) (call func(method, path, body, region string) (int, string), kubes map[string]*dbKube, rows *cloud.Repo) {
+	t.Helper()
 	db := freshPG(t)
 	kubes = map[string]*dbKube{}
 	orgRepo, billingRepo, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
@@ -175,10 +181,14 @@ func dbRig(t *testing.T, services ...string) (call func(method, path, body strin
 	const owner = "owner-sub"
 	var attached []any
 	for _, id := range services {
+		region := regions[id]
+		if region == "" {
+			region = "r1"
+		}
 		kubes[id] = &dbKube{apps: map[string]map[string]any{}}
-		attached = append(attached, pgdoc.M{"serviceId": id, "provider": "dbaas", "region": "r1"})
+		attached = append(attached, pgdoc.M{"serviceId": id, "provider": "dbaas", "region": region})
 		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "name": id, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
-			"config": pgdoc.M{"provider": "dbaas", "region": "r1", "argocd": pgdoc.M{"namespace": "argocd", "chartVersion": "0.1.0"},
+			"config": pgdoc.M{"provider": "dbaas", "region": region, "argocd": pgdoc.M{"namespace": "argocd", "chartVersion": "0.1.0"},
 				"database": pgdoc.M{"engines": pgdoc.M{"postgresql": pgdoc.M{"versions": []any{"18"}, "replicas": []any{1}}}}}})
 	}
 	for coll, d := range map[string]pgdoc.M{
@@ -192,8 +202,11 @@ func dbRig(t *testing.T, services ...string) (call func(method, path, body strin
 		mustInsert(t, db, "project", pgdoc.M{"_id": id, "name": id, "status": project.StatusEnabled, "organizationId": "o1",
 			"memberships": []pgdoc.M{{"sub": owner, "role": project.RoleOwner}}, "services": attached})
 	}
-	call = func(method, path, body string) (int, string) {
+	call = func(method, path, body, region string) (int, string) {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if region != "" {
+			req.Header.Set("X-Region-Id", region)
+		}
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: owner}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)

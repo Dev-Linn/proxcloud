@@ -132,9 +132,12 @@ func TestDatabaseBackupPolicySourceIdentity(t *testing.T) {
 			case "different store":
 				backup["s3"].(map[string]any)["bucket"] = "other-store"
 			}
-			app["status"] = map[string]any{"sync": map[string]any{
-				"status": "Synced", "comparedTo": map[string]any{"source": dig(app, "spec", "source"), "destination": dig(app, "spec", "destination")},
-			}}
+			app["status"] = map[string]any{
+				"health": map[string]any{"status": "Degraded"},
+				"sync": map[string]any{
+					"status": "Synced", "comparedTo": map[string]any{"source": dig(app, "spec", "source"), "destination": dig(app, "spec", "destination")},
+				},
+			}
 			api.apps[key(cfg.ArgoNamespace, source.ID)] = app
 			svc := NewWithAPI(api, cfg, "svc")
 			before, _ := json.Marshal(app)

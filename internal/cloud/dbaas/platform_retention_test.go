@@ -175,6 +175,11 @@ func TestPlatformRetentionChart(t *testing.T) {
 				if doc == nil || doc["kind"] != "ObjectStore" || digStr(doc, "spec", "configuration", "endpointURL") != cfg.Backup.Endpoint || digStr(doc, "spec", "configuration", "destinationPath") != "s3://cnpg-backups/projects/"+spec.ProjectID+"/"+item.id || digStr(doc, "spec", "retentionPolicy") != item.policy {
 					t.Fatalf("wrong backup/restore store %s", item.name)
 				}
+				for _, selector := range []string{"accessKeyId", "secretAccessKey"} {
+					if secret := digStr(doc, "spec", "configuration", "s3Credentials", selector, "name"); secret != BackupSecretName(spec.ID) {
+						t.Errorf("%s: %s does not use the destination backup Secret", item.name, selector)
+					}
+				}
 				if _, ok := doc["spec"].(map[string]any)["retentionPolicy"]; ok != (item.policy != "") {
 					t.Fatalf("unexpected retention policy presence on %s", item.name)
 				}
