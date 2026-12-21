@@ -148,6 +148,9 @@ type functionDoc struct {
 	Region    string `json:"region"`
 	Host      string `json:"host"` // <name>-<6 hex>.<domain>
 	function.Spec
+	// Follow is a function-level preference, never part of a deployment's
+	// snapshot, a request body or the billed row. Absence means opted out.
+	ImageFollow *functionImageFollow `json:"imageFollow,omitempty"`
 	// Secrets are the secret values that are serving, by name; Spec.SecretNames and Spec.SecretsVersion describe
 	// them. PendingSecrets is the whole set a rollout in progress switches to, when it changes them: adopted with its
 	// snapshot, dropped when it fails. Neither is ever rendered (functionView has no field for them).

@@ -419,6 +419,18 @@ func (h *Handler) finishDeployment(ctx context.Context, fs *function.Service, de
 	// release writes what ends the claim and the row that follows from it.
 	release := func(set pgdoc.M, unset []string) (won bool, err error) {
 		err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
+			if dep.State == depActive && dep.RollbackOf > 0 {
+				// A choice can change while a rollout is pending. Pause the
+				// current selection, never recreate one cleared in the meantime.
+				var current functionDoc
+				if found, err := h.fns.GetForUpdate(tc, fn.ID, &current); err != nil || !found || current.DeployingID != dep.ID {
+					return err
+				}
+				if f := current.ImageFollow; f != nil && f.Tag != "" && f.Revision != "" && !f.Paused {
+					set["imageFollow.paused"] = true
+					set["imageFollow.revision"] = pgdoc.NewID()
+				}
+			}
 			if won, err = h.fns.SetFieldsOne(tc, claim, set, unset); err != nil || !won {
 				return err
 			}
