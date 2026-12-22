@@ -228,7 +228,7 @@ own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.15.3` (after the first stable
+The app chart/BOM selects the stable release `v0.16.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -251,7 +251,7 @@ the node deletion timeout of `0.1.16`, the version and the delete-first rollout 
 `0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
 cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
 node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
-they are independent of the app's `0.15.3`. A published version is never replaced: a
+they are independent of the app's `0.16.0`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

@@ -4,6 +4,312 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-21: Per-project bucket for platform-managed database backups
+
+**What changed**
+- The platform-managed backup store on the internal RustFS no longer uses one shared `cnpg-backups` bucket with
+  `projects/<projectId>/` prefixes. Each project gets its own versioned bucket `<bucket>-<projectId>`
+  (`client.BackupProjectBucket`), created by the portal with the project's limited IAM user
+  (`client.EnsureProjectBackupUser`), whose canned policy (`client.ProjectBackupPolicy`) allows only the own bucket
+  (no `s3:prefix` condition on `s3:ListBucket`) and denies bucket create/delete and bucket-configuration writes
+  everywhere. `dbaas.BackupConfig.BucketFor` / `PrefixFor` and the chart values put the backup and restore paths in
+  the project's bucket; operator-configured backup stores are unchanged.
+- The object-store platform run no longer creates a shared bucket: `internal/platformlife/objectstore_run.go`
+  checks the internal store's admin frontend with the root credential (`client.CheckRustFS`, recorded as
+  `storeBootstrapDone`) and the `object-store-admin` Check row says what it proves.
+
+**Why**
+- On the v0.16.0-rc.1 lab drill no managed PostgreSQL database could back up: barman calls `HeadBucket` first,
+  RustFS 1.0.7 authorizes it as `s3:ListBucket` with the request's query values, and a `HeadBucket` has no `prefix`,
+  so the prefix-conditioned Allow on the shared bucket refused every request with 403. One bucket per project
+  needs no prefix condition and isolates projects by bucket. No external system, container, credential store or
+  route changes; the same RustFS store, admin port and egress fence serve it.
+
+**Diagrams updated:** docs/architecture/c4/c3-components.md (DBaaS row: backup users scoped to the project's own
+bucket). No container or sequence change.
+
+## 2026-12-19: the platform BOM pins sandbox chart 0.2.6 (#857, no new element)
+
+**What changed:** no component, container, route or relation. `deploy/platform/platform-bom.yaml` pins
+`proxcloud-sandbox` 0.2.6 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5) by the digest its tag published.
+
+**Why:** 0.2.6 changes only the warming deny-all policy, whose empty rule lists Cilium rejected; a chart reaches a
+platform only through the BOM that pins it.
+
+**Diagrams updated:** `c2-containers.md`: the chart label names 0.2.6, and the row of `proxcloud-sandbox` says 0.2.5 is
+pinned by the BOMs of 0.15.0-rc.2 to 0.15.3 and 0.2.6 by the BOM of `main`.
+
+## 2026-12-19: Root SSH login for a server created with username root
+
+**What changed**
+- Tenant VMs: a server created with password login user `root` now accepts root's password over SSH (an sshd drop-in
+  `PermitRootLogin yes`, written and reloaded by a platform vendor-data script part, plus `disable_root: false`). The
+  create form warns about the brute-force exposure. No new component, route or credential store.
+
+**Why**
+- OpenSSH's `PermitRootLogin prohibit-password` default and cloud-init's `disable_root` forced command refused a create
+  that reported success (#969). The owner chose to allow root login with a clear warning.
+
+**Diagrams updated:** none (no container, component or relation changed).
+
+## 2026-12-19: Platform lifecycle: optional stateful components rule
+
+**What changed**
+- `internal/platformlife` completes the A11 lifecycle rule: `BOM.For` selects optional components from the
+  installation settings (`Spec.enabledFeatures`: shared sandbox, an enabled object store block with the services
+  gateway); the `deleteData` approval on an installation save and on a run lets an operator turn an enabled store
+  block off and delete the store Applications, volumes and records (never enabling or managing a store); the
+  `capacity` row counts selected optional stateful components on the `system` group.
+- No deployed component, trust boundary or flow of the shipped platform changed: the shipped BOM still declares
+  no store component and no store is provisioned.
+
+**Why**
+- A stateful feature that holds tenant data must not be dropped silently by a save, an apply or a Remove; the
+  operator confirms "delete the data" after a backup of their own, and the capacity row warns before pods land on
+  a system machine.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-19: Customer MCP S3 access key tool
+
+**What changed**
+- The customer toolset adds `create_s3_key`, which dispatches through the existing `POST /api/v1/project/{id}/s3-keys`
+  route (same `project:cloud_resource:api_access` gate, suspension check, name validation and audit). No new
+  endpoint, service, data store or provider connection is introduced.
+- `LIST_BACKUPS` on a server of a Proxmox provider without `config.backupStorage` answers an empty list, matching a
+  managed database without a backup object store; the other backup actions keep their refusal.
+
+**Why**
+- A customer can create an app-scoped S3 access key without handing the agent the project's own credentials, and
+  reads no error where there are no backups to list.
+
+**Diagrams updated:** none (the in-process MCP to project REST path is unchanged).
+
+## 2026-12-19: Patched CAPMOX image (`capmox.yml`, `images.capmox`)
+
+**What changed**
+- New container in C2c "Build and delivery": `capmox.yml`, a hosted-only workflow that builds `proxcloud-capmox`
+  (`deploy/capmox`) from the upstream source of cluster-api-provider-proxmox v0.9.2 with the two commits of upstream
+  pull request 978 (go-proxmox v0.12.0), scans it with the Trivy gate, pushes it once per `proxcloud-capmox-v*` tag
+  to `ghcr.io/mutex-solutions/proxcloud-capmox` and signs it with its own build-provenance attestation.
+- The platform BOM names that image (`images.capmox`). The provider manifest inside `proxcloud-clusterctl` is
+  rewritten to it at build time, and a platform run sets it on the Deployment `capmox-system/capmox-controller-manager`
+  of the seed (stage 7) and of the platform cluster (stage 9): `internal/platformlife/capmox.go`, with one new call
+  of the Kubernetes client (`SetContainerImage`). No new credential and no new network path: the run uses the seed
+  and platform cluster access it already has, and both clusters pull the image from GHCR as they pull the others.
+
+**Why**
+- The upstream v0.9.2 image links go-proxmox v0.8.2, which does not read the answer pve-manager 9.2.30 and later give
+  for a held VM ID, so the provider never deletes a machine there and every roll stalls. No upstream release carries
+  the fix yet, and this product does not change the provider version of an installed platform, so the same version
+  is built here with the fixed client.
+
+**Diagrams updated:** c2-containers.md (C2c)
+
+## 2026-12-14: Platform lifecycle: compare first bindings for both stores
+
+**What changed**
+- `platformlife.boundStorePair` checks projected claims and volumes against separate PVC, CSI and PV
+  creation results. It shares identity and retained-state checks with the Pending comparison, but requires
+  a changed claim resource version, a Bound phase on both sides and the expected disk and topology.
+
+**Why**
+- Partial observations and reused volumes must not be mistaken for a first binding. A match cannot prove
+  who supplied the records or which consumer has the disk. Both still require independent confirmation.
+
+**Diagrams updated:** none (no new cluster calls, writer, provisioner or consumer).
+
+## 2026-12-14: Platform lifecycle: compare pending store claims
+
+**What changed**
+- `platformlife.pendingStorePair` compares projected Kubernetes inventory with two independent creation
+  acknowledgements from one operation. The tenant and internal roles come from the validated BOM.
+
+**Why**
+- A name alone cannot distinguish a new claim from a replacement. The check requires the original UID and
+  resource version, the expected claim settings and no conflicting volume. It neither establishes ownership
+  nor allows a caller to retry a creation or attach a disk.
+
+**Diagrams updated:** none (local comparison only; no runtime caller or new cluster operation).
+
+## 2026-12-14: Object store volume inventory signals
+
+**What changed**
+- The existing Kubernetes volume reader keeps a canonical claim operation UUID and the supported filesystem
+  and reclaim policy for comparison. It records incompatible options as flags instead of copying their contents.
+
+**Why**
+- Dropping a selector, data source, owner or read-only flag could make a claim look like an ordinary new one.
+  Inventory can be compared with separate receipts, but never proves ownership on its own.
+
+**Diagrams updated:** none (same bounded reads, no new client, route or write).
+
+## 2026-12-14: Capacity of a proposed object storage pair
+
+**What changed**
+- `platformlife.checkStoreCapacity` evaluates supplied storage definitions and per-node measurements for
+  the system group. It distinguishes a shortage from missing or inconsistent observations and refuses
+  recorded stores, which need a separate growth and ownership check.
+
+**Why**
+- Both data claims can land on one node. Summing the available space of two local stores, or two views of
+  the same shared pool, can admit a pair that does not fit.
+
+**Diagrams updated:** none (pure calculation, no live reader or change to the installation flow).
+
+## 2026-12-14: Platform lifecycle: S3 gateway chart inputs
+
+**What changed**
+- `platformlife.storeGatewayValues` builds an internal preview from the validated gateway and store roles,
+  installation settings, site domain and a digest-pinned image. It returns the gateway namespace separately.
+  The chart still supplies the disabled default and request limits.
+
+**Why**
+- The tenant backend cannot be inferred from the gateway namespace. A preview must not select a store by list
+  order or reuse the address of a service whose previous assignment is still recorded.
+
+**Diagrams updated:** none (no runtime caller, new infrastructure or change to the installation flow).
+
+## 2026-12-14: Platform lifecycle: S3 gateway declarations
+
+**What changed**
+- `platformlife.BOM.Validate` checks the identity, placement, pin and wave of the optional services gateway.
+  The S3 route takes both store namespaces from their named components, not from static gateway values.
+- `BOM.For` leaves the gateway out while no service selects it. No chart is pinned or installed by this change.
+
+**Why**
+- The internal store may appear first in the BOM. A gateway cannot infer its tenant backend from list order or
+  its own namespace, and an installation without the stores must not acquire a gateway by default.
+
+**Diagrams updated:** none (declaration checks only, no runtime integration or new external call).
+
+## 2026-12-12: optional managed-services gateway chart for S3
+
+**What changed**
+- New `deploy/charts/proxcloud-services-gateway` chart: two HAProxy replicas on the system group terminate TLS from
+  an existing Secret on one MetalLB address. One tenant hostname leads only to the `objectstore` API in the tenant
+  store's namespace. The gateway and both stores must occupy three distinct namespaces.
+  There is no route to the internal store, console or admin API. The chart is off and outside the BOM; the HAProxy
+  image is pinned by digest and the chart publishes from the tag `proxcloud-services-gateway-v*`.
+
+**Why**
+- Keep the path-style S3 endpoint and its request limits separate from private management and backup traffic, without
+  changing the signed host or request target.
+
+**Diagrams updated:** `c2-containers.md` (C2d, container table and trust boundaries).
+
+## 2026-12-12: Platform lifecycle: optional stateful object storage declarations
+
+**What changed**
+- `platformlife.BOM.Validate` accepts `objectstore` as one feature with two workload Applications, `objectstore`
+  and `objectstore-internal`. Both require the same mirrored RustFS chart pin, distinct namespaces, group `system`
+  and `stateful: true`. The Argo CD renderer keeps pruning off for stateful Applications.
+- `BOM.For` selects components per feature. Shared sandboxes still select only `sandbox`. No installation setting
+  enables the stores, and the shipped BOM and upgrade rules are unchanged.
+
+**Why**
+- Tenant objects and platform backups need separate stores. The platform records volume ownership by namespace.
+  A single feature keeps the pair together without making either an implicit part of a sandbox installation.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-12: Customer MCP bucket inventory
+
+**What changed**
+- The customer toolset adds `list_buckets`. It dispatches through the existing project resource list with a
+  fixed `BUCKET` filter and page size. No new service, data store or provider connection is introduced.
+- `create_bucket` and `delete_bucket` reuse the project's cloud write routes, including their permission and
+  ownership checks. Both fix the resource type to `BUCKET`; neither offers an empty or force option.
+
+**Why**
+- Customers can page through bucket metadata without giving the agent a storage key or access to object contents.
+
+**Diagrams updated:** none (the existing in-process MCP to REST path is unchanged).
+
+## 2026-12-11: PR #899 VM catalog producer (`vm-catalog.yml`)
+
+**What changed**
+- New container in C2c "Build and delivery": `vm-catalog.yml`, a hosted-only workflow that rebuilds the VM catalog
+  from `images/vm_catalog/` on `main` and from registry reads it verifies itself (each image's own attestation by
+  `vm-artifact-export.yml`, its contract files, its tag), pushes it to `ghcr.io/mutex-solutions/proxcloud-vm-catalog`
+  (`v1-<serial>`, `v1-<serial>-bundle`, pointer `v1`) and signs it with its own build-provenance attestation.
+- `vm-artifact-export.yml` gained the hosted job `catalog-refresh`: after `verify` succeeded it dispatches
+  `vm-catalog.yml` with no data. The four existing jobs are unchanged.
+
+**Why**
+- A new image of a family the portal already supports should reach sites without a portal release. The signer is a
+  workflow file of its own because a Sigstore certificate names the file, not the job, and the export workflow's
+  `attest` job also signs a digest the self-hosted export job reports: portals trust `vm-catalog.yml` only.
+
+**Diagrams updated:** c2-containers.md (C2c)
+
+## 2026-12-07: PR #779 functions: outbound rules per function
+
+**What changed**
+- Functions, cluster side: the function's egress policy is rendered from its outbound rules (`Snapshot.Network`,
+  the sandbox `Network` type). `SiteWideEgressPresent` reads the site-wide allow `function-tenant-egress-internet`
+  by name: absent on a 404 alone (the client's get no longer takes a 2xx without an object for absent), present
+  only when the answer is that policy; `GetClusterScoped` joins the cluster surface for that read alone.
+- Functions, portal side: `network` on a function, part of its deployment, compared in one normal form
+  (`sandbox.Network.Same`: masked prefixes, lower-case names, sorted without repeats, resolvers only where an
+  allow list names a domain). Rules
+  that keep anything out are taken only where the policy can be written, and never applied without it; an allow
+  list also only after a 404 read of the site-wide allow (a deny holds over that allow); a rollback that widens
+  them answers a `warning`; a change of them is audited as `SET_NETWORK`.
+- Functions, portal side: the two writers of a function's policy no longer cross. The deploy sync reads the function
+  again and writes under its record's lock, which a deployment's claim waits for; a deployment whose rules differ
+  from the ones of the policy on record is applied only with that policy written (a 403 fails it, the function
+  keeps what it had); an apply that failed after its policy write records that policy, so the way back writes the
+  serving rules over it before the claim goes; the claim of a deployment also holds the deployment that served when
+  its request read the function.
+- No new container or relation.
+
+**Why**
+- Egress rules per function, after v0.15.0 (allow lists not offered until sandbox chart 0.3.0): a restriction is
+  accepted only where the site can enforce it, and a rollback cannot bring back wider rules without saying so.
+
+**Diagrams updated:** none (c3-components.md rows only)
+
+## 2026-12-03: a server create answers 202 and builds in a durable job (#591)
+
+**What changed:** a new durable job kind `pve.server.create/v1` (`internal/durablejobs/store.go`, external, in
+`ClaimDeadKinds` for its dead-job pass, never replayed) and its runner `project.ServerJobRunner`
+(`internal/platform/project/ cloud_server_job_pve.go`), started by `cmd/api/main.go` always, 8 builds at a time per
+process, lease renewed every third of `PROXCLOUD_JOBS_LEASE_DURATION`. `POST /project/{id}/cloud` type `SERVER` on
+Proxmox splits in two: `pvePlanServer` (checks, placement, quota reservation, password hashed) in the request, which
+writes the row in `BUILD` (external id = a build name), the job and its record (collection `pveServerBuild`) in one
+transaction and answers `202`; `pveRunPlan` (`pve.Service.CreateServer`) in the job. `CreateServerReq` takes the run's
+`BuildName` and a `Cloned` hook that records the vmid; `pve.Service.RemoveBuild` and `ResumedServer` let the next run
+remove or take what a stopped run left. At the end the row moves to the vmid (`cloud.Repo.ChangeExternalID`), or shows
+`ERROR` with a fault; the reservation and the record go. Before each clone the job resolves the image again and clones
+only if it names the same vmid and node and that VM is a template (`pveCloneSourceErr`); otherwise the create fails
+(`image_gone`). The request sets the reservation to last as long as the row may stay pending (`pve.PendingRowKeep`). A
+job that died without ending its create is ended by the runner's dead-job pass (`ServerJobRunner.CleanupDead`, under
+`durablejobs.Store.ClaimDead`, last result `cleaned_up`); a project gone fails the create at once.
+`cloud.CloudResource.PendingCreate` marks such a row: the server sync keeps it (`KeepUnread`, 24 hours) and its
+inventory proof and observation pass over it, the quota and billing skip it, writes on it answer `409` (a failed one may
+be deleted). The idempotency record keeps the job's id and a failed build frees the key, in the transaction that writes
+the row's `ERROR` by its id (`cloud.Repo.SetPendingData`). The job carries every step of a create in the request: the
+egress record and filter, `StillWanted`, the member sets. The create's audit event is written when the job ends
+(`SUCCESS` under the vmid, `FAILURE` with the reason). A run holds its lease (`withLease`): each renewal bounded by a
+third of it, the build cancelled two thirds of a lease after the last renewal that held or at a lost lease, and what it
+allocated given back with a context that is not cancelled. At a stop `cmd/api` cancels the runner and waits, within the
+shutdown grace, for its builds to undo what they made (`Run` joins its workers); a seed write is not cancelled.
+`ResumedServer` answers `ErrBuildBusy` for a vmid on a node that is down (the job defers) and starts a server only if
+`StillWanted` passes. `pvePlanServer` counts the provider's queued creates on their node (`pveQueuedServers`). A row in
+`BUILD` named as `serverId` answers `409` (`pveServerRef`). The shutdown grace stays 16 minutes: a rebuild, an image
+made from a server and a load balancer create still run inside their request. The console's server list and page refresh
+every 5 s while a server builds and show a failed create's reason. Load balancer appliances still build inside their
+request (`pveBuildServer`).
+
+**Why:** a server create was one HTTP request of up to 15 minutes, so proxies, browsers and rollouts all waited for it
+(rollouts up to 16 minutes per pod).
+
+**Diagrams:** `c4-code.md` sequence (a); `c3-components.md`: the Project cloud handlers row.
+
+**Not verified:** on a lab. `TestServerCreateJobResumesAfterTheProcessStops`, `TestServerCreateJobFailures` and
+`TestServerCreateJobLeaseAndStop` run the job against a fake cluster.
+
 ## 2026-12-16: PR #995 VM catalog operator approval
 
 **What changed**
