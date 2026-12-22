@@ -227,7 +227,8 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.1, digest: "sha256:6bd17ee7d6b9ef4029c994615c6e1ca29c717e2f9fb17157f347e8c1812e731c"}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.2, digest: "sha256:dc13786b8bf35b7b7094a1d37e97a812399a727211dad8ac5d643b1e02e1764f"}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166)
+    upgradeFrom: ["0.3.1"]
     group: system
   - name: mariadb-operator         # the MariaDB operator, only with mariadb in spec.databases.engines (feature db-mariadb); chart from upstream until the chart mirror serves it, then pin by mirror digest
     cluster: workload

@@ -189,8 +189,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
 			rows[release] = slices.Concat(pins, []string{"seed/cert-manager"}, early, stores, []string{gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.16."):
-			// The Kubernetes pins are this build's: the release line, the third-party charts and the component this BOM adds.
-			rows[release] = slices.Concat([]string{"/release"}, thirdParty, []string{engine})
+			// The Kubernetes pins are this build's: the release line, the third-party charts, the services gateway and the
+			// component this BOM adds.
+			rows[release] = slices.Concat([]string{"/release"}, thirdParty, []string{gateway, engine})
 		default:
 			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones and the sandbox chart: the pinned rows,
 			// the plugin and the sandbox row.

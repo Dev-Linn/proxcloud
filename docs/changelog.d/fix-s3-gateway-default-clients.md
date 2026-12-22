@@ -5,6 +5,8 @@
   then, and on `v0.16.0` and `v0.16.1`, customers set `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` (or
   `request_checksum_calculation = when_required` in `~/.aws/config`). The setting can stay after the upgrade. The two
   gateway pods are replaced one after the other; the address, the certificate and the stores do not change.
+- **The BOM pins the services gateway chart 0.3.2** with `upgradeFrom` 0.3.1. Where object storage is on,
+  the plan has the row `services-gateway`.
 
 ### Fixed
 
