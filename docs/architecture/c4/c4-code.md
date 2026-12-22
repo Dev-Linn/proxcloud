@@ -1017,6 +1017,7 @@ sequenceDiagram
   T->>L: unlock
   T->>IP: ReleaseProject
   T->>R: archive the project's rows
+  T->>T: remove the project's invitations, cancel their queued mail
   T->>T: mark project DELETED (or stay DELETE_IN_PROGRESS for the next sweep)
 ```
 

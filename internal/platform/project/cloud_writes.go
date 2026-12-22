@@ -367,9 +367,9 @@ func (h *Handler) tryTenantClient(ctx context.Context, p *Project, svcID string)
 	return cc, true
 }
 
-// errProjectDeleting refuses creates and actions on a project on its way out: teardown lists what exists once, so anything
+// ErrProjectDeleting refuses creates and actions on a project on its way out: teardown lists what exists once, so anything
 // made after that would stay behind with nothing to remove it. Deletes stay open.
-var errProjectDeleting = httpx.NewError(http.StatusConflict, http.StatusConflict, "This project is being deleted")
+var ErrProjectDeleting = httpx.NewError(http.StatusConflict, http.StatusConflict, "This project is being deleted")
 
 // errProjectDisabled refuses what would add usage to a DISABLED project: metering, the sync and rating cover only ENABLED ones,
 // so anything started here would run free. It says who can lift it: billing resumes the project once the balance is paid, an
@@ -388,7 +388,7 @@ func errProjectDisabled(p *Project) error {
 func refuseNewUsage(p *Project) error {
 	switch {
 	case p.Deleting():
-		return errProjectDeleting
+		return ErrProjectDeleting
 	case p.IsDisabled():
 		return errProjectDisabled(p)
 	}
@@ -927,7 +927,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if proj.Deleting() {
-		h.fail(w, errProjectDeleting)
+		h.fail(w, ErrProjectDeleting)
 		return
 	}
 	svcID, err := h.resolveServiceID(r, proj)

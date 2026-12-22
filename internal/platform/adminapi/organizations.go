@@ -5,6 +5,7 @@ package adminapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
-	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiOrgMember struct {
@@ -40,6 +40,7 @@ func (h *Handler) routeOrganizations(r chi.Router) {
 	r.Post("/organizations", h.orgCreate)
 	r.Get("/organizations/{id}", h.orgGet)
 	r.Put("/organizations/{id}", h.orgUpdate)
+	r.Delete("/organizations/{id}", h.orgDelete)
 	r.Get("/organizations/{id}/members", h.orgMembersList)
 	r.Post("/organizations/{id}/members", h.orgMemberAdd)
 	r.Delete("/organizations/{id}/members/{sub}", h.orgMemberRemove)
@@ -199,6 +200,34 @@ func (h *Handler) orgUpdate(w http.ResponseWriter, r *http.Request) {
 	writeEntity(w, h.mapOrg(r, o))
 }
 
+// orgDelete deletes an organization that has no projects and no SSO (org.Repo.DeleteOrganization, the consoles' delete too).
+func (h *Handler) orgDelete(w http.ResponseWriter, r *http.Request) {
+	const notDeleted = "The organization could not be deleted. Send the request again."
+	o, err := h.orgs.FindByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		failed(w, err, notDeleted)
+		return
+	}
+	if o == nil {
+		apiNotFound(w)
+		return
+	}
+	projects, err := h.orgs.DeleteOrganization(r.Context(), o.ID)
+	switch {
+	case errors.Is(err, org.ErrHasProjects):
+		writeErr(w, http.StatusConflict, "ORGANIZATION_HAS_PROJECTS", fmt.Sprintf("Organization still has %d project(s). Delete them first.", projects))
+	case errors.Is(err, org.ErrHasSSO):
+		writeErr(w, http.StatusConflict, "ORGANIZATION_HAS_SSO", err.Error())
+	case errors.Is(err, org.ErrNotFound): // another delete won
+		apiNotFound(w)
+	case err != nil:
+		failed(w, err, notDeleted)
+	default:
+		h.logAdmin(r, audit.ActionDelete, "ORGANIZATION", o.ID, o.Name)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func (h *Handler) orgMembersList(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if o, err := h.orgs.FindByID(r.Context(), id); err != nil || o == nil {
@@ -240,6 +269,10 @@ func (h *Handler) orgMemberAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := h.orgs.AddMember(r.Context(), id, req.Sub, req.Role)
+	if errors.Is(err, org.ErrNotFound) { // deleted meanwhile
+		apiNotFound(w)
+		return
+	}
 	if err != nil {
 		badRequest(w, err.Error())
 		return
@@ -313,9 +346,7 @@ func (h *Handler) orgRoleKnown(w http.ResponseWriter, r *http.Request, orgID, ro
 		return false
 	}
 	err := h.orgs.RequireKnownRole(r.Context(), orgID, role)
-	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
-		writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
-	} else if err != nil {
+	if err != nil && !refused(w, err) {
 		failed(w, err, "The role could not be checked. Send the request again.")
 	}
 	return err == nil
@@ -357,9 +388,7 @@ func (h *Handler) saveOrganization(ctx context.Context, o *org.Organization, new
 // saveOrganizationErr writes an error of saveOrganization. The move's refusals (409 while a project holds something billable,
 // 503 while a provider cannot say) keep their status.
 func saveOrganizationErr(w http.ResponseWriter, err error) {
-	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
-		writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
-		return
+	if !refused(w, err) {
+		badRequest(w, err.Error())
 	}
-	badRequest(w, err.Error())
 }

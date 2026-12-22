@@ -189,7 +189,7 @@ func TestOrderReadAuthorization(t *testing.T) {
 			t.Fatalf("add deleted org owner: %v", err)
 		}
 		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "profile-deleted-org", "organizationId": deletedOrg.ID, "currency": "USD"})
-		if err := orgRepo.Delete(ctx, deletedOrg.ID); err != nil {
+		if _, err := db.C("organization").DeleteByID(ctx, deletedOrg.ID); err != nil {
 			t.Fatalf("delete org: %v", err)
 		}
 		mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "profile-no-org", "currency": "USD"})

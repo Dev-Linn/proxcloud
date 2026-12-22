@@ -53,7 +53,31 @@ func (r *Repo) Save(ctx context.Context, p *Project) error {
 // so a change decided on a read cannot undo one that won meanwhile, such as the deletion sweep moving the project on. False
 // means it lost.
 func (r *Repo) SaveIfStatus(ctx context.Context, p *Project, expect string) (bool, error) {
+	return r.saveIfStatus(ctx, p, pgdoc.M{}, expect, saveFields(p))
+}
+
+// MoveIfStatus is SaveIfStatus with the project's organization, and the billing profile that goes with it: the write of
+// Service.MoveToOrganization, which holds the locks of both organizations. No other write here touches the organization.
+func (r *Repo) MoveIfStatus(ctx context.Context, p *Project, expect string) (bool, error) {
 	set := saveFields(p)
+	set["organizationId"] = p.OrganizationID
+	set["billingProfileId"] = p.BillingProfileID
+	return r.saveIfStatus(ctx, p, pgdoc.M{}, expect, set)
+}
+
+// ChangeBillingProfile writes the project's billing profile and the status that goes with it, and nothing else of p: only
+// while the stored status is still expect and the project is still in the organization it was read in, which is the one the
+// profile belongs to. False means it lost.
+func (r *Repo) ChangeBillingProfile(ctx context.Context, p *Project, expect string) (bool, error) {
+	now := time.Now().UTC()
+	p.UpdatedAt = &now
+	return r.saveIfStatus(ctx, p, pgdoc.M{"organizationId": p.OrganizationID}, expect,
+		pgdoc.M{"billingProfileId": p.BillingProfileID, "updatedAt": now})
+}
+
+// saveIfStatus writes set and the status fields of p where the stored project matches filter and has status expect.
+func (r *Repo) saveIfStatus(ctx context.Context, p *Project, filter pgdoc.M, expect string, set pgdoc.M) (bool, error) {
+	filter["_id"], filter["status"] = p.ID, expect
 	set["status"] = p.Status
 	set["scheduledForDeletionAt"] = p.ScheduledForDeletionAt
 	set["statusBeforeDeletion"] = p.StatusBeforeDeletion
@@ -64,7 +88,7 @@ func (r *Repo) SaveIfStatus(ctx context.Context, p *Project, expect string) (boo
 		set["billingStoppedAt"] = stopped
 		p.BillingStoppedAt = &stopped
 	}
-	return r.col.SetFieldsOne(ctx, pgdoc.M{"_id": p.ID, "status": expect}, set, nil)
+	return r.col.SetFieldsOne(ctx, filter, set, nil)
 }
 
 // EnableIfDisabled is the enable of a project waiting on billing or on its provisioning: it writes only the status, and only
@@ -116,19 +140,19 @@ func (r *Repo) ApplyBillingSuspension(ctx context.Context, id, billingProfileID 
 // saveFields is what Save writes. Not the bindings (services) nor the provisioning failures: bindings only grow through
 // AppendBinding (an atomic append) and failures are written by the bootstrap under the project's attach lock
 // (SetProvisionFailures), so a save from a read taken before an attach (a member change, a rename, an activation)
-// cannot drop a binding or a failure recorded meanwhile.
+// cannot drop a binding or a failure recorded meanwhile. Nor the organization and the billing profile, for the same
+// reason: a stale one written back would undo a move, and could point the project at an organization deleted since
+// (MoveIfStatus writes both, ChangeBillingProfile the profile).
 func saveFields(p *Project) pgdoc.M {
 	now := time.Now().UTC()
 	p.UpdatedAt = &now
 	return pgdoc.M{
-		"name":             p.Name,
-		"data":             p.Data,
-		"owner":            p.Owner,
-		"memberships":      p.Memberships,
-		"organizationId":   p.OrganizationID,
-		"billingProfileId": p.BillingProfileID,
-		"customInfo":       p.CustomInfo,
-		"updatedAt":        now,
+		"name":        p.Name,
+		"data":        p.Data,
+		"owner":       p.Owner,
+		"memberships": p.Memberships,
+		"customInfo":  p.CustomInfo,
+		"updatedAt":   now,
 	}
 }
 
@@ -291,17 +315,24 @@ const deletionGrace = 5 * time.Minute
 
 // ScheduledForDeletion returns projects in
 // SCHEDULED_FOR_DELETION / DELETE_IN_PROGRESS whose scheduledForDeletionAt is past the 5-minute
-// grace window (so a just-scheduled / quickly-canceled deletion isn't acted on immediately).
+// grace window (so a just-scheduled / quickly-canceled deletion isn't acted on immediately), and
+// DELETED ones: torn down, but their document is still there.
 func (r *Repo) ScheduledForDeletion(ctx context.Context, now time.Time) ([]Project, error) {
 	cutoff := now.Add(-deletionGrace)
 	out := []Project{}
 	if err := r.col.Find(ctx, pgdoc.M{
-		"status":                 pgdoc.M{"$in": []string{StatusScheduledForDeletion, StatusDeleteInProgress}},
+		"status":                 pgdoc.M{"$in": []string{StatusScheduledForDeletion, StatusDeleteInProgress, StatusDeleted}},
 		"scheduledForDeletionAt": pgdoc.M{"$lt": cutoff},
 	}, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// ResourcesLeft counts the cloud resources still on record for the project: on a DELETED one, what its teardown could not
+// delete and no provider's own teardown answers for.
+func (r *Repo) ResourcesLeft(ctx context.Context, id string) (int64, error) {
+	return r.col.DB().C("cloudResource").Count(ctx, pgdoc.M{"projectId": id})
 }
 
 // AllByBillingProfile returns the projects the billing profile pays for: attached to it directly (billingProfileId == bpID), or

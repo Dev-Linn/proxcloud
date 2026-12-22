@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/mutex-solutions/proxcloud/internal/mailoutbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -40,6 +41,18 @@ type inviteCanceler interface {
 func (r *Repo) SetInviteCanceler(c inviteCanceler) { r.canceler = c }
 func (h *Handler) SetInviteOutbox(q InviteOutbox)  { h.outbox = q }
 
+// lockInvites starts an invite decision in tx, which must not have run a statement yet: READ COMMITTED, so what it reads
+// after waiting for the lock is what the last holder committed, on the primary, under inviteDecisionLock.
+func lockInvites(tc context.Context, db *pgdoc.DB, tx pgx.Tx) error {
+	if _, err := tx.Exec(tc, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+		return err
+	}
+	if err := pgdoc.RequirePrimary(tc, tx); err != nil {
+		return err
+	}
+	return db.LockXact(tc, inviteDecisionLock)
+}
+
 func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy string, proj *project.Project, byOperator bool) (pgdoc.M, error) {
 	id, token := pgdoc.NewID(), uuid.NewString()
 	var doc pgdoc.M
@@ -49,13 +62,10 @@ func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy stri
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(tc, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+		if err = lockInvites(tc, db, tx); err != nil {
 			return err
 		}
-		if err = pgdoc.RequirePrimary(tc, tx); err != nil {
-			return err
-		}
-		if err = db.LockXact(tc, inviteDecisionLock); err != nil {
+		if err = h.repo.requireLiveProject(tc, proj.ID); err != nil {
 			return err
 		}
 		var now time.Time
@@ -93,12 +103,18 @@ func (h *Handler) createDurableInvite(ctx context.Context, email, invitedBy stri
 	return doc, nil
 }
 
+// projectInvites selects what deleteInvites removes: every lapsed invite (expiredOnly), or a project's invites of one
+// address, narrowed to one row by onlyID (a revoke), or of every address (everyEmail, the project's teardown).
+type projectInvites struct {
+	projectID, email, onlyID string
+	everyEmail, expiredOnly  bool
+}
+
 // deleteInvites owns the delete+cancel transaction. A single bounded decision
 // advisory lock also covers inserts (including legacy ones), so ALL matching
 // rows at this decision are removed, not an arbitrary capped first page. Core
 // workers lock outbox only and never call back into invites: invite -> outbox.
-// onlyID narrows an email+project delete to one row (a revoke); "" takes them all.
-func (r *Repo) deleteInvites(ctx context.Context, email, projectID, onlyID string, expiredOnly bool) error {
+func (r *Repo) deleteInvites(ctx context.Context, of projectInvites) error {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return err
 	}
@@ -108,20 +124,14 @@ func (r *Repo) deleteInvites(ctx context.Context, email, projectID, onlyID strin
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(tc, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
-			return err
-		}
-		if err = pgdoc.RequirePrimary(tc, tx); err != nil {
-			return err
-		}
-		if err = db.LockXact(tc, inviteDecisionLock); err != nil {
+		if err = lockInvites(tc, db, tx); err != nil {
 			return err
 		}
 		after := ""
 		for {
 			rows, err := tx.Query(tc, `SELECT id,doc FROM "projectInvite" WHERE id>$1
 			 AND (($4 AND pgdoc_ts(doc->>'expiresAt')<=clock_timestamp()) OR
-			 (NOT $4 AND doc->>'email'=$2 AND doc->>'projectId'=$3 AND ($5='' OR id=$5))) ORDER BY id LIMIT 128 FOR UPDATE`, after, email, projectID, expiredOnly, onlyID)
+			 (NOT $4 AND ($6 OR doc->>'email'=$2) AND doc->>'projectId'=$3 AND ($5='' OR id=$5))) ORDER BY id LIMIT 128 FOR UPDATE`, after, of.email, of.projectID, of.expiredOnly, of.onlyID, of.everyEmail)
 			if err != nil {
 				return errors.New("project invite cleanup unavailable")
 			}

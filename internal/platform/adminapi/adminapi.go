@@ -12,9 +12,11 @@ package adminapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -24,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -45,7 +48,10 @@ type Handler struct {
 	// bootstrapProject provisions a project onto the platform providers + ENABLED (no
 	// per-spec service selection, no per-user cloud grants). nil → 501 when not wired.
 	bootstrapProject func(ctx context.Context, projectID string) error
-	keycloak         identityAccounts // nil = no service account for the customer realm
+	// deleteProject hands a project to the deletion job (project.Service.DeleteNowIdempotent): accepted is false when it was
+	// there already. nil → 501 when not wired.
+	deleteProject func(ctx context.Context, projectID string) (p *project.Project, accepted bool, err error)
+	keycloak      identityAccounts // nil = no service account for the customer realm
 	// moveOrganization wraps an organization update that changes the profile it pays with
 	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
@@ -71,6 +77,11 @@ func (h *Handler) SetActivation(a *billing.ActivationService) { h.activation = a
 // SetBootstrapProject wires the project provisioning leg.
 func (h *Handler) SetBootstrapProject(f func(ctx context.Context, projectID string) error) {
 	h.bootstrapProject = f
+}
+
+// SetDeleteProject wires the project deletion leg.
+func (h *Handler) SetDeleteProject(f func(ctx context.Context, projectID string) (*project.Project, bool, error)) {
+	h.deleteProject = f
 }
 
 func NewHandler(db *pgdoc.DB, orgs *org.Repo, users *user.Repo, es *externalservice.Service, a *audit.Service, apiIssuer, apiClientID string) *Handler {
@@ -188,6 +199,17 @@ func badRequest(w http.ResponseWriter, m string)     { writeErr(w, 400, "BAD_REQ
 func conflict(w http.ResponseWriter, m string)       { writeErr(w, 409, "CONFLICT", m) }
 func methodNotAllowed(w http.ResponseWriter) {
 	writeErr(w, 405, "METHOD_NOT_ALLOWED", "Method Not Allowed")
+}
+
+// refused writes err when it is a refusal of a platform service (an httpx.HTTPError) in this API's shape, the status's
+// name as the code, and reports whether it did.
+func refused(w http.ResponseWriter, err error) bool {
+	he := (*httpx.HTTPError)(nil)
+	if !errors.As(err, &he) {
+		return false
+	}
+	writeErr(w, he.Status, strings.ToUpper(strings.ReplaceAll(http.StatusText(he.Status), " ", "_")), he.Msg)
+	return true
 }
 
 // failed answers an unexpected failure with the package's 400, logged and not echoed: the database's words are no

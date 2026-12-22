@@ -158,7 +158,9 @@ var writeTools = map[string]writeToolClass{
 	"delete_user":                         {destructive: true},
 	"create_organization":                 {},
 	"create_organization_billing_profile": {},
+	"delete_organization":                 {destructive: true},
 	"create_project":                      {},
+	"delete_project":                      {destructive: true, idempotent: true}, // a repeat is the same 202
 	"provision_project":                   {},
 	"activate_billing_profile":            {},
 	"suspend_billing_profile":             {}, // pauses servers; no stored document replaced

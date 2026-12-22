@@ -118,6 +118,9 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, projectNotFound(req.ProjectID))
 		return
 	}
+	if refuseDeleting(w, proj) {
+		return
+	}
 	u, err := h.repo.userByID(r.Context(), req.UserID)
 	if httpx.WriteError(w, err) {
 		return
@@ -184,6 +187,9 @@ func (h *Handler) projectManagerRemoveUser(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, projectNotFound(req.ProjectID))
 		return
 	}
+	if refuseDeleting(w, proj) {
+		return
+	}
 	u, err := h.repo.userBySub(r.Context(), req.Sub)
 	if httpx.WriteError(w, err) {
 		return
@@ -231,6 +237,9 @@ func (h *Handler) projectManagerInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	if proj == nil {
 		httpx.WriteError(w, projectNotFound(req.ProjectID))
+		return
+	}
+	if refuseDeleting(w, proj) {
 		return
 	}
 	if req.UserIDs == nil {

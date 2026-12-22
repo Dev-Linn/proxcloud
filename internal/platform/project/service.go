@@ -33,7 +33,7 @@ type Service struct {
 // scheduled delete refuses instead of answering SCHEDULED_FOR_DELETION for a delete nothing will carry out.
 func (s *Service) SetNoDeletionJob(off bool) { s.noDeletionJob = off }
 
-var errNoDeletionJob = httpx.NewError(http.StatusConflict, http.StatusConflict, "This installation cannot delete a project yet: the job that "+
+var ErrNoDeletionJob = httpx.NewError(http.StatusConflict, http.StatusConflict, "This installation cannot delete a project yet: the job that "+
 	"deletes a project and its cloud resources runs only with the job scheduler, and the scheduler is off. Nothing was changed. "+
 	"The operator turns it on with PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (--scheduler on a Compose install)")
 
@@ -96,7 +96,14 @@ func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID str
 	} else {
 		p.Status = StatusEnabled
 	}
-	return s.repo.Insert(ctx, p)
+	err = s.orgRepo.InOrganization(ctx, orgID, func(ctx context.Context) error {
+		_, err := s.repo.Insert(ctx, p)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 	// NOTE: if status == ENABLED, cloud external services are bootstrapped here.
 }
 
@@ -211,6 +218,15 @@ func (s *Service) GetProjectByID(ctx context.Context, id string) (*Project, erro
 	return p, nil
 }
 
+// liveProject is GetProjectByID for a write of who is in the project: one on its way out is refused.
+func (s *Service) liveProject(ctx context.Context, id string) (*Project, error) {
+	p, err := s.GetProjectByID(ctx, id)
+	if err == nil && p.Deleting() {
+		return nil, ErrProjectDeleting
+	}
+	return p, err
+}
+
 // ListForSub returns the projects the user is a member of, plus projects of orgs
 // where the user is OWNER/ADMIN. Like CanAccess, it leaves out a project whose organization the
 // user no longer belongs to.
@@ -246,6 +262,9 @@ func (s *Service) Rename(ctx context.Context, sub, id, name string) (*Project, e
 	p, err := s.GetProject(ctx, sub, id)
 	if err != nil {
 		return nil, err
+	}
+	if p.Deleting() {
+		return nil, ErrProjectDeleting
 	}
 	p.Name = name
 	if err := s.repo.Save(ctx, p); err != nil {
@@ -299,7 +318,7 @@ func (s *Service) BillingHold(ctx context.Context, p *Project) (reason, profileS
 // .CanDelete): the deletion job runs here, and the project resolves.
 func (s *Service) CanScheduleDeletion(ctx context.Context, id string) error {
 	if s.noDeletionJob {
-		return errNoDeletionJob
+		return ErrNoDeletionJob
 	}
 	_, err := s.GetProjectByID(ctx, id)
 	return err
@@ -311,7 +330,7 @@ func (s *Service) ScheduleDeletion(ctx context.Context, p *Project, _ bool) (*Pr
 	// The mark below is all a scheduled delete does; the deletion job's sweep does the rest once the grace is over.
 	// Without that job the project would read SCHEDULED_FOR_DELETION for good (drill R4-o2 of v0.11.1).
 	if s.noDeletionJob {
-		return nil, errNoDeletionJob
+		return nil, ErrNoDeletionJob
 	}
 	if err := CheckTransition(ActionSchedule, p.Status); err != nil {
 		return nil, err
@@ -336,6 +355,16 @@ func (s *Service) SaveIfStatus(ctx context.Context, p *Project, expect string) (
 	return p, nil
 }
 
+// ChangeBillingProfile attaches p.BillingProfileID, a profile of the organization p was read in, to the project. A status
+// change or a move to another organization that won meanwhile is a 409.
+func (s *Service) ChangeBillingProfile(ctx context.Context, p *Project, expect string) error {
+	ok, err := s.repo.ChangeBillingProfile(ctx, p, expect)
+	if err == nil && !ok {
+		err = errProjectChanged
+	}
+	return err
+}
+
 var errProjectChanged = httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
 
 // EnableIfDisabled enables a DISABLED project; a change that won meanwhile, or an operator's disable when the operator is not
@@ -357,7 +386,7 @@ func (s *Service) DeleteNow(ctx context.Context, id string) (*Project, error) {
 	// The flag below is all a delete-now does; the teardown is the deletion job's. Without that job the project would
 	// stay DELETE_IN_PROGRESS for good, could not be cancelled, and would hold its organization (F42).
 	if s.noDeletionJob {
-		return nil, errNoDeletionJob
+		return nil, ErrNoDeletionJob
 	}
 	p, err := s.GetProjectByID(ctx, id)
 	if err != nil {
@@ -371,11 +400,40 @@ func (s *Service) DeleteNow(ctx context.Context, id string) (*Project, error) {
 			return nil, err
 		}
 	}
+	return s.flagForDeletion(ctx, p)
+}
+
+// flagForDeletion hands the project, as read, to the deletion job's next sweep; a status change since that read is a 409.
+func (s *Service) flagForDeletion(ctx context.Context, p *Project) (*Project, error) {
 	expect := p.Status
 	p.Status = StatusDeleteInProgress
 	past := time.Now().UTC().Add(-deletionGrace)
 	p.ScheduledForDeletionAt = &past
 	return s.SaveIfStatus(ctx, p, expect)
+}
+
+// DeleteNowIdempotent is DeleteNow for the Admin API, where a repeat is not an error: a project the deletion job already
+// has (or is only left to remove) is answered as it stands, with accepted false and nothing written. A DELETED one the
+// job will not finish, because its teardown left resources or it has no schedule, is handed to the job again.
+func (s *Service) DeleteNowIdempotent(ctx context.Context, id string) (p *Project, accepted bool, err error) {
+	if p, err = s.GetProjectByID(ctx, id); err != nil {
+		return nil, false, err
+	}
+	if s.noDeletionJob {
+		return nil, false, ErrNoDeletionJob
+	}
+	if p.ScheduledForDeletionAt != nil {
+		switch p.Status {
+		case StatusDeleteInProgress:
+			return p, false, nil
+		case StatusDeleted:
+			if left, err := s.repo.ResourcesLeft(ctx, id); err != nil || left == 0 {
+				return p, false, err
+			}
+		}
+	}
+	p, err = s.flagForDeletion(ctx, p)
+	return p, err == nil, err
 }
 
 // CancelDeletion returns a project scheduled for deletion to the status it held before.
@@ -396,7 +454,7 @@ func (s *Service) CancelDeletion(ctx context.Context, id string) (*Project, erro
 // AddMember adds a user to the project (with the org-membership and
 // project-state validations).
 func (s *Service) AddMember(ctx context.Context, projID, userSub, role string) (*Project, error) {
-	p, err := s.GetProjectByID(ctx, projID)
+	p, err := s.liveProject(ctx, projID)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +521,7 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 		projects = filtered
 	}
 	for i := range projects {
-		if projects[i].IsMember(userSub) {
+		if projects[i].IsMember(userSub) || projects[i].Deleting() {
 			continue
 		}
 		if _, err := s.AddMember(ctx, projects[i].ID, userSub, RoleMember); err != nil {
@@ -475,7 +533,7 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 
 // RemoveMember removes a user from the project.
 func (s *Service) RemoveMember(ctx context.Context, projID, sub string) (*Project, error) {
-	p, err := s.GetProjectByID(ctx, projID)
+	p, err := s.liveProject(ctx, projID)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +583,7 @@ func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string
 	if role != RoleOwner && role != RoleMember {
 		return nil, httpx.BadRequest("Role must be OWNER or MEMBER")
 	}
-	p, err := s.GetProjectByID(ctx, projID)
+	p, err := s.liveProject(ctx, projID)
 	if err != nil {
 		return nil, err
 	}
@@ -637,11 +695,22 @@ func toView(p *Project) ProjectView {
 //   - the mover is kept, added when they reached the project through their organization role alone,
 //     with the role a creator of the project would get in the target.
 //
-// expect is the status the move was decided on (SaveIfStatus).
+// expect is the status the move was decided on (Repo.MoveIfStatus). Both organizations are locked: neither can be deleted
+// around the move (404 for a target that is gone).
 func (s *Service) MoveToOrganization(ctx context.Context, p *Project, targetOrgID, moverSub, expect string) (*Project, error) {
-	members, err := s.orgRepo.Members(ctx, targetOrgID)
+	err := s.orgRepo.InOrganization(ctx, targetOrgID, func(ctx context.Context) error {
+		return s.moveToOrganization(ctx, p, targetOrgID, moverSub, expect)
+	}, p.OrganizationID)
 	if err != nil {
 		return nil, err
+	}
+	return p, nil
+}
+
+func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgID, moverSub, expect string) error {
+	members, err := s.orgRepo.Members(ctx, targetOrgID)
+	if err != nil {
+		return err
 	}
 	roleIn := make(map[string]string, len(members))
 	for i := range members {
@@ -666,5 +735,9 @@ func (s *Service) MoveToOrganization(ctx context.Context, p *Project, targetOrgI
 	p.Memberships = kept
 	p.OrganizationID = targetOrgID
 	p.BillingProfileID = ""
-	return s.SaveIfStatus(ctx, p, expect)
+	ok, err := s.repo.MoveIfStatus(ctx, p, expect)
+	if err == nil && !ok {
+		err = errProjectChanged
+	}
+	return err
 }

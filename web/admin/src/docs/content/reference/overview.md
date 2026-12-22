@@ -62,6 +62,7 @@ Keep passing each response's `next_marker` back as `marker` until `next_marker` 
 | `429` | `TOO_MANY_REQUESTS` | Too many mutating requests from this principal; `Retry-After` says how many seconds to wait. |
 | `409` | `CONFLICT` | A state conflict (duplicate email, last owner, existing member). |
 | `501` | `NOT_IMPLEMENTED` | The operation isn't supported on this deployment. |
+| `409` | `PROJECT_DELETION_UNAVAILABLE`, `ORGANIZATION_HAS_PROJECTS`, `ORGANIZATION_HAS_SSO` | A project or organization delete that cannot be carried out; see [Projects](/docs/reference/projects) and [Organizations](/docs/reference/organizations). |
 | `502` | `BAD_GATEWAY` | The identity provider did not create or remove the login (user create and delete). |
 
 ## The resources

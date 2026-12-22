@@ -44,7 +44,7 @@ func TestCreateStillWantedReadsTheProjectNow(t *testing.T) {
 		t.Fatalf("an enabled project: %v", err)
 	}
 	status(StatusScheduledForDeletion)
-	if err := wanted(ctx); !errors.Is(err, errProjectDeleting) {
+	if err := wanted(ctx); !errors.Is(err, ErrProjectDeleting) {
 		t.Fatalf("a project scheduled for deletion meanwhile: %v", err)
 	}
 	status(StatusDisabled)

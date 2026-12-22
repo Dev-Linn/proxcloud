@@ -30,12 +30,6 @@ func (r *Repo) OrgReplace(ctx context.Context, id string, doc pgdoc.M) error {
 	return r.ReplaceDoc(ctx, "organization", id, doc)
 }
 
-// OrgDelete deletes an organization doc by id.
-func (r *Repo) OrgDelete(ctx context.Context, id string) error {
-	_, err := r.c("organization").DeleteByID(ctx, id)
-	return err
-}
-
 // ProjectCountByOrganizationID counts projects by organizationId (the organizationId on
 // a project is the org's hex string id).
 func (r *Repo) ProjectCountByOrganizationID(ctx context.Context, orgID string) (int64, error) {
@@ -79,28 +73,10 @@ func orgMemberRole(member pgdoc.M) string {
 	return ""
 }
 
-// OrgAddMember inserts a membership doc with roles=[role]
-// (the single role wrapped in a list).
-func (r *Repo) OrgAddMember(ctx context.Context, orgID, sub, role string) error {
-	roles := pgdoc.A{}
-	if role != "" {
-		roles = pgdoc.A{role}
-	}
-	_, err := r.c("organization_members").InsertOne(ctx,
-		pgdoc.M{"organizationId": orgID, "sub": sub, "roles": roles})
-	return err
-}
-
 // OrgRemoveMember deletes the (org,sub) membership.
 func (r *Repo) OrgRemoveMember(ctx context.Context, orgID, sub string) error {
 	_, err := r.c("organization_members").DeleteOne(ctx,
 		pgdoc.M{"organizationId": orgID, "sub": sub})
-	return err
-}
-
-// OrgDeleteAllMembers deletes every membership for an organization.
-func (r *Repo) OrgDeleteAllMembers(ctx context.Context, orgID string) error {
-	_, err := r.c("organization_members").DeleteMany(ctx, pgdoc.M{"organizationId": orgID})
 	return err
 }
 

@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -98,6 +99,23 @@ func (h *Handler) findProjectOr404(w http.ResponseWriter, r *http.Request, id st
 		return nil, false
 	}
 	return doc, true
+}
+
+// findWritableProject is findProjectOr404 for a write of the project's own fields: a project on its way out is refused
+// (409), so its name, owner, payer and settings stand still while it is torn down.
+func (h *Handler) findWritableProject(w http.ResponseWriter, r *http.Request, id string) (pgdoc.M, bool) {
+	doc, ok := h.findProjectOr404(w, r, id)
+	return doc, ok && !refuseDeleting(w, doc)
+}
+
+// refuseDeleting writes the 409 of a project document that is on its way out, and reports whether it did.
+func refuseDeleting(w http.ResponseWriter, doc pgdoc.M) bool {
+	status, _ := doc["status"].(string)
+	if !(&project.Project{Status: status}).Deleting() {
+		return false
+	}
+	httpx.WriteError(w, project.ErrProjectDeleting)
+	return true
 }
 
 // ── create ──────────────────────────────────────────────────────────────────────────────────────
@@ -229,8 +247,16 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		"services":       pgdoc.A{},
 	}
 	// InsertDoc assigns the id (a pgdoc hex string) and returns the doc carrying it as `_id`.
-	created, err := h.repo.InsertDoc(ctx, projectCollection, doc)
+	var created pgdoc.M
+	err = h.repo.orgs.InOrganization(ctx, req.OrganizationId, func(ctx context.Context) (err error) {
+		created, err = h.repo.InsertDoc(ctx, projectCollection, doc)
+		return err
+	})
 	if err != nil {
+		if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+			httpx.WriteError(w, err) // the organization was deleted meanwhile
+			return
+		}
 		createFailed()
 		return
 	}
@@ -463,7 +489,8 @@ func (h *Handler) projectSync(w http.ResponseWriter, r *http.Request) {
 // overwritten: an absent field becomes null → omitted from the stored doc (nulls omitted).
 // Guards: a blank name is 400; a blank organizationId is 400 when the project has one (a body
 // that leaves the field out must not detach it, while a project with none may leave it blank);
-// an organizationId that differs from the stored one must name an existing organization (404).
+// an organizationId that differs from the stored one must name an existing organization (404);
+// a project on its way out, or moved to another organization meanwhile, is refused (409).
 func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, projectUpdatePerm) {
 		return
@@ -478,7 +505,7 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Project name cannot be empty"))
 		return
 	}
-	existing, ok := h.findProjectOr404(w, r, id)
+	existing, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
 	}
@@ -511,10 +538,10 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Only these three fields: a replace of the whole doc from this read would put back a status changed since. An omitted
+	// Only these fields: a replace of the whole doc from this read would put back a status changed since. An omitted
 	// (null) or blank field is cleared.
 	set, unset := pgdoc.M{}, pgdoc.M{}
-	for k, v := range map[string]string{"name": req.Name, "billingProfileId": req.BillingProfileId, "organizationId": req.OrganizationId} {
+	for k, v := range map[string]string{"name": req.Name, "billingProfileId": req.BillingProfileId} {
 		if v != "" {
 			set[k] = v
 		} else {
@@ -522,8 +549,20 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write := func(ctx context.Context) error {
-		_, err := h.repo.SetAndUnsetFields(ctx, projectCollection, id, set, unset)
+		ok, err := h.repo.setLiveProject(ctx, id, existingOrg, set, unset)
+		if err == nil && !ok {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
+		}
 		return err
+	}
+	// The organization is written only when it changes, under both organizations' locks. A project moved since this read is
+	// refused (setLiveProject): its profile here is of the organization it left.
+	if req.OrganizationId != existingOrg {
+		set["organizationId"] = req.OrganizationId
+		fields := write
+		write = func(ctx context.Context) error {
+			return h.repo.orgs.InOrganization(ctx, req.OrganizationId, fields, existingOrg)
+		}
 	}
 	// A move to another paying profile goes through the charge job, which bills the old profile up to the
 	// move and starts the project's items on the new one there (project.BillingMover).
@@ -574,7 +613,7 @@ func (h *Handler) projectSetPublicNetworks(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	existing, ok := h.findProjectOr404(w, r, id)
+	existing, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
 	}

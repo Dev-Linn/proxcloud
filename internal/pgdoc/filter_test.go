@@ -131,6 +131,9 @@ func TestTranslateRegexContains(t *testing.T) {
 	if sql != "doc->>'email' ~* $1" || args[0] != "foo" {
 		t.Errorf("regex i: %s %v", sql, args)
 	}
+	if sql, _ := tr(t, M{"_id": M{"$regex": "^abuse:"}}); sql != "id ~ $1" {
+		t.Errorf("regex on the id: %s", sql)
+	}
 	sql, _ = tr(t, M{"email": M{"$regex": "foo"}})
 	if sql != "doc->>'email' ~ $1" {
 		t.Errorf("regex: %s", sql)

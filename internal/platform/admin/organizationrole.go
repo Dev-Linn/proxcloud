@@ -18,6 +18,7 @@ package admin
 // primitive always emitted.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -175,7 +176,8 @@ func (h *Handler) organizationRoleGet(w http.ResponseWriter, r *http.Request) {
 // organizationRoleCreate creates a role:
 //
 //	upper-case the name → validate the name → validate the permissions → reject with 400 when a role
-//	with that name already exists in the org → build and persist the role → return the DTO.
+//	with that name already exists in the org → build and persist the role (404 when the organization
+//	does not exist) → return the DTO.
 func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, organizationRolePerm) {
 		return
@@ -209,7 +211,11 @@ func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request)
 	if req.Description != nil {
 		doc["description"] = *req.Description
 	}
-	saved, err := h.repo.InsertDoc(r.Context(), organizationRoleCollection, doc)
+	var saved pgdoc.M
+	err = h.repo.orgs.InOrganization(r.Context(), orgID, func(ctx context.Context) (err error) {
+		saved, err = h.repo.InsertDoc(ctx, organizationRoleCollection, doc)
+		return err
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}

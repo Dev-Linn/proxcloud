@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Repo backs the organization + organization_members tables + a project
@@ -16,6 +17,10 @@ type Repo struct {
 	projects *pgdoc.Store
 	roles    *pgdoc.Store
 	invites  *pgdoc.Store
+	// The sso package's stores (it imports this one), for DeleteOrganization.
+	ssoProviders *pgdoc.Store
+	ssoDomains   *pgdoc.Store
+	ssoRetired   *pgdoc.Store
 
 	tablesMu sync.Mutex
 	tablesOK bool
@@ -28,11 +33,20 @@ func NewRepo(db *pgdoc.DB) *Repo {
 		projects: db.C("project"),
 		roles:    db.C("roleDefinition"),
 		invites:  db.C("organizationInvite"),
+
+		ssoProviders: db.C("org_identity_provider"),
+		ssoDomains:   db.C("org_sso_domain"),
+		ssoRetired:   db.C("org_sso_retired_alias"),
 	}
 }
 
+// tables are the tables a transaction of this package may touch: they must exist before it starts (ensureTables).
+func (r *Repo) tables() []*pgdoc.Store {
+	return []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites, r.ssoProviders, r.ssoDomains, r.ssoRetired}
+}
+
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
-	for _, s := range []*pgdoc.Store{r.orgs, r.members, r.projects, r.roles, r.invites} {
+	for _, s := range r.tables() {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -103,13 +117,64 @@ func (r *Repo) FindByIDs(ctx context.Context, ids []string) ([]Organization, err
 	return out, nil
 }
 
-func (r *Repo) Delete(ctx context.Context, id string) error {
-	_, err := r.orgs.DeleteByID(ctx, id)
-	return err
-}
-
 func (r *Repo) CountProjects(ctx context.Context, orgID string) (int64, error) {
 	return r.projects.Count(ctx, pgdoc.M{"organizationId": orgID})
+}
+
+// ErrHasProjects and ErrHasSSO are the refusals of DeleteOrganization, in the words of the two consoles; the Admin API
+// answers its own (adminapi orgDelete).
+var (
+	ErrHasProjects = httpx.BadRequest("Cannot delete organization with associated projects. Please delete or move all projects first.")
+	ErrHasSSO      = httpx.BadRequest("Remove the organization's SSO configuration and domains first.")
+)
+
+// DeleteOrganization deletes the organization with its invitations, custom roles and memberships, in one transaction
+// under the member lock every writer of those rows takes (InOrganization): 404 when it is gone, ErrHasProjects (with
+// how many) while any project, in any status, is in it, ErrHasSSO while a configured identity provider or a domain claim,
+// pending or verified, is its own. A refusal changes nothing. The billing profile and its history, and promotion
+// redemptions, stay. It writes no audit event: each caller has its own.
+//
+// A provider that is only a draft (sso.Provider without a protocol) is no refusal: opening the SSO page makes one, the
+// identity service never heard of it and no page removes it. It goes too, its alias retired as sso.Service.Delete does,
+// so a configuration in flight that reached the identity service first signs nobody in.
+func (r *Repo) DeleteOrganization(ctx context.Context, id string) (projects int64, err error) {
+	err = r.InOrganization(ctx, id, func(ctx context.Context) error {
+		of := pgdoc.M{"organizationId": id}
+		if projects, err = r.CountProjects(ctx, id); err != nil {
+			return err
+		}
+		if projects > 0 {
+			return ErrHasProjects
+		}
+		configured, err := r.ssoProviders.Exists(ctx, pgdoc.M{"organizationId": id, "protocol": pgdoc.M{"$gt": ""}})
+		if err != nil {
+			return err
+		}
+		claimed, err := r.ssoDomains.Exists(ctx, of)
+		if err != nil {
+			return err
+		}
+		if configured || claimed {
+			return ErrHasSSO
+		}
+		drafts, err := r.ssoProviders.Distinct(ctx, "alias", of)
+		if err != nil {
+			return err
+		}
+		for _, alias := range drafts {
+			if err := r.ssoRetired.Upsert(ctx, alias, pgdoc.M{}); err != nil {
+				return err
+			}
+		}
+		for _, s := range []*pgdoc.Store{r.ssoProviders, r.invites, r.roles, r.members} {
+			if _, err := s.DeleteMany(ctx, of); err != nil {
+				return err
+			}
+		}
+		_, err = r.orgs.DeleteByID(ctx, id)
+		return err
+	})
+	return projects, err
 }
 
 // ProjectPaidBy names one live project this billing profile pays for, "" when there is none: its own profile, or with none of its
@@ -177,17 +242,16 @@ func (r *Repo) MembersForSub(ctx context.Context, sub string) ([]Member, error) 
 	return ms, nil
 }
 
-func (r *Repo) DeleteAllMembers(ctx context.Context, orgID string) error {
-	_, err := r.members.DeleteMany(ctx, pgdoc.M{"organizationId": orgID})
-	return err
-}
-
 // --- custom roles (roleDefinition) ---
 
 func (r *Repo) InsertRole(ctx context.Context, role *Role) (*Role, error) {
 	now := time.Now().UTC()
 	role.CreatedAt, role.UpdatedAt = &now, &now
-	id, err := r.roles.InsertOne(ctx, role)
+	var id string
+	err := r.InOrganization(ctx, role.OrganizationID, func(ctx context.Context) (err error) {
+		id, err = r.roles.InsertOne(ctx, role)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -237,11 +301,6 @@ func (r *Repo) RolesByOrg(ctx context.Context, orgID string) ([]Role, error) {
 
 func (r *Repo) DeleteRole(ctx context.Context, id string) error {
 	_, err := r.roles.DeleteByID(ctx, id)
-	return err
-}
-
-func (r *Repo) DeleteAllRoles(ctx context.Context, orgID string) error {
-	_, err := r.roles.DeleteMany(ctx, pgdoc.M{"organizationId": orgID})
 	return err
 }
 

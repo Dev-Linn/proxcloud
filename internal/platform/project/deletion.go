@@ -63,11 +63,27 @@ func (j *DeletionJob) ExecuteAll(ctx context.Context) (int, error) {
 
 // deleteProject: ENABLED → skip (deletion was canceled);
 // SCHEDULED_FOR_DELETION → DELETE_IN_PROGRESS; cascade-delete the cloud resources; on success
-// remove the doc; on error stay in progress for the next sweep. Returns whether the project was deleted.
+// remove the doc; on error stay in progress for the next sweep. DELETED → only remove the doc. Returns whether the
+// project was deleted.
 func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 	if p.Status == StatusEnabled || p.Status == StatusDisabled {
 		j.log.Debug("project no longer scheduled for deletion (canceled)", "id", p.ID)
 		return false
+	}
+	if p.Status == StatusDeleted {
+		// Torn down in an earlier sweep, the document's delete failed. A teardown that left resources ends DELETED too: that
+		// document stays, as the only thing that still says whose they are.
+		left, err := j.repo.ResourcesLeft(ctx, p.ID)
+		if err != nil {
+			j.log.Error("project deletion: count what the teardown left", "id", p.ID, "err", err)
+			return false
+		}
+		if left > 0 {
+			j.log.Error("project deletion: the teardown left resources, the project is kept; delete it again through the Admin API to retry",
+				"alert", "project_deletion_incomplete", "id", p.ID, "resources", left)
+			return false
+		}
+		return j.removeDoc(ctx, p)
 	}
 	if p.Status == StatusScheduledForDeletion {
 		p.Status = StatusDeleteInProgress
@@ -99,6 +115,10 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)
 		return false
 	}
+	return j.removeDoc(ctx, p)
+}
+
+func (j *DeletionJob) removeDoc(ctx context.Context, p *Project) bool {
 	if err := j.repo.Delete(ctx, p.ID); err != nil {
 		j.log.Error("project deletion: remove doc", "id", p.ID, "err", err)
 		return false

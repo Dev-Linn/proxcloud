@@ -1,12 +1,47 @@
 # Admin API: deleting organizations and projects
 
-Design for the Admin API `DELETE` of an organization and of a project. It is
-proposed for v0.17 and is not implemented by this document: the routes below do
-not exist yet, and the sections "Today" describe the code as it stands. The
-owner's rules behind it: the product is changed to match one designed behaviour,
-not the reference docs to match today's; and an unknown id answers `404`.
+The Admin API `DELETE` of an organization and of a project, implemented in v0.17.
+The section "Before v0.17" describes the code the design started from; everything
+after it is the behaviour of the code. The rules behind it: the product is changed
+to match one designed behaviour, not the reference docs to match the code; and an
+unknown id answers `404`.
 
-## Today
+**Where the implementation differs from the design as first merged**, each because the
+code showed the design unsafe or unworkable:
+
+- A project is `DELETED` not only after a clean teardown whose document removal
+  failed. `TeardownProject` also ends `DELETED` when it could not delete some
+  resources and no provider's own leg failed (a database whose delete was refused, a
+  bucket that could not be emptied). Removing the document then would orphan them
+  silently. So the sweep removes a `DELETED` project's document only when no
+  `cloudResource` row of it is left, and logs `project_deletion_incomplete`
+  otherwise; and a `DELETE` of such a project (or of a `DELETED` one with no
+  schedule, which no sweep selects) starts another teardown instead of promising a
+  removal that never comes.
+- An SSO **draft** does not refuse the organization delete. `sso.Service.Draft` stores
+  one whenever the SSO page is opened, the console offers no way to remove it, and
+  the Admin API has none: every organization whose SSO page was ever opened could
+  not be deleted. A draft was never sent to Keycloak; it is deleted with the
+  organization and its alias retired in the same transaction.
+- `SaveIfStatus` is not enough to keep a project's organization safe. `Repo.Save` and
+  `SaveIfStatus` wrote `organizationId` and `billingProfileId` from a read that may
+  be older than a move, so a rename (or a delete-now) sent during a move put the
+  project back into the organization it had left, which could be deleted by then.
+  Only `MoveToOrganization` writes the organization there now, with the profile that
+  goes with it (`Repo.MoveIfStatus`). The customer's billing profile change writes the
+  profile alone (`Repo.ChangeBillingProfile`), and only while the project is still in the
+  organization it was read in (`409` otherwise): the profile belongs to that one.
+- The console's `projectUpdate` had the same flaw, and could write to a project whose
+  deletion started after its read: it writes the organization only when the request
+  changes it, and writes at all only while the project is still in the organization of its
+  read and the stored status is not a deleting one (`409`).
+- `pgdoc` matched a `$regex` on `_id` against the document, which never holds its id:
+  the `sandbox_safety` delete below would have matched nothing, as the abuse
+  sweep's own did. It matches the id column now.
+- The write guards cover the console's project manager too (`/admin/projects/manage`,
+  its `remove` and `invite`): the same membership writes by another route.
+
+## Before v0.17
 
 ### Organizations
 
@@ -65,7 +100,7 @@ A project whose `DELETED` doc removal fails is stranded: `ScheduledForDeletion`
 `DELETED` doc then blocks its organization (`org.CountProjects` counts every
 project with that `organizationId`, any status) and `GET` keeps answering it.
 
-Project-scoped rows the teardown does **not** remove today:
+Project-scoped rows the teardown did **not** remove (the first five below are what this change adds to it; `cloudDownload` and `nicCounter` rows still stay):
 
 - `projectInvite` (`internal/platform/projectinvite`): rows stay. Teardown cancels
   nothing: a durable invite (`deliveryMode: project-invite-outbox/v1`) keeps its
@@ -127,8 +162,7 @@ links), settled `pveHolderOperation` rows, and everything under "What a deletion
 keeps today".
 
 (The `dnsOwnership` and `idempotency` names are the `project.Handler` fields, not
-collection names.) What the design removes is listed under "What must change with
-this design".
+collection names.) What the teardown removes since is listed under "What changed".
 
 ### What a deletion keeps today
 
@@ -138,7 +172,7 @@ metric and meter state rows, account credits and transactions, and audit events
 all stay after the project doc is removed: billing and audit history is never
 deleted with the customer.
 
-## Proposed semantics
+## Semantics
 
 ### Project: `DELETE /admin-api/v1/projects/{id}`
 
@@ -161,12 +195,13 @@ interval, tears the project down, and removes the doc.
 | `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION` | `202 Accepted`, `{"data":{…project with status DELETE_IN_PROGRESS…}}` | `DeleteNowIdempotent` delegates to `DeleteNow`: status `DELETE_IN_PROGRESS`, `scheduledForDeletionAt` set to now minus the grace; leaving `ENABLED` stamps `billingStoppedAt` (`Repo.SaveIfStatus`) |
 | `DELETE_IN_PROGRESS` with a schedule (a retrying or already accepted deletion) | `202 Accepted`, the project as it stands | no write, no new audit event (idempotent repeat) |
 | `DELETE_IN_PROGRESS` without a schedule (a row flagged by an old admin delete-now) | `202 Accepted`, project as it stands | `DeleteNowIdempotent` delegates to `DeleteNow`, which gives it the past schedule it lacks, so the sweep can finish it |
-| `DELETED` (a clean teardown whose doc removal failed; the sweep finishes it, see Today) | `202 Accepted`, the project as it stands | no write; the next sweep removes the doc |
+| `DELETED`, scheduled, with no cloud resource on record (a clean teardown whose doc removal failed) | `202 Accepted`, the project as it stands | no write, no audit event; the next sweep removes the doc |
+| `DELETED` with cloud resources on record, or without a schedule | `202 Accepted`, the project with status `DELETE_IN_PROGRESS` | handed to the job again, as the first row: another teardown |
 
-The Admin API calls a new `project.Service` method (`DeleteNowIdempotent`) built
-on `DeleteNow`: it delegates the first three statuses to `DeleteNow` and, for
-the two repeat rows, returns the stored project unchanged with no write and no
-error. The customer API and console keep calling `DeleteNow`, which still
+The Admin API calls `project.Service.DeleteNowIdempotent`, which writes the same
+flag as `DeleteNow` (`flagForDeletion`) and, for the two repeat rows, returns the
+stored project unchanged with no write and no error; it also reports whether it
+accepted a new deletion, which is what the audit event follows. The customer API and console keep calling `DeleteNow`, which still
 refuses `DELETE_IN_PROGRESS` with a schedule and `DELETED` with the existing
 `400` ("Project is deleting/deleted. Cannot delete it"): their contract and the
 pinned integration tests (`test/integration/project_status_test.go`,
@@ -175,9 +210,11 @@ change, and the console never reaches a 200 no-write path, so its
 `auditMiddleware` writes no second event. The stranded
 `DELETED` doc is finished by the sweep: `ScheduledForDeletion` also selects
 `DELETED` rows whose `scheduledForDeletionAt` is past the grace, and the job on
-one only removes the doc (no charge, no teardown — the teardown already ran).
-`DELETED` therefore stops being terminal for the doc delete alone; no other
-status transition changes.
+one only removes the doc (no charge, no teardown — the teardown already ran),
+unless `cloudResource` rows of the project are left: then the doc stays, since it is
+the only record of whose they are, and the job logs it at each run. `DELETED`
+therefore stops being terminal for the doc delete, and for an explicit Admin API
+`DELETE` over resources left; no other status transition changes.
 
 A concurrent status change between read and write is a `409 CONFLICT` ("The
 project changed meanwhile. Try again") from `SaveIfStatus`. A repeat after the
@@ -232,7 +269,7 @@ projects.
 | 1 | Route gate | `401` / `403`. |
 | 2 | `id` names an `organization` document | `404 NOT_FOUND`. |
 | 3 | No `project` has this `organizationId` (any status) | `409` code `ORGANIZATION_HAS_PROJECTS`, message `Organization still has N project(s). Delete them first.` |
-| 4 | No per-organization SSO: no `org_identity_provider` and no `org_sso_domain` row (pending or verified) for the organization | `409` code `ORGANIZATION_HAS_SSO`, message `Remove the organization's SSO configuration and domains first.` |
+| 4 | No per-organization SSO: no configured `org_identity_provider` (a draft, without a `protocol`, does not count) and no `org_sso_domain` row (pending or verified) for the organization | `409` code `ORGANIZATION_HAS_SSO`, message `Remove the organization's SSO configuration and domains first.` |
 
 `org_sso_domain` is checked because removing SSO (`sso.Service.Delete`) leaves
 verified domains claimed and a claim needs no provider. A verified domain left
@@ -242,8 +279,8 @@ audited operator action (`OperatorReleaseDomain`, `DELETE
 /admin/sso/domains/{domain}`), so the delete refuses rather than releases.
 
 **Cascade** in one transaction holding the per-organization member lock
-(`org-members:<id>`, see "Concurrency"): delete `organizationInvite` rows for
-the organization, custom `roleDefinition` rows for the organization,
+(`org-members:<id>`, see "Concurrency"): retire the alias of a draft provider and
+delete the draft, delete `organizationInvite` rows for the organization, custom `roleDefinition` rows for the organization,
 `organization_members` rows for the organization, then the `organization` doc.
 `org_sso_retired_alias` rows stay (permanent fence, keyed by alias, not org).
 Success answers `204 No Content` with an empty body (as member removal does).
@@ -297,7 +334,8 @@ into the organization, and with every writer of an organization's child rows:
   need the organization check not to fail after deleting the last rows, which
   the same lock gives.)
 
-One lock key, the existing `org-members:<id>` (`db.LockXact`), serializes all
+One lock key, the existing `org-members:<id>` (`db.LockXact`, taken by
+`org.Repo.InOrganization`, several ids in sorted order), serializes all
 of them: the organization delete transaction takes it around the count check,
 the SSO/exists checks and the delete, and every create, move, membership
 write, invite save, role insert and SSO writer takes it around the
@@ -308,11 +346,11 @@ invisible and the create/move answers `404`; a member/invite/role/SSO write
 first is removed by the delete's `DeleteMany` or, for SSO, detected by its
 existence check so the delete refuses `409 ORGANIZATION_HAS_SSO`; a delete
 first is refused by the write's existence check (`404`). `DeleteNow` and the
-deletion job's status writes are already safe: they go through
-`SaveIfStatus` on the stored status.
+deletion job's status writes go through `SaveIfStatus` on the stored status, which
+no longer writes the organization or the billing profile.
 
-Project deletion against concurrent writes is **not** settled by the status
-machine today. `project.CheckTransition` and `Deleting()` guard only the status
+Project deletion against concurrent writes was **not** settled by the status
+machine before v0.17. `project.CheckTransition` and `Deleting()` guard only the status
 transitions and cloud writes (`refuseNewUsage`); `Service.Rename`, `AddMember`,
 `RemoveMember`, `UpdateMemberRole` (`Repo.Save`), and console `projectUpdate`
 / `projectSetPublicNetworks` (`SetAndUnsetFields`) write name, memberships,
@@ -322,8 +360,9 @@ changed, be moved to another organization or have its billing profile changed.
 Since `Repo.Save` never writes `status`, this cannot cancel the teardown, but a
 move out of an organization whose delete is in flight leaves a project whose
 `organizationId` points at a deleted organization. The guards are listed under
-"What must change": `Deleting()` refusal in the project writes above, and the
-move paths take `org-members:<id>` for both the source and target organization.
+"What changed": the `Deleting()` refusal (`409` "This project is being deleted") in
+the project writes above, and the move paths take `org-members:<id>` for both the
+source and target organization.
 
 ### Audit
 
@@ -349,6 +388,7 @@ without changing the API.
 DELETE /admin-api/v1/projects/{id}
   202 { "data": { "id": "…", "name": "production", "status": "DELETE_IN_PROGRESS", … } }
   404 NOT_FOUND              unknown project id
+  400 BAD_REQUEST            "The project could not be deleted. Send the request again."
   409 CONFLICT               status changed meanwhile
   409 PROJECT_DELETION_UNAVAILABLE   deletion job not running on this installation
 
@@ -389,18 +429,18 @@ lists both under the admin write tools.
 The operator console already drives both operations through its own routes; no
 new screens. Changes:
 
+- `ProjectDetailPage.tsx` refreshes the list after a delete, so it shows the new status.
 - `OrganizationDetailPage.tsx` keeps its dialog text and calls the shared
   organization delete; on `409`/`400` the existing error toast shows the server
   message.
 - `ProjectDetailPage.tsx` keeps Schedule / Delete now; the Projects list shows
   projects in `SCHEDULED_FOR_DELETION` / `DELETE_IN_PROGRESS` with a Cancel
-  action for the scheduled ones (the cancel route exists, the page does not
-  offer it today).
+  action for the scheduled ones.
 - The admin reference pages (`web/admin/src/docs/content/reference/organizations.md`,
   `projects.md`) gain "DELETE /admin-api/v1/…" sections mirroring the tables
   above; `docs/api.md` route groups and the delete paragraph name both routes.
 
-## What must change with this design
+## What changed
 
 - Shared organization delete (members, invitations, roles, SSO provider and
   `org_sso_domain` refusal, transaction holding `org-members:<id>`, no audit
@@ -420,7 +460,7 @@ new screens. Changes:
   `RemoveMember`, `UpdateMemberRole`, project invitation creation
   (`projectinvite` `invite`, `InviteToProject`, `createInvite`), and console
   `projectUpdate`, `projectSetPublicNetworks` (and the other `projectSet*` field
-  writes).
+  writes) and the project manager's add, remove and invite.
 - `TeardownProject` also removes `projectInvite`, `server_egress_policies`, the
   project's `sandbox_safety` abuse rows, `dns_ownership` and `cloudIdempotency` rows
   of the project (cascade steps 8 and 9 above: invites fail the pass, the other four
@@ -437,7 +477,7 @@ new screens. Changes:
     advisory lock (`inviteDecisionLock`) and to cancel the persisted `outboxIds` of
     each durable invite with `CancelPendingTx` (at most `mailoutbox.MaxRecipients` per
     call) in the same transaction as the row delete; a failed cancel rolls the delete
-    back. `deleteInvites` today selects `email` + `projectId`; a project-wide delete
+    back. `deleteInvites` selected `email` + `projectId`; a project-wide delete
     is a branch with only `doc->>'projectId'=$1` in its keyset query, same
     `FOR UPDATE` 128-row pages, same `CancelPendingTx` loop. `projectinvite` imports
     `project`, so `TeardownProject` cannot call it: add an exported
@@ -473,17 +513,23 @@ new screens. Changes:
   - `dns_ownership` and `cloudIdempotency`: `DeleteMany({"projectId": p.ID})`.
   - Existing orphan rows from earlier deletions are harmless and left alone (invites
     answer `404`).
-- `project.Service.DeleteNowIdempotent` (Admin API only) delegates to
-  `DeleteNow` for `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION` and
-  `DELETE_IN_PROGRESS` without a schedule, and returns the stored project
-  unchanged (no write, no error) for `DELETE_IN_PROGRESS` with a schedule and
-  for `DELETED`. `DeleteNow` itself is unchanged so the customer API and the
-  console keep their `400`; `DeleteNowIdempotent` and `DeleteNow` are wired in
-  `cmd/api` for the Admin API as `DeleteNow` is for the console.
+- `project.Service.DeleteNowIdempotent` (Admin API only) flags the project as
+  `DeleteNow` does for `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION`,
+  `DELETE_IN_PROGRESS` without a schedule and a `DELETED` one the sweep will not
+  finish, and returns the stored project unchanged (no write, no error) for
+  `DELETE_IN_PROGRESS` with a schedule and for any other `DELETED`. What `DeleteNow`
+  accepts is unchanged, so the customer API and the console keep their `400`;
+  `cmd/api` wires `DeleteNowIdempotent` for the Admin API as it wires `DeleteNow` for
+  the console.
+- `project.Repo.Save` and `SaveIfStatus` no longer write `organizationId` and
+  `billingProfileId`. `MoveIfStatus` writes both, for `MoveToOrganization` only;
+  `ChangeBillingProfile` writes the profile, for the customer's billing profile change,
+  on the condition that the stored `organizationId` is the one that was read.
 - Deletion sweep: `Repo.ScheduledForDeletion` also selects `DELETED` rows whose
   `scheduledForDeletionAt` is past the grace, and `DeletionJob.deleteProject`
-  on a `DELETED` project only calls `repo.Delete` (no charge, no teardown); one
-  more retry leaves it for the next sweep. This finishes the stranded-doc case.
+  on a `DELETED` project only calls `repo.Delete` (no charge, no teardown), and only
+  when `Repo.ResourcesLeft` counts none; a failure leaves it for the next sweep. This
+  finishes the stranded-doc case.
 - Admin API: `DELETE` routes in `organizations.go` and `projects.go`;
   `errNoDeletionJob` mapped to `409 PROJECT_DELETION_UNAVAILABLE`.
 - Tests whose `Allow` lists change: `adminapi_test.go`
@@ -494,7 +540,8 @@ new screens. Changes:
 ## Migration
 
 No schema, index or document change; new routes and cleanup of rows that
-already exist. An installation with the scheduler off answers `409` on project
+already exist. A project an older release left `DELETED` is removed by the first
+sweep, unless cloud resources are still on record for it. An installation with the scheduler off answers `409` on project
 delete as it does on the console delete-now; nothing becomes unreachable. The
 project statuses and the job are unchanged, so an in-flight deletion from an
 older release finishes under the same sweep.
@@ -533,6 +580,8 @@ older release finishes under the same sweep.
       once leaves `DELETED`, the next sweep removes it, then `404` and organization
       delete succeeds); `ScheduledForDeletion` selects a past-due `DELETED` row and
       `deleteProject` on it only removes the doc.
+    - A `DELETED` project with resources on record is kept by the sweep, and a
+      `DELETE` starts another teardown; a stale project write does not undo a move.
     - Guards: `Deleting()` refuses `Rename`, the membership writes and the console
       project writes.
   - `adminapi_organization_delete_test.go`: organization delete over the Admin API
@@ -586,7 +635,8 @@ On a disposable project on a lab installation with the scheduler on:
    between sweeps does not strand it. A project left `DELETED` with its doc
    still present answers `202` on `DELETE` with no write, the next sweep
    removes the doc, `GET` then answers `404`, and its organization can be
-   deleted.
+   deleted. One left `DELETED` with a cloud resource on record stays, and `DELETE`
+   sets it `DELETE_IN_PROGRESS` for another teardown.
 5. With the scheduler off, `DELETE …/projects/{id}` → `409
    PROJECT_DELETION_UNAVAILABLE`, status unchanged.
 6. Organization with one project → `409 ORGANIZATION_HAS_PROJECTS`; delete the
@@ -595,7 +645,8 @@ On a disposable project on a lab installation with the scheduler on:
    still read; a second delete and an unknown id → `404`.
 7. Organization with per-organization SSO → `409 ORGANIZATION_HAS_SSO`; remove
    SSO in the console, then a verified domain claim with no provider still
-   refuses `409`; release the domain (console operator release), then the
+   refuses `409`; with the domain released (console operator release) and the SSO
+   page opened once more, which stores a draft, the
    delete succeeds, and another organization can claim and verify that domain.
 8. Console: delete organization with a project shows its error; delete project
    through Schedule then Cancel brings it back; Delete now ends as in 2–3.

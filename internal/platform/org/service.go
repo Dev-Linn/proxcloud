@@ -203,15 +203,6 @@ func (s *Service) DeleteOrganization(ctx context.Context, id, userSub string) er
 	if m == nil || m.Role() != rbac.RoleOwner {
 		return httpx.BadRequest("Only organization owner can delete the organization")
 	}
-	n, err := s.repo.CountProjects(ctx, id)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return httpx.BadRequest("Cannot delete organization with associated projects. Please delete or move all projects first.")
-	}
-	if err := s.repo.DeleteAllMembers(ctx, id); err != nil {
-		return err
-	}
-	return s.repo.Delete(ctx, id)
+	_, err = s.repo.DeleteOrganization(ctx, id)
+	return err
 }

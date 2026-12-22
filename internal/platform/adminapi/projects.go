@@ -4,6 +4,8 @@ package adminapi
 // returns 501 when not wired; a create WITHOUT provision persists as DISABLED with no members.
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -14,7 +16,9 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type apiProjectMember struct {
@@ -51,6 +55,7 @@ func (h *Handler) routeProjects(r chi.Router) {
 	r.Get("/projects", h.projectsList)
 	r.Post("/projects", h.projectCreate)
 	r.Get("/projects/{id}", h.projectGet)
+	r.Delete("/projects/{id}", h.projectDelete)
 	r.Post("/projects/{id}/provision", h.projectProvision)
 }
 
@@ -181,7 +186,15 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := nowUTC()
 	p.CreatedAt = &now
-	if _, err := h.db.C("project").InsertOne(r.Context(), &p); err != nil {
+	err = h.orgs.InOrganization(r.Context(), p.OrganizationID, func(ctx context.Context) error {
+		_, err := h.db.C("project").InsertOne(ctx, &p)
+		return err
+	})
+	if errors.Is(err, org.ErrNotFound) { // deleted meanwhile
+		apiNotFoundMsg(w, "Organization not found")
+		return
+	}
+	if err != nil {
 		badRequest(w, err.Error())
 		return
 	}
@@ -198,6 +211,34 @@ func (h *Handler) projectCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeEntity(w, h.mapProject(r, &p))
+}
+
+// projectDelete hands the project to the deletion job, as the console's Delete now does: the job's next sweep charges the
+// last interval, tears the project's cloud resources down and removes it. 202 with the project; a repeat is the same 202.
+func (h *Handler) projectDelete(w http.ResponseWriter, r *http.Request) {
+	if h.deleteProject == nil {
+		seam(w, "project deletion not implemented")
+		return
+	}
+	p, accepted, err := h.deleteProject(r.Context(), chi.URLParam(r, "id"))
+	he := (*httpx.HTTPError)(nil)
+	switch {
+	case errors.Is(err, project.ErrNoDeletionJob):
+		writeErr(w, http.StatusConflict, "PROJECT_DELETION_UNAVAILABLE", err.Error())
+		return
+	case errors.As(err, &he) && he.Status == http.StatusNotFound:
+		apiNotFound(w)
+		return
+	case err != nil:
+		if !refused(w, err) {
+			failed(w, err, "The project could not be deleted. Send the request again.")
+		}
+		return
+	}
+	if accepted {
+		h.logAdmin(r, audit.ActionDelete, "PROJECT", p.ID, p.Name)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"data": h.mapProject(r, p)})
 }
 
 // projectProvision looks up the project (404 if absent), then bootstraps it onto the platform

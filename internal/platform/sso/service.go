@@ -225,6 +225,9 @@ type PutRequest struct {
 	BreakGlassSubs    []string          `json:"breakGlassSubs"`
 }
 
+// Every write of an SSO row goes through org.Repo.InOrganization (404 once the organization is deleted): a row left behind a
+// deleted organization would hold its verified domain against every other one, and the delete refuses while there is one (it takes a draft with it).
+
 // Draft returns the org's provider, creating the draft that reserves its alias on first sight.
 func (s *Service) Draft(ctx context.Context, orgID string) (*Provider, error) {
 	p, err := s.repo.ProviderForOrg(ctx, orgID)
@@ -249,7 +252,7 @@ func (s *Service) Draft(ctx context.Context, orgID string) (*Provider, error) {
 		p = &Provider{OrganizationID: orgID, Alias: alias}
 		break
 	}
-	if err := s.repo.InsertProvider(ctx, p); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.InsertProvider(ctx, p) }); err != nil {
 		if pgdoc.IsDup(err) { // a concurrent first read won
 			return s.repo.ProviderForOrg(ctx, orgID)
 		}
@@ -358,7 +361,7 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.SaveProvider(ctx, p); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.SaveProvider(ctx, p) }); err != nil {
 		if created {
 			if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
 				s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
@@ -591,7 +594,7 @@ func (s *Service) ClaimDomain(ctx context.Context, actor *user.User, orgID, raw 
 		return nil, httpx.BadRequest("Too many domains")
 	}
 	d := &Domain{Domain: domain, OrganizationID: orgID, Token: newToken()}
-	if err := s.repo.InsertClaim(ctx, d); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.InsertClaim(ctx, d) }); err != nil {
 		if pgdoc.IsDup(err) {
 			return s.repo.FindClaim(ctx, orgID, domain)
 		}
@@ -624,7 +627,7 @@ func (s *Service) VerifyDomain(ctx context.Context, actor *user.User, orgID, raw
 	if err != nil || !slices.Contains(records, d.Token) {
 		return nil, httpx.BadRequest("The TXT record was not found at " + challengePrefix + domain)
 	}
-	if err := s.repo.MarkVerified(ctx, d); err != nil {
+	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error { return s.repo.MarkVerified(ctx, d) }); err != nil {
 		if pgdoc.IsDup(err) {
 			return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "This domain is already claimed")
 		}

@@ -168,7 +168,7 @@ func TestFunctionFollowClaimRechecksState(t *testing.T) {
 	t.Run("project being removed", func(t *testing.T) {
 		e.project(pgdoc.M{"status": StatusScheduledForDeletion})
 		defer e.project(pgdoc.M{"status": StatusEnabled})
-		refuse(t, e.ctx, errProjectDeleting)
+		refuse(t, e.ctx, ErrProjectDeleting)
 	})
 	for _, tc := range []struct {
 		name  string

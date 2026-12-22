@@ -112,6 +112,23 @@ Response `200`: `{ "data": { ...organization } }`.
 
 Errors: `404 NOT_FOUND` (also `Billing profile not found` when `billing_profile_id` names no billing profile), `400 BAD_REQUEST` (also `name is required` when `name` is sent empty or only spaces, and `The billing profile could not be read. Send the request again.` when the billing profile check failed), `409 CONFLICT` (a project would go unbilled; the message names it), `503 SERVICE_UNAVAILABLE` (a provider of a project cannot say what the project runs there).
 
+## DELETE /admin-api/v1/organizations/{id}
+
+Deletes an organization that has no projects and no single sign-on, with its memberships, pending invitations and custom roles. The users stay, and so do the billing profile, its bills, cards, credits and transactions, promotion redemptions and audit events. It cannot be undone.
+
+Response `204` with an empty body.
+
+Errors:
+
+| Status | Condition |
+|---|---|
+| `400 BAD_REQUEST` | `The organization could not be deleted. Send the request again.`: the database part failed; nothing was changed. |
+| `404 NOT_FOUND` | Organization not found. A repeat after a delete answers this too. |
+| `409 ORGANIZATION_HAS_PROJECTS` | `Organization still has N project(s). Delete them first.` Any project counts, one being deleted too. Delete each with `DELETE /admin-api/v1/projects/{id}` and wait until its `GET` answers `404`. |
+| `409 ORGANIZATION_HAS_SSO` | `Remove the organization's SSO configuration and domains first.` It has a configured identity provider or a domain claim, pending or verified. An owner removes both on the organization's SSO page; an operator can release a verified domain in the console. An SSO page that was only opened, with nothing configured, does not count. |
+
+A refusal changes nothing.
+
 ## GET /admin-api/v1/organizations/{id}/members
 
 Lists members. **Note:** this endpoint returns a bare JSON array, not the `data` envelope.

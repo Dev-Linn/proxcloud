@@ -175,8 +175,17 @@ type Handler struct {
 	sbNotifier sandboxNotifier
 	// dnsOwnership holds short-lived, nonexclusive TXT proofs for new zones only.
 	dnsOwnership *pgdoc.Store
+	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
+	// them).
+	inviteCleanup func(ctx context.Context, projectID string) error
 	// afterBind runs right after a binding is stored (SetAfterBindForTest; nil outside tests).
 	afterBind func(ctx context.Context, projectID string) error
+}
+
+// SetInviteCleanup wires the invitations leg of the teardown (projectinvite.Repo.DeleteForProject; that package imports
+// this one).
+func (h *Handler) SetInviteCleanup(f func(ctx context.Context, projectID string) error) {
+	h.inviteCleanup = f
 }
 
 // SetSandbox wires the sandbox service factory (enables sandbox provisioning and the SANDBOX
@@ -576,8 +585,7 @@ func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	proj.BillingProfileID = target.ID
 	if err := h.moveBilling(r.Context(), proj.ID, func(ctx context.Context) error {
-		_, err := h.svc.SaveIfStatus(ctx, proj, expect)
-		return err
+		return h.svc.ChangeBillingProfile(ctx, proj, expect)
 	}); err != nil {
 		h.fail(w, err)
 		return

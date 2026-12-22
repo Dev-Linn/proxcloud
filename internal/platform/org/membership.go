@@ -42,6 +42,36 @@ func (r *Repo) memberTx(ctx context.Context, orgID string, fn func(ctx context.C
 	})
 }
 
+// ErrNotFound refuses a write into an organization that does not exist, or no longer does (InOrganization).
+var ErrNotFound = httpx.NotFound("Organization not found")
+
+// InOrganization runs fn, a write of a row that names orgID, in a transaction that holds the member lock of orgID and
+// of the organizations in also, and refuses it with 404 when orgID has no organization any more. DeleteOrganization
+// holds the same lock, so a row can neither be missed by a delete nor point at an organization already deleted. Every
+// writer that puts a member, a role, an invitation, a project or an SSO row into an organization goes through here.
+// Inside a caller's WithTx it joins that transaction (which must be READ COMMITTED, the default, to see the delete it
+// waited for).
+func (r *Repo) InOrganization(ctx context.Context, orgID string, fn func(ctx context.Context) error, also ...string) error {
+	if err := r.ensureTables(ctx); err != nil {
+		return err
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(append(also, orgID)))) // one order, so two moves cannot deadlock
+	db := r.orgs.DB()
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		for _, id := range ids {
+			if err := db.LockXact(ctx, "org-members:"+id); err != nil {
+				return err
+			}
+		}
+		if found, err := r.orgs.Exists(ctx, pgdoc.M{"_id": orgID}); err != nil {
+			return err
+		} else if !found {
+			return ErrNotFound
+		}
+		return fn(ctx)
+	})
+}
+
 // ensureTables makes the tables a membership write touches, once per Repo. A store creates its
 // table on first use, but not inside a transaction (a failed statement aborts it), and every
 // membership write is one.
@@ -51,7 +81,7 @@ func (r *Repo) ensureTables(ctx context.Context) error {
 	if r.tablesOK {
 		return nil
 	}
-	for _, s := range []*pgdoc.Store{r.members, r.projects, r.roles} {
+	for _, s := range r.tables() {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -97,10 +127,7 @@ func (r *Repo) AddMember(ctx context.Context, orgID, sub, role string) (*Member,
 func (r *Repo) AddMemberJoined(ctx context.Context, orgID, sub, role string, j *Joined) (*Member, error) {
 	now := time.Now().UTC()
 	m := &Member{OrganizationID: orgID, Sub: sub, Roles: []string{role}, Joined: j, CreatedAt: &now, UpdatedAt: &now}
-	if err := r.ensureTables(ctx); err != nil {
-		return nil, err
-	}
-	err := r.members.DB().WithTx(ctx, func(ctx context.Context) error {
+	err := r.InOrganization(ctx, orgID, func(ctx context.Context) error {
 		if err := r.DropProjectMemberships(ctx, orgID, sub); err != nil {
 			return err
 		}

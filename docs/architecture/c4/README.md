@@ -26,7 +26,7 @@ diagrams changed.
 | [Tenant authorization boundaries](../../tenant-authorization-boundaries.md) | C1–C4: Tenant authorization | Stored-profile order reads, custom-role assignment authority and runtime-aware private traffic checks inside existing components. |
 | [Managed Kubernetes Gateway API](../../managed-k8s-gateway-api.md) | C1–C4: Tenant ingress replacement | Opt-in Gateway Fabric, tenant-scoped Standard schema delivery and explicit preservation of existing ingress traffic. |
 | [SSO alias retirement](../../sso-alias-retirement.md) | C1–C4: Identity lifecycle | Primary retirement fence before broker deletion, exact retained-session refusal and explicit replica/cache recovery limits. |
-| [Admin API delete of organizations and projects](../../admin-api-delete-organization-project.md) | C3: Admin API deletion (Planned) | Proposed v0.17 semantics: project delete through the existing deletion job, organization delete refusing projects and SSO (provider or domain claims), what billing and audit keep. |
+| [Admin API delete of organizations and projects](../../admin-api-delete-organization-project.md) | C3: Admin API deletion | Project delete through the existing deletion job, organization delete refusing projects and SSO (provider or domain claims), what billing and audit keep. |
 | [Managed PostgreSQL version baseline](../../managed-postgresql-version-baseline.md) | C3/C4: DBaaS catalog and image selection | Same-major patch map and fresh-provider PG18 default without re-pinning existing resources or claiming data migration. |
 | [CHANGELOG.md](CHANGELOG.md) | History | What changed in the architecture, in which PR, and why. |
 

@@ -471,6 +471,7 @@ func run() error {
 		log.Error("projectInvite TTL index", "err", err)
 	}
 	inviteRepo.SetInviteCanceler(mailOutbox) // keyless and producer-independent
+	projectH.SetInviteCleanup(inviteRepo.DeleteForProject)
 	inviteH := projectinvite.NewHandler(inviteRepo, users, projectSvc, orgRepo, auditSvc, mailSvc, cfg.Self.UIBaseURL)
 	orgH.SetInviteMail(mailSvc, cfg.Self.UIBaseURL)
 	if cfg.Mail.ProjectInviteOutboxEnabled {
@@ -887,6 +888,7 @@ func run() error {
 		},
 	})
 	adminAPIH.SetActivation(activationSvc)
+	adminAPIH.SetDeleteProject(projectSvc.DeleteNowIdempotent)
 	adminAPIH.SetBootstrapProject(func(ctx context.Context, projectID string) error {
 		p, err := projectSvc.GetProjectByID(ctx, projectID)
 		if err != nil {

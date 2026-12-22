@@ -146,7 +146,11 @@ const withOrg = (p: Doc): Doc => ({
     : undefined,
 })
 
-on("GET /admin/project", () => ({ data: db.projects.map(withOrg) }))
+// The list is paged by the API; without a total the page shows its empty state.
+on("GET /admin/project", ({ query }) => {
+  const [limit, offset, total] = [Number(query.get("limit") ?? db.projects.length), Number(query.get("offset") ?? 0), db.projects.length]
+  return { data: db.projects.slice(offset, offset + limit).map(withOrg), paging: { limit, offset, total } }
+})
 
 on("GET /admin/project/by-user", ({ query }) => {
   const sub = query.get("sub") ?? ""
@@ -166,10 +170,18 @@ on("GET /admin/project/:id", ({ params }) => ({
   data: db.projects.find((p) => p.id === params.id) ?? notFound("Project"),
 }))
 
-on("DELETE /admin/project/:id", ({ params }) => {
-  db.projects = db.projects.filter((p) => p.id !== params.id)
-  return { data: { ok: true } }
-})
+// The API only flags the project; the deletion job, which the mock does not have, removes it.
+for (const [route, status] of [
+  ["DELETE /admin/project/:id", "SCHEDULED_FOR_DELETION"],
+  ["DELETE /admin/project/:id/now", "DELETE_IN_PROGRESS"],
+  ["DELETE /admin/project/:id/cancel", "ENABLED"],
+]) {
+  on(route, ({ params }) => {
+    const project = db.projects.find((p) => p.id === params.id) ?? notFound("Project")
+    project.status = status
+    return { data: project }
+  })
+}
 
 on("GET /admin/project/:id/resources/counts", ({ params }) => {
   const resources = db.cloudResources.filter((r) => r.projectId === params.id)

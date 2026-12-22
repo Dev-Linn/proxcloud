@@ -2,8 +2,11 @@ package admin
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
 // projectmanager_repo.go: the project-membership helpers + repo methods the ProjectManager admin
@@ -36,6 +39,17 @@ func projectMemberRole(proj pgdoc.M, sub string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// setLiveProject writes fields of a project that is not on its way out and is still in organization orgID, when it was read
+// in one; false = it is not, or it is gone.
+func (r *Repo) setLiveProject(ctx context.Context, id, orgID string, set, unset pgdoc.M) (bool, error) {
+	filter := pgdoc.M{"_id": id, "status": pgdoc.M{"$nin": []string{
+		project.StatusScheduledForDeletion, project.StatusDeleteInProgress, project.StatusDeleted}}}
+	if orgID != "" {
+		filter["organizationId"] = orgID
+	}
+	return r.c(projectCollection).SetFieldsOne(ctx, filter, set, slices.Collect(maps.Keys(unset)))
 }
 
 // addProjectMembership appends a {sub,role} membership to the project's embedded memberships array

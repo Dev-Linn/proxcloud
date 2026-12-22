@@ -66,6 +66,29 @@ Fetches one project. Response `200`: `{ "data": { ...project } }`.
 
 Errors: `404 NOT_FOUND`.
 
+## DELETE /admin-api/v1/projects/{id}
+
+Deletes a project with everything in it: servers and their disks and backups, buckets with their objects, databases, Kubernetes clusters, functions, sandboxes, file shares, DNS zones, networks and public addresses. It is the console's **Delete now**: there is no grace period and no cancel, and it cannot be undone.
+
+The request only hands the project to the deletion job, which runs every minute: it charges what the project ran up to now, removes its cloud resources and then the project. Poll `GET /admin-api/v1/projects/{id}` until it answers `404`. While a provider cannot be reached the project stays `DELETE_IN_PROGRESS` and the job tries again every minute. Bills, usage, the billing profile and audit events are kept.
+
+Response `202`: `{ "data": { ...project } }`.
+
+| Status before | Answer |
+|---|---|
+| `ENABLED`, `DISABLED`, `SCHEDULED_FOR_DELETION` | `202` with the project `DELETE_IN_PROGRESS`. |
+| `DELETE_IN_PROGRESS` | `202` with the project as it stands; nothing is written and no second audit event is made. |
+| `DELETED` | `202` with the project as it stands: its resources are gone and the job removes it on its next run. When the deletion left resources it could not remove, the project stays `DELETED` and is not removed; this request starts another attempt and answers `DELETE_IN_PROGRESS`. |
+
+Errors:
+
+| Status | Condition |
+|---|---|
+| `400 BAD_REQUEST` | `The project could not be deleted. Send the request again.`: the database part failed. |
+| `404 NOT_FOUND` | Project doesn't exist, or its deletion is complete. |
+| `409 CONFLICT` | `The project changed meanwhile. Try again`: its status changed while the request ran. |
+| `409 PROJECT_DELETION_UNAVAILABLE` | The deletion job does not run on this installation (the job scheduler is off). Nothing was changed. |
+
 ## POST /admin-api/v1/projects
 
 Creates a project. Without a `provision` block the project is stored as `DISABLED`, with no members and no provisioned services; with one, provisioning runs right after the save and the fully provisioned project is returned.

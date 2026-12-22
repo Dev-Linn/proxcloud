@@ -25,7 +25,7 @@ func TestRoutes_registerAndMatch(t *testing.T) {
 		{http.MethodGet, "/users"}, {http.MethodPost, "/users"},
 		{http.MethodGet, "/users/x"}, {http.MethodDelete, "/users/x"},
 		{http.MethodGet, "/organizations"}, {http.MethodPost, "/organizations"},
-		{http.MethodGet, "/organizations/x"}, {http.MethodPut, "/organizations/x"},
+		{http.MethodGet, "/organizations/x"}, {http.MethodPut, "/organizations/x"}, {http.MethodDelete, "/organizations/x"},
 		{http.MethodGet, "/organizations/x/members"}, {http.MethodPost, "/organizations/x/members"},
 		{http.MethodDelete, "/organizations/x/members/s"}, {http.MethodPut, "/organizations/x/members/s/role"},
 		{http.MethodGet, "/billing_profiles"}, {http.MethodPost, "/billing_profiles"},
@@ -34,7 +34,7 @@ func TestRoutes_registerAndMatch(t *testing.T) {
 		{http.MethodPost, "/billing_profiles/x/suspend"},
 		{http.MethodPost, "/billing_profiles/x/resume"},
 		{http.MethodGet, "/projects"}, {http.MethodPost, "/projects"},
-		{http.MethodGet, "/projects/x"}, {http.MethodPost, "/projects/x/provision"},
+		{http.MethodGet, "/projects/x"}, {http.MethodDelete, "/projects/x"}, {http.MethodPost, "/projects/x/provision"},
 		{http.MethodGet, "/bills"}, {http.MethodGet, "/bills/x"},
 		{http.MethodGet, "/account_credits"}, {http.MethodPost, "/account_credits"},
 		{http.MethodGet, "/account_credits/x"}, {http.MethodDelete, "/account_credits/x"},
@@ -96,7 +96,8 @@ func TestUnknownRouteAnswersTheErrorEnvelope(t *testing.T) {
 		{"GET", "/admin-api/v1", 404, notFound, ""},
 		{"PATCH", "/admin-api/v1/users", 405, notAllowed, "GET, POST"},
 		{"HEAD", "/admin-api/v1/users", 405, notAllowed, "GET, POST"},
-		{"DELETE", "/admin-api/v1/organizations/x", 405, notAllowed, "GET, PUT"},
+		{"PATCH", "/admin-api/v1/organizations/x", 405, notAllowed, "GET, PUT, DELETE"},
+		{"PUT", "/admin-api/v1/projects/x", 405, notAllowed, "GET, DELETE"},
 		{"GET", "/admin-api/users", 404, `{"errors":{"code":404,"message":"not_found"}}` + "\n", ""},
 	} {
 		rec := httptest.NewRecorder()

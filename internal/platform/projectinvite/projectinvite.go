@@ -37,7 +37,7 @@ func (r *Repo) purgeExpired(ctx context.Context) error {
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	return r.deleteInvites(ctx, "", "", "", true)
+	return r.deleteInvites(ctx, projectInvites{expiredOnly: true})
 }
 
 // ByToken finds a pending invite by its token. nil when none.
@@ -88,14 +88,39 @@ func (r *Repo) DeleteByEmailAndProjectID(ctx context.Context, email, projectID s
 	if err := r.invites.Ensure(ctx); err != nil {
 		return err
 	}
-	return r.deleteInvites(ctx, email, projectID, "", false)
+	return r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email})
+}
+
+// DeleteForProject removes every invite of a project and cancels their queued mail: a leg of the project's teardown.
+func (r *Repo) DeleteForProject(ctx context.Context, projectID string) error {
+	if err := r.invites.Ensure(ctx); err != nil {
+		return err
+	}
+	return r.deleteInvites(ctx, projectInvites{projectID: projectID, everyEmail: true})
+}
+
+// requireLiveProject refuses an invite into a project that is being deleted (409) or gone (404). It runs in the
+// transaction that inserts the invite, under inviteDecisionLock: DeleteForProject takes the same lock once the project is
+// DELETE_IN_PROGRESS, so an invite either is there for it to remove or is refused here.
+func (r *Repo) requireLiveProject(tc context.Context, projectID string) error {
+	var p project.Project
+	found, err := r.invites.DB().C("project").Get(tc, projectID, &p)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", projectID))
+	case p.Deleting():
+		return project.ErrProjectDeleting
+	}
+	return nil
 }
 
 // Revoke removes one invite of a project and cancels its queued mail, as an accept or a decline does.
 func (r *Repo) Revoke(ctx context.Context, inv pgdoc.M) error {
 	email, _ := inv["email"].(string)
 	projectID, _ := inv["projectId"].(string)
-	return r.deleteInvites(ctx, email, projectID, inviteDocID(inv), false)
+	return r.deleteInvites(ctx, projectInvites{projectID: projectID, email: email, onlyID: inviteDocID(inv)})
 }
 
 // Create inserts a new invite doc, returning its generated id.
@@ -109,10 +134,17 @@ func (r *Repo) Create(ctx context.Context, doc pgdoc.M) (string, error) {
 	}
 	var id string
 	err := r.invites.DB().WithTx(ctx, func(tc context.Context) error {
-		if err := r.invites.DB().LockXact(tc, inviteDecisionLock); err != nil {
+		tx, err := r.invites.DB().Tx(tc)
+		if err != nil {
 			return err
 		}
-		var err error
+		if err = lockInvites(tc, r.invites.DB(), tx); err != nil {
+			return err
+		}
+		projectID, _ := doc["projectId"].(string)
+		if err = r.requireLiveProject(tc, projectID); err != nil {
+			return err
+		}
 		id, err = r.invites.InsertOne(tc, doc)
 		return err
 	})
@@ -410,6 +442,9 @@ func (h *Handler) createInvite(ctx context.Context, u *user.User, email, project
 	proj, err := h.projectSvc.GetProjectByID(ctx, projectID)
 	if err != nil {
 		return nil, err
+	}
+	if proj.Deleting() {
+		return nil, project.ErrProjectDeleting
 	}
 	// An existing user who is already a project member → 400.
 	if invited, _ := h.users.FindVerifiedByEmail(ctx, email); invited != nil && proj.IsMember(invited.Sub) {

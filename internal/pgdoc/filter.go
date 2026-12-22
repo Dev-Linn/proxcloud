@@ -216,7 +216,11 @@ func (b *whereBuilder) regexOp(path string, pattern, options any) (string, error
 	if o, _ := options.(string); strings.Contains(o, "i") {
 		op = " ~* "
 	}
-	return textExpr(path) + op + b.bind(p), nil
+	expr := textExpr(path)
+	if path == "_id" || path == "id" {
+		expr = "id" // the column: no document holds its own id
+	}
+	return expr + op + b.bind(p), nil
 }
 
 func (b *whereBuilder) idOp(op string, v any) (string, error) {

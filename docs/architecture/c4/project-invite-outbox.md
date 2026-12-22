@@ -79,7 +79,9 @@ sequenceDiagram
 
 ## Atomic cancellation and availability
 
-Accept and decline cleanup remove **all** matching email/project invitations.
+Accept and decline cleanup remove **all** matching email/project invitations; the
+teardown of a project removes the project's invitations of every address
+(`Repo.DeleteForProject`), the same way.
 Opportunistic expiry uses the database clock. Both paths enumerate and lock exact
 rows using stable 128-row keyset pages, then call keyless `CancelPendingTx` with
 at most 20 **persisted IDs** per call in the same delete transaction. Cancellation
@@ -87,6 +89,8 @@ failure returns an error and rolls back every delete/cancel update. Nothing infe
 IDs from email, template, token or state. All creates/deletes participate in the
 same decision lock; READ COMMITTED is selected before the first snapshot so a
 queued default-REPEATABLE-READ connection observes the prior writer's commit.
+Each create reads its project again under the lock and refuses one that is being
+deleted or gone, so no invitation lands behind the teardown's cleanup.
 
 Lock order is decision -> invitation rows -> outbox rows. Workers lock outbox
 only and never call into the invite repository; rendering/config resolution

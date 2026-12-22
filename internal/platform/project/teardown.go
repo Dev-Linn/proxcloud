@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"sort"
 	"time"
@@ -483,24 +484,29 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		continue
 	}
 
+	// Invitations go with their queued mail, whose sealed body holds a join link. None can be added behind this: creating
+	// one refuses a project that is being deleted, under the lock this takes.
+	invitesLeft := false
+	if h.inviteCleanup != nil {
+		if err := h.inviteCleanup(ctx, p.ID); err != nil {
+			slog.Error("teardown: project invitations", "project", p.ID, "err", err)
+			invitesLeft = true
+		}
+	}
+
 	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
-	// could wedge the job's sweep forever. Report them and move on.
+	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
+	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
 	expect := p.Status
-	teardownOutcome(p, cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
-	if p.Status == StatusDeleted && h.sbKeys != nil {
-		// The project's E2B keys already answer nothing; a DELETED project keeps no rows of them either.
-		if _, err := h.sbKeys.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
-			slog.Warn("teardown: delete sandbox API keys", "project", p.ID, "err", err)
-		}
+	if p.Status == StatusDeleted {
+		h.dropProjectRows(ctx, p.ID)
 	}
-	if p.Status == StatusDeleted && h.lbCerts != nil {
-		// The balancers went with the project's resources above; the certificates and their sealed keys go after them.
-		if _, err := h.lbCerts.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
-			slog.Warn("teardown: delete load balancer certificates", "project", p.ID, "err", err)
-		}
+	if invitesLeft {
+		return fmt.Errorf("teardown could not remove the project's invitations; the deletion job retries")
 	}
 	if sandboxesLeft {
 		return fmt.Errorf("teardown could not remove the project's sandboxes or their namespace; the deletion job retries")
@@ -532,8 +538,36 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	return nil
 }
 
-// teardownOutcome sets the status one teardown pass leaves. DELETED is terminal: nothing looks at it again, so a pass that
-// needs a re-run stays DELETE_IN_PROGRESS, keeping the past schedule the deletion job selected it by.
+// dropProjectRows removes what the platform keeps per project and nothing reads once it is DELETED: sandbox API keys,
+// load balancer certificates with their sealed keys (the balancers are gone), the outbound filters its servers were
+// asked for, the abuse sweep's observations of its sandboxes, DNS ownership proofs and remembered creates. Best effort:
+// a row left behind is harmless. Bills, archived resources, usage and audit events are history and stay.
+func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
+	of := pgdoc.M{"projectId": projectID}
+	for _, x := range []struct {
+		what  string
+		store *pgdoc.Store
+		rows  pgdoc.M
+	}{
+		{"sandbox API keys", h.sbKeys, of},
+		{"load balancer certificates", h.lbCerts, of},
+		{"server egress records", egressStore(h.cloud.DB()), of},
+		// _id = abuse:<serviceId>:<projectId>:<sandboxId>; a rotation:<serviceId> row is the provider's.
+		{"sandbox abuse records", h.sbSafety, pgdoc.M{"_id": pgdoc.M{"$regex": "^abuse:[^:]+:" + regexp.QuoteMeta(projectID) + ":"}}},
+		{"DNS ownership proofs", h.dnsOwnership, of},
+		{"remembered creates", h.idempotency, of},
+	} {
+		if x.store == nil {
+			continue
+		}
+		if _, err := x.store.DeleteMany(ctx, x.rows); err != nil {
+			slog.Warn("teardown: delete "+x.what, "project", projectID, "err", err)
+		}
+	}
+}
+
+// teardownOutcome sets the status one teardown pass leaves. After DELETED the deletion job only removes the document, so a
+// pass that needs a re-run stays DELETE_IN_PROGRESS, keeping the past schedule the deletion job selected it by.
 func teardownOutcome(p *Project, retry bool) {
 	if retry {
 		p.Status = StatusDeleteInProgress

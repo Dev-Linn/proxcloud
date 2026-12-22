@@ -55,7 +55,7 @@ func (h *Handler) projectSetQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body = normalized
-	doc, ok := h.findProjectOr404(w, r, id)
+	doc, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
 	}
@@ -128,7 +128,7 @@ func (h *Handler) projectSetGPUCapacityVisible(w http.ResponseWriter, r *http.Re
 		httpx.WriteError(w, httpx.BadRequest("gpuCapacityVisible is required"))
 		return
 	}
-	existing, ok := h.findProjectOr404(w, r, id)
+	existing, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
 	}
@@ -249,7 +249,7 @@ func (h *Handler) projectSetFunctionQuota(w http.ResponseWriter, r *http.Request
 		httpx.WriteError(w, validationErr)
 		return
 	}
-	doc, ok := h.findProjectOr404(w, r, id)
+	doc, ok := h.findWritableProject(w, r, id)
 	if !ok {
 		return
 	}

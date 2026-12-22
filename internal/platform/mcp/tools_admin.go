@@ -101,6 +101,16 @@ var adminTools = []toolDef{
 		},
 	},
 
+	{
+		name:   "delete_organization",
+		desc:   "Delete an organization, with its members, pending invitations and custom roles (204). Refuses with 409 ORGANIZATION_HAS_PROJECTS while it has any project (delete each and wait until get_project answers 404) and 409 ORGANIZATION_HAS_SSO while it has an SSO provider or domain. Its billing profile and history are kept. Cannot be undone.",
+		method: "DELETE",
+		path:   "/admin-api/v1/organizations/{id}",
+		params: []param{
+			{name: "id", typ: "string", desc: "Organization id.", required: true, in: "path"},
+		},
+	},
+
 	// ── projects ─────────────────────────────────────────────────────────────
 	{
 		name:   "list_projects",
@@ -143,6 +153,17 @@ var adminTools = []toolDef{
 		desc:   "Provision an existing project onto the platform providers (PVE pool, status ENABLED); returns the refreshed project.",
 		method: "POST",
 		path:   "/admin-api/v1/projects/{id}/provision",
+		params: []param{
+			{name: "id", typ: "string", desc: "Project id.", required: true, in: "path"},
+		},
+	},
+
+	{
+		name:       "delete_project",
+		desc:       "Delete a project and everything in it: servers, disks, buckets, databases, backups, clusters, functions. Answers 202 and flags it for immediate deletion; the deletion job (every minute) tears its cloud resources down and removes it. Poll get_project until it answers 404. A repeat is the same 202. 409 PROJECT_DELETION_UNAVAILABLE when the deletion job does not run on this installation (nothing changed). Irreversible.",
+		method:     "DELETE",
+		path:       "/admin-api/v1/projects/{id}",
+		idempotent: true,
 		params: []param{
 			{name: "id", typ: "string", desc: "Project id.", required: true, in: "path"},
 		},

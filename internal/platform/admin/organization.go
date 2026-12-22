@@ -306,7 +306,7 @@ func (h *Handler) organizationCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	orgID := orgHexID(saved["_id"])
 	if owner != nil {
-		if err := h.repo.OrgAddMember(r.Context(), orgID, owner.Sub, "OWNER"); httpx.WriteError(w, err) {
+		if _, err := h.repo.orgs.AddMember(r.Context(), orgID, owner.Sub, "OWNER"); httpx.WriteError(w, err) {
 			return
 		}
 	}
@@ -391,37 +391,18 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, dto)
 }
 
-// organizationDelete handles organization deletion (ADMIN_ORGANIZATION_DELETE): load the org (404 when absent),
-// reject with 400 "Cannot delete organization with associated projects..." when projectCount>0, delete all
-// members, delete the org, and respond "Successful operation".
+// organizationDelete handles organization deletion (ADMIN_ORGANIZATION_DELETE) through org.Repo.DeleteOrganization, which
+// the customer API and the Admin API use too: 404 when absent, 400 while it has projects or SSO, else the organization
+// goes with its members, invitations and custom roles, and the answer is "Successful operation".
 func (h *Handler) organizationDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, orgDeletePerm) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	org, err := h.repo.OrgFindByID(r.Context(), id)
-	if httpx.WriteError(w, err) {
+	// The audit event is auditMiddleware's, as for every DELETE under /admin.
+	if _, err := h.repo.orgs.DeleteOrganization(r.Context(), id); httpx.WriteError(w, err) {
 		return
 	}
-	if org == nil {
-		httpx.WriteError(w, httpx.NotFound("Organization not found"))
-		return
-	}
-	count, err := h.repo.ProjectCountByOrganizationID(r.Context(), id)
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if count > 0 {
-		httpx.WriteError(w, httpx.BadRequest("Cannot delete organization with associated projects. Please delete or move all projects first."))
-		return
-	}
-	if err := h.repo.OrgDeleteAllMembers(r.Context(), id); httpx.WriteError(w, err) {
-		return
-	}
-	if err := h.repo.OrgDelete(r.Context(), id); httpx.WriteError(w, err) {
-		return
-	}
-	// TODO(audit): write an admin audit event for the organization deletion.
 	httpx.OK(w, "Successful operation")
 }
 

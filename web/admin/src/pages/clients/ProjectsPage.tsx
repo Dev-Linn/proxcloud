@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import { FolderKanban, MoreHorizontal, Pause, Play, RefreshCw } from "lucide-react"
+import { FolderKanban, MoreHorizontal, Pause, Play, RefreshCw, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
@@ -43,8 +43,9 @@ const LIST_PATH = "/admin/project"
 const PAGE_SIZE = 50
 
 // Confirmable row actions: POST /admin/project/{id}/{status} (ENABLED|DISABLED, projectmut.go
-// projectUpdateStatus) and POST /admin/project/{id}/sync (projectmut.go projectSync).
-type PendingAction = { project: Project; kind: "ENABLED" | "DISABLED" | "sync" }
+// projectUpdateStatus), POST /admin/project/{id}/sync (projectmut.go projectSync) and DELETE
+// /admin/project/{id}/cancel (projectCancelDeletion, for a scheduled deletion only).
+type PendingAction = { project: Project; kind: "ENABLED" | "DISABLED" | "sync" | "cancel" }
 
 const actionCopy: Record<PendingAction["kind"], { title: string; verb: string; hint: string }> = {
   ENABLED: {
@@ -61,6 +62,11 @@ const actionCopy: Record<PendingAction["kind"], { title: string; verb: string; h
     title: "Sync project",
     verb: "Sync",
     hint: "Reconciles the cached cloud resources against the live cloud.",
+  },
+  cancel: {
+    title: "Cancel deletion",
+    verb: "Cancel deletion",
+    hint: "Keeps the project and returns it to the status it had before its deletion was scheduled.",
   },
 }
 
@@ -79,11 +85,13 @@ export default function ProjectsPage() {
   const runAction = useMutation({
     mutationFn: ({ project, kind }: PendingAction) =>
       apiFetch(
-        kind === "sync" ? `/admin/project/${project.id}/sync` : `/admin/project/${project.id}/${kind}`,
-        { method: "POST" },
+        `/admin/project/${project.id}/${kind}`,
+        { method: kind === "cancel" ? "DELETE" : "POST" },
       ),
     onSuccess: (_d, v) => {
-      toast.success(v.kind === "sync" ? "Project synced" : `Project ${v.kind.toLowerCase()}`)
+      toast.success(
+        v.kind === "sync" ? "Project synced" : v.kind === "cancel" ? "Project deletion cancelled" : `Project ${v.kind.toLowerCase()}`,
+      )
       setPending(null)
       // Paged list keys on the full (param-bearing) path, so invalidate the whole admin-list family.
       qc.invalidateQueries({ queryKey: ["admin-list"] })
@@ -183,7 +191,7 @@ export default function ProjectsPage() {
         enableSorting: false,
         cell: ({ row }) => {
           const p = row.original
-          const enabled = (p.status ?? "").toUpperCase() === "ENABLED"
+          const status = (p.status ?? "").toUpperCase()
           return (
             <div className="text-right" onClick={(e) => e.stopPropagation()}>
               <DropdownMenu>
@@ -193,13 +201,19 @@ export default function ProjectsPage() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {enabled ? (
+                  {status === "ENABLED" && (
                     <DropdownMenuItem onClick={() => setPending({ project: p, kind: "DISABLED" })}>
                       <Pause className="size-4" /> Disable
                     </DropdownMenuItem>
-                  ) : (p.status ?? "").toUpperCase() === "DISABLED" && (
+                  )}
+                  {status === "DISABLED" && (
                     <DropdownMenuItem onClick={() => setPending({ project: p, kind: "ENABLED" })}>
                       <Play className="size-4" /> Enable
+                    </DropdownMenuItem>
+                  )}
+                  {status === "SCHEDULED_FOR_DELETION" && (
+                    <DropdownMenuItem onClick={() => setPending({ project: p, kind: "cancel" })}>
+                      <Undo2 className="size-4" /> Cancel deletion
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem onClick={() => setPending({ project: p, kind: "sync" })}>
@@ -259,7 +273,7 @@ export default function ProjectsPage() {
           </DialogHeader>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPending(null)}>
-              Cancel
+              {pending?.kind === "cancel" ? "Back" : "Cancel"}
             </Button>
             <Button
               variant={pending?.kind === "DISABLED" ? "destructive" : "default"}

@@ -58,15 +58,17 @@ func pendingInvites(f pgdoc.M) pgdoc.M {
 // saveInvite stores inv in place of the organization's earlier invitations of the same address and
 // drops the lapsed ones.
 func (r *Repo) saveInvite(ctx context.Context, inv *Invite) error {
-	if _, err := r.invites.DeleteMany(ctx, pgdoc.M{"$or": []pgdoc.M{
-		{"expiresAt": pgdoc.M{"$lte": time.Now().UTC()}},
-		{"organizationId": inv.OrganizationID, "email": inv.Email},
-	}}); err != nil {
+	return r.InOrganization(ctx, inv.OrganizationID, func(ctx context.Context) error {
+		if _, err := r.invites.DeleteMany(ctx, pgdoc.M{"$or": []pgdoc.M{
+			{"expiresAt": pgdoc.M{"$lte": time.Now().UTC()}},
+			{"organizationId": inv.OrganizationID, "email": inv.Email},
+		}}); err != nil {
+			return err
+		}
+		id, err := r.invites.InsertOne(ctx, inv)
+		inv.ID = id
 		return err
-	}
-	id, err := r.invites.InsertOne(ctx, inv)
-	inv.ID = id
-	return err
+	})
 }
 
 func (r *Repo) findInvite(ctx context.Context, token string) (*Invite, error) {

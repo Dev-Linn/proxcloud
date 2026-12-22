@@ -442,6 +442,7 @@ export default function ProjectDetailPage() {
     mutationFn: (now: boolean) => apiFetch(now ? `${projectPath}/now` : projectPath, { method: "DELETE" }),
     onSuccess: (_d, now) => {
       toast.success(now ? "Project deletion started" : "Project deletion scheduled")
+      qc.invalidateQueries({ queryKey: ["admin-list"] }) // the list shows the new status, and Cancel for a scheduled one
       navigate("/clients/projects")
     },
     onError: (e: Error) => {

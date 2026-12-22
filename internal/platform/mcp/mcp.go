@@ -348,6 +348,8 @@ type toolDef struct {
 	params []param
 	// destructive forces destructiveHint for a write whose name does not say it (a restore, a replace).
 	destructive bool
+	// idempotent sets idempotentHint for a write whose method and name do not say it (a delete whose repeat is accepted).
+	idempotent bool
 	// strict refuses an argument the tool does not declare (schema "additionalProperties": false, and at dispatch:
 	// the library does not check arguments against the schema). Without it such an argument is dropped, so a tool
 	// whose API refuses what is not offered would deploy as if nothing had been asked.
@@ -422,7 +424,7 @@ func toolAnnotations(d toolDef) *sdk.ToolAnnotations {
 	destructive := d.destructive || d.method == "DELETE" || hasAnyPrefix(d.name, "delete_", "remove_", "reject_")
 	return &sdk.ToolAnnotations{
 		DestructiveHint: &destructive,
-		IdempotentHint:  d.method == "PUT" || hasAnyPrefix(d.name, "set_", "update_"),
+		IdempotentHint:  d.idempotent || d.method == "PUT" || hasAnyPrefix(d.name, "set_", "update_"),
 	}
 }
 

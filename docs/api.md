@@ -192,6 +192,13 @@ Deleting a project: `DELETE /api/v1/project/{id}/now` (and the operator's
 of the scheduler tears its cloud resources down and removes it. While the scheduler
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
+A project scheduled for deletion, being deleted or deleted refuses a rename, a change
+of its members, organization, billing profile, quotas or networks, and a new
+invitation (`409` "This project is being deleted"); a scheduled one takes them again
+once its deletion is cancelled. The teardown removes the project's invitations and
+cancels their queued mail. A teardown that ends with resources it could not delete
+leaves the project `DELETED` and on record, logged by the job at each run (`alert`
+`project_deletion_incomplete`): `DELETE /admin-api/v1/projects/{id}` runs it again.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
 answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
@@ -2090,9 +2097,9 @@ Registered in `Handler.Routes` (`adminapi.go`):
 | Resource | Routes |
 |----------|--------|
 | `users` | list, create, get, delete |
-| `organizations` | list, create, get, update; members list/add/remove/set-role |
+| `organizations` | list, create, get, update, delete; members list/add/remove/set-role |
 | `billing_profiles` | list, create, get, update; activate / suspend / resume |
-| `projects` | list, create, get; provision |
+| `projects` | list, create, get, delete; provision |
 | `bills` | list, get |
 | `account_credits` | list, create, get, delete |
 | `service_providers` | list, get |
@@ -2105,6 +2112,15 @@ is already gone; give the organization another owner and send the delete again. 
 retry after a `502` or a failed database part does:
 [reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also keeps
 refusing a user still named a project's owner (`400 User is in use for projects`).
+
+A project delete (`DELETE /admin-api/v1/projects/{id}`) answers `202` and flags the project for the deletion job, as the
+console's delete-now does; a repeat is the same `202` with no write and no second audit event, and `GET` answers `404`
+once the job is done. `409 PROJECT_DELETION_UNAVAILABLE` while the scheduler is off. An organization delete (`DELETE
+/admin-api/v1/organizations/{id}`) answers `204` and takes the memberships, pending invitations and custom roles with it;
+it refuses with `409 ORGANIZATION_HAS_PROJECTS` while any project is in it and `409 ORGANIZATION_HAS_SSO` while it has a
+configured identity provider or a domain claim. The operator console and the customer API run the same organization
+delete and keep their `400` for both refusals. Semantics, what is kept and the locks:
+[admin-api-delete-organization-project.md](admin-api-delete-organization-project.md).
 
 ## MCP — `/mcp`
 
