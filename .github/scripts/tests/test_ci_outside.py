@@ -11,7 +11,8 @@ rule; the rest holds only while our own files do not open a way around it. This 
 2. a workflow that runs for a pull request or in the merge queue names a runner that is not one of the hosted
    labels in HOSTED, takes the runner from an expression, calls another workflow, or holds a label of the
    self-hosted runners anywhere;
-3. such a workflow declares an environment or reads a secret other than GITHUB_TOKEN, or one of its jobs has a
+3. such a workflow declares an environment or reads a secret other than GITHUB_TOKEN (SECRETS_OFF_PULL_REQUESTS lists
+   the exact expressions that may, each false on a pull request and in the queue), or one of its jobs has a
    write token and is not in the two lists below, which say job by job why a pull request from a fork cannot use it.
    Where the workflow also runs in the merge queue, the condition must be false there too;
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
@@ -91,6 +92,13 @@ ON_A_PULL_REQUEST = {
     ("disarm.yml", "disarm"),
     # Builds and scans; the registry login and the push run on push and workflow_dispatch only (test_ci_gates.py).
     ("docker.yml", "build"),
+}
+
+# A secret that a workflow which also runs for a pull request reads, and the only expressions that may name it, letter
+# for letter: each asks for a tag before it touches the secret, and a pull request or a queue run has no tag. GitHub
+# gives a fork no secret in any case. The keys of the update check are derived from this one (docs/update-check.md).
+SECRETS_OFF_PULL_REQUESTS = {
+    ("docker.yml", "UPDATE_CHECK_MASTER"): {"github.ref_type == 'tag' && secrets.UPDATE_CHECK_MASTER || ''"},
 }
 
 
@@ -175,7 +183,8 @@ def problems(name, text):
         found += [f"{name}: names the self-hosted runner label {label}" for label in RUNNER_LABELS if label in whole]
         for expression in expressions(flow):
             for secret in re.findall(r"\bsecrets\b\s*(?:\.\s*(\w+))?", expression, re.I):
-                if secret.upper() != "GITHUB_TOKEN":
+                if (secret.upper() != "GITHUB_TOKEN"
+                        and expression.strip() not in SECRETS_OFF_PULL_REQUESTS.get((name, secret), ())):
                     found.append(f"{name}: reads the secret {secret or '(all of them)'} in a workflow that runs "
                                  "for a pull request")
     elif not all(hosted(job) for job in jobs.values() if "runs-on" in job):
@@ -309,6 +318,21 @@ class RuleTests(unittest.TestCase):
         self.refused("fixture.yml", FIXTURE, "      - run: make test\n",
                      "      - run: make test\n        if: secrets.PVE_URL != ''\n", "reads the secret PVE_URL")
         self.assertEqual(problems("fixture.yml", FIXTURE.replace(token, "${{ secrets.github_token }}")), [])
+
+    def test_the_master_key_of_the_update_check_is_read_on_a_tag_only(self):
+        docker, said = real("docker.yml"), "reads the secret UPDATE_CHECK_MASTER"
+        (expression,) = SECRETS_OFF_PULL_REQUESTS["docker.yml", "UPDATE_CHECK_MASTER"]
+        # The environment of the two steps that run update_check_key.py, and nothing else: no input of the build.
+        self.assertEqual(docker.count("          UPDATE_CHECK_MASTER: ${{ %s }}\n        run: python3 "
+                                      ".github/scripts/update_check_key.py " % expression), 2)
+        self.assertEqual(docker.count("secrets.UPDATE_CHECK"), 2)
+        for old, new in (("github.ref_type == 'tag' && secrets", "secrets"), ("|| ''", "|| 'x'")):
+            self.refused("docker.yml", docker, expression, expression.replace(old, new), said)
+        # The same expression in another workflow, and another secret in this one.
+        self.refused("fixture.yml", FIXTURE, "secrets.GITHUB_TOKEN", expression, said)
+        self.refused("docker.yml", docker, expression, expression.replace("UPDATE_CHECK_MASTER", "PVE_TOKEN_SECRET"),
+                     "reads the secret PVE_TOKEN_SECRET")
+        self.refused("docker.yml", docker, "${{ secrets.GITHUB_TOKEN }}", "${{ secrets.UPDATE_CHECK_MASTER }}", said)
 
     def test_a_write_token_in_a_pull_request_workflow_needs_its_condition(self):
         read = "permissions:\n  contents: read\n"

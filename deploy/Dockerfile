@@ -22,6 +22,11 @@ COPY deploy/templates/images.yaml ./deploy/templates/
 # What the build is made from: the release tag or the commit (docker.yml). The API shows it as its version
 # (internal/version); without it the build says X.Y.Z-dev. Declared after the downloads, whose layers it must not change.
 ARG REVISION=
+# The build secret update_check_key (docker.yml, a release tag only) is this release's key for the daily update check.
+# maskkey writes it into the source under fresh random bytes: it is in no build log, in no layer or history of the image
+# and not readable in the binary (docs/update-check.md says what that is worth). Without it the build works and never
+# asks for updates.
+RUN --mount=type=secret,id=update_check_key go run ./internal/updatecheck/maskkey /run/secrets/update_check_key internal/updatecheck/key_release.go
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/mutex-solutions/proxcloud/internal/version.revision=${REVISION}" -o /out/proxcloud-api ./cmd/api
 # The load balancer controller of the managed clusters (cmd/lb-controller): a second binary of this image, so it has no
 # image, tag or workflow of its own and runs the portal's version. The cluster chart starts it by its command.

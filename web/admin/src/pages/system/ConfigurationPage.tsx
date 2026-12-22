@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ImageIcon } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { UpdateCheckCard } from "@/components/layout/UpdateCheck"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -510,6 +511,8 @@ export default function ConfigurationPage() {
             )}
           </CardContent>
         </Card>
+
+        <UpdateCheckCard />
 
         <Card>
           <CardHeader>

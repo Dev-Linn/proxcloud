@@ -64,6 +64,9 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
             # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
             ("ARG", "REVISION="),
+            # The key of the update check comes as a build secret, never as an ARG, and is masked before the compile.
+            ("RUN", "--mount=type=secret,id=update_check_key go run ./internal/updatecheck/maskkey "
+             "/run/secrets/update_check_key internal/updatecheck/key_release.go"),
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
              '-ldflags="-s -w -X github.com/mutex-solutions/proxcloud/internal/version.revision=${REVISION}" '
              '-o /out/proxcloud-api ./cmd/api'),

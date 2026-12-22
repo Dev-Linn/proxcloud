@@ -32,4 +32,7 @@ dist/
 /proxcloud-api
 /lb-controller
 
+# The masked key of a release, written inside the image build only (internal/updatecheck/maskkey).
+/internal/updatecheck/key_release.go
+
 __pycache__/

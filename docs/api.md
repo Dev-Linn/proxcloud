@@ -2164,6 +2164,15 @@ stays open and silent, so a proxy that buffered the answer would hold that event
 until the client gives up waiting (`TestMCPAnswersAreNotHeldByAProxy`). No
 keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 
+`GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
+[update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
+`endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
+`{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
+`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+installation's id.
+
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys
 page, "MCP endpoint") checks whether `/mcp` is usable from outside. The API asks
 its own public URL (`PROXCLOUD_SELF_API_BASE_URL`) as a client does, so every

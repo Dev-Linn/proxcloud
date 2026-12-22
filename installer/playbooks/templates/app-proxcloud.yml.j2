@@ -28,6 +28,7 @@ spec:
             api: {{ pc_url_api }}
             ui: {{ pc_url_app }}
             admin: {{ pc_url_admin }}
+          updateCheck: {{ pc.update_check | to_json }}
           jobs:
             schedulerEnabled: {{ pc.jobs.scheduler_enabled | to_json }}
             debugTriggers: {{ pc.jobs.debug_triggers | to_json }}

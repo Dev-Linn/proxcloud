@@ -28,6 +28,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/providerattach"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
+	"github.com/mutex-solutions/proxcloud/internal/updatecheck"
 	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -124,6 +125,8 @@ type Handler struct {
 	durableValidate      func(*durablejobs.Job) error
 	// templateUpdates is the GHCR template update service (SetTemplateUpdates; nil → 503).
 	templateUpdates *templateupdates.Service
+	// updateCheck is the daily update check (SetUpdateCheck; nil → 503).
+	updateCheck *updatecheck.Checker
 	// sandboxClusterFor reads a sandbox provider's prepull DaemonSets (templateupdates_sandbox.go).
 	sandboxClusterFor func(es *externalservice.ExternalService) (SandboxCluster, error)
 	// providerAttach is the bulk attach of a provider to existing projects (SetProviderAttach; nil → 503); canAttach
@@ -439,6 +442,7 @@ func (h *Handler) Routes(r chi.Router) {
 		// applied by deploy/seed, and the FE never calls it). Removing the routes closes the
 		// unauthenticated setup-tampering surface entirely. The status GET stays (registered above).
 		h.routeHmacKey(r)
+		h.routeUpdateCheck(r)
 		h.routeMCPReach(r) // whether /mcp is usable from outside (mcpreach.go)
 		h.routeInstanceMetadata(r)
 

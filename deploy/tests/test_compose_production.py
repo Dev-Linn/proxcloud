@@ -546,6 +546,13 @@ class ComposeFileTests(unittest.TestCase):
         # written, the last one of the line.
         self.assertIn("-u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key",
                       script)
+        # The update check is on unless .env says otherwise. DO_NOT_TRACK stays out of the drop list: exported in the
+        # calling shell it can only turn the check off.
+        for variable, value in (("PROXCLOUD_UPDATE_CHECK", "${UPDATE_CHECK:-on}"), ("DO_NOT_TRACK", "${DO_NOT_TRACK:-}"),
+                                ("PROXCLOUD_INSTALL_METHOD", "compose")):
+            self.assertEqual(re.findall(r"(?m)^      %s: (.+)$" % variable, self.text), [value])
+        self.assertIn(" -u UPDATE_CHECK ", script)
+        self.assertNotIn("-u DO_NOT_TRACK", script)
         # Still not configurable here: they keep the API's own default (off).
         for variable in ("PROXCLOUD_JOBS_DEBUG_TRIGGERS", "PROXCLOUD_TEMPLATE_UPDATES_SANDBOX_ENABLED"):
             self.assertNotIn(variable, self.text)
@@ -770,6 +777,8 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG"], "follow")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_DIGEST"], "")
         self.assertEqual(api["PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY"], "")
+        self.assertEqual((api["PROXCLOUD_UPDATE_CHECK"], api["DO_NOT_TRACK"], api["PROXCLOUD_INSTALL_METHOD"]),
+                         ("on", "", "compose"))
         self.assertEqual(services["keycloak"]["environment"]["KC_HOSTNAME"], "https://id.cloud.example.com")
         config = services["keycloak-config"]["environment"]
         self.assertEqual(config["PROXCLOUD_SELF_ADMIN_BASE_URL"], "https://admin.cloud.example.com")

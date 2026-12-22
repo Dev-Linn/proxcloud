@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils"
 import SearchModal from "@/components/search-modal"
 import { ConsoleVersion } from "./ConsoleVersion"
 import { SETUP_READ_PERMS } from "@/pages/setup/common"
+import { NewerVersion, UpdateCheckNotice } from "./UpdateCheck"
 
 // Mirrors the OLD admin's structure: Dashboard · Client Area (users → cloud
 // resources, in the old sidebar order) · System (the old Settings areas).
@@ -198,6 +199,7 @@ export function AdminShell() {
             </SidebarGroup>
           ))}
         </SidebarContent>
+        <NewerVersion />
         <ConsoleVersion version={me?.version} />
       </Sidebar>
 
@@ -258,6 +260,7 @@ export function AdminShell() {
         <SearchModal groups={visibleGroups} open={searchOpen} onOpenChange={setSearchOpen} />
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
+            <UpdateCheckNotice />
             <Outlet />
           </div>
         </main>

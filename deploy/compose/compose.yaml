@@ -269,6 +269,11 @@ services:
       # Off: an upgrade run of the platform checks for a machine rollout before the cluster chart syncs
       # (docs/managed-services.md, "Upgrade between BOMs").
       PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE: ${PLATFORM_SKIP_ROLLOUT_GATE:-false}
+      # The daily update check (docs/update-check.md): on (default), off, or log (printed to the API's log, not sent).
+      # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request.
+      PROXCLOUD_UPDATE_CHECK: ${UPDATE_CHECK:-on}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-}
+      PROXCLOUD_INSTALL_METHOD: compose
       # The sandbox flag and the debug triggers flag stay at their defaults (off). Only the debug
       # triggers flag mounts the unauthenticated job triggers (POST /debug/...) on the management
       # port 8081, the scheduler does not: from the first release after v0.6.0, and

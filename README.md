@@ -150,6 +150,7 @@ sign-in. The managed services run on Kubernetes clusters that the platform build
 | [Onboarding](docs/onboarding.md) | One Proxmox node to the first customer workloads, chapter by chapter |
 | [Onboarding with an agent](docs/onboarding-with-an-agent.md) | The same path driven by an agent through the API and MCP tools |
 | [Configuration](docs/configuration.md) | The main configuration reference: `application.yml` keys and the environment variables that override them |
+| [Update check](docs/update-check.md) | The daily question for a newer version, which lets the project count installations: every field, and how to turn it off |
 | [Development](docs/development.md) | Building, running the stack locally and the edit/run loop |
 | [All docs](docs/README.md) | The full index |
 

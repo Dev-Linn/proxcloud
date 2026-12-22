@@ -422,6 +422,15 @@ on("DELETE /admin/integrations/:id", ({ params }) => {
 
 on("GET /admin/platform-configuration/current", () => ({ data: db.platformConfiguration }))
 
+on("GET /admin/update-check", () => ({ data: db.updateCheck }))
+
+on("PUT /admin/update-check", ({ opts }) => {
+  const { enabled, noticeDismissed } = (opts.body ?? {}) as Doc
+  if (enabled !== undefined) db.updateCheck.state = enabled ? "on" : "off"
+  if (noticeDismissed !== undefined) db.updateCheck.noticeDismissed = noticeDismissed
+  return { data: { ...db.updateCheck } }
+})
+
 on("PUT /admin/platform-configuration/:id", ({ opts }) => {
   Object.assign(db.platformConfiguration, (opts.body ?? {}) as Doc)
   return { data: db.platformConfiguration }

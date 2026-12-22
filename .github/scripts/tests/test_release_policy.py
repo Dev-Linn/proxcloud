@@ -1341,6 +1341,21 @@ class ReleaseContractTests(unittest.TestCase):
                                           "GITHUB_REF_NAME": ref, "GITHUB_SHA": "abcdef0123456789"})
                 self.assertEqual(run.returncode == 0, ok, run.stdout + run.stderr)
 
+    def test_only_a_release_of_the_api_carries_the_update_check_key(self):
+        # What the two steps do: test_update_check_key.py.
+        steps = read_yaml(".github/workflows/docker.yml")["jobs"]["build"]["steps"]
+        names = [step.get("name") for step in steps]
+        derive, build = names.index("Derive the update check key of this release"), names.index("Build")
+        check = names.index("Check the update check key of the built image")
+        self.assertEqual((steps[derive]["id"], steps[derive]["if"]),
+                         ("update-check-key", "matrix.image == 'proxcloud-api' && github.ref_type == 'tag'"))
+        self.assertEqual(steps[build]["with"]["secret-files"], "${{ steps.update-check-key.outputs.secret }}")
+        self.assertNotIn("secrets", steps[build]["with"])
+        self.assertEqual(steps[check]["if"], "matrix.image == 'proxcloud-api'")
+        self.assertLess(derive, build)
+        self.assertLess(names.index("Record the built image"), check)  # it sets LOCAL_IMAGE
+        self.assertLess(check, names.index("Push the scanned image"))
+
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]
         gate = jobs["bom-verify"]

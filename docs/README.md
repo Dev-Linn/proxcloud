@@ -34,6 +34,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   cloud, and the edit/run loop.
 - [configuration.md](configuration.md) — the full configuration contract:
   `application.yml` keys and the environment variables that override them.
+- [update-check.md](update-check.md) — the daily question for a newer version: every field it sends,
+  who receives it, and how to turn it off.
 
 ## Architecture
 

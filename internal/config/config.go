@@ -207,6 +207,15 @@ type Config struct {
 		// and at its chart bump, never re-pinned by the sync. Empty: no cluster gets a controller.
 		LBControllerImage string
 	}
+	// UpdateCheck is the daily question for the newest version (internal/updatecheck, docs/update-check.md). From the
+	// environment only.
+	UpdateCheck struct {
+		// Mode (PROXCLOUD_UPDATE_CHECK) is "on" (default), "log" (print the request, send nothing) or "off". A value
+		// that is not known is "off", and so is a DO_NOT_TRACK that is set.
+		Mode string
+		// Method (PROXCLOUD_INSTALL_METHOD, set by the chart and the Compose file) is "compose", "helm" or "unknown".
+		Method string
+	}
 	LogLevel string
 }
 
@@ -381,6 +390,12 @@ func Load() (*Config, error) {
 		c.CSIGateway.CAFile = c.CSIGateway.TLSCert
 	}
 
+	c.UpdateCheck.Mode = updateCheckMode(os.Getenv("PROXCLOUD_UPDATE_CHECK"), os.Getenv("DO_NOT_TRACK"))
+	c.UpdateCheck.Method = "unknown"
+	if m := os.Getenv("PROXCLOUD_INSTALL_METHOD"); m == "compose" || m == "helm" {
+		c.UpdateCheck.Method = m
+	}
+
 	c.LogLevel = strings.ToUpper(firstNonEmpty(k.String("logging.level.root"), "INFO"))
 
 	return c, nil
@@ -491,6 +506,22 @@ func (c *Config) SharedRealm() bool {
 		return false
 	}
 	return main == strings.TrimRight(c.Auth.Admin.IssuerURI, "/") || main == strings.TrimRight(c.Auth.AdminAPI.IssuerURI, "/")
+}
+
+// updateCheckMode never fails the start: whoever writes something unexpected here most likely wants no request.
+func updateCheckMode(value, doNotTrack string) string {
+	switch strings.ToLower(strings.TrimSpace(doNotTrack)) {
+	case "", "0", "false":
+	default:
+		return "off"
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "on", "true", "1", "yes":
+		return "on"
+	case "log":
+		return "log"
+	}
+	return "off"
 }
 
 func boolEnv(key string) bool {

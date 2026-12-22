@@ -71,6 +71,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
+| `update-receiver/**` (the receiver of the [update check](update-check.md)) | `update-receiver` | none | filesystem |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
@@ -768,6 +769,29 @@ secrets alone will not be consumed without a workflow change. Secrets masking is
 best-effort and does not sanitize artifacts, substrings or transformed values.
 The OS manifest intentionally exports only `os`, `built`, `version`.
 
+`docker.yml` reads one repository secret, `UPDATE_CHECK_MASTER`: the master key of the daily
+[update check](update-check.md), which only this workflow and the receiver hold. On a `v*` tag
+`.github/scripts/update_check_key.py` derives the key of that one release, HMAC-SHA256(master key,
+version without the `v`), and only that key goes into the API's build, as a build secret:
+
+- `internal/updatecheck/maskkey` writes it into the source under random bytes that are new in every
+  build, so it is in no build log, no layer, label, environment or history, and not readable in the
+  binary. Whoever takes the program apart can still get it; it is worth that one version.
+- Before the push, a step asks the built image to sign and checks the version and the signature. It
+  then searches every layer and the image's configuration for the key and the master key, as bytes,
+  hexadecimal and base64. A build that is no release must have no key.
+- Without the secret a release builds with a warning and never sends the request.
+
+To set it:
+
+- `openssl rand -hex 32` makes the master key. The receiver ([its guide](../update-receiver/README.md))
+  holds the same value.
+- Add the secret last, when the receiver answers under its host: a release has the host and its key
+  compiled in.
+- A key taken out of one release needs no new master key: the receiver switches that version off.
+  Change the master key only when it leaked itself. Every older release then stops being counted and
+  no longer hears of a newer version.
+
 ## Hosted versus privileged self-hosted runners
 
 Standard hosted runners for public repositories do not consume the private-repo
@@ -896,7 +920,8 @@ A pull request that aims at the self-hosted runners on purpose is closed, and th
 `.github/scripts/tests/test_ci_outside.py` (job `installer`) reads every workflow file and fails when a
 workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
 `workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
-runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` or has a
+runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` (one exact
+exception: `UPDATE_CHECK_MASTER` in `docker.yml`, only in the expression that asks for a tag first) or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
 dispatch, the schedule and its one push filter. In every workflow, a job whose token may write (a `write`

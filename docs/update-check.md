@@ -1,0 +1,135 @@
+# The update check
+
+Once a day a ProxCloud portal asks the project for the newest version. Two things come of it:
+
+- the operator console shows one quiet line when a newer version exists. Nothing is ever downloaded or installed;
+- the project learns how many installations run and how that number grows. Counting is all it is for.
+
+It is **on by default**, from the first release that has it, and it is easy to [turn off](#turn-it-off). Off means no
+request at all. Customers see nothing of it.
+
+## What is sent
+
+One `GET` request, to `https://updates.mutex.solutions/v1/check`:
+
+| Field | Example | What it is |
+|---|---|---|
+| `method` (query) | `helm` | How the portal was installed: `compose`, `helm` or `unknown` |
+| `X-Client-Session` | `3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34` | The installation id: a random UUID, made once and kept in the portal's database. It is not derived from anything of the site |
+| `X-Client-Version` | `0.17.0` | The version of the portal |
+| `X-Request-Time` | `1798000000` | The time of the request, in Unix seconds |
+| `X-Request-Id` | 64 hex characters | A random number, new in every request |
+| `X-Request-Token` | 64 hex characters | A signature over the id, the time and the random number (HMAC-SHA256, with the key of the release) |
+| `User-Agent`, `Accept` | `ProxCloud`, `application/json` | Constants |
+
+HTTP itself adds `Host` (the receiver's name) and, on HTTP/1.1, `Connection: close`. There is no body and no cookie, and a
+redirect is not followed. A test compares the whole request with this list (`test/integration/update_check_test.go`).
+
+**Never sent:** your domain, host names or IP addresses; e-mail addresses; names of users, organizations, projects,
+servers, pools or clusters; URLs; how many of anything you have; what anybody does in the portal.
+
+The operator console shows the exact request of your portal, id included: **System → Platform → Update check**.
+
+## When
+
+- **Not in the first 24 hours.** The clock starts when a version that has the update check first starts, on a new
+  installation and on an upgraded one. Until then the operator console shows a notice with the exact request and a
+  "Turn off" button. A restart does not start the 24 hours again.
+- Then **once every 24 hours**, plus up to 30 minutes at random and up to 10 minutes until a replica looks. It is one
+  request per installation, whatever the number of API replicas.
+- A request ends after 10 seconds at the latest. When it fails there is no retry before the next day, and the API writes
+  one log line, not one a day.
+- It never delays the start of the API or a request of a user.
+
+## The installation id
+
+The id is in the portal's database and nowhere else. A restart, a container that is replaced, a pod that moves to another
+node, more or fewer replicas and an upgrade to another image all keep it, and all of them together send one request a day.
+Only a new database makes a new id. A test holds this (`TestUpdateCheckIDOutlivesProcessesAndReleases`).
+
+- Turning the check off and on again keeps the id, because a new one would count your installation twice.
+- For a new id, delete the row and restart the API; the 24 hours start again:
+
+  ```sql
+  DELETE FROM "updateCheck";
+  ```
+
+- A site that is off from its first start has no id.
+- A copy of the database has the same id as the original, and the two count as one.
+
+## Turn it off
+
+Any one of these is enough:
+
+| Where | How |
+|---|---|
+| Operator console | **System → Platform → Update check**, or "Turn off" in the notice |
+| Docker Compose | `UPDATE_CHECK=off` in `.env`, then `docker compose up -d api` in the directory of that file |
+| Helm | `api.updateCheck: "off"` |
+| Installer | `update_check: "off"` in the site's configuration |
+| Environment of the API | `PROXCLOUD_UPDATE_CHECK=off` |
+| Environment of the API | `DO_NOT_TRACK=1` (Compose: in `.env`, then the same command; Helm: `api.extraEnv`). It wins over every other setting |
+
+With Compose, `docker compose restart api` is not enough: it starts the old container again, with the old setting. The
+console shows what is in force.
+
+A value of `PROXCLOUD_UPDATE_CHECK` that the API does not know also means off. When the environment turns the check off,
+the console cannot turn it on. A request that is already on its way when you use the switch ends within 10 seconds.
+
+**Log mode.** `PROXCLOUD_UPDATE_CHECK=log` (`UPDATE_CHECK=log`, `api.updateCheck: "log"`) writes the request to the API's
+log when the API starts, and sends nothing. It is set in the same places and takes effect in the same way.
+
+## Builds that never ask
+
+The request is signed with a key that only the published images of a release (`v*` tags) hold. A build of your own, a
+fork and a development image have no key and send nothing. That includes the images the installer builds
+(`images.build`, the default), which show the version of the release when the checkout is at its tag.
+
+`proxcloud-api update-check` prints the version, whether the build has a key (never the key) and an example of the request
+it would send. It needs no database and no network.
+
+## What the signature is worth
+
+It makes false installations expensive, not impossible, so the count is an estimate:
+
+- Every release has a key of its own, derived from a master key and the version. The master key is in no image.
+- The build stores the key masked with random bytes and spread over the binary, so that a search of the image does not find
+  it. The portal puts it together when it signs a request. The portal has to be able to do that, so somebody who takes the
+  program apart can do it too. That key works for that one version, and the receiver can switch it off.
+- The receiver counts a new id only when it comes back on another day, takes a limited number of new ids an hour, and keeps
+  a sudden jump of new ids of one version out of the count until a person has looked at it.
+
+## What the receiver does with it
+
+The receiver is open source, in [`update-receiver/`](../update-receiver/README.md) of this repository: a Cloudflare Worker
+with a small database.
+
+| Kept | Content | For how long |
+|---|---|---|
+| One row per installation | A hash of the id (with a secret of the receiver), first and last time seen, first and current version, install method | Until 90 days after the last request |
+| One row per day | How many installations were active and how many were new | For good |
+| One row per jump | The day, the version and how many new ids it had | For good |
+| One row per hour | How many new ids came | A day or two |
+
+- **No address.** The receiver's code does not read, store or log the address a request comes from, or a location. Its
+  logs are switched off. Cloudflare, which runs the network, sees the connecting address, as it does for every site it
+  serves.
+- A deleted row can still be recovered from the database's own backup at Cloudflare for 7 days (30 on a paid plan).
+- Only totals can be read from the outside, and only by the project. A version or an install method with fewer than five
+  installations is folded into "other".
+
+## What the portal does with the answer
+
+The answer is treated as text from a stranger: at most 4 KB, a plain `X.Y.Z` version, and exactly the address of that
+version under `https://github.com/mutex-solutions/proxcloud/releases/`. Anything else is dropped. The portal keeps the
+version number only.
+
+## When it does not get through
+
+**System → Platform → Update check** shows the last result.
+
+- **Not reached**: the API has no way to the internet. That is fine; nothing depends on the check. An API behind a proxy
+  uses `HTTPS_PROXY` and `NO_PROXY` of its environment. Other outbound calls of the API read the same two variables, so
+  list your Proxmox, Keycloak and services addresses in `NO_PROXY`.
+- **HTTP 401**: the clock of the API is more than an hour off.
+- **HTTP 409**: the clock of the API went back to before its last request, or another portal runs on a copy of this database.

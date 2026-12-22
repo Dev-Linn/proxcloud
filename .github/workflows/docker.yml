@@ -40,8 +40,10 @@ name: docker
 #
 # The required check is docker-gate: every job of this file but `release-issues`, judged by ci_changes.py gate.
 #
-# Auth is the built-in GITHUB_TOKEN (packages: write / contents: write) — no
-# external secrets.
+# Auth is the built-in GITHUB_TOKEN (packages: write / contents: write). The one other secret is
+# UPDATE_CHECK_MASTER, from which each release gets its own key for the daily update check (docs/update-check.md): read
+# on a tag only, by update_check_key.py only, and never passed to a build (test_ci_outside.py holds the expression to
+# the letter).
 on:
   push:
     branches:
@@ -214,6 +216,14 @@ jobs:
             echo "tag=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
+      # The build gets the key of its own release, never the master key it is derived from.
+      - name: Derive the update check key of this release
+        id: update-check-key
+        if: matrix.image == 'proxcloud-api' && github.ref_type == 'tag'
+        env:
+          UPDATE_CHECK_MASTER: ${{ github.ref_type == 'tag' && secrets.UPDATE_CHECK_MASTER || '' }}
+        run: python3 .github/scripts/update_check_key.py derive "$RUNNER_TEMP/update-check-key"
+
       # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
       # the one that passed the scan (the gate checks the scanned image ID).
       - name: Build
@@ -225,6 +235,8 @@ jobs:
           # REVISION: what the API shows as its version (internal/version). The consoles read it from the API: in their
           # own bundles, which anybody can fetch, it would tell the version to people who are not signed in.
           build-args: ${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && github.ref_name || github.sha) || matrix.build-args }}
+          # Empty for every image but the API of a release: that build works and never asks for updates.
+          secret-files: ${{ steps.update-check-key.outputs.secret }}
           load: true
           provenance: false
           # Fresh OS packages in every build, the tag's included. The final stage of each Dockerfile is named
@@ -275,6 +287,14 @@ jobs:
           echo "version $got"
           # shellcheck disable=SC2053 # the right side is a pattern
           [[ "$got" == $want ]] || { echo "::error::the image says version '$got', want '$want'"; exit 1; }
+
+      # Before the push: a release signs with its own key and nobody can read that key in the image, and no other build
+      # has one.
+      - name: Check the update check key of the built image
+        if: matrix.image == 'proxcloud-api'
+        env:
+          UPDATE_CHECK_MASTER: ${{ github.ref_type == 'tag' && secrets.UPDATE_CHECK_MASTER || '' }}
+        run: python3 .github/scripts/update_check_key.py check "$LOCAL_IMAGE"
 
       - name: Download and verify official Trivy release before extracting binary
         run: |

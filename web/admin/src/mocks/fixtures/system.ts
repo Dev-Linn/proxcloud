@@ -413,6 +413,25 @@ export const platformConfiguration: Doc = {
   ],
 }
 
+// The notice is dismissed and nothing is newer, so no other page shows it.
+export const updateCheck: Doc = {
+  state: "on",
+  endpoint: "https://updates.mutex.solutions/v1/check?method=helm",
+  headers: {
+    Accept: "application/json",
+    "User-Agent": "ProxCloud",
+    "X-Client-Session": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34",
+    "X-Client-Version": "0.17.0",
+    "X-Request-Id": "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234",
+    "X-Request-Time": "1798000000",
+    "X-Request-Token": "f67577e8dba4198b07915a73ebf6a9f6d78e85945795da17477f10d7db34e526",
+  },
+  nextAt: "2026-12-24T09:12:00Z",
+  lastAt: "2026-12-23T09:04:00Z",
+  lastResult: "ok",
+  noticeDismissed: true,
+}
+
 export const billingConfiguration: Doc = {
   id: "billcfg-0001",
   name: "Example Cloud Billing",

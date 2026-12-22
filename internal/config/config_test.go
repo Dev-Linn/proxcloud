@@ -154,3 +154,33 @@ func TestTemplateUpdatesCatalogRegistry(t *testing.T) {
 	// dependency runs the other way (it is covered by
 	// TestNewCatalogReaderMirror in internal/templateupdates).
 }
+
+func TestUpdateCheckFromTheEnvironment(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	for _, c := range []struct{ value, doNotTrack, method, mode, wantMethod string }{
+		{"", "", "", "on", "unknown"},
+		{"on", "", "helm", "on", "helm"},
+		{"TRUE", "0", "compose", "on", "compose"},
+		{"1", "false", "Helm", "on", "unknown"},
+		{"yes", "", "site-7", "on", "unknown"},
+		{"Log", "", "", "log", "unknown"},
+		{"off", "", "", "off", "unknown"},
+		{"false", "", "", "off", "unknown"},
+		{"0", "", "", "off", "unknown"},
+		{"disabled", "", "", "off", "unknown"}, // not known: off
+		{"on", "1", "helm", "off", "helm"},     // DO_NOT_TRACK wins
+		{"log", "true", "", "off", "unknown"},
+		{"", "yes", "", "off", "unknown"},
+	} {
+		t.Setenv("PROXCLOUD_UPDATE_CHECK", c.value)
+		t.Setenv("DO_NOT_TRACK", c.doNotTrack)
+		t.Setenv("PROXCLOUD_INSTALL_METHOD", c.method)
+		got, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.UpdateCheck.Mode != c.mode || got.UpdateCheck.Method != c.wantMethod {
+			t.Errorf("%+v: got %+v", c, got.UpdateCheck)
+		}
+	}
+}

@@ -1,0 +1,3 @@
+# What wrangler leaves behind: a local database, the account it signed in to, local secrets.
+.wrangler/
+.dev.vars*

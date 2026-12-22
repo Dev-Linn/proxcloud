@@ -124,6 +124,15 @@ class ChartTests(unittest.TestCase):
         for value in (0, 17):
             render({"api": {"jobs": {"workerConcurrency": value}}}, error="1..16")
 
+    def test_update_check_reaches_the_api_as_a_string(self):
+        # A bare on or off is a YAML boolean; the API reads true and false as on and off.
+        for values, want in ((None, "on"), ({"api": {"updateCheck": "off"}}, "off"),
+                             ({"api": {"updateCheck": False}}, "false"), ({"api": {"updateCheck": "log"}}, "log")):
+            with self.subTest(values=values):
+                env = api_env(render(values))
+                self.assertEqual(env["PROXCLOUD_UPDATE_CHECK"]["value"], want)
+                self.assertEqual(env["PROXCLOUD_INSTALL_METHOD"]["value"], "helm")
+
     def test_legacy_retained_cr_annotations_and_exact_spec(self):
         spec = {"replicas": 3, "image": "rabbitmq:3-management", "persistence": {"storage": "20Gi"},
                 "rabbitmq": {"additionalConfig": "cluster_partition_handling = pause_minority"}}

@@ -64,7 +64,7 @@ export async function recordCalls(page: Page, overrides: Record<string, unknown>
       if (!(key in ov)) {
         // Keep the answered envelope: a spec can assert on what a GET returned.
         const p = dispatch(path, opts)
-        p.then((env: any) => { rec.response = env?.data }).catch(() => undefined)
+        p.then((env: any) => { rec.response = env?.data }, () => { rec.response = undefined })
         return p
       }
       const fail = (ov[key] as { apiError?: { status: number; message: string; details?: Record<string, unknown> } } | null)?.apiError

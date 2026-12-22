@@ -136,6 +136,10 @@ spec:
               value: {{ . | quote }}
             {{- end }}
             {{- end }}
+            - name: PROXCLOUD_UPDATE_CHECK
+              value: {{ .Values.api.updateCheck | quote }}
+            - name: PROXCLOUD_INSTALL_METHOD
+              value: helm
             {{- if .Values.api.jobs.schedulerEnabled }}
             - name: PROXCLOUD_JOBS_SCHEDULER_ENABLED
               value: "true"

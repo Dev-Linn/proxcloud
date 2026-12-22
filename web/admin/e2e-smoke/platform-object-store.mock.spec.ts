@@ -26,6 +26,18 @@ async function open(page: Page, preset: string, status?: object, objectStore?: o
   await recordCalls(page)
   await navigate(page, "/platform")
   await expect(button(page, "Save settings")).toBeVisible()
+  // The page shows while it still reads the installation once more. A test that changes the mock's state "meanwhile"
+  // must come after that read, or the page knows: no read open, and none new since the look before.
+  let seen = -1
+  await expect.poll(async () => {
+    const [reads, open] = await page.evaluate(() => {
+      const all = (window as unknown as { __calls: object[] }).__calls
+      return [all.length, all.filter((c) => !("response" in c)).length]
+    })
+    const settled = open === 0 && reads === seen
+    seen = reads
+    return settled
+  }, { intervals: [300], timeout: 30_000 }).toBe(true)
 }
 
 const saves = async (page: Page) => (await calls(page, "PUT", /\/installations\/pi-[0-9a-f]+$/)).map((c) => c.body)

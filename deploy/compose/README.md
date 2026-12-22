@@ -377,6 +377,21 @@ TEMPLATE_UPDATES_CATALOG_REGISTRY=      # v0.15.3: a mirror host serving the sam
 
 With `proxcloud-up.sh`, an exported shell variable of the same name does not reach Compose: only `.env` decides.
 
+### Update check
+
+Once a day the API asks the ProxCloud project for the newest version, and the request lets the project count
+installations. It is on by default, and the first request leaves 24 hours after the first start at the earliest.
+[The update check](../../docs/update-check.md) names every field. To turn it off, use the switch in the operator
+console (System, Platform) or write one of these to `.env` and run `docker compose up -d api` in this directory
+(`docker compose restart api` keeps the old setting):
+
+```sh
+UPDATE_CHECK=off      # no request at all; "log" prints the request to the API's log and sends nothing
+DO_NOT_TRACK=1        # the same as off
+```
+
+An API that reaches the internet only through a proxy needs `HTTPS_PROXY` in its environment (a Compose override file).
+
 ## Operate
 
 ```sh
@@ -542,6 +557,7 @@ Written by the script; change them by re-running `install` with flags.
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
 | `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
+| `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
