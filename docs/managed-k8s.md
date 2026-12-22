@@ -235,6 +235,10 @@ since creation began, the answer is `409` without `Retry-After`: `The kubeconfig
 Stop automatic retries. A slow cluster can still finish creating after that window. Once both objects are available,
 the download returns `200` with the kubeconfig.
 
+`ROTATE_KUBECONFIG` follows the same retry rules when either object is missing. Once both exist, Kamaji can
+accept the request even while the control plane is starting. The action returns `200` with `ROTATING` on acceptance,
+including when a rotation is already pending.
+
 ### Deletion and orphan finalization
 
 Delete removes the Application; the resources finalizer makes ArgoCD cascade the

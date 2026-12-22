@@ -152,6 +152,18 @@ func kamajiPruneMachineDeployments(ctx context.Context, ks *kamaji.Service, proj
 	}
 }
 
+func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource, err error) {
+	if errors.Is(err, kamaji.ErrKubeconfigNotReady) {
+		if kamaji.KubeconfigPending(cr.Data, cr.CreatedAt) {
+			w.Header().Set("Retry-After", "10")
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The control plane is still being created. Try again in a moment.")
+		} else {
+			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The kubeconfig is unavailable. Contact the operator.").WithCause(err)
+		}
+	}
+	h.fail(w, err)
+}
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -180,16 +192,8 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 	switch action {
 	case "GET_KUBECONFIG":
 		kc, err := ks.AdminKubeconfig(r.Context(), proj.ID, cr.ExternalID)
-		if errors.Is(err, kamaji.ErrKubeconfigNotReady) {
-			if kamaji.KubeconfigPending(cr.Data, cr.CreatedAt) {
-				w.Header().Set("Retry-After", "10")
-				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The control plane is still being created. Try again in a moment.")
-			} else {
-				err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The kubeconfig is unavailable. Contact the operator.").WithCause(err)
-			}
-		}
 		if err != nil {
-			h.fail(w, err)
+			h.failKubeconfig(w, cr, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": map[string]any{"kubeconfig": string(kc)}})
@@ -304,7 +308,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 
 	case "ROTATE_KUBECONFIG":
 		if err := ks.RotateKubeconfig(r.Context(), proj.ID, cr.ExternalID); err != nil {
-			h.fail(w, err)
+			h.failKubeconfig(w, cr, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "ROTATING"})

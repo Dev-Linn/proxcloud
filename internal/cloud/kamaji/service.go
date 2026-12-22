@@ -528,6 +528,10 @@ func (s *Service) gcNamespace(ctx context.Context, ns string) error {
 // ErrKubeconfigNotReady means the control plane or its generated Secret is absent.
 var ErrKubeconfigNotReady = errors.New("kamaji: admin kubeconfig not ready")
 
+func missingKubeconfigObject(clusterID, object string) error {
+	return fmt.Errorf("%w: cluster %s: missing %s", ErrKubeconfigNotReady, clusterID, object)
+}
+
 // AdminKubeconfig fetches the cluster's admin kubeconfig from the Kamaji-generated secret —
 // read-on-demand, streamed to the caller, NEVER stored in proxcloud (plan D5).
 func (s *Service) AdminKubeconfig(ctx context.Context, projectID, clusterID string) ([]byte, error) {
@@ -537,14 +541,14 @@ func (s *Service) AdminKubeconfig(ctx context.Context, projectID, clusterID stri
 		return nil, err
 	}
 	if tcp == nil {
-		return nil, fmt.Errorf("%w: cluster %s: missing control plane", ErrKubeconfigNotReady, clusterID)
+		return nil, missingKubeconfigObject(clusterID, "control plane")
 	}
 	data, err := s.api.GetSecretData(ctx, ns, adminKubeconfigSecret(tcp, clusterID))
 	if err != nil {
 		return nil, err
 	}
 	if data == nil {
-		return nil, fmt.Errorf("%w: cluster %s: missing secret", ErrKubeconfigNotReady, clusterID)
+		return nil, missingKubeconfigObject(clusterID, "secret")
 	}
 	// The secret holds the kubeconfig under "admin.conf" (kamaji convention); fall back to the
 	// single value if the key differs across kamaji versions.
@@ -618,10 +622,14 @@ func (s *Service) RotateKubeconfig(ctx context.Context, projectID, clusterID str
 		return err
 	}
 	if tcp == nil {
-		return fmt.Errorf("kamaji: cluster %s: control plane not found (still provisioning?)", clusterID)
+		return missingKubeconfigObject(clusterID, "control plane")
 	}
-	return s.api.AnnotateSecret(ctx, ns, adminKubeconfigSecret(tcp, clusterID),
+	err = s.api.AnnotateSecret(ctx, ns, adminKubeconfigSecret(tcp, clusterID),
 		map[string]string{"certs.kamaji.clastix.io/rotate": ""})
+	if kamajik8s.NotFound(err) {
+		return missingKubeconfigObject(clusterID, "secret")
+	}
+	return err
 }
 
 // adminKubeconfigSecret is the Kamaji admin-kubeconfig secret for a control plane: `<tcp>-admin-

@@ -45,14 +45,24 @@ func (k *kubeconfigAPI) ListTenantControlPlanes(context.Context, string, string)
 func (k *kubeconfigAPI) GetSecretData(context.Context, string, string) (map[string][]byte, error) {
 	return k.secret, k.secretErr
 }
+func (k *kubeconfigAPI) AnnotateSecret(context.Context, string, string, map[string]string) error {
+	if k.secretErr != nil {
+		return k.secretErr
+	}
+	if k.secret == nil {
+		return &kamajik8s.APIError{Status: 404, Message: "secret not found"}
+	}
+	return nil
+}
 
 func TestKubeconfigWhileCreating(t *testing.T) {
 	db := freshPG(t)
+	rows := cloud.NewRepo(db)
 	kube := &kubeconfigAPI{}
 	orgs, bills, users := org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db)
 	es := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	h := project.NewHandler(project.NewService(project.NewRepo(db), orgs, bills, users, nil), project.NewPolicy(org.NewPolicy(orgs)),
-		org.NewService(orgs, bills, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), bills, cloud.NewRepo(db), es, nil, nil, "r1")
+		org.NewService(orgs, bills, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), bills, rows, es, nil, nil, "r1")
 	h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
 	})
@@ -79,6 +89,7 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	}
 	const path = "/api/v1/project/p1/cloud/row/action"
 	const action = `{"action":"GET_KUBECONFIG"}`
+	const rotate = `{"action":"ROTATE_KUBECONFIG"}`
 	const message = "The control plane is still being created. Try again in a moment."
 	errorLog := func(t *testing.T) *bytes.Buffer {
 		var logs bytes.Buffer
@@ -90,12 +101,14 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	checkRetry := func(t *testing.T, stage string) {
 		t.Helper()
 		logs := errorLog(t)
-		w := post(path, action)
-		var env struct{ Errors struct{ Message string } }
-		if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 409 || env.Errors.Message != message || w.Header().Get("Retry-After") != "10" {
-			t.Errorf("%s: REST %d %s, Retry-After %q; want 409 and 10", stage, w.Code, w.Body, w.Header().Get("Retry-After"))
+		for _, body := range []string{action, rotate} {
+			w := post(path, body)
+			var env struct{ Errors struct{ Message string } }
+			if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 409 || env.Errors.Message != message || w.Header().Get("Retry-After") != "10" {
+				t.Errorf("%s: %s REST %d %s, Retry-After %q; want 409 and 10", stage, body, w.Code, w.Body, w.Header().Get("Retry-After"))
+			}
 		}
-		w = post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_kubeconfig","arguments":{"id":"p1","resourceId":"row"}}}`)
+		w := post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_kubeconfig","arguments":{"id":"p1","resourceId":"row"}}}`)
 		var rpc struct {
 			Result struct {
 				IsError bool
@@ -111,7 +124,7 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 		}
 	}
 	t.Run("unknown age", func(t *testing.T) { checkRetry(t, "missing control plane") })
-	if _, err := db.C("cloudResource").SetByID(context.Background(), "row", pgdoc.M{"createdAt": time.Now()}, nil); err != nil {
+	if _, err := db.C("cloudResource").SetByID(context.Background(), "row", pgdoc.M{"createdAt": time.Now().Add(-time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("new cluster", func(t *testing.T) { checkRetry(t, "missing control plane") })
@@ -125,20 +138,32 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 200 || env.Data.Result.Kubeconfig != "example-config" {
 		t.Fatalf("ready: %d %s, want 200 with kubeconfig", w.Code, w.Body)
 	}
+	// Kamaji can accept the annotation before the control plane is Ready and again while rotation is pending.
+	for _, stage := range []string{"still provisioning", "rotation already requested"} {
+		w := post(path, rotate)
+		var env struct{ Data struct{ Result string } }
+		if json.Unmarshal(w.Body.Bytes(), &env) != nil || w.Code != 200 || env.Data.Result != "ROTATING" || w.Header().Get("Retry-After") != "" {
+			t.Errorf("%s: %d %s, want 200 ROTATING", stage, w.Code, w.Body)
+		}
+	}
 
-	checkFailure := func(path string, status int) {
+	checkFailure := func(path string, status int, bodies ...string) {
 		t.Helper()
-		w := post(path, action)
-		if w.Code != status || w.Header().Get("Retry-After") != "" {
-			t.Errorf("%s: %d %s, Retry-After %q; want %d without retry", path, w.Code, w.Body, w.Header().Get("Retry-After"), status)
+		for _, body := range bodies {
+			w := post(path, body)
+			if w.Code != status || w.Header().Get("Retry-After") != "" {
+				t.Errorf("%s %s: %d %s, Retry-After %q; want %d without retry", path, body, w.Code, w.Body, w.Header().Get("Retry-After"), status)
+			}
 		}
 	}
 	kube.secret = map[string][]byte{}
-	checkFailure(path, 500)
+	checkFailure(path, 500, action)
 	kube.secret, kube.secretErr = nil, &kamajik8s.APIError{Status: 403, Message: "forbidden"}
-	checkFailure(path, 500)
+	checkFailure(path, 500, action, rotate)
+	kube.secretErr = kamajik8s.ErrUnreachable
+	checkFailure(path, 500, rotate)
 	kube.tcp, kube.tcpErr, kube.secretErr = nil, kamajik8s.ErrUnreachable, nil
-	checkFailure(path, 500)
+	checkFailure(path, 500, action, rotate)
 	kube.tcpErr = nil
 
 	for _, tc := range []struct {
@@ -162,20 +187,35 @@ func TestKubeconfigWhileCreating(t *testing.T) {
 				"createdAt": time.Now().Add(-tc.age), "data": pgdoc.M{"cluster": tc.cluster}}, nil); err != nil {
 				t.Fatal(err)
 			}
-			w := post(path, action)
-			if !strings.Contains(logs.String(), "pc-c-a") || !strings.Contains(logs.String(), cause) {
-				t.Errorf("operator log lacks cluster or cause: %s", logs)
-			}
-			if w.Code != 409 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "The kubeconfig is unavailable. Contact the operator.") {
-				t.Errorf("%d %s, Retry-After %q; want 409 without retry", w.Code, w.Body, w.Header().Get("Retry-After"))
+			for _, body := range []string{action, rotate} {
+				logs.Reset()
+				w := post(path, body)
+				if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "pc-c-a") || !strings.Contains(logs.String(), cause) {
+					t.Errorf("%s: want one operator log with cluster and cause, got %s", body, logs)
+				}
+				if w.Code != 409 || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "The kubeconfig is unavailable. Contact the operator.") {
+					t.Errorf("%s: %d %s, Retry-After %q; want 409 without retry", body, w.Code, w.Body, w.Header().Get("Retry-After"))
+				}
 			}
 		})
 	}
 
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p2", "status": project.StatusEnabled, "memberships": []pgdoc.M{{"sub": "other", "role": project.RoleOwner}}})
 	mustInsert(t, db, "cloudResource", pgdoc.M{"_id": "foreign", "serviceId": "k8s", "projectId": "p2", "type": cloud.TypeKubernetesCluster, "externalId": "pc-c-b"})
-	checkFailure("/api/v1/project/missing/cloud/row/action", 404)
-	checkFailure("/api/v1/project/p2/cloud/foreign/action", 404)
-	checkFailure("/api/v1/project/p1/cloud/missing/action", 404)
-	checkFailure("/api/v1/project/p1/cloud/foreign/action", 404)
+	checkFailure("/api/v1/project/missing/cloud/row/action", 404, action, rotate)
+	checkFailure("/api/v1/project/p2/cloud/foreign/action", 404, action, rotate)
+	checkFailure("/api/v1/project/p1/cloud/missing/action", 404, action, rotate)
+	checkFailure("/api/v1/project/p1/cloud/foreign/action", 404, action, rotate)
+
+	// Kubernetes objects can still exist after the portal archives the cluster.
+	row, err := rows.FindByID(t.Context(), "row")
+	if err != nil || row == nil {
+		t.Fatalf("cluster before deletion: %v, %v", row, err)
+	}
+	if err := rows.DeleteAndArchive(t.Context(), row, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	kube.tcp = map[string]any{"metadata": map[string]any{"name": "tcp-a"}}
+	kube.secret = map[string][]byte{"admin.conf": []byte("example-config")}
+	checkFailure(path, 404, action, rotate)
 }
