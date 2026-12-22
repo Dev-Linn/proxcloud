@@ -238,10 +238,7 @@ export type CostInfo = {
   /** Billing resource types the price plans could not rate (held at their current cost). */
   forecastUnratedTypes?: string[]
   currentMonthCostsByType?: Record<string, number>
-  dueAmount?: number
-  balance?: number
-  accountCredit?: number
-  promotionalCredits?: number
+  lastMonthCostsByType?: Record<string, number>
   topResourcePrices?: Array<{
     // Backend emits currentCost; price is a legacy alias some callers still read.
     currentCost?: number
@@ -250,8 +247,16 @@ export type CostInfo = {
     price?: number
     resource?: { id?: string; type?: string; name?: string; createdAt?: string; data?: Record<string, any> }
   }>
+}
+
+export type ProjectCostResponse = CostInfo & {
   projects?: Record<string, CostInfo>
-  [k: string]: unknown
+  billingProfileCostInfo?: CostInfo
+  proratedMonthEndCosts?: number
+  dueAmount?: number
+  balance?: number
+  accountCredit?: number
+  promotionalCredits?: number
 }
 
 export type Bill = {
@@ -263,6 +268,9 @@ export type Bill = {
   unpaidGrossAmount?: number
   invoiceCurrency?: string
   createdAt?: string
+  /** When the bill was issued; absent while it is open. */
+  sentAt?: string
+  /** When an issued bill is due; absent while it is open, and when nothing was left to pay as it was issued. */
   dueAt?: string
   items?: Array<Record<string, any>>
   [k: string]: unknown

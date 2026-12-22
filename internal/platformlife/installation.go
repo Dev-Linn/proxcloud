@@ -191,6 +191,10 @@ type Status struct {
 	// disabled, so an attach of every project waits for the operator, and the two other providers must not be attached
 	// again at every apply until then.
 	SandboxAttach string `json:"sandboxAttach,omitempty"`
+	// ObjectStoreAttach is the same record for the object storage provider, which a later apply than the first may
+	// register. It is written with the provider ("none" while the choice waits); "" beside a recorded provider is
+	// v0.16.0, whose runs applied the choice to it together with the two others: TenantsAttach then speaks for it.
+	ObjectStoreAttach string `json:"objectStoreAttach,omitempty"`
 	// KubernetesOffered are the Kubernetes versions a run or POST …/kubernetes-version offered on the Kubernetes
 	// provider (or found there). A run offers a version once: one the operator removed from the provider since is not
 	// added again by an apply, only by the route.
@@ -710,6 +714,7 @@ func (in *Installation) validate(stored *Spec) error {
 		if ci == 0 {
 			s.validateSandbox(bad, prefix, map[string]netip.Addr{"spec.network.gateway": gw, "spec.seed.address": seedAddr, f + ".endpoint": vip}, c, nodes, lbs, nodesOK && lbsOK)
 			s.validateObjectStoreAddresses(bad, f, gw, seedAddr, vip, lbs, lbsOK)
+			in.validateStoreGatewayTaken(bad, stored)
 		}
 	}
 	return errors.Join(errs...)

@@ -1,24 +1,34 @@
 // Billing: summary, cost info, bills, transactions, cards, funds, savings, credits.
-import type { BillingSummary, CostInfo } from "@/lib/types"
+import type { Bill, BillingSummary, CostInfo, ProjectCostResponse } from "@/lib/types"
 import { on } from "../router"
 import { db } from "../db"
 import {
   accountCreditTransactions, billingSummary, bills, collectTransactions,
-  costInfo, countries, orgCostInfo, paymentGateways, savingsPlans,
+  costInfo, countries, orgCostInfo, paymentGateways, projectCostResponse, savingsPlans,
 } from "../fixtures/billing"
 
 // For e2e specs: __mockBillingSummary stands in another profile (a postpaid one), __mockCostInfo another month of
 // the profile's spend; each is laid over its fixture.
-const hooks = globalThis as { __mockBillingSummary?: Partial<BillingSummary>; __mockCostInfo?: Partial<CostInfo> }
+const hooks = globalThis as {
+  __mockBill?: Bill
+  __mockBillingSummary?: Partial<BillingSummary>
+  __mockCostInfo?: Partial<CostInfo>
+  __mockOmitDueAmount?: boolean
+  __mockOmitOpenBills?: boolean
+}
 
 on("GET /project/:pid/billing", () => ({ data: { ...billingSummary, ...hooks.__mockBillingSummary } }))
-on("GET /project/:pid/cost-info", () => ({ data: costInfo }))
+on("GET /project/:pid/cost-info", ({ params }) => {
+  const data: ProjectCostResponse = { ...projectCostResponse, projects: { [params.pid]: costInfo } }
+  if (hooks.__mockOmitDueAmount) delete data.dueAmount
+  return { data }
+})
 on("GET /bill/:bp/cost-info", () => ({
   data: { ...orgCostInfo, billingProfileCostInfo: { ...costInfo, ...hooks.__mockCostInfo } },
 }))
 
-on("GET /bill/:bp", () => ({ data: bills }))
-on("GET /bill/:bp/:billId", ({ params }) => ({ data: bills.find((b) => b.id === params.billId) }))
+on("GET /bill/:bp", () => ({ data: hooks.__mockOmitOpenBills ? bills.filter((b) => b.status !== "OPEN") : bills }))
+on("GET /bill/:bp/:billId", ({ params }) => ({ data: hooks.__mockBill ?? bills.find((b) => b.id === params.billId) }))
 on("GET /bill/:bp/download/:billId/statement", () => ({ data: new Response(new Blob(["%PDF-1.4 mock"], { type: "application/pdf" })) }))
 
 on("GET /collect-transactions", () => ({ data: collectTransactions }))

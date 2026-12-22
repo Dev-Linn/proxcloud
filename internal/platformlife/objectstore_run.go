@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -440,6 +441,16 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 	if err != nil {
 		return append(out, Check{ID: "object-store", Status: CheckFail, Message: "The BOM declares no object store route: " + err.Error()})
 	}
+	// Address: MetalLB gives it once, so any other Service that has it leaves the gateway without one.
+	addr := Check{ID: "object-store-address", Status: CheckOK, Message: "No other Service of the platform cluster has the store gateway's address " + in.Spec.ObjectStore.GatewayIP + "."}
+	if svcs, err := p.Workload.ListServicesAllNamespaces(ctx); err != nil {
+		addr.Status, addr.Message = CheckWarn, "Could not read the platform cluster's Services, so whether another one has the store gateway's address "+in.Spec.ObjectStore.GatewayIP+" is not known: "+err.Error()
+	} else if staying, leaving := in.storeGatewayHolders(svcs, route.Namespace); len(staying) > 0 {
+		addr.Status, addr.Message = CheckFail, storeGatewayHeld(in.Spec.ObjectStore.GatewayIP, staying)
+	} else if len(leaving) > 0 {
+		addr.Status, addr.Message = CheckWarn, "Service "+strings.Join(leaving, ", ")+" still has the store gateway's address "+in.Spec.ObjectStore.GatewayIP+"; the next apply takes it away there before it builds the stores."
+	}
+	out = append(out, addr)
 	// Ready: a Ready pod in each store namespace.
 	ready := Check{ID: "object-store-ready", Status: CheckOK, Message: "Both RustFS stores have a Ready pod."}
 	pods, perr := p.Workload.ListPodsAllNamespaces(ctx, "")
@@ -543,8 +554,8 @@ func (x *acq) registerObjectStore(ctx context.Context, wl *kamajik8s.Client, ids
 
 // storeClaimsStep creates the pair's data claims on a fresh store install, once per run: the journal records each
 // send before the POST and each reply after it; a second look finds both confirmed and returns. The namespaces are
-// created first, then the std StorageClass is checked against the boot storage and the volume inventory is read: any
-// claim or PV already there without a journal blocks the install (object_store_preserved).
+// created first, then the std StorageClass is checked against the boot storage and the volume inventory is read: a
+// claim or volume of the store namespaces that is there without a journal blocks the install (object_store_preserved).
 func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
@@ -564,6 +575,16 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 		// A partial journal from an earlier run is never retried: the operator resolves it.
 		return permanent(CodeObjectStorePreserved, "%s A store claim journal exists with an unconfirmed claim.", ErrObjectStorePreserved.Error())
 	}
+	// Before anything is created: once the claims exist the address cannot be changed any more.
+	svcs, err := wl.ListServicesAllNamespaces(ctx)
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, fmt.Errorf("could not read the platform cluster's Services to check that the store gateway's address %s is free: %w", s.GatewayIP, err))
+	}
+	if staying, leaving := x.in.storeGatewayHolders(svcs, route.Namespace); len(staying) > 0 {
+		return permanent(CodePreflightFailed, "%s No store was created.", storeGatewayHeld(s.GatewayIP, staying))
+	} else if len(leaving) > 0 {
+		return waiting(CodeComponentUnhealthy, "Service %s still has the store gateway's address %s: the stores wait until this apply has moved it.", strings.Join(leaving, ", "), s.GatewayIP)
+	}
 	for _, ns := range []string{route.Tenant, route.Internal} {
 		if err := wl.EnsureNamespace(ctx, ns, map[string]string{"app.kubernetes.io/managed-by": ManagedBy}, nil); err != nil {
 			return classify(CodeWorkloadUnreachable, err)
@@ -579,7 +600,13 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	if !storeClass(inv, x.in.Spec.Storage.Boot) {
 		return permanent(CodeComponentUnhealthy, "The workload's std StorageClass does not match the boot storage %s (ext4, WaitForFirstConsumer, Delete, expansion): object storage needs it before the claims.", x.in.Spec.Storage.Boot)
 	}
-	if len(inv.Claims) > 0 || len(inv.PVs) > 0 {
+	// The volumes are the whole cluster's: Kamaji's etcd and every managed database have one on a platform that runs.
+	// Only a volume of a store namespace (bound or released), or one of the class std without an owner that a fresh
+	// claim could bind, is in the way.
+	if len(inv.Claims) > 0 || slices.ContainsFunc(inv.PVs, func(pv map[string]any) bool {
+		ns := str(pv, "spec", "claimRef", "namespace")
+		return ns == route.Tenant || ns == route.Internal || (ns == "" && str(pv, "spec", "storageClassName") == "std")
+	}) {
 		return permanent(CodeObjectStorePreserved, "%s The workload already holds claims or volumes under the store namespaces without a claim journal.", ErrObjectStorePreserved.Error())
 	}
 	op, err := uuid.NewRandom()

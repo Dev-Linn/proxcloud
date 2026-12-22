@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, Download, Landmark, Wallet } from "lucide-react"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
 import {
@@ -191,16 +192,17 @@ export default function BillDetailPage() {
   const filtered = projFilter !== "__all__"
   const itemsSubtotal = items.reduce((s, it) => s + Number(it.netAmount ?? 0), 0)
 
-  // Invoice lines that add up to the total: the bill's net already holds the adjustments, and the
-  // gross is net plus tax rounded half-up to cents. Tax keeps its sign (a credit-note bill is
-  // negative); the sub-cent part that rounding dropped gets its own line instead of reading as tax.
-  // Credits reduce what was collected.
-  const cents = (n: number) => (Math.sign(n) * Math.round(Math.abs(n) * 100)) / 100
   const net = Number(bill.netAmount ?? 0)
   const gross = Number(bill.grossAmount ?? 0)
   const adjTotal = adjustments.reduce((s, a) => s + Number(a.amount ?? 0), 0)
-  const rounding = cents(net) - net
-  const tax = cents(gross - cents(net))
+  const open = bill.status === "OPEN"
+  // Match BillTaxBase: only sent and paid bills round the net before tax.
+  const issued = bill.status === "SENT" || bill.status === "PAID"
+  const round2 = (n: number) => Number(n.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 2 }))
+  const roundedNet = round2(net)
+  // Without the guard an untaxed 9.405 with total 9.41 would show 0.01 tax. Drop subtraction noise at half cents.
+  const tax = gross === roundedNet ? 0 : round2(Number((gross - (issued ? roundedNet : net)).toPrecision(13)))
+  const rounding = gross - tax - net
   // The lines that carry a sub-cent part (subtotal, adjustments, rounding) show it, so the block adds up as printed.
   // Every amount of the DTO is in the profile's currency (ToBillDto converts items and adjustments with the net).
   const fine = (v: number) =>
@@ -208,8 +210,6 @@ export default function BillDetailPage() {
       Math.abs(v) < 1e-6 ? 0 : v,
     )
   const unpaid = Number(bill.unpaidGrossAmount ?? 0)
-  // An OPEN bill is still accruing: nothing is due on it yet, though the balance already counts it.
-  const open = bill.status === "OPEN"
 
   return (
     <>
@@ -377,12 +377,17 @@ export default function BillDetailPage() {
           <Meta label="Status">
             <StatusBadge status={bill.status} />
           </Meta>
-          <Meta label="Issued">
-            <span className="text-sm tabular-nums">{fmtDate(bill.createdAt)}</span>
-          </Meta>
-          <Meta label="Due">
-            <span className="text-sm tabular-nums">{fmtDate(bill.dueAt)}</span>
-          </Meta>
+          {/* In UTC, as the PDF prints it. */}
+          {bill.sentAt ? (
+            <Meta label="Issued">
+              <span className="text-sm tabular-nums">{fmtDate(bill.sentAt, "UTC")}</span>
+            </Meta>
+          ) : null}
+          {bill.dueAt ? (
+            <Meta label="Due">
+              <span className="text-sm tabular-nums">{fmtDate(bill.dueAt, "UTC")}</span>
+            </Meta>
+          ) : null}
           {summary?.fullName ? (
             <Meta label="Billed to">
               <span className="text-sm">{summary.fullName}</span>
@@ -486,6 +491,7 @@ export default function BillDetailPage() {
                   This bill is still open: charges add up until it is issued at the end of the billing cycle, and
                   nothing is due on it before then. Your balance already counts them.
                 </p>
+                <InvoiceRoundingNote />
               </div>
             ) : (
               <div className="flex items-baseline justify-between gap-4">

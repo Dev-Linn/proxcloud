@@ -225,6 +225,20 @@ sequenceDiagram
   does not join ("A worker that does not join" below), while Replace and the worker firewall work on any chart
   version. Nothing moves a cluster by itself: a platform upgrade changes the provider's version only.
 
+### Downloading the kubeconfig
+
+You can download the kubeconfig as soon as the Secret is available, even while workers are still joining.
+If the TenantControlPlane or its admin-kubeconfig Secret is missing during creation, follow the
+[API retry interval](api.md#error-model). The MCP tool `get_kubeconfig` reports the same status and message in
+its error text. If either object is missing when the control plane is ready or more than 15 minutes have passed
+since creation began, the answer is `409` without `Retry-After`: `The kubeconfig is unavailable. Contact the operator.`
+Stop automatic retries. A slow cluster can still finish creating after that window. Once both objects are available,
+the download returns `200` with the kubeconfig.
+
+`ROTATE_KUBECONFIG` follows the same retry rules when either object is missing. Once both exist, Kamaji can
+accept the request even while the control plane is starting. The action returns `200` with `ROTATING` on acceptance,
+including when a rotation is already pending.
+
 ### Deletion and orphan finalization
 
 Delete removes the Application; the resources finalizer makes ArgoCD cascade the
@@ -416,7 +430,7 @@ gone.
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
 adds no delay of its own there: `cluster.status` is the health ArgoCD keeps on the Application, read at every list
 of the page and passed on as it is (the one exception is the ClusterResourceSet case of
-[troubleshooting](#7-troubleshooting), within 30 minutes of the create), and Cluster API sets a MachineDeployment's
+[troubleshooting](#5-troubleshooting), within 30 minutes of the create), and Cluster API sets a MachineDeployment's
 phase to Running as soon as it has its replicas (read in Cluster API v1.14.4,
 `core/reconcilers/machinedeployment/machinedeployment_status.go`). **The cause is not determined.** Not read:
 which part of the Application ArgoCD still called Progressing in that window, and whether ArgoCD's health was only

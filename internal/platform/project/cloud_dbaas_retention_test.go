@@ -271,3 +271,36 @@ func TestPlatformRetentionConflict(t *testing.T) {
 		})
 	}
 }
+
+func (a *retentionAPI) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
+	return nil
+}
+
+func (a *retentionAPI) ApplyNetworkPolicy(context.Context, map[string]any) error { return nil }
+
+// A database made before its platform had object storage: the API says to turn
+// backups on, does so on request, and never without one.
+func TestPlatformBackupTurnOnActions(t *testing.T) {
+	a, call := retentionAction()
+	delete(readInvariantValues(a.app), "backup")
+	delete(a.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/backup-policy")
+	before := copyReadInvariantApp(a.app)
+	for action, data := range map[string]map[string]any{
+		"CREATE_BACKUP": {}, "SET_BACKUP": {"schedule": "0 2 * * 0"}, "SET_BACKUP ": {"schedule": "0 2 * * 0", "enabled": false},
+	} {
+		w := call(strings.TrimSpace(action), data)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "turn them on first") || a.attempts != 0 || a.secretWrites != 0 {
+			t.Fatalf("%s: status=%d writes=%d/%d %s", action, w.Code, a.attempts, a.secretWrites, w.Body)
+		}
+	}
+	assertReadInvariantAppEqual(t, before, a.app)
+	if w := call("SET_BACKUP", map[string]any{"schedule": "0 2 * * 0", "enabled": true, "retentionDays": json.Number("9")}); w.Code != 200 || a.applies != 1 || a.secretWrites != 1 {
+		t.Fatalf("turning backups on: status=%d applies=%d secrets=%d %s", w.Code, a.applies, a.secretWrites, w.Body)
+	}
+	if block := readInvariantValues(a.app)["backup"].(map[string]any); block["enabled"] != true || block["retentionDays"] != float64(9) || block["schedule"] != "0 2 * * 0" {
+		t.Fatalf("wrong block %v", block)
+	}
+	if w := call("CREATE_BACKUP", nil); w.Code != 200 || a.secretWrites != 1 {
+		t.Fatalf("a manual backup after turning backups on: status=%d", w.Code)
+	}
+}

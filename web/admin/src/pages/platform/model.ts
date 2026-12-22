@@ -63,6 +63,7 @@ export type Installation = {
     clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number }[]
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
+    storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
     providers?: { kubernetes?: string; database?: string; sandbox?: string }
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
     // functions: what a run built for spec.sandbox.functions (platformlife.FunctionsStatus), absent until the wake
@@ -89,12 +90,31 @@ export type Installation = {
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
   live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; error?: string; code?: string }
 }
-// Match Installation.ObjectStoreBlocked even on a partial first install with no BOM.
+// The records of the two stores, also of a first install that stopped half-way. They do not say whether a run is
+// refused (storeBlocked does): a Remove deletes the stores they name, so it asks for the approval below.
 const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
 export const hasStoreResources = (status: Installation["status"]) =>
-  !!(status.components?.some((c) => isStore(c.name)) || status.volumes?.some((v) => isStore(v.component)))
-export const storeBlocked = (i: Installation) => !!i.spec.objectStore?.enabled || hasStoreResources(i.status)
-export const STORE_ACTION = "Use a release that supports managing both stores. Keep the saved settings and volume records intact."
+  !!(status.components?.some((c) => isStore(c.name)) || status.volumes?.some((v) => isStore(v.component)) || status.storeClaims)
+// What the operator types, and the API takes as deleteData, to delete the stores' data (platformlife.DeleteDataApproval).
+export const DELETE_DATA = "delete the data"
+// The code of the server's refusal: of a run start (409), of a Check row and in front of a line of plan.blocking.
+export const STORE_PRESERVED = "object_store_preserved"
+// Whether an apply is refused because of the stores. Only the server knows (Installation.ObjectStoreBlocked), and its
+// plan says so: an enabled pair alone is installed, applied and upgraded like the rest.
+export const storeBlocked = (plan?: Plan) => !!plan?.blocking?.some((b) => b.startsWith(STORE_PRESERVED + ":"))
+export const STORE_ACTION = "ProxCloud keeps stores it cannot account for: a disk whose creation was not confirmed, a disk it has no record of, or stores the settings no longer enable. Keep the saved settings and the records intact. To give both stores and their data up, remove managed services; docs/managed-object-storage.md describes the other ways."
+
+// Whether a release can build the two stores: its BOM has them. A platform installed by a release before 0.16.0 is on a
+// BOM without them until its upgrade.
+export const bomOffersStore = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "objectstore")
+// Why no apply can pass because of the stores ("" when none is known). plan.blocking does not name an enabled pair on a
+// BOM without the stores: there the server's preflight fails (row object-store), for an upgrade too, because it reads
+// the installed BOM. A run that fails in it marks a platform that was ready as failed, so none is offered.
+export const storeReason = (installation?: Installation, plan?: Plan, installedBom?: BOM) =>
+  storeBlocked(plan) ? STORE_ACTION
+    : installation?.status.bom && installation.spec.objectStore?.enabled && installedBom && !bomOffersStore(installedBom)
+      ? `The saved settings enable object storage, and the platform runs release ${installedBom.release}, which has none: the server's check (row object-store) fails every apply and upgrade. No store was built. docs/managed-object-storage.md, “Enabled too early”, says what to do.`
+      : ""
 
 export type Check = { id: string; status: "ok" | "warn" | "fail"; message: string }
 // The last "Test the tenant path" of an installation (GET or POST …/tenant-path-probe; internal/platformlife/tenantprobe.go).
@@ -731,6 +751,7 @@ const CHECK_ACTION: Record<string, string> = {
   "boot-iso": "Name a store that is local to each node and takes ISO files as the ISO store in step 1.",
   placement: "Every node used needs the import store and the boot store. Change the nodes or the stores in step 1.",
   capacity: "A node has less memory than the settings place on it, counted with the one more machine an update of the control plane makes. In step 1 use smaller or fewer machines, one control plane machine in place of three, or other nodes; or free memory on the node in Proxmox (a stopped VM counts with its configured memory). Then save and press Check.",
+  "object-store": "The installed release has no object storage: the page's section Managed S3 records says what to do.",
   images: "A platform image is blocked. For a new installation, install a newer ProxCloud release. An installed platform stays on its release's images: no release changes them yet.",
 }
 export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Read the message, correct it, then press Check."

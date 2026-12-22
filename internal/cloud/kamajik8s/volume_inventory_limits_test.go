@@ -178,18 +178,39 @@ func TestReadVolumeInventoryRejectsUnknownVolumeSource(t *testing.T) {
 		}
 	}
 	for name, spec := range map[string]string{
-		"missing source":     `{}`,
-		"unsupported source": `{"local":{"path":"/fixture"}}`,
-		"empty driver":       `{"csi":{"driver":"","volumeHandle":"one"}}`,
-		"missing driver":     `{"csi":{"volumeHandle":"one"}}`,
-		"missing handle":     `{"csi":{"driver":"example.org"}}`,
-		"invalid ref":        `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":"bad"}`,
-		"incomplete ref":     `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":{"name":"data"}}`,
-		"invalid UID":        `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":{"namespace":"tenant-a","name":"data","uid":123}}`,
+		"missing source":   `{}`,
+		"empty source":     `{"local":{}}`,
+		"null CSI":         `{"csi":null}`,
+		"two sources":      `{"local":{"path":"/fixture"},"nfs":{"server":"fixture.invalid","path":"/fixture"}}`,
+		"numeric class":    `{"local":{"path":"/fixture"},"storageClassName":1}`,
+		"non-CSI, bad ref": `{"nfs":{"server":"fixture.invalid","path":"/fixture"},"claimRef":{"name":"data"}}`,
+		"empty driver":     `{"csi":{"driver":"","volumeHandle":"one"}}`,
+		"missing driver":   `{"csi":{"volumeHandle":"one"}}`,
+		"missing handle":   `{"csi":{"driver":"example.org"}}`,
+		"invalid ref":      `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":"bad"}`,
+		"incomplete ref":   `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":{"name":"data"}}`,
+		"invalid UID":      `{"csi":{"driver":"example.org","volumeHandle":"one"},"claimRef":{"namespace":"tenant-a","name":"data","uid":123}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			pv := `{"metadata":{"name":"pv-one","uid":"pv-id","resourceVersion":"3"},"status":{"phase":"Available"},"spec":` + spec + `}`
 			checkInventoryFailure(t, t.Context(), inventoryNamespaces, class, first, other, inventoryPage(inventoryPVPath, "", "", "33", pv))
 		})
+	}
+}
+
+// A volume with one non-CSI source is listed with what says whose it is and which claims it can bind, and without its
+// source: the caller decides whether it is in the way.
+func TestReadVolumeInventoryListsNonCSIVolumes(t *testing.T) {
+	const pv = `{"metadata":{"name":"pv-one","uid":"pv-id","resourceVersion":"3","annotations":{"volume.beta.kubernetes.io/storage-class":"old"}},"status":{"phase":"Bound"},` +
+		`"spec":{"storageClassName":"manual","claimRef":{"namespace":"media","name":"data","uid":"claim-id"},"nfs":{"server":"private-marker","path":"/x"}}}`
+	c := inventoryServer(t, inventoryReply{inventoryClassPath, "", 200, inventoryClass},
+		inventoryPage(inventoryFirstPath, "", "", "11"), inventoryPage(inventoryOtherPath, "", "", "22"), inventoryPage(inventoryPVPath, "", "", "33", pv))
+	got, err := c.ReadVolumeInventory(t.Context(), inventoryNamespaces)
+	if err != nil || len(got.PVs) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	spec := got.PVs[0]["spec"].(map[string]any)
+	if spec["storageClassName"] != "old" || spec["claimRef"].(map[string]any)["namespace"] != "media" || len(spec["csi"].(map[string]any)) != 0 || strings.Contains(fmt.Sprint(spec), "private-marker") {
+		t.Fatalf("projection %+v", spec)
 	}
 }

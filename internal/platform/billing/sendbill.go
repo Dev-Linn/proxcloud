@@ -153,7 +153,7 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 		grossTotal := pricing.GetUnpaidAmountBillProductCurrency(bill)
 		if !grossTotal.IsPositive() {
 			bill.Status = pricing.BillStatusPaid
-			bill.SentAt = &now
+			bill.SentAt, bill.DueAt = &now, nil // a bill set back to OPEN still has the due date of its earlier send
 			if err := s.stampInvoiceNumber(ctx, bill, now); err != nil {
 				return err
 			}
@@ -209,6 +209,7 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 		}
 		if pricing.GetUnpaidAmountBillProductCurrency(bill).Cmp(decimal.Zero) <= 0 {
 			bill.Status = pricing.BillStatusPaid
+			bill.DueAt = nil
 		} else {
 			bill.Status = pricing.BillStatusSent
 			due := now.AddDate(0, 0, 7) // sentAt + 7 days

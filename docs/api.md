@@ -47,6 +47,17 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Project cost overview: outstanding amount
+
+`GET /api/v1/project/{id}/cost-info` returns the billing profile's
+`data.dueAmount` as a number when known: the unpaid amount before tax on open
+and issued bills. An authorized caller receives `0` when nothing is outstanding
+or the project has no paying billing profile. The field is omitted if the caller
+lacks `billing_profile:read`, the organization lookup for the paying profile
+fails, or the outstanding amount cannot be read. The rest of the cost
+overview still returns; an omitted field does not mean zero. The MCP
+`get_project_cost` tool passes through the same response.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
@@ -163,6 +174,18 @@ Deleting a project: `DELETE /api/v1/project/{id}/now` (and the operator's
 of the scheduler tears its cloud resources down and removes it. While the scheduler
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
+
+A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
+answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
+bill. A bill keeps its `dueAt` once paid; one that was fully covered when it was issued has none. An `OPEN` bill has
+neither, also when an operator moved it back to `OPEN`. Both can be missing on a bill that an operator set to `SENT` or
+`PAID` by hand: only the send job stores them.
+`createdAt` is when the bill was opened, not its issue date.
+
+For `SENT` and `PAID` bills, `grossAmount` includes tax on the adjusted net rounded to two decimal places before
+tax, as for collection. It covers the full invoice before payments. `netAmount` retains its precision. An `OPEN`
+bill's provisional gross uses the unrounded net.
+The API uses the tax rates in effect when you read the bill, so its gross can differ from the payment after a rate change.
 
 Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
 that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is
@@ -1350,6 +1373,7 @@ are several, `errors.details.problems`.
   exist and every new one), `new` (new projects only) or `none`. A spec without it means `none`, as before v0.9.0,
   and stays valid. Stage 10 of a run applies a choice once, when it differs from `status.tenantsAttach` (the one
   applied last): the attach policy of both providers, and for `all` one bulk attach of every project per provider.
+  The object storage provider follows the same choice with a record of its own, `status.objectStoreAttach`.
   A create or a PUT whose spec says `all` also needs `admin:project:update` (`403` otherwise), as the bulk attach
   does. `status.kubernetesOffered` lists the Kubernetes versions that were offered on the Kubernetes provider: a run
   offers a version once.
@@ -1442,20 +1466,23 @@ are several, `errors.details.problems`.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch. This build reads and preserves
-  existing settings, but **does not provision storage**. Leaving the block out of a PUT or sending `null`
+    `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
+  address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
+  nor, when it is new, one a run last gave to either. Leaving the block out of a PUT or sending `null`
   keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
-  none exist only `enabled: false` is saved. Enabling a pair or changing an enabled pair is refused with
-  `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
-  If either store has a recorded component or volume, the claim journal is present, or the pair is enabled,
-  preflight fails and the plan is blocked. Apply and Remove return `409 object_store_preserved` before
-  enqueue, even with the typed Remove confirmation (`confirm: "remove <name>"`), unless the request carries
+  none exist only `enabled: false` is saved. An absent block can be enabled; enabling a stored disabled block or
+  changing an enabled pair is refused with `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
+  If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
+  the journal of an enabled pair is incomplete, preflight fails, the plan is blocked and an apply returns
+  `409 object_store_preserved` before enqueue. A Remove returns it whenever anything is recorded of a store (the claim
+  journal, a component, a volume, `status.storeBootstrapDone` or `status.objectStore`), an enabled and completed pair
+  included, even with the typed Remove confirmation (`confirm: "remove <name>"`). Both go on when the request carries
   the delete-data approval: `deleteData: "delete the data"` (any other value is `400 invalid_delete_data`). On a
   PUT `deleteData` lets an enabled store block be turned off to a bare `{"enabled": false}` block and nothing
   else; on `POST …/runs` it lets a Remove, or an apply whose settings no longer enable the pair, go past the
   refusal, and that run deletes the recorded store volumes, the store Applications (with ArgoCD's resources
   finalizer) and the store records at stage `cluster` ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
-  An apply whose settings keep the pair enabled is refused whatever `deleteData` says; a Remove with the
+  The approval changes nothing for an apply whose settings keep the pair enabled; a Remove with the
   approval deletes the data. `part: "seed"` does not take it. A
   queued run resumed by this build without the approval stops before provisioning or deleting resources. Use a
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
@@ -1532,7 +1559,9 @@ are several, `errors.details.problems`.
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
-  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-ready` (both RustFS
+  cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
+  when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
+  Services cannot be read or the next apply takes the address away there), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
   recorded that the portal reached the internal store's admin frontend with the root credential
@@ -1666,7 +1695,9 @@ are several, `errors.details.problems`.
   `{cluster: "pc-platform", name: "access.argocd", from, to, class: "chart", stage: "workload-platform", impact}`
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says
-  whether ArgoCD restarts, the address MetalLB announces and the networks let in. It also holds
+  whether ArgoCD restarts, the address MetalLB announces and the networks let in. It holds
+  `{cluster, name: "object-store", to, class: "added", stage: "workload-platform", impact}` while the settings enable
+  the store pair, the BOM has it and no apply has finished with it yet. It also holds
   `{cluster, name: "sandbox", from, to, class: "machines", stage: "cluster", impact}` with
   `{name: "sandbox-pool", class: "site"}` and `{name: "sandbox-access", class: "site"}` while `spec.sandbox` differs
   from what a run built (adding lists the machines per node, the pool and the ACL row or token; `to: "off"` lists what
@@ -1800,8 +1831,9 @@ are several, `errors.details.problems`.
   remove and on `part: "seed"`, which ends before the token is made); it is recorded on the run
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
-  removes or switches off (`object_store_preserved` is answered without it whenever a store block is recorded);
-  recorded on the run (`deleteData`) and as a change line in the audit entry. It never accepts an apply whose
+  removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
+  store, and an apply whose settings no longer enable a recorded pair);
+  recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
@@ -2088,7 +2120,7 @@ resource of one type" under [Route groups](#route-groups)).
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
 | `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
-| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server of the caller's project that is still being built answers `409` with the message `The server is still being created. Try again in a moment` and `Retry-After: 10`: send the same request again after that many seconds, and again while the answer stays this one (a build can take minutes). A server in another project, and an unknown resource id, answer `404` as before. |
+| `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |

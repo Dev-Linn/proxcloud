@@ -1803,8 +1803,8 @@ Three pieces are in this build:
   each system node's planned memory, `statefulComponentMiB` (`512` MiB) for each component, on every node of the
   group (they may share a node). An unselected component adds nothing; the shipped BOM counts the pair only with
   `spec.objectStore` enabled.
-- **The "delete the data" approval.** A save, an apply or a Remove that would drop a store block the operator's
-  records is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
+- **The "delete the data" approval.** A save or an apply that would drop a recorded store block, and a Remove while
+  anything is recorded of a store (an enabled pair a run completed included), is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
   data"` (`DeleteDataApproval`, any other value `400 invalid_delete_data`), after a backup of their own. On a save of
   an installation whose stored block is enabled, `deleteData` turns it off to a bare `{"enabled":false}` block and
   nothing else: an approval never enables, resizes or otherwise changes a pair. On a run start (`POST …/runs`,
@@ -1815,11 +1815,11 @@ Three pieces are in this build:
     `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
     the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
     claim journal) at stage `cluster`, before the rest of the reconcile;
-  - an apply whose settings keep the store pair enabled is still refused whatever `deleteData` says; a Remove
-    with the approval deletes the data. `part: "seed"` does not take the approval.
-  This build provisions no store and deletes no store volume at a save: the approval only disposes of records a
-  build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
-  the API field.
+  - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
+    none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
+  The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
+  stops. A save deletes no store volume. The admin page sends `deleteData` with a Remove, after
+  the operator typed the phrase; with a save or an apply it is the API field.
 
 What object storage offers an operator and a tenant is in [managed-object-storage.md](managed-object-storage.md).
 
@@ -2128,7 +2128,9 @@ last (`status.tenantsAttach`). So an apply never attaches again a project you de
 turns back on a policy you turned off; to have a run act again, change the setting. The choice is
 recorded only when **both** providers took it. When one did and the other could not (a warning, see
 below), the next apply applies it to both again: with `all`, a project you detached from the first
-provider in between is attached again by that apply.
+provider in between is attached again by that apply. The object storage provider has a record of its
+own (`status.objectStoreAttach`): enabling object storage on a platform that runs attaches that
+provider alone, by the same choice.
 
 Saving `all` needs the permission `admin:project:update` besides `admin:service:manage`, as the bulk
 attach on the provider's **Projects** tab does (`403` otherwise); the built-in roles ADMIN and
@@ -2448,13 +2450,14 @@ Cancelling an apply deletes nothing. Cancelling a Remove does not bring back wha
 
 ### Remove
 
-**Remove managed services** asks you to type `remove <name>`. It is not offered for a draft, for a
+**Remove managed services** asks you to type `remove <name>`, and `delete the data` as well when a managed S3 store
+is recorded or the last run failed with `object_store_preserved`: the page sends that one as `deleteData` (below). It is not offered for a draft, for a
 removed installation or during a run. The typed text is the page's own safeguard: the page sends
 `{"kind":"remove"}` to `POST …/installations/{id}/runs`, and that is the whole body of a plain
 Remove for an API caller too. The API field `confirm` is not a confirmation of every Remove: it
 is the option described below, and a body that carries it asks for that option.
-An installation that holds a store block (an enabled `spec.objectStore`, or a recorded store
-component, volume or claim journal) is refused `409 object_store_preserved` unless the operator
+An installation of which anything is recorded about a store (claim journal, component, volume, the
+admin check or the gateway's certificate state) is refused `409 object_store_preserved` unless the operator
 also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
 features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 The run:
@@ -3177,15 +3180,15 @@ an unfinished replacement of the machines: an installation that stands in one to
 candidate of it goes on to that BOM with a Retry, and the move to this one is refused until the
 replacement is finished.
 
-The BOM of this release (main, `0.16.0-dev`) moves Kubernetes: `kubernetes.version` 1.36.6 to
+The BOM of `0.16.0`, whose pins this build keeps, moves Kubernetes: `kubernetes.version` 1.36.6 to
 1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
 `seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
 together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 or 1.35.10, so a move to it from the 32
 kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) has the `machines` rows and the
 `seed.k3s` rows, with the rows of the starting BOM beside them
-([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOM of
-`0.16.0-rc.1` is on 1.36.8 with this build's pins: from it the plan has the release row alone, record only, and no
-machines or `seed.k3s` row.
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOMs of
+`0.16.0-rc.1`, `0.16.0` and `0.16.1` are on 1.36.8 with this build's pins: from them the plan has the release row alone,
+record only, and no machines or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
@@ -3555,7 +3558,32 @@ After its tag the branch keeps `0.16.0-rc.1` as a previous BOM and goes back to 
 0.16.0-rc.1 the plan to it has one row, the release, record only, and a platform on it is taken `spec.sandbox` in both
 placements and `spec.sandbox.functions` with placement `shared`. The phrase is `upgrade <name> to 0.16.0-dev`. The
 candidate's lab round had no managed-services platform move: its platform was installed from the `0.16.0-rc.1` BOM,
-and no move to or from 0.16.0-rc.1 has run on a lab.
+and in that round no move to or from 0.16.0-rc.1 ran on a lab.
+
+The BOM of `v0.16.0` (`0.16.0`) has the pins of `0.16.0-rc.1`, the two files differing in the release line alone. From
+0.16.0-rc.1 the plan has one row, the release, record only, with or without sandboxes built; from `0.15.3` and the
+other kept BOMs it is the plan described for 0.16.0-rc.1 above, with the release `0.16.0` in its place. The phrase is
+`upgrade <name> to 0.16.0`. On 2026-12-22 a lab on CI's images of the release commit `255db01d` moved from `0.16.0-rc.1`
+to `0.16.0` before the tag: the plan had just the release row, record only, and the run succeeded
+([ci-release.md](ci-release.md#release-candidates)). This was not on the published images of `v0.16.0`, and no move from
+an older BOM to 0.16.0 has run on a lab.
+
+After the tag `v0.16.0` the branch keeps `0.16.0` as a previous BOM and moves to `0.16.1-dev` with the same pins: from
+0.16.0 the plan to it has one row, the release, record only, and a platform on it is taken `spec.sandbox` in both
+placements and `spec.sandbox.functions` with placement `shared`. The phrase is `upgrade <name> to 0.16.1-dev`.
+
+The BOM of `v0.16.1` (`0.16.1`) has the pins of `0.16.0`, the two files differing in the release line alone. From 0.16.0
+and from 0.16.0-rc.1 the plan has one row, the release, record only, with or without sandboxes built; from `0.15.3` and
+the other kept BOMs it is the plan described for 0.16.0-rc.1 above, with the release `0.16.1` in its place. While the
+settings enable object storage and no apply has finished with it yet, the row `object-store` comes on top. The phrase is
+`upgrade <name> to 0.16.1`. The lab round before the tag installed
+`0.16.1` and did not move to it. A site moved from `0.16.0` on the published images on 2026-12-22, with the row
+`object-store` on top, and no machine was replaced ([ci-release.md](ci-release.md#release-candidates)).
+
+After the tag `v0.16.1` the branch keeps `0.16.1` as a previous BOM and moves to `0.16.2-dev` with the same pins: from
+0.16.1 the plan to it has one row, the release, record only, with the row `object-store` on top in the case above, and a
+platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`. The
+phrase is `upgrade <name> to 0.16.2-dev`.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -3786,9 +3814,9 @@ so kube-vip's own changed defaults do not apply to the render. The lab drill mea
 VIP holder was replaced (the table above).
 
 **The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
-(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1 is on 1.36.8 with this build's pins, so from it the plan has the
-release row alone, record only, and replaces no machine. From the 32 kept BOMs on 1.36.6 that pin cert-manager v1.21.3
-(0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
+(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1, 0.16.0 and 0.16.1 are on 1.36.8 with this build's pins, so from
+them the plan has the release row alone, record only, and replaces no machine. From the 32 kept BOMs on
+1.36.6 that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
 chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
@@ -4610,7 +4638,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2` and that of v0.15.3 is `0.15.3` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1` and `v0.16.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1` and `0.16.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2`, that of v0.15.3 is `0.15.3`, that of v0.16.0 is `0.16.0` and that of v0.16.1 is `0.16.1` (`main` carries a `-dev` one between releases, now `0.16.0-dev`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1` and `v0.16.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1` and `0.16.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too, and v0.16.0 keeps that of the candidate `v0.16.0-rc.1` too, and after the v0.16.0 tag `release/v0.16` keeps that of v0.16.0 as well, as does v0.16.1, and after the v0.16.1 tag `release/v0.16` keeps that of v0.16.1 too). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -4710,7 +4738,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   object storage are in this build
   ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)):
   `objectstore`, `objectstore-internal` and `services-gateway` render only with `spec.objectStore` enabled, and the
-  admin page sends no `deleteData` approval (it is the API field).
+  admin page sends the `deleteData` approval with a Remove only (switching the pair off is an API step).
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one

@@ -11,6 +11,7 @@ type Fixture = {
   backup?: { enabled: boolean; schedule?: string; retentionDays?: unknown; policy?: unknown }
   engine?: string
   version?: string
+  replicas?: number
   configured?: boolean
   refuse?: number
   change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
@@ -53,7 +54,7 @@ async function open(page: Page, fixture: Fixture) {
     const rows = ["a", "b"].map((id) => ({
       id, type: "DATABASE_CLUSTER", ...scope, projectId: "prj-aurora", externalId: `pc-d-${id}`,
       data: { database: {
-        id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: fixture.version ?? "17",
+        id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: fixture.version ?? "17", replicas: fixture.replicas ?? 1,
         status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
         created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
@@ -245,6 +246,39 @@ test("an operator can configure a store for the first time without claiming a ba
   await expect(dialog).toHaveCount(0)
   expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 30 }))
 })
+
+for (const [engine, version, replicas, effect] of [
+  ["postgresql", "17", 1, "The database restarts once."],
+  ["postgresql", "17", 3, "then the primary restarts in place. The database accepts no writes"],
+  ["ferretdb", "2.7", 1, "The database restarts once."],
+  ["mariadb", "11.8", 3, "The database can restart while backups are set up."],
+  ["mysql", "8.4", 1, "The database can restart while backups are set up."],
+] as const) {
+  test(`an older ${engine} database with ${replicas} instance(s) turns backups on only after the customer read what it does`, async ({ page }) => {
+    await open(page, { servicePolicy: managed, backup: { policy: managed, enabled: false }, engine, version, replicas })
+    await expect(page.getByText("Backups are available but not turned on for this database.")).toBeVisible()
+    await expect(page.getByRole("alert")).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Back up now" })).toBeDisabled()
+    await expect(page.getByRole("button", { name: "Schedule", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Restore", exact: true }).first()).toBeDisabled()
+    await page.getByRole("button", { name: "Turn on backups" }).click()
+    const dialog = page.getByRole("dialog", { name: "Turn on backups" })
+    await expect(dialog.getByRole("note")).toContainText(effect)
+    await expect(dialog.getByRole("note")).toContainText("Recovery reaches back to the first completed backup")
+    await expect(dialog.getByRole("note")).toContainText("use Back up now if there is none")
+    await expect(dialog.getByRole("note")).not.toContainText("Without a schedule")
+    await dialog.getByRole("switch").click()
+    await expect(dialog.getByRole("note")).toContainText("Without a schedule, take that backup yourself")
+    await dialog.getByRole("switch").click()
+    await expect(dialog.getByLabel("Keep for (days)")).toHaveValue("7")
+    expect(await writes(page)).toEqual([])
+    await dialog.getByRole("button", { name: "Turn on", exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 7 }))
+    await expect(page.getByRole("button", { name: "Back up now" })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeEnabled()
+  })
+}
 
 test("managed schedule changes retain the server's latest window and refresh a settled row", async ({ page }) => {
   await open(page, { ...platform, change: "server-update" })

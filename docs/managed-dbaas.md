@@ -169,9 +169,9 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   `config.database.backup` is refused when it is built: behind the fence every PostgreSQL pod's WAL
   archiving would fail until `pg_wal` fills its volume.
 - Both keys are stamped on a namespace when it is next ensured: a project's first attach to the
-  provider, or a new database create. Nothing in the sync ensures a namespace again, so a project
-  attached before the key was set keeps its namespace as it is until its next database create, and
-  pods already running are not moved.
+  provider, a new database create, or backups turned on for an older database (see Backups and
+  restore). Nothing in the sync ensures a namespace again, so a project attached before the key was
+  set keeps its namespace as it is until then, and pods already running are not moved.
 - `config.services.database.<region> = true` — un-hides the client Databases surface and
   enables the sync.
 
@@ -278,7 +278,10 @@ lists what does not work for them yet. For this store, the console expects `data
 service and `backup.policy` on the database to agree on `platform-db-v1`. PostgreSQL databases created before
 that value carry `platform-postgresql-v1` on their Application; it means the same policy and nothing has to be
 migrated. An `unavailable` policy makes the settings read-only and excludes that database from the restore
-picker. These fields describe configuration, not a completed backup. A platform run's Databases provider opts
+picker. The policy of the location with `backup.enabled: false` means that backups are available and not turned
+on for that database (below). These fields describe configuration, not a completed backup. The engine catalog
+never disables the provider: a database of an engine without backups gets no backup block and no policy, and a
+provider that offers no backup-capable engine reports `unavailable`. A platform run's Databases provider opts
 in (`config.database.backup.platformManaged` with `config.platformInstallationId`, endpoint the internal
 store's in-cluster Service in the BOM's store namespace, bucket `cnpg-backups` as the **base name** each
 project's own bucket is derived from, `config.database.backup.storeNamespace`, and the internal store's admin
@@ -320,6 +323,30 @@ without a base backup underneath it restores nothing. ProxCloud writes a per-dat
 {enabled?, schedule, retentionDays}` changes the schedule (a 5-field cron, `""` = on demand
 only; the store stays wired so continuous archiving and point-in-time recovery keep working),
 `CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live.
+
+**A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
+by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took
+PostgreSQL only: its owner turns backups on, in the console (the database's Backups tab, **Turn on backups**) or
+with `SET_BACKUP {"enabled": true, "schedule": "0 2 * * 0", "retentionDays": 7}`. Until then
+`CREATE_BACKUP`, and a `SET_BACKUP` without `enabled: true`, answer `409 backups are not turned on for
+this database; …` and change nothing.
+
+- **It restarts a postgresql or ferretdb database.** The barman-cloud sidecar joins every instance pod, so
+  CloudNativePG replaces the pods: a database of one instance is down while it restarts. With replicas, the replicas
+  restart first and then the primary in place, without a switchover: the database accepts no writes until
+  the primary is back. Open connections are dropped. The console says so before the click. For mysql the
+  Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and leaves
+  the `MariaDB` object as it is. Neither was tried on a cluster, so the console says that the database can restart.
+- **Recovery reaches back to the first completed backup**, not further. With a schedule the first
+  backup is requested at once, and it can fail because the instances do not have the sidecar yet. A failed
+  run is not repeated before the next scheduled time, up to a week later. After the restart, check
+  `LIST_BACKUPS` for a completed run and take one with `CREATE_BACKUP` if there is none. Without a
+  schedule, always take the first one with `CREATE_BACKUP`.
+- The portal applies the project namespace again (its egress fence then admits the store), writes the
+  project's own credentials into `<id>-backup-s3`, then changes the Application in one patch. If a step
+  fails the database is as it was; send the same request again.
+- A database that already has a backup block or another policy marker keeps its store: it is never moved.
+- [What mysql and mariadb still lack](#what-mysql-and-mariadb-still-lack) holds for a database turned on later too.
 
 | Engine | Mechanism |
 |---|---|

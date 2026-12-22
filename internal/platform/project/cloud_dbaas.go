@@ -230,7 +230,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support backups", engine)))
 			return true
 		}
-		if !ds.Config().Backup.Enabled() {
+		if !ds.Config().BacksUp(engine) {
 			// Without a store no backup was ever taken: the list is empty, where taking or scheduling one is refused.
 			if action == "LIST_BACKUPS" {
 				httpx.OK(w, map[string]any{"result": []any{}})
@@ -814,8 +814,10 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 }
 
 func backupActionError(err error) error {
-	if errors.Is(err, dbaas.ErrBackupConflict) {
-		return httpx.NewError(http.StatusConflict, http.StatusConflict, dbaas.ErrBackupConflict.Error())
+	for _, known := range []error{dbaas.ErrBackupConflict, dbaas.ErrBackupOff} {
+		if errors.Is(err, known) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, known.Error())
+		}
 	}
 	return err
 }

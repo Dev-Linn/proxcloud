@@ -55,7 +55,12 @@ export function StatCard({
       <div className="px-4">
         <div className="font-display text-[1.625rem] leading-8 font-semibold tracking-tight tabular-nums">
           {numericValue !== undefined ? (
-            <NumberFlow value={numericValue} format={format} />
+            <NumberFlow
+              value={numericValue}
+              format={format}
+              role="img"
+              aria-label={new Intl.NumberFormat(undefined, format).format(numericValue)}
+            />
           ) : (
             value
           )}

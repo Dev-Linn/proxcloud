@@ -77,3 +77,54 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
     )
   })
 }
+
+for (const [status, net, gross, tax, rounding] of [
+  [undefined, 9.405, 10.25, "$0.85", "-$0.005"],
+  ["OPEN", 9.405, 10.25, "$0.85", "-$0.005"],
+  ["OPEN", -9.405, -10.25, "-$0.85", "$0.005"],
+  ["OPEN", 100.055, 109.06, "$9.01", "-$0.005"],
+  ["OPEN", 9.405, 9.41, "$0.00", "$0.005"],
+  ["SENT", 9.405, 10.26, "$0.85", "$0.005"],
+  ["SENT", -9.405, -10.26, "-$0.85", "-$0.005"],
+  ["PAID", 9.405, 10.26, "$0.85", "$0.005"],
+  ["PAID", 9.404999999, 10.25, "$0.85", "-$0.005"],
+  ["PAID", 100.055, 109.07, "$9.01", "$0.005"],
+  ["PAID", -9.405, -10.26, "-$0.85", "-$0.005"],
+] as const) {
+  test(`${status ?? "Missing status"} bill tax and rounding match the PDF for ${net} net and ${gross} gross`, async ({ page }) => {
+    await page.addInitScript((bill) => { Object.assign(globalThis, { __mockBill: bill }) }, {
+      id: "discounted", status, invoiceCurrency: "USD", netAmount: net, grossAmount: gross,
+      items: [{ name: "Server", netAmount: 10.45 }], adjustments: [{ amount: net - 10.45 }],
+    })
+    await page.goto(`${base}/history/bills/discounted`)
+    await expect(page.getByText("Tax", { exact: true }).locator("..")).toHaveText(`Tax${tax}`)
+    await expect(page.getByText("Rounding", { exact: true }).locator("..")).toHaveText(`Rounding${rounding}`)
+  })
+}
+
+// The issue and due dates are UTC days, as on the bill's PDF: the fixtures send at 00:30 UTC and are due at 00:00 UTC,
+// still the day before in Los Angeles, and create the bill on another day.
+test.describe("the dates of a bill, west of UTC", () => {
+  test.use({ timezoneId: "America/Los_Angeles" })
+
+  for (const [id, what, issued, due] of [
+    ["bill-2026-05", "a SENT bill", "02 Jun 2026", "15 Jun 2026"],
+    ["bill-2026-06", "a PAID bill", "02 Jul 2026", "15 Jul 2026"],
+    ["bill-2026-04", "a bill paid as it was sent", "02 May 2026", ""],
+  ]) {
+    test(`${what} shows the days it was sent and is due`, async ({ page }) => {
+      await page.goto(`${base}/history/bills/${id}`)
+      await expect(page.getByText("Issued", { exact: true }).locator("..")).toHaveText(`Issued${issued}`)
+      const field = page.getByText("Due", { exact: true })
+      if (due) await expect(field.locator("..")).toHaveText(`Due${due}`)
+      else await expect(field).toHaveCount(0)
+    })
+  }
+
+  test("an OPEN bill shows neither", async ({ page }) => {
+    await page.goto(`${base}/history/bills/bill-2026-07`)
+    await expect(page.getByText("Accrued so far")).toBeVisible()
+    await expect(page.getByText("Issued", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Due", { exact: true })).toHaveCount(0)
+  })
+})

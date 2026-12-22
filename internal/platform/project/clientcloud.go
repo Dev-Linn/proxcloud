@@ -6,6 +6,7 @@ package project
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -217,10 +218,8 @@ func (h *Handler) projectServiceByID(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// projectCostInfo handles GET /{id}/cost-info: the project's billing-usage overview. Live
-// cloud-usage costs are 0 (no metering); balance/credits are real. projects map +
-// billingProfileCostInfo populated so the dashboard charts render. Billing profile = the
-// project's, else the org's.
+// projectCostInfo handles GET /{id}/cost-info: the project's billing-usage overview.
+// The paying billing profile is the project's, else the organization's.
 func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -230,21 +229,28 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	canReadBilling := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead)
 	bpID := p.BillingProfileID
-	if bpID == "" {
-		if o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub); err == nil && o != nil {
+	var orgErr error
+	if canReadBilling && bpID == "" && p.OrganizationID != "" {
+		o, err := h.orgSvc.GetOrganizationForUser(r.Context(), p.OrganizationID, u.Sub)
+		orgErr = err
+		if err == nil {
 			bpID = o.BillingProfileID
 		}
 	}
-	// The balance, the credits and the bills behind the cost figures are the billing profile's:
-	// without billing_profile:read the answer keeps its shape and carries zeros.
-	if !h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileRead) {
-		bpID = ""
-	}
+	// Without billing_profile:read, costs, balance and credits stay zero and dueAmount is omitted.
 	now := time.Now().UTC()
 	zero := jsonNum("0")
-	credit, balance, promo, due := zero, zero, zero, zero
-	if bpID != "" {
+	credit, balance, promo := zero, zero, zero
+	var due json.Number
+	if !canReadBilling {
+		bpID = ""
+	} else if orgErr != nil {
+		slog.Warn("project cost: read paying organization", "project", p.ID, "organization", p.OrganizationID, "err", orgErr)
+	} else if bpID == "" {
+		due = zero
+	} else {
 		bal := billing.NewBalanceService(h.billing)
 		if v, err := h.billing.AccountCreditTotal(r.Context(), bpID); err == nil {
 			credit = jsonNum(v.String())
@@ -257,6 +263,8 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, err := bal.CurrentDue(r.Context(), bpID); err == nil {
 			due = jsonNum(v.String())
+		} else {
+			slog.Warn("project cost: read outstanding amount", "project", p.ID, "billingProfile", bpID, "err", err)
 		}
 	}
 	// Cost overview from the profile's bills, split by scope so a project dashboard isn't shown the
@@ -294,17 +302,21 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	// The FE dashboard reads the per-project cost from `projects[projectId]` (Top-Cost-Generators +
 	// the "from the current project" lines); billingProfileCostInfo is the org aggregate. The
 	// top-level cost fields repeat this project's.
-	httpx.OK(w, map[string]any{
+	data := map[string]any{
 		"projects":               map[string]any{p.ID: projCostInfo},
 		"billingProfileCostInfo": bpCostInfo,
-		"balance":                balance, "dueAmount": due, "accountCredit": credit, "promotionalCredits": promo,
+		"balance":                balance, "accountCredit": credit, "promotionalCredits": promo,
 		"currentMonthCosts": projCostInfo["currentMonthCosts"], "lastMonthCosts": projCostInfo["lastMonthCosts"],
 		"proratedMonthEndCosts":      projCostInfo["forecastedMonthEndCosts"],
 		"forecastedMonthEndCosts":    projCostInfo["forecastedMonthEndCosts"],
 		"forecastApproximate":        projCostInfo["forecastApproximate"],
 		"forecastApproximateReasons": projCostInfo["forecastApproximateReasons"],
 		"forecastUnratedTypes":       projCostInfo["forecastUnratedTypes"],
-	})
+	}
+	if due != "" {
+		data["dueAmount"] = due
+	}
+	httpx.OK(w, data)
 }
 
 // projectLocations handles GET /{projectId}/service/{serviceType}/location: one Location per

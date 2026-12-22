@@ -3,6 +3,7 @@ package billing
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-pdf/fpdf"
@@ -19,13 +20,14 @@ import (
 // helpers settlement uses. The renderer is pure — callers fetch the issuer info + tax rates.
 
 const pdfDateFmt = "02.01.2006"
+const pdfPlaces = 2
 
 // pdfCompress is switched off by tests so the content stream stays greppable.
 var pdfCompress = true
 
 // money formats a decimal at 2dp HALF_UP + the currency.
 func money(d decimal.Decimal, currency string) string {
-	return d.StringFixed(2) + " " + currency
+	return d.StringFixed(pdfPlaces) + " " + currency
 }
 
 // billPDFTitle returns the document title + subtitle for a bill status / issuer GST status.
@@ -155,11 +157,12 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	if bill.InvoiceNumber != "" {
 		invoiceNo = bill.InvoiceNumber
 	}
-	if bill.SentAt != nil {
-		issued = bill.SentAt.UTC().Format(pdfDateFmt)
+	sentAt, dueAt := issuedDates(bill)
+	if sentAt != nil {
+		issued = sentAt.UTC().Format(pdfDateFmt)
 	}
-	if bill.DueAt != nil {
-		due = bill.DueAt.UTC().Format(pdfDateFmt)
+	if dueAt != nil {
+		due = dueAt.UTC().Format(pdfDateFmt)
 	}
 	period := joinNonEmpty(" – ", start, end)
 	if period == "" {
@@ -211,14 +214,21 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	pdf.CellFormat(w[4], 7, "Net Amount", "B", 1, "R", true, 0, "")
 
 	pdf.SetFont("Helvetica", "", 9)
-	subtotal := decimal.Zero
+	// Preview the invoice's per-project sandbox lines without changing the accrued tax base.
+	items := bill.Items
+	if bill.Status == pricing.BillStatusOpen {
+		preview := pricing.Bill{Items: slices.Clone(items)}
+		pricing.ScaleUpItems(&preview)
+		items = preview.Items
+	}
+	net, displayed := pricing.BillNetBaseCurrency(bill), decimal.Zero
 	nr := 0
-	for i := range bill.Items {
-		it := &bill.Items[i]
-		subtotal = subtotal.Add(it.NetAmount)
-		if it.NetAmount.Cmp(decimal.Zero) <= 0 {
+	for i := range items {
+		it := &items[i]
+		if it.NetAmount.IsZero() {
 			continue
 		}
+		displayed = displayed.Add(it.NetAmount.Round(pdfPlaces))
 		nr++
 		itemCur := it.Currency
 		if itemCur == "" {
@@ -248,15 +258,21 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 		pdf.CellFormat(w[1]+w[2]+w[3], h, tr(label), "", 0, "L", false, 0, "")
 		pdf.CellFormat(w[4], h, val, "", 1, "R", false, 0, "")
 	}
-	// Subtotal → adjustments → net (the tax base) → tax lines → total. A tax rate bills the
-	// customer whatever the issuer's GST registration says, so its tax line is always printed
-	// and the total is rounded to the currency's charge precision, exactly as settlement charges it.
+	// Show accumulated fractions where they arose, leaving at most a cent for
+	// final rounding (plus currency rounding for whole-unit charges).
+	showFractions := func(label string) {
+		diff := net.Sub(displayed)
+		if diff.Abs().Cmp(decimal.New(1, -pdfPlaces)) > 0 {
+			totalRow(label, money(diff, cur), false, 9, 6)
+			displayed = displayed.Add(diff.Round(pdfPlaces))
+		}
+	}
+	showFractions("Usage so far minus the rounded items above: this statement only")
 	subtotalLabel, totalLabel := "Subtotal", "Total"
 	if iss.GSTRegistered {
 		subtotalLabel, totalLabel = "Subtotal (excl. GST)", "Total (incl. GST)"
 	}
-	totalRow(subtotalLabel, money(subtotal, cur), true, 9, 6)
-	net := subtotal
+	totalRow(subtotalLabel, money(displayed, cur), true, 9, 6)
 	for i := range bill.Adjustments {
 		adj := &bill.Adjustments[i]
 		amt := decimal.Zero
@@ -264,16 +280,23 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 			amt = *adj.Amount
 		}
 		net = net.Add(amt)
+		displayed = displayed.Add(amt.Round(pdfPlaces))
 		label := adj.Description
 		if label == "" {
 			label = "Adjustment"
 		}
 		totalRow(label, money(amt, cur), false, 9, 6)
 	}
+	showFractions("Total after adjustments minus the rounded lines above")
+	net = pricing.BillTaxBase(bill.Status, net)
 	total := pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), cur)
 	taxLines := taxAmounts(net, rates, total.Sub(net))
 	for i, r := range rates {
+		displayed = displayed.Add(taxLines[i].Round(pdfPlaces))
 		totalRow(taxLineLabel(r), money(taxLines[i], cur), false, 9, 6)
+	}
+	if rounding := total.Sub(displayed); !rounding.IsZero() {
+		totalRow("Rounding", money(rounding, cur), false, 9, 6)
 	}
 	totalRow(totalLabel, money(total, cur), true, 11, 7)
 

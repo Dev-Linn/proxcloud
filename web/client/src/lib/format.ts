@@ -109,11 +109,11 @@ export function fmtMoneyTight(v: number | string | undefined, currency = "USD"):
   }).format(n)
 }
 
-export function fmtDate(v: string | number | Date | undefined): string {
+export function fmtDate(v: string | number | Date | undefined, timeZone?: string): string {
   if (!v) return "—"
   const d = new Date(v)
   if (Number.isNaN(d.getTime())) return "—"
-  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(d)
+  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone }).format(d)
 }
 
 export function fmtDateTime(v: string | number | Date | undefined): string {

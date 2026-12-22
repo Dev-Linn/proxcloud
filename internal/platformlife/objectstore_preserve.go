@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -40,7 +41,7 @@ func (s *ObjectStoreSpec) adminSources(seedSources []string) []string {
 
 func (s *ObjectStoreSpec) enabled() bool { return s != nil && s.Enabled }
 
-var ErrObjectStorePreserved = errors.New("this build cannot enable, manage or remove managed object storage; existing stores must be preserved")
+var ErrObjectStorePreserved = errors.New("managed object storage was left as it is: existing stores must be preserved")
 
 // DeleteDataApproval is the phrase the operator types to confirm that a stateful service's data may be deleted: setting
 // the feature off, an apply or a Remove that would drop it. The operator gives it after a backup of their own
@@ -96,9 +97,25 @@ func (in *Installation) ObjectStoreBlocked() bool {
 	if in.Spec.ObjectStore.enabled() {
 		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims))
 	}
-	return in.Status.StoreClaims != nil ||
-		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) ||
-		slices.ContainsFunc(in.Status.Volumes, func(v Volume) bool { return isStoreComponent(v.Component) })
+	return !in.Status.storeInventory().empty()
+}
+
+// errStoreRemove is ErrObjectStorePreserved for a Remove, with what the operator can do.
+var errStoreRemove = fmt.Errorf("%w. A Remove deletes the disks of both stores: every bucket, object and database backup in them. "+
+	"Copy what you need first, then start the Remove again with the approval (deleteData) %q", ErrObjectStorePreserved, DeleteDataApproval)
+
+// storeRefusal is why a run of kind may not start or go on without the operator's deleteData approval, or nil. StartRun
+// and every acquisition of the runner ask it. A Remove deletes every recorded volume, so any store record at all
+// refuses it, also those of an enabled pair a run completed (which an ordinary apply or upgrade goes on with).
+func (in *Installation) storeRefusal(kind string, approved bool) error {
+	st := &in.Status
+	if kind == RunRemove && !approved && (in.ObjectStoreBlocked() || !st.storeInventory().empty() || st.StoreBootstrapDone || st.ObjectStore != nil) {
+		return errStoreRemove
+	}
+	if in.ObjectStoreBlocked() && !in.storeDeletionApproved(kind, approved) {
+		return ErrObjectStorePreserved
+	}
+	return nil
 }
 
 func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {

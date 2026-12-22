@@ -197,6 +197,12 @@ The rating engine itself does **no rounding** except those two DECIMAL128
 division sites; the running accrual keeps scale 16 and is only re-rounded to
 scale 2 at bill-send time (`ScaleUpItems`).
 
+Running totals and forecasts are before invoice rounding, so the total can differ
+when we issue your invoice and round each item to two decimal places.
+
+For example, 10,000 sandbox runs at 0.0051 each accrue 51.00. Each item rounds to
+0.01 on its own, so the invoice totals 100.00 before tax.
+
 ---
 
 ## 4. Usage → cost accrual
@@ -678,7 +684,12 @@ Per bill:
    and a late send, still pays for that month. One that expired before the cycle began does not.
    It is not prorated: the whole remaining amount counts.
 6. Flip **`OPEN → PAID`** if nothing is left unpaid, else **`OPEN → SENT`** with
-   `dueAt = sentAt + 7 days` and a "bill generated" email.
+   `dueAt = sentAt + 7 days` and a "bill generated" email. A bill that goes to `PAID` here has no
+   `dueAt`: one left from an earlier send, before an operator moved the bill back to `OPEN`, is dropped.
+   Either way `sentAt` is the issue date: the PDF and the console's bill page show the UTC days of
+   `sentAt` and, when there is one, `dueAt`. A stored `dueAt` before `sentAt` is not shown. An `OPEN`
+   bill shows neither, also when an operator moved it back to `OPEN` and both are still stored.
+   `createdAt` is only when the cycle's bill was opened.
 
 This is the linchpin: without send, `OPEN` bills never become `SENT`, so nothing
 downstream (collect, dunning) has anything to act on.
@@ -690,6 +701,28 @@ downstream (collect, dunning) has anything to act on.
 - **`BillStatementPDF`** — a consumption statement (header, statement dates,
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
+  The open statement previews the invoice's rounded items, including short sandbox
+  runs grouped by project (see `ScaleUpItems` above). It omits items that round to
+  zero. The provisional total uses full-precision usage. The invoice uses the rounded
+  items, so its total can change even if usage stays the same.
+  On a `SENT` or `PAID` invoice the PDF and API round the net after adjustments to two
+  decimal places before applying tax, as collection does. For example, 111.17 less a
+  10% discount leaves 100.053. At 9% tax the open statement shows 109.06. The invoice
+  taxes 100.05 and shows 109.05, including 9.00 tax. Payments reduce the outstanding
+  amount without changing the invoice total.
+  - **Open statement only:** **Usage so far minus the rounded items above: this statement only**
+    shows the difference before the subtotal when it exceeds one cent in either direction.
+    A $0.11 server and ten disks at $0.0049 each show $0.11 in items and a $0.05 difference.
+    With no adjustments or tax, the total is $0.16 with no **Rounding** line. Running resources
+    keep accruing usage on their own rows. If each disk reaches $0.10 and the server stays at
+    $0.11, the invoice shows ten disk rows and a $1.11 total.
+  - **Open statements and issued invoices (sent or paid):** **Total after adjustments minus the rounded lines above**
+    shows any gap over one cent after adding the printed adjustments. For example, three discounts
+    of −$1.0045 each print as −$1.00 each. The difference of −$0.0135 prints as −$0.01.
+    On a $100.00 invoice with 9% GST, that −$0.01 contributes to the $105.72 total.
+  - **Open statements and issued invoices (sent or paid):** **Rounding** appears
+    just before the total only for a remaining difference after tax (at most
+    one cent, plus up to half a unit for currencies charged in whole units).
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 
@@ -728,6 +761,12 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
 - **`DueBills`** = the `dueAt` instants of `SENT` bills whose `dueAt` has passed
   (the dunning trigger inputs).
 
+The project dashboard's **Outstanding** card shows `CurrentDue` for the whole
+billing profile: unpaid amounts before tax on open and issued bills. An issued
+bill's payable amount includes applicable tax. The card shows a dash when the
+request fails, the caller lacks billing-profile read permission, or the API
+cannot look up the paying profile or read the outstanding amount.
+
 Per bill, the **unpaid amount** (`GetUnpaidAmountBillProductCurrency`) is
 `scaleHalfUp( (Σ item nets + Σ adjustments) − Σ applied account/promo/collected
 amounts )`.
@@ -746,6 +785,8 @@ credits for the remainder:
 A completed **card** payment is applied via `ApplyPaidCollectOnBill`, which appends
 an `AppliedCollectedCredit` using the transaction's **own frozen** exchange rate
 and flips the bill `PAID` when nothing is left unpaid.
+When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
+to a cent more or less than the invoice total.
 
 An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
 the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).

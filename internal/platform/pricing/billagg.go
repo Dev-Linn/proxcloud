@@ -70,6 +70,16 @@ func BillNetBaseCurrency(bill *Bill) decimal.Decimal {
 	return total
 }
 
+// BillTaxBase takes the adjusted net before payments. Issued bills follow collection's
+// net rounding even after payment; open statements still tax the full accrual.
+func BillTaxBase(status BillStatus, net decimal.Decimal) decimal.Decimal {
+	switch status {
+	case BillStatusSent, BillStatusPaid:
+		return scaleHalfUp(net)
+	}
+	return net
+}
+
 // BillGrossInCurrency taxes the bill net (base
 // currency) FIRST, then FX-converts the gross to the target currency. This ordering
 // (tax → FX, on the bill AGGREGATE in base currency) is required. The net

@@ -244,7 +244,7 @@ The maintainers' side, with the reasons:
 
 From `v0.14` on, each minor release has a branch, `release/vX.Y`. Every tag of that
 minor (`vX.Y.0-rc.N`, `vX.Y.0`, `vX.Y.1`, ...) is on it, and a tag anywhere else
-publishes nothing. The current one is `release/v0.15`; `main` holds the next minor.
+publishes nothing. The current one is `release/v0.16`; `main` holds the next minor.
 The maintainers' steps, from the cut of a branch to each tag and the forward merge:
 [the release procedure on a release branch](docs/ci-release.md#the-release-procedure-on-a-release-branch).
 
@@ -270,16 +270,16 @@ The maintainers' steps, from the cut of a branch to each tag and the forward mer
 
   ```sh
   git fetch origin
-  git switch -c fix/<name> --no-track origin/release/v0.15
+  git switch -c fix/<name> --no-track origin/release/v0.16
   # commit the fix, then:
   git push -u origin fix/<name>
-  gh pr create --base release/v0.15
+  gh pr create --base release/v0.16
   ```
 
   Here `origin` is this repository. `--no-track` matters: without it the release
   branch is the upstream of the fix branch, and a plain `git push` aims at the release
   branch. In a clone of a fork, `origin` is the fork and may hold `main` only: fetch
-  this repository's remote and branch from its `release/v0.15`; `git push -u origin`
+  this repository's remote and branch from its `release/v0.16`; `git push -u origin`
   then puts the fix branch on the fork.
 
   Never from `main`, and never with `main` merged in: one squash would carry `main`'s
@@ -298,8 +298,8 @@ The maintainers' steps, from the cut of a branch to each tag and the forward mer
   so a missing or red result holds the merge.
 
   So a fix already written on `main`'s base, with a pull request against `main`: move
-  it with `git rebase --onto origin/release/v0.15 <its base> <its branch>`, change the
-  base (`gh pr edit <number> --base release/v0.15`), then push the moved branch: that
+  it with `git rebase --onto origin/release/v0.16 <its base> <its branch>`, change the
+  base (`gh pr edit <number> --base release/v0.16`), then push the moved branch: that
   push starts every check against the release branch. When the head does not change
   after the change of the base, `release-base-check` alone has run against the release
   branch: close the pull request and reopen it about a minute later for the three

@@ -737,3 +737,116 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, pair), http.StatusConflict, blocked)
 	})
 }
+
+// The enabled pair of the shipped BOM, once a run completed it: a Remove is refused under the run lock for each record
+// alone, whatever else the body says, and starts with the approval; an ordinary apply starts without one. A save that
+// gives the store gateway ArgoCD's address is refused, on a create and on an update, in either direction.
+func TestPlatformRemoveKeepsACompletedStore(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "proxmox", "region": "lab", "apiUrl": "https://127.0.0.1:1", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}})
+	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
+	store, jobs := platformlife.NewStore(db, enc), durablejobs.New(db)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil,
+		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
+	h.SetPlatform(store)
+	h.SetPlatformRuns(jobs)
+	router := chi.NewRouter()
+	h.Routes(router)
+	call := func(method, path, input string, want int, says string) json.RawMessage {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(input))
+		r = r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "admin-sub"}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		var resp struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != want || !strings.Contains(w.Body.String(), says) {
+			t.Fatalf("%s %s: %d, want %d with %q: %s", method, path, w.Code, want, says, w.Body)
+		}
+		return resp.Data
+	}
+	const base = "/admin/platform/installations"
+	const pair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","host":"s3.example.org","pathStyle":true}`
+	withArgo := func(body, address string) string {
+		return strings.Replace(body, `"spec":{`, `"spec":{"access":{"argocd":{"address":"`+address+`","sources":["192.0.2.0/24"]}},`, 1)
+	}
+	const taken = "spec.objectStore.gatewayIP 10.200.200.205 is already spec.access.argocd.address"
+	call("POST", base, withArgo(platformObjectStoreBody(0, pair), "10.200.200.205"), 400, taken)
+	var in platformlife.Installation
+	if err := json.Unmarshal(call("POST", base, withArgo(platformObjectStoreBody(0, pair), "10.200.200.206"), 200, ""), &in); err != nil || in.ID == "" {
+		t.Fatal("create", err)
+	}
+	one := base + "/" + in.ID
+	call("PUT", one, withArgo(platformObjectStoreBody(in.Rev, ""), "10.200.200.205"), 400, taken)
+
+	receipt := pgdoc.M{"namespace": "ns", "sizeGiB": 1, "sent": true, "uid": "u", "resourceVersion": "1"}
+	records := map[string]any{
+		"storeClaims":        pgdoc.M{"installationId": in.ID, "runId": "pr-0123456789abcdef", "tenant": receipt, "internal": receipt},
+		"components":         []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}},
+		"volumes":            []any{pgdoc.M{"component": "objectstore-internal", "handle": "lab/pve1/local-lvm/vm-9999-pvc-store"}},
+		"storeBootstrapDone": true,
+		"objectStore":        pgdoc.M{"tlsMode": "internal"},
+	}
+	set := func(status pgdoc.M) {
+		t.Helper()
+		if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, in.ID, pgdoc.M{"status": status}, nil); err != nil || !ok {
+			t.Fatal("seed", err)
+		}
+	}
+	const refused = platformlife.CodeObjectStorePreserved
+	all := pgdoc.M{"phase": "ready"}
+	for key, record := range records {
+		set(pgdoc.M{"phase": "ready", key: record})
+		call("POST", one+"/runs", `{"kind":"remove","confirm":"remove lab"}`, 409, refused)
+		all[key] = record
+	}
+	set(all)
+	call("POST", one+"/runs", `{"kind":"remove"}`, 409, refused)
+	if runs, err := store.Runs(ctx, in.ID, 10); err != nil || len(runs) != 0 {
+		t.Fatalf("a refused Remove left a run: %+v %v", runs, err)
+	}
+	start := func(body string) string {
+		t.Helper()
+		var out struct{ RunID string }
+		if err := json.Unmarshal(call("POST", one+"/runs", body, 202, ""), &out); err != nil || out.RunID == "" {
+			t.Fatal("run", err)
+		}
+		return out.RunID
+	}
+	finish := func(id string) {
+		t.Helper()
+		if ok, err := db.C(platformlife.RunCollection).SetByID(ctx, id, pgdoc.M{"state": platformlife.RunFailed}, nil); err != nil || !ok {
+			t.Fatal("finish", err)
+		}
+	}
+	finish(start(`{"kind":"apply"}`))
+	// A Remove an earlier portal started has no approval: none of its writes may touch the records.
+	id := start(`{"kind":"remove","deleteData":"` + platformlife.DeleteDataApproval + `"}`)
+	wipe := func(_ *platformlife.Run, in *platformlife.Installation, _ *platformlife.Secrets) error {
+		in.Status.Volumes = nil
+		return nil
+	}
+	if ok, err := db.C(platformlife.RunCollection).SetByID(ctx, id, pgdoc.M{"deleteData": false}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if err := store.Mutate(ctx, id, wipe); !errors.Is(err, platformlife.ErrObjectStorePreserved) {
+		t.Fatalf("an unapproved Remove dropped a store volume: %v", err)
+	}
+	if ok, err := db.C(platformlife.RunCollection).SetByID(ctx, id, pgdoc.M{"deleteData": true}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if err := store.Mutate(ctx, id, wipe); err != nil {
+		t.Fatalf("an approved Remove: %v", err)
+	}
+}

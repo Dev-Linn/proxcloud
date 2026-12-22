@@ -84,7 +84,7 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	// time possible at all.
 	//
 	// What the customer toggles later is the SCHEDULE, not this.
-	if cfg.Backup.Enabled() && Capabilities[spec.Engine]["BACKUP"] {
+	if cfg.BacksUp(spec.Engine) {
 		values["backup"] = backupValues(cfg, spec.Engine, spec.ID, spec.ProjectID, BackupSpec{
 			Enabled:       true,
 			Schedule:      DefaultBackupSchedule,

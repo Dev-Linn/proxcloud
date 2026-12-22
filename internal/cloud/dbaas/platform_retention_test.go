@@ -47,18 +47,23 @@ func TestPlatformRetentionProviderScope(t *testing.T) {
 	if cfg.Validate() == nil {
 		t.Fatal("missing platform store accepted")
 	}
-	// The store serves every engine a provider offers, alone or beside others.
+	// The store serves every backup-capable engine a provider offers, alone or beside others. The catalog never
+	// disables the provider: without such an engine there is no policy to offer.
 	for engine, offer := range platformRetentionFixture().Engines {
 		cfg = platformRetentionFixture()
 		cfg.Engines = map[string]EngineOffer{engine: offer}
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("%s-only provider refused: %v", engine, err)
+		want := backupUnavailable
+		if Capabilities[engine]["BACKUP"] {
+			want = platformBackupPolicy
+		}
+		if err := cfg.Validate(); err != nil || cfg.BackupPolicy() != want {
+			t.Fatalf("%s-only provider: policy %q, want %q, err %v", engine, cfg.BackupPolicy(), want, err)
 		}
 	}
 	for name, engines := range map[string]map[string]EngineOffer{"no catalog": nil, "no versions": {EngineMySQL: {}}} {
 		cfg.Engines = engines
-		if cfg.Validate() == nil {
-			t.Fatalf("%s accepted", name)
+		if err := cfg.Validate(); err != nil || cfg.BackupPolicy() != backupUnavailable {
+			t.Fatalf("%s: policy %q, err %v", name, cfg.BackupPolicy(), err)
 		}
 	}
 	cfg.Backup.PlatformManaged = false

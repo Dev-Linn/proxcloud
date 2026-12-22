@@ -16,7 +16,7 @@ func BuildApplication(cfg Config, spec DatabaseSpec, serviceID, chartVersion str
 		project = "proxcloud-dbaas"
 	}
 	annotations := map[string]any{AnnotationDisplayName: spec.DisplayName}
-	if cfg.Backup.PlatformManaged && Capabilities[spec.Engine]["BACKUP"] && cfg.Backup.Enabled() {
+	if cfg.Backup.PlatformManaged && cfg.BacksUp(spec.Engine) {
 		annotations[backupPolicyAnnotation] = platformBackupPolicy
 	}
 	return map[string]any{

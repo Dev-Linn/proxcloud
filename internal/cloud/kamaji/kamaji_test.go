@@ -556,6 +556,9 @@ func (f *fakeAPI) GetSecretData(_ context.Context, ns, name string) (map[string]
 	return out, nil
 }
 func (f *fakeAPI) AnnotateSecret(_ context.Context, ns, name string, annotations map[string]string) error {
+	if _, ok := f.secrets[ns+"/"+name]; !ok {
+		return &kamajik8s.APIError{Status: 404, Message: "secret not found"}
+	}
 	if f.annotated == nil {
 		f.annotated = map[string]map[string]string{}
 	}
@@ -1092,19 +1095,23 @@ func TestRotateKubeconfig(t *testing.T) {
 	svc := NewWithAPI(api, testCfg(), "svc-1")
 	ctx := context.Background()
 
-	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); err == nil {
-		t.Error("no control plane yet: want error")
+	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); !errors.Is(err, ErrKubeconfigNotReady) {
+		t.Errorf("no control plane: got %v, want not ready", err)
 	}
 	api.tcps["pc-p1/"+ControlPlaneName("pc-c-x")] = map[string]any{
 		"metadata": map[string]any{"name": ControlPlaneName("pc-c-x")},
 	}
+	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); !errors.Is(err, ErrKubeconfigNotReady) {
+		t.Errorf("no secret: got %v, want not ready", err)
+	}
+	api.secrets["pc-p1/"+AdminKubeconfigSecretName("pc-c-x")] = map[string]string{"admin.conf": "KUBECONFIG"}
 	if err := svc.RotateKubeconfig(ctx, "p1", "pc-c-x"); err != nil {
 		t.Fatalf("RotateKubeconfig: %v", err)
 	}
 	// Kamaji watches for this annotation and regenerates the secret; anything else is a no-op that
 	// would look like it worked.
 	ann := api.annotated["pc-p1/"+AdminKubeconfigSecretName("pc-c-x")]
-	if _, ok := ann["certs.kamaji.clastix.io/rotate"]; !ok {
+	if value, ok := ann["certs.kamaji.clastix.io/rotate"]; !ok || value != "" {
 		t.Errorf("rotate annotation = %v", ann)
 	}
 }

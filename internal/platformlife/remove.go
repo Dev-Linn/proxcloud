@@ -112,9 +112,6 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := x.disableProviders(ctx); err != nil {
-		return err
-	}
 	// The workload answers: its volumes are read again, against the BOM that named its namespaces (the installed
 	// one, else this release's). Otherwise the recorded ones stand. A recorded store component's volume stays: the
 	// BOM of a build without the store feature names no store namespace, and the operator's deleteData approval
@@ -127,12 +124,19 @@ func (x *acq) removeCluster(ctx context.Context) error {
 					vols = append(vols, v)
 				}
 			}
+			// A store's volume no run recorded: found now, before anything is deleted, and refused like a recorded one.
+			if !x.run.DeleteData && slices.ContainsFunc(vols, func(v Volume) bool { return isStoreComponent(v.Component) }) {
+				return permanent(CodeObjectStorePreserved, "%s", errStoreRemove.Error())
+			}
 			if !slices.Equal(vols, x.in.Status.Volumes) {
 				if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
 					return err
 				}
 			}
 		}
+	}
+	if err := x.disableProviders(ctx); err != nil {
+		return err
 	}
 	// Only while the platform cluster answers: a cluster that does not cannot delete the sandbox cluster's machines,
 	// and those are then deleted by their tag once the platform cluster is gone (clusterRemoved).

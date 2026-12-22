@@ -35,6 +35,7 @@ export const sections: DocSection[] = [
     title: "Concepts",
     pages: [
       { slug: "concepts/billing-and-metering", title: "How metering & billing work" },
+      { slug: "concepts/billing-and-metering/invoice-rounding", title: "Invoice rounding" },
       { slug: "concepts/provisioning", title: "How provisioning works" },
       { slug: "concepts/identity", title: "How identity works" },
     ],

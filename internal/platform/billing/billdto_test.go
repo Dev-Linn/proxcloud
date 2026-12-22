@@ -69,11 +69,15 @@ func TestToBillDto_SentUnpaid(t *testing.T) {
 	}
 }
 
-// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate/dueAt/sentAt omitted; items always
-// present; money fields are JSON NUMBERS (unquoted).
+// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate omitted, and sentAt/dueAt on an
+// OPEN bill, also when they are stored; items always present; money fields are JSON NUMBERS (unquoted).
 func TestBillDtoJSON_NonNull(t *testing.T) {
 	profile := &BillingProfile{Currency: "USD"}
-	dto, err := ToBillDto(profile, goldenBill(pricing.BillStatusOpen, "1"), nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
+	bill := goldenBill(pricing.BillStatusOpen, "1")
+	sent := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
+	due := sent.AddDate(0, 0, 7)
+	bill.SentAt, bill.DueAt = &sent, &due // an operator set a sent bill back to OPEN
+	dto, err := ToBillDto(profile, bill, nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +96,7 @@ func TestBillDtoJSON_NonNull(t *testing.T) {
 	}
 	for _, k := range []string{"vatRate", "dueAt", "sentAt"} {
 		if _, ok := m[k]; ok {
-			t.Errorf("key %q must be omitted (null, never set by toBillDto)", k)
+			t.Errorf("key %q must be omitted on an open bill", k)
 		}
 	}
 	if string(m["year"]) != "0" || string(m["month"]) != "0" {
@@ -102,6 +106,35 @@ func TestBillDtoJSON_NonNull(t *testing.T) {
 	for _, k := range []string{"grossAmount", "netAmount", "unpaidGrossAmount"} {
 		if v := string(m[k]); len(v) == 0 || v[0] == '"' {
 			t.Errorf("%s must be an unquoted JSON number, got %s", k, v)
+		}
+	}
+}
+
+// TestBillDtoJSON_IssuedDates: an issued bill carries its stored sent and due instants, not its creation date.
+func TestBillDtoJSON_IssuedDates(t *testing.T) {
+	created := time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC)
+	sent := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
+	due := sent.AddDate(0, 0, 7)
+	for _, status := range []pricing.BillStatus{pricing.BillStatusSent, pricing.BillStatusPaid} {
+		bill := goldenBill(status, "1")
+		bill.CreatedAt, bill.SentAt, bill.DueAt = &created, &sent, &due
+		dto, err := ToBillDto(&BillingProfile{Currency: "USD"}, bill, nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["sentAt"] != "2026-07-01T00:30:00Z" {
+			t.Errorf("%s: sentAt = %v, want 2026-07-01T00:30:00Z", status, m["sentAt"])
+		}
+		if m["dueAt"] != "2026-07-08T00:30:00Z" {
+			t.Errorf("%s: dueAt = %v, want 2026-07-08T00:30:00Z", status, m["dueAt"])
 		}
 	}
 }

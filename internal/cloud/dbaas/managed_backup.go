@@ -12,18 +12,27 @@ import (
 // errors. A stale write must be reviewed again, not retried blindly.
 var ErrBackupConflict = errors.New("database or backup settings changed; refresh before trying again")
 
-// The creation marker prevents an implicit migration of an existing external
-// store even if it happens to use the same bucket. It is not authorization.
+// ErrBackupOff answers a backup request for a database made before its location
+// had the platform store: only its owner turns backups on, with SET_BACKUP.
+var ErrBackupOff = errors.New("backups are not turned on for this database; turn them on first (SET_BACKUP with enabled: true), which restarts its instances")
+
+// errBackupUnwired stops a first patch before any write: the namespace and the
+// credentials come first, then the patch runs again on a fresh read.
+var errBackupUnwired = errors.New("dbaas: database is not wired to the backup store yet")
+
+// The marker, set at creation or when the owner turns backups on, prevents an
+// implicit migration of an existing external store even if it happens to use
+// the same bucket. It is not authorization.
 const (
 	backupPolicyAnnotation = "proxcloud.io/backup-policy"
 	platformBackupPolicy   = "platform-db-v1"
-	// legacyPlatformBackupPolicy is the marker PostgreSQL databases were created with while the platform store
+	// legacyPlatformBackupPolicy is the marker PostgreSQL databases were wired with while the platform store
 	// took no other engine. It stays on their Applications and means the same policy.
 	legacyPlatformBackupPolicy = "platform-postgresql-v1"
 	backupUnavailable          = "unavailable"
 )
 
-// platformBackupMarked reports whether the Application was created on the platform-managed store.
+// platformBackupMarked reports whether the Application was wired to the platform-managed store, at creation or later.
 func platformBackupMarked(app map[string]any, engine string) bool {
 	marker := digStr(app, "metadata", "annotations", backupPolicyAnnotation)
 	return Capabilities[engine]["BACKUP"] &&
@@ -39,27 +48,54 @@ func (c Config) BackupPolicy() string {
 	if c.Validate() != nil {
 		return backupUnavailable
 	}
-	return platformBackupPolicy
+	for engine, offer := range c.Engines {
+		if len(offer.Versions) > 0 && c.BacksUp(engine) {
+			return platformBackupPolicy
+		}
+	}
+	return backupUnavailable
 }
 
-// platformBackupBlock rechecks the database on the exact GET used for the
-// write. The backup Secret already exists from CREATE. Schedule changes must
-// not rotate it or point the application at a different backup location.
-func (s *Service) platformBackupBlock(app map[string]any, projectID, dbID string) (map[string]any, error) {
+// platformBackupTarget returns the values of the project's own database at
+// this location if the store takes its engine, nil for any other Application.
+func (s *Service) platformBackupTarget(app map[string]any, projectID, dbID string) map[string]any {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
-	block, _ := values["backup"].(map[string]any)
 	engine := digStr(values, "engine")
 	project := s.cfg.ArgoProject
 	if project == "" {
 		project = "proxcloud-dbaas"
 	}
-	if !s.cfg.Backup.Enabled() || projectID == "" || dbID == "" ||
-		!platformBackupMarked(app, engine) || digStr(app, "spec", "project") != project ||
+	if !s.cfg.BacksUp(engine) || projectID == "" || dbID == "" || digStr(app, "spec", "project") != project ||
 		digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "spec", "destination", "namespace") != NamespaceFor(projectID) ||
 		digStr(app, "spec", "destination", "server") != "https://kubernetes.default.svc" || digStr(app, "spec", "source", "targetRevision") == "" ||
 		digStr(app, "spec", "source", "chart") != s.cfg.ChartName || digStr(app, "spec", "source", "repoURL") != s.cfg.ChartRepo ||
 		digStr(values, "proxcloud", "projectId") != projectID || digStr(values, "proxcloud", "resourceId") != dbID ||
-		!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) || block["enabled"] != true {
+		!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) {
+		return nil
+	}
+	return values
+}
+
+// platformBackupOff reports a database made before its location had the platform
+// store: no marker and no backup block at all. A database with either belongs to
+// a store already, and is never moved from it.
+func (s *Service) platformBackupOff(app map[string]any, projectID, dbID string) bool {
+	values := s.platformBackupTarget(app, projectID, dbID)
+	annotations, _ := dig(app, "metadata", "annotations").(map[string]any)
+	_, marked := annotations[backupPolicyAnnotation]
+	_, wired := values["backup"]
+	return values != nil && !marked && !wired
+}
+
+// platformBackupBlock rechecks the database on the exact GET used for the
+// write. The backup Secret already exists from CREATE or from turning backups
+// on. Schedule changes must not rotate it or point the application at a
+// different backup location.
+func (s *Service) platformBackupBlock(app map[string]any, projectID, dbID string) (map[string]any, error) {
+	values := s.platformBackupTarget(app, projectID, dbID)
+	block, _ := values["backup"].(map[string]any)
+	engine := digStr(values, "engine")
+	if !platformBackupMarked(app, engine) || block["enabled"] != true {
 		return nil, ErrBackupConflict
 	}
 	want := backupValues(s.cfg, engine, dbID, projectID, BackupSpec{Enabled: true})
@@ -84,7 +120,31 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 			return err
 		}
 	}
-	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+	prepared := false
+	patch := func(app map[string]any) error {
+		if s.platformBackupOff(app, projectID, dbID) {
+			switch {
+			case !spec.Enabled:
+				return ErrBackupOff
+			case !prepared:
+				return errBackupUnwired
+			}
+			// What CREATE writes, in one patch: the marker and the block.
+			on := spec
+			if on.RetentionDays == 0 {
+				on.RetentionDays = s.cfg.Backup.defaultRetentionDays()
+			}
+			meta := app["metadata"].(map[string]any)
+			annotations, _ := meta["annotations"].(map[string]any)
+			if annotations == nil {
+				annotations = map[string]any{}
+				meta["annotations"] = annotations
+			}
+			annotations[backupPolicyAnnotation] = platformBackupPolicy
+			values := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+			values["backup"] = backupValues(s.cfg, digStr(values, "engine"), dbID, projectID, on)
+			return nil
+		}
 		block, err := s.platformBackupBlock(app, projectID, dbID)
 		if err != nil {
 			return err
@@ -110,7 +170,22 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 		block["retentionDays"] = days
 		block["keepBackups"] = keepBackups(spec.Schedule, days)
 		return nil
-	})
+	}
+	err := s.PatchDatabaseApp(ctx, dbID, patch)
+	if !errors.Is(err, errBackupUnwired) {
+		return err
+	}
+	// The egress fence of an older namespace does not admit the store, and the
+	// Secret must exist before the instances roll. Both are applied, so a retry
+	// after a failure here or at the patch below repeats them unharmed.
+	if err := s.EnsureProjectNamespace(ctx, projectID); err != nil {
+		return err
+	}
+	if err := s.applyBackupSecret(ctx, projectID, dbID); err != nil {
+		return err
+	}
+	prepared = true
+	return s.PatchDatabaseApp(ctx, dbID, patch)
 }
 
 // TriggerProjectBackup binds a manual run to the project that owns the
@@ -123,6 +198,9 @@ func (s *Service) TriggerProjectBackup(ctx context.Context, projectID, dbID, sta
 		return ErrBackupConflict
 	}
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		if s.platformBackupOff(app, projectID, dbID) {
+			return ErrBackupOff
+		}
 		block, err := s.platformBackupBlock(app, projectID, dbID)
 		if err != nil {
 			return err

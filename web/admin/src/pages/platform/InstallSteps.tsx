@@ -3,7 +3,7 @@
 // first because the script and the tokens belong to a saved installation (the script takes its two stores).
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
 import {
   CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
-  STORE_ACTION, storeBlocked, type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
 import { ManagedS3Settings } from "./ManagedS3Settings"
@@ -394,6 +394,10 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const bomSha = installation?.status.bom?.sha256 ?? ""
   const bom = useQuery({ queryKey: ["platform-bom", bomSha], queryFn: () => apiFetch<BOM>(`/admin/platform/bom${bomSha ? `?sha256=${bomSha}` : ""}`), retry: false, staleTime: 300_000 })
   const three = bomBuildsThree(bom.data)
+  // The API stores an enabled pair whatever BOM the platform is on, and one saved too early cannot be taken back here.
+  const s3TooEarly = !installed || bomOffersStore(bom.data) ? undefined
+    : bom.data ? `The platform runs release ${bom.data.release}, which has no object storage. Upgrade the platform in step 4 first, then enable the stores here and apply.`
+      : "The contents of the installed release were not read, so whether it has object storage is not known."
   const [preset, setPreset] = useState<Preset>("custom")
   const [notes, setNotes] = useState<string[]>([])
   const pick = (p: Preset) => {
@@ -615,7 +619,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+      <ManagedS3Settings value={form.s3} tooEarly={s3TooEarly} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
         onToken={installation ? storeAcmeToken : undefined}
         onCert={installation ? uploadGatewayCert : undefined}
@@ -1078,11 +1082,9 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
   )
 }
 
-export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrade, installing, error }: {
-  installation: Installation; canManage: boolean; dirty: boolean; onInstall: () => void; onUpgrade: UpgradeStart; installing: boolean; error: unknown
+export function ReviewStep({ installation, plan, storageReason, canManage, dirty, onInstall, onUpgrade, installing, error }: {
+  installation: Installation; plan: UseQueryResult<Plan>; storageReason: string; canManage: boolean; dirty: boolean; onInstall: () => void; onUpgrade: UpgradeStart; installing: boolean; error: unknown
 }) {
-  // Keyed on the last run too: a run changes what is installed, and the API leaves `rev` alone then.
-  const plan = useQuery({ queryKey: [...PLATFORM_KEY, "plan", installation.id, installation.rev, installation.lastRunId], queryFn: () => apiFetch<Plan>(`${base(installation.id)}/plan`), retry: false })
   // The contents an apply runs with (the plan's target): the installed release for a platform that stays on an earlier
   // one, else this ProxCloud's own.
   const target = plan.data?.target.sha256 ?? ""
@@ -1095,8 +1097,7 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
   // its nodes; and the same with the spare machines of a rolling update.
   const load = plannedMemory(specToForm(installation.name, s))
   const siteNodes = useSiteNodes(installation.serviceId)
-  const blocking = plan.data?.blocking ?? []
-  const storageBlocked = storeBlocked(installation)
+  const blocking = [...(plan.data?.blocking ?? []).filter((b) => !b.startsWith(STORE_PRESERVED + ":")), ...(storageReason ? [storageReason] : [])]
   const installed = !!installation.status.bom
   return (
     <StepCard n={4} title="Review and install" description="What this release installs and what it creates on Proxmox.">
@@ -1178,16 +1179,16 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
           ) : <p className="text-muted-foreground">No component changes version.</p>}
         </div>
       ) : null}
-      {!storageBlocked && plan.data?.upgrade ? (
-        <UpgradePlan installation={installation} upgrade={plan.data.upgrade} canManage={canManage} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
+      {plan.data?.upgrade ? (
+        <UpgradePlan installation={installation} upgrade={plan.data.upgrade} canManage={canManage && !storageReason} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
       ) : null}
-      {!storageBlocked && plan.data?.upgrade && plan.data.replacement ? (
-        <UpgradePlan installation={installation} upgrade={plan.data.replacement} replaces={plan.data.upgrade.to.release} canManage={canManage} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
+      {plan.data?.upgrade && plan.data.replacement ? (
+        <UpgradePlan installation={installation} upgrade={plan.data.replacement} replaces={plan.data.upgrade.to.release} canManage={canManage && !storageReason} dirty={dirty} pending={installing} onUpgrade={onUpgrade} />
       ) : null}
       {blocking.length ? (
         <Alert variant="destructive">
           <AlertTitle>This release cannot be applied to what is installed</AlertTitle>
-          <AlertDescription><ul className="list-disc pl-5">{blocking.map((b) => <li key={b}>{b.startsWith("object_store_preserved:") ? STORE_ACTION : b}</li>)}</ul></AlertDescription>
+          <AlertDescription><ul className="list-disc pl-5">{blocking.map((b) => <li key={b}>{b}</li>)}</ul></AlertDescription>
         </Alert>
       ) : null}
       {errCode(error) === "bom_installed" ? ( // the upgrade finished after this page read the plan (another session's run)
@@ -1197,7 +1198,7 @@ export function ReviewStep({ installation, canManage, dirty, onInstall, onUpgrad
         </Alert>
       ) : <ErrorNote title="The run did not start" error={error} />}
       <div className="flex flex-wrap items-center gap-3">
-        <Button disabled={!canManage || storageBlocked || installing || dirty || blocking.length > 0} aria-describedby={storageBlocked ? "stored-s3-blocked" : undefined} onClick={onInstall}>
+        <Button disabled={!canManage || installing || dirty || blocking.length > 0} aria-describedby={storageReason ? "stored-s3-blocked" : undefined} onClick={onInstall}>
           {installing ? "Starting…" : installed ? "Apply this release" : "Install"}
         </Button>
         {dirty ? <span className="text-sm text-muted-foreground">Save the settings first.</span> : null}

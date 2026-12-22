@@ -199,6 +199,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		return p, nil
 	}
 	p.Target = refOf(run)
+	p.Changes = append(p.Changes, in.storeEnableChange(run.BOM)...)
 	if target == "" && in.Status.TargetBOM == nil {
 		target = cur.SHA256
 	}
@@ -213,6 +214,19 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// storeEnableChange is the plan row object-store of an installed platform whose settings ask for the store pair, on a BOM
+// that has it, while no apply has finished with it yet.
+func (in *Installation) storeEnableChange(b *BOM) []PlanChange {
+	s := in.Spec.ObjectStore
+	if !s.enabled() || b.Feature(FeatureObjectStore) == nil ||
+		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) {
+		return nil
+	}
+	return []PlanChange{{Cluster: ClusterName, Name: "object-store", To: fmt.Sprintf("tenant store %d GiB, internal store %d GiB, gateway %s", s.TenantSizeGiB, s.InternalCapacityGiB, s.GatewayIP),
+		Class: ClassAdded, Stage: stageWorkloadPlatform, Impact: "The run creates a volume for each of the two stores, installs both RustFS stores and the services gateway, and registers " +
+			"the object storage provider; spec.tenants.attach applies to it. No machine is replaced. The sizes and the address cannot be changed afterwards."}}
 }
 
 // argoAccessChange is the plan row access.argocd of an installed platform: spec.access.argocd against what a run built

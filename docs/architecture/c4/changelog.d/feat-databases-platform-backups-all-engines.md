@@ -8,6 +8,8 @@
   catalog version, store and sync state. For MySQL it also reads the named `PerconaServerMySQLBackup`.
 - A MariaDB restore no longer asks for binlog replay: the chart sets no `spec.pointInTimeRecoveryRef` on a source, so
   there is no archive to replay and the operator would retry forever. It lands on the last physical backup.
+- `SET_BACKUP` with `enabled: true` wires an older database of any of these engines (no marker, no backup block), not
+  only PostgreSQL: namespace fence, project credentials, then marker and block in one patch.
 
 **Why**
 - The platform registers one Databases provider and always gives it the internal store, so a second engine made the

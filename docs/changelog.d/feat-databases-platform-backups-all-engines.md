@@ -7,6 +7,10 @@
   chart and the store; `docs/managed-dbaas.md` lists what must be opened before MySQL is offered.
   The policy the service and the database report is now `platform-db-v1`; databases created with
   `platform-postgresql-v1` keep working, with nothing to migrate.
+- **Databases: backups can be turned on for an older FerretDB, MariaDB or MySQL database too.** One made before the
+  platform had object storage, or while its store took PostgreSQL only, reports the policy with `enabled: false`, and
+  its owner turns backups on as for PostgreSQL (`SET_BACKUP` with `enabled: true`, or the Backups tab). FerretDB
+  restarts as PostgreSQL does; the console says that MariaDB and MySQL can restart. Not run on a lab.
 - **Databases: a restore checks its source for every engine, not only PostgreSQL.** The source must be in the selected
   service and region, run the same engine at the same version, and point at the configured backup store. This also
   applies to operator-configured stores: a FerretDB, MariaDB or MySQL restore from another location or version is now
