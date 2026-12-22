@@ -12,7 +12,8 @@ import (
 
 func platformRetentionFixture() Config {
 	cfg := testConfig()
-	cfg.Engines = map[string]EngineOffer{EnginePostgreSQL: {Versions: []string{"17", "18"}, Replicas: []int{1, 3}}}
+	cfg.Engines[EnginePostgreSQL] = EngineOffer{Versions: []string{"17", "18"}, Replicas: []int{1, 3}}
+	cfg.Engines[EngineFerretDB] = EngineOffer{Versions: []string{"2.5", "2.7"}, Replicas: []int{1, 3}}
 	cfg.Backup = BackupConfig{
 		PlatformManaged: true, Endpoint: "https://backup.invalid", Bucket: "cnpg-backups",
 		Prefix: "projects", Region: "us-east-1", PathStyle: true,
@@ -46,14 +47,19 @@ func TestPlatformRetentionProviderScope(t *testing.T) {
 	if cfg.Validate() == nil {
 		t.Fatal("missing platform store accepted")
 	}
-	cfg = platformRetentionFixture()
-	cfg.Engines[EngineMariaDB] = testConfig().Engines[EngineMariaDB]
-	if cfg.Validate() == nil {
-		t.Fatal("mixed provider accepted")
+	// The store serves every engine a provider offers, alone or beside others.
+	for engine, offer := range platformRetentionFixture().Engines {
+		cfg = platformRetentionFixture()
+		cfg.Engines = map[string]EngineOffer{engine: offer}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("%s-only provider refused: %v", engine, err)
+		}
 	}
-	delete(cfg.Engines, EnginePostgreSQL)
-	if cfg.Validate() == nil {
-		t.Fatal("non-PostgreSQL provider accepted")
+	for name, engines := range map[string]map[string]EngineOffer{"no catalog": nil, "no versions": {EngineMySQL: {}}} {
+		cfg.Engines = engines
+		if cfg.Validate() == nil {
+			t.Fatalf("%s accepted", name)
+		}
 	}
 	cfg.Backup.PlatformManaged = false
 	if err := cfg.Validate(); err != nil {
@@ -311,5 +317,79 @@ func TestPlatformRestoreUsesProjectBucket(t *testing.T) {
 	s3 := dig(values, "restore", "s3").(map[string]any)
 	if s3["bucket"] != "cnpg-backups-665f0123456789abcdef0123" || s3["prefix"] != nil {
 		t.Fatalf("platform restore s3 = %v", s3)
+	}
+}
+
+// A mysql schedule carries its incremental runs with it: a policy change moves or drops both.
+func TestPlatformRetentionMySQLIncrements(t *testing.T) {
+	cfg, api := platformRetentionFixture(), newFakeAPI()
+	svc, spec := NewWithAPI(api, cfg, "svc"), testSpec(EngineMySQL, "8.4")
+	if _, err := svc.CreateDatabase(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	app := api.apps[key(cfg.ArgoNamespace, spec.ID)]
+	meta := app["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = "fixture-id", "opaque-rv"
+	for _, tc := range []struct{ schedule, incremental any }{
+		{"0 3 * * 1", "0 3 * * 0,2,3,4,5,6"}, {"0 3 * * *", nil}, {"0 2 * * 0", "0 2 * * 1,2,3,4,5,6"}, {nil, nil},
+	} {
+		schedule, _ := tc.schedule.(string)
+		if err := svc.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Schedule: schedule}); err != nil {
+			t.Fatal(err)
+		}
+		block := dig(api.apps[key(cfg.ArgoNamespace, spec.ID)], "spec", "source", "helm", "valuesObject", "backup").(map[string]any)
+		if block["schedule"] != tc.schedule || block["incrementalSchedule"] != tc.incremental {
+			t.Fatalf("schedule %v renders %v / %v", tc.schedule, block["schedule"], block["incrementalSchedule"])
+		}
+	}
+}
+
+// Every engine's operator is pointed at the project's own bucket with the project's own key, and every object it is
+// given lands in the project namespace: that is where the operators run their backup Jobs, and the only place the
+// egress fence and the store's ingress fence admit.
+func TestPlatformStoreChartEngines(t *testing.T) {
+	const project = "665f0123456789abcdef0123"
+	cfg := platformRetentionFixture()
+	cfg.Backup.Endpoint = "http://objectstore-internal-svc.platform-store-internal.svc.cluster.local:9000"
+	for engine, tc := range map[string]struct {
+		kinds  []string
+		s3     []string
+		bucket string
+	}{
+		EnginePostgreSQL: {[]string{"ObjectStore"}, []string{"spec", "configuration"}, ""},
+		EngineFerretDB:   {[]string{"ObjectStore"}, []string{"spec", "configuration"}, ""},
+		EngineMariaDB:    {[]string{"PhysicalBackup", "PointInTimeRecovery"}, []string{"spec", "storage", "s3"}, "bucket"},
+		EngineMySQL:      {[]string{"PerconaServerMySQL"}, []string{"spec", "backup", "storages", "proxcloud", "s3"}, "bucket"},
+	} {
+		t.Run(engine, func(t *testing.T) {
+			spec := chartSpec(engine, 3)
+			spec.ProjectID = project
+			found := map[string]bool{}
+			for _, doc := range renderChart(t, BuildValues(cfg, spec)) {
+				if ns := digStr(doc, "metadata", "namespace"); ns != "" {
+					t.Errorf("%v is rendered into namespace %q", doc["kind"], ns)
+				}
+				for _, kind := range tc.kinds {
+					if doc["kind"] != kind {
+						continue
+					}
+					found[kind] = true
+					s3, _ := dig(doc, tc.s3...).(map[string]any)
+					where := digStr(s3, "destinationPath")
+					if tc.bucket != "" {
+						where = "s3://" + digStr(s3, "bucket") + "/" + strings.TrimPrefix(digStr(s3, "prefix"), "proxcloud/")
+					}
+					if !strings.HasPrefix(where, "s3://cnpg-backups-"+project+"/"+spec.ID) {
+						t.Errorf("%s backs up to %q", kind, where)
+					}
+					if text := asJSON(t, s3); !strings.Contains(text, "objectstore-internal-svc.platform-store-internal.svc.cluster.local:9000") || !strings.Contains(text, BackupSecretName(spec.ID)) {
+						t.Errorf("%s does not use the internal store with the database's own Secret: %s", kind, text)
+					}
+				}
+			}
+			if len(found) != len(tc.kinds) {
+				t.Fatalf("rendered %v, want %v", found, tc.kinds)
+			}
+		})
 	}
 }

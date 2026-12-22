@@ -3,7 +3,9 @@ import type { CloudScope } from "@/lib/api"
 
 // A policy version describes the wire contract, not whether a backup finished.
 // Both projections must agree. A seven-day operator setting is not a signal.
-const platform = "platform-postgresql-v1"
+// PostgreSQL rows written before the policy covered every engine keep the first name.
+const isPlatform = (policy: unknown, engine: string) =>
+  policy === "platform-db-v1" || (policy === "platform-postgresql-v1" && engine === "postgresql")
 export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string }
 export type BackupEdit = { enabled: true; schedule: string; retentionDays?: number }
 
@@ -27,9 +29,9 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
     !["postgresql", "mysql", "mariadb", "ferretdb"].includes(db?.engine)) return null
 
   const managed = service.databaseBackupPolicy !== undefined || block?.policy !== undefined
-  const versions = service.databaseEngines?.postgresql?.versions
-  if (managed && (service.databaseBackupPolicy !== platform || block?.policy !== platform ||
-    db.engine !== "postgresql" || block.enabled !== true || !resource.serviceId || !resource.region ||
+  const versions = service.databaseEngines?.[db.engine]?.versions
+  if (managed && (!isPlatform(service.databaseBackupPolicy, db.engine) || !isPlatform(block?.policy, db.engine) ||
+    block.enabled !== true || !resource.serviceId || !resource.region ||
     !Array.isArray(versions) || typeof db.version !== "string" || !db.version || !versions.includes(db.version) ||
     resource.projectId !== pid || !resource.externalId || resource.externalId !== db.id)) return null
 

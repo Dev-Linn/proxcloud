@@ -261,6 +261,9 @@ func (src *databaseSource) backupData(app, values map[string]any) map[string]any
 	b, hasBlock := values["backup"].(map[string]any)
 	annotations, _ := dig(app, "metadata", "annotations").(map[string]any)
 	_, marked := annotations[backupPolicyAnnotation] // even a null or unknown marker is not legacy
+	if !marked && !hasBlock && !Capabilities[digStr(values, "engine")]["BACKUP"] {
+		return nil // an engine without backups has no policy to lose, also beside a platform store
+	}
 	if !marked && (src.svc == nil || !src.svc.cfg.Backup.PlatformManaged) {
 		if !hasBlock {
 			return nil
@@ -275,7 +278,7 @@ func (src *databaseSource) backupData(app, values map[string]any) map[string]any
 		return block
 	}
 
-	// Both the restore picker and dbaasSourceForRestore check enabled. Preserve
+	// Both the restore picker and the create handler check enabled. Preserve
 	// a valid window for display, but never offer an ambiguous restore source.
 	block := map[string]any{"policy": backupUnavailable, "enabled": false}
 	if days, err := PlatformRetentionDays(b["retentionDays"]); err == nil {

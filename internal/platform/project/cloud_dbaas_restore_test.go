@@ -52,7 +52,7 @@ func TestPostgresRestoreLocation(t *testing.T) {
 			case "no region":
 				binding["region"] = ""
 			}
-			if postgresRestoreLocation(r, p, es, p.ServiceRegion(es.ID), configured) != tc.want {
+			if restoreLocation(r, p, es, p.ServiceRegion(es.ID), configured) != tc.want {
 				t.Fatal("unexpected location result")
 			}
 		})
@@ -64,7 +64,7 @@ func TestPostgresRestoreRow(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			const source = "pc-d-deadbeef"
 			spec := dbaas.DatabaseSpec{ProjectID: "p1", Engine: dbaas.EnginePostgreSQL, Version: "17", ID: "pc-d-00000002", RestoreFrom: &dbaas.RestoreSource{SourceID: source}}
-			db := map[string]any{"id": source, "engine": "postgresql", "version": "17", "backup": map[string]any{"enabled": true}}
+			db := map[string]any{"id": source, "engine": "postgresql", "version": "17", "backup": map[string]any{"enabled": true, "policy": "platform-postgresql-v1"}}
 			row := cloud.CloudResource{ID: "row", Type: cloud.TypeDatabaseCluster, ExternalID: source, ProjectID: "p1", ServiceID: "svc", Region: "r1", Data: map[string]any{"database": db}}
 			other := row
 			other.ExternalID = "pc-d-01234567"
@@ -106,10 +106,28 @@ func TestPostgresRestoreRow(t *testing.T) {
 			case "unknown creation time type":
 				db["created_at"] = true
 			}
-			if ok := postgresRestoreRow([]cloud.CloudResource{other, row}, "svc", "r1", spec) != nil; ok != (fault == "valid") {
+			if ok := restoreRow([]cloud.CloudResource{other, row}, "svc", "r1", spec) != nil; ok != (fault == "valid") {
 				t.Fatal("unexpected restore selection")
 			}
 		})
+	}
+}
+
+// The cached row must match the engine and its catalog version for every engine, not only PostgreSQL.
+func TestRestoreRowEngines(t *testing.T) {
+	const source = "pc-d-deadbeef"
+	for engine, version := range map[string]string{"ferretdb": "2.5", "mariadb": "11.8", "mysql": "8.4"} {
+		for _, row := range []struct {
+			engine, version string
+			want            bool
+		}{{engine, version, true}, {engine, "2.7", false}, {"postgresql", version, false}} {
+			spec := dbaas.DatabaseSpec{ProjectID: "p1", Engine: engine, Version: version, ID: "pc-d-00000002", RestoreFrom: &dbaas.RestoreSource{SourceID: source}}
+			rows := []cloud.CloudResource{{ID: "row", Type: cloud.TypeDatabaseCluster, ExternalID: source, ProjectID: "p1", ServiceID: "svc", Region: "r1",
+				Data: map[string]any{"database": map[string]any{"id": source, "engine": row.engine, "version": row.version, "backup": map[string]any{"enabled": true}}}}}
+			if got := restoreRow(rows, "svc", "r1", spec) != nil; got != row.want {
+				t.Errorf("%s %s from %s %s: %t, want %t", engine, version, row.engine, row.version, got, row.want)
+			}
+		}
 	}
 }
 

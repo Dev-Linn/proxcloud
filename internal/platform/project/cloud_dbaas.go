@@ -74,26 +74,12 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 	if region == "" {
 		region = es.DbaasRegion()
 	}
-	// A PostgreSQL physical restore uses the destination provider's store.
-	// Check the source before CreateDatabase makes even the namespace writes.
-	if spec.RestoreFrom != nil && spec.Engine == dbaas.EnginePostgreSQL {
-		if err := h.checkPostgresRestore(r, proj, es, ds, region, spec); err != nil {
+	// A physical restore uses the destination provider's store. Check the
+	// source before CreateDatabase makes even the namespace writes.
+	if spec.RestoreFrom != nil {
+		if err := h.checkRestore(r, proj, es, ds, region, spec); err != nil {
 			h.fail(w, err)
 			return
-		}
-	} else if spec.RestoreFrom != nil {
-		src, err := h.dbaasSourceForRestore(r.Context(), proj, spec)
-		if err != nil {
-			h.fail(w, httpx.BadRequest(err.Error()))
-			return
-		}
-		// True binlog PITR is decided here, not by the customer: mariadb-operator archives
-		// binlogs only on the replication topology, which this platform runs only when the
-		// SOURCE had more than one instance. Without it the restore still honours the
-		// timestamp, just to the nearest physical backup — coarser, never wrong.
-		if spec.Engine == dbaas.EngineMariaDB && spec.RestoreFrom.TargetTime != "" {
-			d, _ := src.Data["database"].(map[string]any)
-			spec.RestoreFrom.PITR = intAny(d["replicas"]) > 1
 		}
 	}
 	data, err := ds.CreateDatabase(r.Context(), spec)

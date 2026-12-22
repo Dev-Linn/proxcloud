@@ -6,8 +6,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 )
 
-// Only the subsequent source lookup can establish whether binlogs are available.
-// Neither the requested target size nor a client-supplied flag can opt into PITR.
+// No source archives binlogs yet, so nothing may ask for a replay: neither the
+// requested target size nor a client-supplied flag can opt into PITR.
 func TestMariaDBRestoreIgnoresClientPITR(t *testing.T) {
 	const source = "pc-d-0abc1234"
 	const instant = "2026-11-01T09:30:00Z"

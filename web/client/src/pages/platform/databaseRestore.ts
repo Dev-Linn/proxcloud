@@ -78,6 +78,11 @@ export function isCompletedBackup(engine: string, phase?: string) {
   return typeof phase === "string" && (phase.toLowerCase() === "completed" || (engine === "mysql" && phase.toLowerCase() === "succeeded"))
 }
 
+// The Percona operator names its scheduled runs cron-<database>-….
+export function ownsMySQLBackup(id: string, name: string) {
+  return name.startsWith(`${id}-`) || name.startsWith(`cron-${id}-`)
+}
+
 export async function completedMySQLBackups(pid: string, source: RestoreSource) {
   const answer = await apiFetch<{ result: NamedBackup[] }>(`/project/${pid}/cloud/${source.resourceId}/action`, {
     method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: source.location,
@@ -89,6 +94,6 @@ export async function completedMySQLBackups(pid: string, source: RestoreSource) 
     if (typeof run?.name !== "string" || !run.name) throw new Error("Backup history unavailable")
     names.set(run.name, (names.get(run.name) ?? 0) + 1)
   }
-  return runs.filter((run) => names.get(run.name) === 1 && run.name.startsWith(`${source.id}-`) &&
+  return runs.filter((run) => names.get(run.name) === 1 && ownsMySQLBackup(source.id, run.name) &&
     isCompletedBackup(source.engine, run.phase))
 }

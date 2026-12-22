@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test"
 
 const base = "/p/prj-aurora/databases"
-const managed = "platform-postgresql-v1"
+const managed = "platform-db-v1"
+const first = "platform-postgresql-v1"
 const weekly = "0 2 * * 0"
 const scope = { serviceId: "second-database-service", region: "RegionTwo" }
 
@@ -9,6 +10,7 @@ type Fixture = {
   servicePolicy?: unknown
   backup?: { enabled: boolean; schedule?: string; retentionDays?: unknown; policy?: unknown }
   engine?: string
+  version?: string
   configured?: boolean
   refuse?: number
   change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
@@ -45,12 +47,13 @@ async function open(page: Page, fixture: Fixture) {
     const service = {
       id: scope.serviceId, type: "CLOUD", provider: fixture.change === "wrong-provider" ? "other" : "dbaas",
       status: "PRIVATE", databaseBackupConfigured: fixture.configured ?? true,
-      databaseBackupPolicy: fixture.servicePolicy, databaseEngines: { postgresql: { versions: fixture.change === "bad-catalog" ? "17" : ["17", "18"] } },
+      databaseBackupPolicy: fixture.servicePolicy, databaseEngines: { postgresql: { versions: fixture.change === "bad-catalog" ? "17" : ["17", "18"] },
+        ferretdb: { versions: ["2.7"] }, mariadb: { versions: ["11.8"] }, mysql: { versions: ["8.4"] } },
     }
     const rows = ["a", "b"].map((id) => ({
       id, type: "DATABASE_CLUSTER", ...scope, projectId: "prj-aurora", externalId: `pc-d-${id}`,
       data: { database: {
-        id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: "17",
+        id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: fixture.version ?? "17",
         status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
         created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
@@ -165,6 +168,28 @@ test("managed schedule-only edits omit retention and use the database's own serv
   await expect(page.getByText("14 days", { exact: true })).toBeVisible()
 })
 
+for (const [engine, version] of [["ferretdb", "2.7"], ["mariadb", "11.8"], ["mysql", "8.4"]]) {
+  test(`the platform policy covers ${engine}`, async ({ page }) => {
+    await open(page, { ...platform, engine, version })
+    const dialog = await schedule(page)
+    await expect(dialog.getByLabel("Keep for (days)")).toHaveValue("14")
+    await dialog.getByLabel("Keep for (days)").fill("21")
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 21 }))
+  })
+}
+
+test("a PostgreSQL database cached under the first policy name stays managed", async ({ page }) => {
+  await open(page, { servicePolicy: managed, backup: { ...platform.backup, policy: first } })
+  const dialog = await schedule(page)
+  await expect(dialog).toContainText("1–30 days")
+  await dialog.getByRole("switch").click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "" }))
+})
+
 test("a stale or inconsistent policy never falls back to unlimited retention", async ({ page }) => {
   await open(page, { servicePolicy: managed, backup: { enabled: true, schedule: weekly } })
   await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeDisabled()
@@ -261,7 +286,8 @@ for (const [name, fixture] of Object.entries<Fixture>({
   "invalid stored type": { ...platform, backup: { ...platform.backup, retentionDays: "14" } },
   "disabled store": { ...platform, backup: { enabled: false, policy: "unavailable" } },
   "explicit null policy": { servicePolicy: null, backup: { enabled: true } },
-  "wrong engine": { ...platform, engine: "mariadb" },
+  "a version outside the engine's own catalog": { ...platform, engine: "mariadb" },
+  "the first policy name on another engine": { servicePolicy: managed, backup: { ...platform.backup, policy: first }, engine: "mariadb", version: "11.8" },
   "unknown location": { ...platform, change: "no-scope" },
   "location without the database type": { ...platform, change: "no-type" },
   "wrong service provider": { ...platform, change: "wrong-provider" },

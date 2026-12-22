@@ -1,11 +1,13 @@
 package dbaas
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,8 +137,10 @@ const kubeAPIServerPort = "6443"
 // operator calls; the instance-side sidecar talks to the API server and the store directly, so the database pods are
 // not known to call it. The rule is kept until the lab drill traces the path end to end (see the changelog fragment).
 // All else is dropped: kamaji-etcd, every kubelet, the PVE API, ArgoCD, the tenant store and the internet. A Cilium
-// policy, because a NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. Nothing else widens:
-// another engine, or backups to any other object store, needs its own rule first.
+// policy, because a NetworkPolicy ipBlock cannot name the API server's node addresses on Cilium. The store rule serves
+// the database pods and the backup and restore Jobs of every engine, which all run in this namespace. It does not cover
+// an operator that calls the store itself, from its own namespace: the store's ingress fence (StoreFencePolicy) refuses
+// the Percona operator, which checks every restore there. Backups to any other object store need their own rule first.
 func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
 	egress := []any{
 		map[string]any{"toEndpoints": []any{map[string]any{}}},
@@ -746,7 +750,7 @@ func (s *Service) SetParameters(ctx context.Context, dbID, engine string, params
 }
 
 // SetBackup changes the schedule and retention without unwiring the store.
-// Platform-managed changes edit an existing PostgreSQL policy only. They
+// Platform-managed changes edit an existing policy only. They
 // never re-apply credentials, migrate providers or enable a missing store.
 func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec BackupSpec) error {
 	if err := spec.Validate(); err != nil {
@@ -834,7 +838,8 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 //
 // Ownership is the NAMESPACE plus the `<dbID>-` name prefix, which is the real test either way:
 // the namespace is per project, ids are proxcloud-generated, and nothing outside proxcloud and the
-// operators can write there.
+// operators can write there. Percona names its scheduled runs `cron-<cluster>-…`, so a mysql backup
+// is recognised by the cluster it names (spec.clusterName) as well.
 func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine string) ([]map[string]any, error) {
 	plural, group, version := BackupCRFor(engine)
 	if plural == "" {
@@ -849,7 +854,7 @@ func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine strin
 		// One namespace holds every database in the project, so a backup belonging to a sibling
 		// must never appear here.
 		name := digStr(it, "metadata", "name")
-		if !strings.HasPrefix(name, dbID+"-") {
+		if !strings.HasPrefix(name, dbID+"-") && digStr(it, "spec", "clusterName") != dbID {
 			continue
 		}
 		out = append(out, map[string]any{
@@ -861,6 +866,11 @@ func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine strin
 			"error":      digStr(it, "status", "error"),
 		})
 	}
+	// The API server lists by name, and the console shows only the first few. Its timestamps are
+	// all UTC in whole seconds, so they order as text.
+	slices.SortFunc(out, func(a, b map[string]any) int {
+		return cmp.Or(strings.Compare(b["createdAt"].(string), a["createdAt"].(string)), strings.Compare(a["name"].(string), b["name"].(string)))
+	})
 	return out, nil
 }
 

@@ -8,7 +8,7 @@ const east = { serviceId: "svc-dbaas-2", region: "RegionTwo" }
 type Scenario = "normal" | "same-name" | "hold" | "duplicate-id" | "duplicate-location" | "duplicate-service" | "missing-service"
   | "missing-region" | "missing-project" | "wrong-project" | "unknown-region" | "no-type" | "disabled"
   | "missing-version" | "retired-version" | "bad-catalog" | "service-error" | "location-error" | "refused"
-  | "mysql" | "mysql-error" | "mysql-duplicate" | "mysql-retired" | "mariadb" | "ferretdb" | "bad-major" | "duplicate-row"
+  | "mysql" | "mysql-error" | "mysql-duplicate" | "mysql-retired" | "mysql-scheduled" | "mariadb" | "ferretdb" | "bad-major" | "duplicate-row"
   | "bad-ack" | "hold-create" | "disappeared" | "missing-row-id" | "unknown-engine" | "mysql-expired"
 type Trace = {
   writes: unknown[]; lists: unknown[]; release?: () => void; finishRefresh?: () => void; completed?: boolean; reads: number
@@ -108,7 +108,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
       if (path === `${project}/cloud/east/action` && (opts.body as { action?: string })?.action === "LIST_BACKUPS") {
         trace.lists.push({ path, cloud: opts.cloud })
         if (scenario === "mysql-error") throw new ApiError(503, 503, "History failed")
-        const completed = { name: "pc-d-00000002-daily", phase: "Succeeded" }
+        const completed = { name: scenario === "mysql-scheduled" ? "cron-pc-d-00000002-proxcloud-20261220020000-abcde" : "pc-d-00000002-daily", phase: "Succeeded" }
         if (!scenario.startsWith("mysql")) return { data: { result: [{ name: "copy-east", phase: "completed" }] } }
         if (scenario === "mysql-expired" && trace.lists.length > 1) return { data: { result: [] } }
         return { data: { result: [
@@ -347,6 +347,16 @@ for (const named of [true, false]) {
   })
 }
 
+test("MySQL offers its scheduled runs and no recovery time", async ({ page }) => {
+  const scheduled = "cron-pc-d-00000002-proxcloud-20261220020000-abcde"
+  const { dialog, submit } = await open(page, "mysql-scheduled", "/east")
+  await expect(dialog.getByText(scheduled)).toBeVisible()
+  await expect(submit).toBeEnabled()
+  await expect(dialog.getByLabel(/Recover to/)).toHaveCount(0)
+  await submit.click()
+  await expect.poll(() => writes(page)).toMatchObject([{ cloud: east, body: { data: { restoreFrom: { sourceDatabaseId: "pc-d-00000002", backupName: scheduled } } } }])
+})
+
 for (const [scenario, name] of [["mysql", "pc-d-00000002-running"], ["mysql", "pc-d-00000001-other"], ["mysql-duplicate", "pc-d-00000002-daily"], ["mysql-retired", "pc-d-00000002-daily"], ["mysql-error", "pc-d-00000002-daily"]] as const) {
   test(`MySQL refuses unconfirmed restore ${scenario}/${name}`, async ({ page }) => {
     const { dialog, submit } = await open(page, scenario, `?restore=pc-d-00000002&backup=${name}`)
@@ -359,6 +369,8 @@ for (const [scenario, name] of [["mysql", "pc-d-00000002-running"], ["mysql", "p
 for (const [engine, version] of [["mariadb", "11.8"], ["ferretdb", "2.5"]] as const) {
   test(`the ${engine} backup link keeps the originating location`, async ({ page }) => {
     const { submit, dialog } = await open(page, engine)
+    // MariaDB lands on a backup; FerretDB replays the archive.
+    await expect(dialog).toContainText(engine === "mariadb" ? "Leave empty to restore the newest backup" : "Leave empty to recover everything")
     await submit.click()
     await expect(dialog).toHaveCount(0)
     expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine, version, restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])

@@ -3,6 +3,7 @@ package dbaas
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -556,6 +557,41 @@ func TestListBackups(t *testing.T) {
 	}
 	if len(got) != 2 || names["pc-d-mine-ondemand-1"] != "completed" || names["pc-d-mine-schedule-20260805165026"] != "completed" {
 		t.Fatalf("list = %v, want this database's on-demand AND scheduled backups only", got)
+	}
+	// Percona names its scheduled runs after the cluster behind a "cron-" prefix.
+	api.crs["perconaservermysqlbackups"] = map[string]map[string]any{
+		key(ns, "a"): mysqlBackup("cron-pc-d-mine-proxcloud-20261220020000-abcde", "pc-d-mine", "Succeeded"),
+		key(ns, "b"): mysqlBackup("cron-pc-d-other-proxcloud-20261220020000-abcde", "pc-d-other", "Succeeded"),
+	}
+	if got, err := svc.ListBackups(context.Background(), "p1", "pc-d-mine", EngineMySQL); err != nil || len(got) != 1 ||
+		got[0]["name"] != "cron-pc-d-mine-proxcloud-20261220020000-abcde" || got[0]["phase"] != "Succeeded" {
+		t.Fatalf("mysql list = %v (%v), want this database's scheduled backup only", got, err)
+	}
+	// Newest first: the console shows the first ten, and "cron-…" sorts before "<id>-ondemand-…" by name.
+	runs := map[string]map[string]any{}
+	add := func(name, created string) {
+		b := mysqlBackup(name, "pc-d-mine", "Succeeded")
+		b["metadata"].(map[string]any)["creationTimestamp"] = created
+		runs[key(ns, name)] = b
+	}
+	want := []string{"pc-d-mine-ondemand-20261220-090000"}
+	add(want[0], "2026-12-20T09:00:00Z")
+	for day := 19; day >= 6; day-- {
+		name := fmt.Sprintf("cron-pc-d-mine-proxcloud-202612%02d020000-abcde", day)
+		add(name, fmt.Sprintf("2026-12-%02dT02:00:00Z", day))
+		want = append(want, name)
+	}
+	api.crs["perconaservermysqlbackups"] = runs
+	listed, err := svc.ListBackups(context.Background(), "p1", "pc-d-mine", EngineMySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := []string{}
+	for _, b := range listed {
+		order = append(order, b["name"].(string))
+	}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order = %v, want newest first", order)
 	}
 	if _, err := svc.ListBackups(context.Background(), "p1", "pc-d-mine", EngineValkey); err == nil {
 		t.Error("an engine with no backup CR must report that, not an empty list")

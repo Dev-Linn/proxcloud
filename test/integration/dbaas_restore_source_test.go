@@ -36,15 +36,7 @@ func TestDatabasePostgresRestoreLocation(t *testing.T) {
 	}, "db2", "orders")
 	dbSeed(t, rows, "db", "p2", "pc-d-00112233", longAgo, map[string]any{"engine": "postgresql", "version": "17"})
 	k := kubes["db2"]
-	k.change(func() {
-		app := k.apps[src.ExternalID]
-		meta := app["metadata"].(map[string]any)
-		meta["uid"], meta["resourceVersion"] = "fixture-uid", "opaque"
-		spec := app["spec"].(map[string]any)
-		app["status"] = map[string]any{"health": map[string]any{"status": "Degraded"}, "sync": map[string]any{
-			"status": "Synced", "comparedTo": map[string]any{"source": spec["source"], "destination": spec["destination"]},
-		}}
-	})
+	k.synced(src.ExternalID)
 	waitFor := func(t *testing.T, want int) {
 		t.Helper()
 		waitAudit(t, rows.DB(), func(events []pgdoc.M) bool {

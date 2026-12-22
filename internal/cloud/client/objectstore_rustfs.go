@@ -141,21 +141,23 @@ var BackupProjectPolicyDeny = []any{
 	"s3:DeleteBucketPublicAccessBlock", "s3:PutReplicationConfiguration",
 }
 
-// BackupProjectPolicyBucket lists the own-bucket actions barman-cloud needs with a bucket ARN, no condition:
-// ListBucket (RustFS 1.0.7 also authorizes HeadBucket as ListBucket), GetBucketLocation, ListBucketMultipartUploads
-// and ListBucketVersions (backup-delete on the versioned bucket).
+// BackupProjectPolicyBucket lists the own-bucket actions the engines' backup tools need with a bucket ARN, no
+// condition: ListBucket (V1 and V2 listings; RustFS 1.0.7 also authorizes HeadBucket as ListBucket: barman-cloud,
+// xbcloud and the Percona operator call it first), GetBucketLocation, ListBucketMultipartUploads and
+// ListBucketVersions (backup-delete on the versioned bucket).
 var BackupProjectPolicyBucket = []any{
 	"s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions",
 }
 
-// BackupProjectPolicyObject lists the own-bucket object actions barman-cloud calls (backup, wal-archive,
-// backup-delete, restore, wal-restore): put (single and multipart), read, delete and the versioned forms.
+// BackupProjectPolicyObject lists the own-bucket object actions barman-cloud (backup, wal-archive, backup-delete,
+// restore, wal-restore), mariadb-operator (backup, restore) and xbcloud call: put (single and multipart), read, delete
+// and the versioned forms.
 var BackupProjectPolicyObject = []any{
 	"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
 	"s3:GetObjectAttributes", "s3:GetObjectVersion", "s3:DeleteObjectVersion", "s3:GetObjectVersionAttributes",
 }
 
-// ProjectBackupPolicy is the canned policy of one project's backup user: what barman-cloud needs on the project's
+// ProjectBackupPolicy is the canned policy of one project's backup user: what the backup tools need on the project's
 // OWN bucket (BackupProjectBucket(baseBucket, projectID)) and nothing on any other bucket, plus explicit Deny of
 // bucket create/delete and bucket-configuration writes everywhere. No condition on ListBucket: HeadBucket has no
 // prefix to match.

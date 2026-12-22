@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -771,14 +772,18 @@ func TestStoreRunStages(t *testing.T) {
 		t.Fatal("a shared backup user's keys are still on the database provider")
 	}
 	// And the provider reads that body as a platform-managed backup store: the fence admits the internal store, the
-	// policy is the platform one, and the row is a PostgreSQL-only provider.
+	// policy is the platform one, and a catalog with more engines keeps it.
 	var es externalservice.ExternalService
 	if raw, _ := json.Marshal(dbBody); json.Unmarshal(raw, &es) != nil {
 		t.Fatal("database provider body does not decode")
 	}
 	dc := es.DbaasConfig()
-	if !dc.Backup.PlatformManaged || !dc.Backup.Enabled() || !dc.EgressFence || dc.Validate() != nil || dc.BackupPolicy() != "platform-postgresql-v1" {
+	if !dc.Backup.PlatformManaged || !dc.Backup.Enabled() || !dc.EgressFence || dc.Validate() != nil || dc.BackupPolicy() != "platform-db-v1" {
 		t.Fatalf("built dbaas config: %+v (validate %v)", dc, dc.Validate())
+	}
+	dc.Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8"}}
+	if dc.BackupPolicy() != "platform-db-v1" {
+		t.Fatalf("a second engine lost the platform store: %v", dc.Validate())
 	}
 }
 

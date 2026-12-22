@@ -10,14 +10,24 @@ import (
 // Only a single read is expected. All other API calls would panic.
 type restoreReadAPI struct {
 	K8sAPI
-	app   map[string]any
-	err   error
-	reads []string
+	backups []map[string]any
+	app     map[string]any
+	err     error
+	reads   []string
 }
 
 func (api *restoreReadAPI) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
 	api.reads = append(api.reads, ns+"/"+name)
 	return api.app, api.err
+}
+
+func (api *restoreReadAPI) ListCRs(_ context.Context, group, _, plural, ns, _ string) ([]map[string]any, error) {
+	api.reads = append(api.reads, ns+"/"+plural+"."+group)
+	return api.backups, api.err
+}
+
+func mysqlBackup(name, cluster, state string) map[string]any {
+	return map[string]any{"metadata": map[string]any{"name": name}, "spec": map[string]any{"clusterName": cluster}, "status": map[string]any{"state": state}}
 }
 
 func postgresSourceFixture(id, version string) (Config, DatabaseSpec, map[string]any) {
@@ -26,6 +36,10 @@ func postgresSourceFixture(id, version string) (Config, DatabaseSpec, map[string
 }
 
 func postgresSourceFixtureWith(id, version string, managed bool) (Config, DatabaseSpec, map[string]any) {
+	return sourceFixture(EnginePostgreSQL, id, version, managed)
+}
+
+func sourceFixture(engine, id, version string, managed bool) (Config, DatabaseSpec, map[string]any) {
 	cfg := testConfig()
 	cfg.Engines[EnginePostgreSQL] = EngineOffer{Versions: []string{"17", "18"}, Replicas: []int{1, 3}}
 	cfg.Backup = BackupConfig{Endpoint: "https://store.invalid", Bucket: "backups", Prefix: "db", Region: "store-region", PathStyle: true, CACertSecret: "test-ca"}
@@ -33,7 +47,7 @@ func postgresSourceFixtureWith(id, version string, managed bool) (Config, Databa
 		cfg.Backup.PlatformManaged = true
 		cfg.Backup.Prefix, cfg.Backup.InternalStoreNamespace = "projects", "platform-store-internal"
 	}
-	source := testSpec(EnginePostgreSQL, version)
+	source := testSpec(engine, version)
 	source.ID = id
 	values := BuildValues(cfg, source)
 	delete(values["backup"].(map[string]any), "schedule")
@@ -43,7 +57,7 @@ func postgresSourceFixtureWith(id, version string, managed bool) (Config, Databa
 	app["status"] = map[string]any{"health": map[string]any{"status": "Degraded"}, "sync": map[string]any{
 		"status": "Synced", "comparedTo": map[string]any{"source": dig(app, "spec", "source"), "destination": dig(app, "spec", "destination")},
 	}}
-	target := testSpec(EnginePostgreSQL, version)
+	target := testSpec(engine, version)
 	target.Replicas = 3
 	target.RestoreFrom = &RestoreSource{SourceID: id}
 	return cfg, target, app
@@ -57,7 +71,7 @@ func TestPostgresRestoreSourceRead(t *testing.T) {
 				cfg.ArgoProject = "" // resolves to the same guarded default
 				api := &restoreReadAPI{app: app}
 				before, _ := json.Marshal(app)
-				ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
+				ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
 				after, _ := json.Marshal(app)
 				if !ok || err != nil || len(api.reads) != 1 || api.reads[0] != "argocd/"+id || string(before) != string(after) {
 					t.Fatal("the read did not preserve a valid source")
@@ -77,7 +91,8 @@ func TestPostgresRestoreSourcePolicy(t *testing.T) {
 		{"legacy", false, "", true},
 		{"missing marker", true, "", false},
 		{"unrecognized marker", true, "another-policy", false},
-		{"matching marker", true, platformBackupPolicy, true},
+		{"matching marker", true, "platform-db-v1", true},
+		{"first marker", true, "platform-postgresql-v1", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, target, app := postgresSourceFixtureWith("pc-d-00000001", "17", tc.managed)
@@ -89,7 +104,7 @@ func TestPostgresRestoreSourcePolicy(t *testing.T) {
 			// A changed recovery window is not a change of store identity.
 			dig(app, "spec", "source", "helm", "valuesObject", "backup").(map[string]any)["retentionDays"] = 0
 			api := &restoreReadAPI{app: app}
-			ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
+			ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
 			if err != nil || ok != tc.want || len(api.reads) != 1 {
 				t.Fatalf("restore permitted: %t, want %t; reads: %d, err: %v", ok, tc.want, len(api.reads), err)
 			}
@@ -179,7 +194,7 @@ func TestPostgresRestoreSourceDrift(t *testing.T) {
 				backup["s3"].(map[string]any)[fault] = "other"
 			}
 			api := &restoreReadAPI{app: app}
-			ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
+			ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "2026-10-12T05:37:57Z")
 			if ok || err != nil || len(api.reads) != 1 {
 				t.Fatal("inconsistent source was not refused after one read")
 			}
@@ -193,16 +208,16 @@ func TestPostgresRestoreSourceRefusals(t *testing.T) {
 	svc := NewWithAPI(api, cfg, "svc")
 	for _, id := range []string{"", target.ID, "pc-d-", "pc-d-ABCDEF01", "pc-d-00000001/other", "std-123"} {
 		target.RestoreFrom.SourceID = id
-		if ok, err := svc.CheckPostgresRestoreSource(t.Context(), "svc", target, ""); ok || err != nil {
+		if ok, err := svc.CheckRestoreSource(t.Context(), "svc", target, ""); ok || err != nil {
 			t.Fatal("invalid source accepted")
 		}
 	}
 	target.RestoreFrom.SourceID = "pc-d-00000001"
-	if ok, err := svc.CheckPostgresRestoreSource(t.Context(), "other", target, ""); ok || err != nil || len(api.reads) != 0 {
+	if ok, err := svc.CheckRestoreSource(t.Context(), "other", target, ""); ok || err != nil || len(api.reads) != 0 {
 		t.Fatal("read the wrong provider")
 	}
 	api.err = errors.New("fixture offline")
-	if ok, err := svc.CheckPostgresRestoreSource(t.Context(), "svc", target, ""); ok || !errors.Is(err, api.err) {
+	if ok, err := svc.CheckRestoreSource(t.Context(), "svc", target, ""); ok || !errors.Is(err, api.err) {
 		t.Fatal("failed read not reported")
 	}
 }
@@ -240,7 +255,7 @@ func TestPostgresRestoreRequiresCurrentSync(t *testing.T) {
 				status["operationState"] = map[string]any{"phase": "Failed"}
 			}
 			api := &restoreReadAPI{app: app}
-			if ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, ""); ok || err != nil {
+			if ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, ""); ok || err != nil {
 				t.Fatal("stale comparison accepted")
 			}
 		})
@@ -263,10 +278,84 @@ func TestPostgresRestoreInlineStore(t *testing.T) {
 				helm["values"] = "backup:\n  s3:\n    prefix: backups\n"
 			}
 			api := &restoreReadAPI{app: app}
-			ok, err := NewWithAPI(api, cfg, "svc").CheckPostgresRestoreSource(t.Context(), "svc", target, "")
+			ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "")
 			if err != nil || ok != (input == "inline only") || len(api.reads) != 1 {
 				t.Fatal("unexpected decision for an implicit prefix")
 			}
 		})
+	}
+}
+
+// The other engines restore through the same check: the source must run the same engine at the same catalog version,
+// on this provider's store. For FerretDB the version names a matched frontend and DocumentDB image pair, so 2.5
+// backups never start under 2.7.
+func TestRestoreSourceEngines(t *testing.T) {
+	const id = "pc-d-00000001"
+	for _, managed := range []bool{false, true} {
+		for engine, version := range map[string]string{EngineFerretDB: "2.5", EngineMariaDB: "11.8", EngineMySQL: "8.4"} {
+			for _, fault := range []string{"none", "other version", "other engine", "other store", "unsynced", "deleted"} {
+				t.Run(engine+"/"+fault, func(t *testing.T) {
+					cfg, target, app := sourceFixture(engine, id, version, managed)
+					target.RestoreFrom.BackupName = "chosen"
+					values := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+					switch fault {
+					case "other version":
+						values["engineVersion"] = "2.7"
+					case "other engine":
+						values["engine"] = EnginePostgreSQL
+					case "other store":
+						dig(values, "backup", "s3").(map[string]any)["bucket"] = "other"
+					case "unsynced":
+						dig(app, "status", "sync").(map[string]any)["status"] = "OutOfSync"
+					case "deleted":
+						app = nil
+					}
+					api := &restoreReadAPI{app: app, backups: []map[string]any{mysqlBackup("chosen", id, "Succeeded")}}
+					ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "")
+					if err != nil || ok != (fault == "none") {
+						t.Fatalf("restore permitted: %t, err: %v", ok, err)
+					}
+				})
+			}
+		}
+	}
+	// No engine without a restore reaches the cluster.
+	cfg, target, app := postgresSourceFixture(id, "17")
+	target.Engine = EngineKafka
+	api := &restoreReadAPI{app: app}
+	if ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, ""); ok || err != nil || len(api.reads) != 0 {
+		t.Fatal("kafka restore accepted")
+	}
+}
+
+// The Percona operator restores the backup object by name in the project namespace, where the backups of every
+// database of the project live: it must be the source's own and finished.
+func TestMySQLRestoreBackup(t *testing.T) {
+	const id = "pc-d-00000001"
+	deleting := mysqlBackup("deleting", id, "Succeeded")
+	deleting["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+	backups := []map[string]any{
+		mysqlBackup("cron-"+id+"-proxcloud-20261220020000-abcde", id, "Succeeded"), mysqlBackup(id+"-ondemand-1", id, "Succeeded"),
+		mysqlBackup("other", "pc-d-00000002", "Succeeded"), mysqlBackup("running", id, "Running"), mysqlBackup("failed", id, "Failed"), deleting,
+	}
+	for name, want := range map[string]bool{"cron-" + id + "-proxcloud-20261220020000-abcde": true, id + "-ondemand-1": true,
+		"other": false, "running": false, "failed": false, "deleting": false, "missing": false, "": false} {
+		cfg, target, app := sourceFixture(EngineMySQL, id, "8.4", true)
+		target.RestoreFrom.BackupName = name
+		api := &restoreReadAPI{app: app, backups: backups}
+		ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "")
+		if err != nil || ok != want || len(api.reads) != 2 || api.reads[1] != "pc-db-p1/perconaservermysqlbackups.ps.percona.com" {
+			t.Errorf("backup %q permitted = %t, want %t (reads %v, err %v)", name, ok, want, api.reads, err)
+		}
+	}
+	// A time needs a binlog server the chart does not render: refused, not half restored.
+	cfg, target, _ := sourceFixture(EngineMySQL, id, "8.4", true)
+	target.RestoreFrom.BackupName = "chosen"
+	if err := target.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	target.RestoreFrom.TargetTime = "2026-12-20T09:30:00Z"
+	if err := target.Validate(cfg); err == nil {
+		t.Fatal("mysql restore to a time accepted")
 	}
 }

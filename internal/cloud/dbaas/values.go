@@ -88,7 +88,7 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 		values["backup"] = backupValues(cfg, spec.Engine, spec.ID, spec.ProjectID, BackupSpec{
 			Enabled:       true,
 			Schedule:      DefaultBackupSchedule,
-			RetentionDays: cfg.Backup.defaultRetentionDays(spec.Engine),
+			RetentionDays: cfg.Backup.defaultRetentionDays(),
 		})
 	}
 	return values

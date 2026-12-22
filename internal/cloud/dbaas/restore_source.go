@@ -11,12 +11,14 @@ import (
 var restoreDatabaseID = regexp.MustCompile(`^(pc-d-|std-)[0-9a-f]{8}$`)
 var postgresMajor = regexp.MustCompile(`^[1-9][0-9]+$`)
 
-// CheckPostgresRestoreSource reads the source Application on the destination
+// CheckRestoreSource reads the source Application on the destination
 // provider. It checks the desired backup wiring, not the availability of a
-// base backup or WAL. The damaged database need not be healthy. This read
-// does not lock the source or make the later create atomic with it.
-func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID string, target DatabaseSpec, createdAt string) (bool, error) {
-	if target.RestoreFrom == nil || target.Engine != EnginePostgreSQL || target.ProjectID == "" || !postgresMajor.MatchString(target.Version) ||
+// base backup or a log archive (mysql alone names its backup, which must have
+// succeeded). The damaged database need not be healthy. This read does not
+// lock the source or make the later create atomic with it.
+func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, target DatabaseSpec, createdAt string) (bool, error) {
+	if target.RestoreFrom == nil || !Capabilities[target.Engine]["RESTORE"] || target.ProjectID == "" || target.Version == "" ||
+		(target.Engine == EnginePostgreSQL && !postgresMajor.MatchString(target.Version)) ||
 		serviceID == "" || serviceID != s.serviceID || !s.cfg.Backup.Enabled() {
 		return false, nil
 	}
@@ -46,7 +48,7 @@ func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID stri
 	}
 	// Matching S3 settings do not turn an operator-created source into a
 	// platform-managed one. Retention and schedule changes are independent.
-	if s.cfg.Backup.PlatformManaged && digStr(meta, "annotations", backupPolicyAnnotation) != platformBackupPolicy {
+	if s.cfg.Backup.PlatformManaged && !platformBackupMarked(app, target.Engine) {
 		return false, nil
 	}
 	project := s.cfg.ArgoProject
@@ -74,10 +76,12 @@ func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID stri
 		helm["parameters"] != nil || helm["fileParameters"] != nil || helm["valueFiles"] != nil || helm["values"] != nil {
 		return false, nil
 	}
-	// Chart revisions can move independently. The PostgreSQL catalog key is
-	// the major version. A physical restore is never a major upgrade.
+	// Chart revisions can move independently. A physical restore is never an
+	// upgrade, so the catalog keys must match: the major version of PostgreSQL,
+	// the matched frontend and DocumentDB image pair of FerretDB, the release
+	// series of MariaDB and MySQL.
 	values, _ := helm["valuesObject"].(map[string]any)
-	if values["engine"] != EnginePostgreSQL || values["engineVersion"] != target.Version ||
+	if values["engine"] != target.Engine || values["engineVersion"] != target.Version ||
 		digStr(values, "proxcloud", "projectId") != target.ProjectID || digStr(values, "proxcloud", "resourceId") != id ||
 		dig(values, "backup", "enabled") != true {
 		return false, nil
@@ -85,6 +89,30 @@ func (s *Service) CheckPostgresRestoreSource(ctx context.Context, serviceID stri
 	// Compare the provider's canonical source S3 block, including the SOURCE
 	// Secret reference. The restore itself gets a NEW Secret. Retention and
 	// the schedule (including on-demand only) are not part of store identity.
-	want := backupValues(s.cfg, EnginePostgreSQL, id, target.ProjectID, BackupSpec{Enabled: true})
-	return reflect.DeepEqual(dig(values, "backup", "s3"), want["s3"]), nil
+	want := backupValues(s.cfg, target.Engine, id, target.ProjectID, BackupSpec{Enabled: true})
+	if !reflect.DeepEqual(dig(values, "backup", "s3"), want["s3"]) {
+		return false, nil
+	}
+	if target.Engine == EngineMySQL {
+		return s.mysqlBackupSucceeded(ctx, target.ProjectID, id, target.RestoreFrom.BackupName)
+	}
+	return true, nil
+}
+
+// mysqlBackupSucceeded checks the PerconaServerMySQLBackup a restore names. The
+// operator resolves the name in the project namespace, where every database of
+// the project keeps its backups, so the object must say it is the source's own.
+func (s *Service) mysqlBackupSucceeded(ctx context.Context, projectID, sourceID, name string) (bool, error) {
+	plural, group, version := BackupCRFor(EngineMySQL)
+	items, err := s.api.ListCRs(ctx, group, version, plural, NamespaceFor(projectID), "")
+	if err != nil {
+		return false, err
+	}
+	for _, it := range items {
+		if name != "" && digStr(it, "metadata", "name") == name {
+			return digStr(it, "spec", "clusterName") == sourceID && digStr(it, "status", "state") == "Succeeded" &&
+				dig(it, "metadata", "deletionTimestamp") == nil, nil
+		}
+	}
+	return false, nil
 }

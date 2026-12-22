@@ -927,13 +927,14 @@ function DatabaseFormDialog({
               {needsBackupPick && (sourceBackups.isError || (initialRestore?.backupName && sourceBackups.isSuccess && !namedBackupOK && !sourceBackups.isFetching)) && (
                 <p role="alert" className="text-sm text-destructive">Could not confirm a completed backup for this database.</p>
               )}
-              {restoreSource ? (
+              {restoreSource && !needsBackupPick ? (
                 <div className="grid gap-1">
                   <Label htmlFor="rs-time" className="text-xs">Recover to (optional)</Label>
                   <Input id="rs-time" type="datetime-local" value={restoreTime} onChange={(e) => setRestoreTime(e.target.value)} />
                   <p className="text-xs text-muted-foreground">
-                    Leave empty to recover everything the archive holds — the backup plus every
-                    change made after it. Set a time only to deliberately go back to that instant.
+                    {engine === "mariadb"
+                      ? "Leave empty to restore the newest backup. Set a time to restore the last backup taken before it. Changes made after that backup are not included."
+                      : "Leave empty to recover everything the archive holds — the backup plus every change made after it. Set a time only to deliberately go back to that instant."}
                   </p>
                 </div>
               ) : null}

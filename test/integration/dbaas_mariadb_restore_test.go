@@ -42,25 +42,25 @@ func mariaRequest(t *testing.T, name string, replicas int, restore map[string]an
 }
 
 // Exercise both creates through the project routes. The restore must use the
-// source as recorded by the first create in PostgreSQL, not the new database's
-// topology or a PITR flag supplied in the second request. The fake cluster
-// captures Applications, not database contents or backup objects.
+// source as recorded by the first create in PostgreSQL, never a PITR flag
+// supplied in the second request: no source archives binlogs, so a replay would
+// never finish, whatever the topology. The fake cluster captures Applications,
+// not database contents or backup objects.
 func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 	const instant = "2026-11-01T09:30:00Z"
 	for _, tc := range []struct {
 		name           string
 		source, target int
 		at             string
-		wantPITR       bool
 	}{
-		{"physical source to replicated", 1, 3, instant, false},
-		{"physical source to single", 1, 1, instant, false},
-		{"replicated source to single", 3, 1, instant, true},
-		{"replicated source to replicated", 3, 3, instant, true},
-		{"latest from replicated", 3, 1, "", false},
-		{"latest from single", 1, 1, "", false},
-		{"latest from replicated to replicated", 3, 3, "", false},
-		{"latest from single to replicated", 1, 3, "", false},
+		{"physical source to replicated", 1, 3, instant},
+		{"physical source to single", 1, 1, instant},
+		{"replicated source to single", 3, 1, instant},
+		{"replicated source to replicated", 3, 3, instant},
+		{"latest from replicated", 3, 1, ""},
+		{"latest from single", 1, 1, ""},
+		{"latest from replicated to replicated", 3, 3, ""},
+		{"latest from single to replicated", 1, 3, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call, k, rows := mariaRestoreRig(t)
@@ -90,7 +90,8 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 				return got.Data
 			}
 			source := create("source", tc.source, nil)
-			restore := map[string]any{"sourceDatabaseId": source.ExternalID, "pitr": !tc.wantPITR}
+			k.synced(source.ExternalID)
+			restore := map[string]any{"sourceDatabaseId": source.ExternalID, "pitr": true}
 			if tc.at != "" {
 				restore["targetTime"] = tc.at
 			}
@@ -125,8 +126,8 @@ func TestDatabaseMariaDBRestoreTopology(t *testing.T) {
 				if v, ok := from["targetTime"]; ok != (tc.at != "") || ok && v != tc.at {
 					t.Error("wrong target time")
 				}
-				if v, ok := from["pitr"]; ok && v != tc.wantPITR || !ok && tc.wantPITR {
-					t.Errorf("PITR flag does not match source=%d target=%d", tc.source, tc.target)
+				if _, ok := from["pitr"]; ok {
+					t.Errorf("binlog replay requested for source=%d target=%d", tc.source, tc.target)
 				}
 			}
 		})
@@ -143,17 +144,17 @@ func TestDatabaseMariaDBRestoreRefusals(t *testing.T) {
 		backup                bool
 		at, reason            string
 	}{
-		{"no source", "", "mariadb", true, instant, "not in this project"},
-		{"other project", "p2", "mariadb", true, instant, "not in this project"},
-		{"different engine", "p1", "postgresql", true, instant, "not mariadb"},
-		{"disabled backups", "p1", "mariadb", false, instant, "no backups"},
+		{"no source", "", "mariadb", true, instant, "select one mariadb source"},
+		{"other project", "p2", "mariadb", true, instant, "select one mariadb source"},
+		{"different engine", "p1", "postgresql", true, instant, "select one mariadb source"},
+		{"disabled backups", "p1", "mariadb", false, instant, "select one mariadb source"},
 		{"invalid time", "p1", "mariadb", true, "not-a-time", "RFC3339"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call, k, rows := mariaRestoreRig(t)
 			if tc.project != "" {
 				dbSeed(t, rows, "db", tc.project, source, longAgo, map[string]any{
-					"engine": tc.engine, "replicas": 3, "backup": map[string]any{"enabled": tc.backup},
+					"engine": tc.engine, "version": "11.8", "replicas": 3, "backup": map[string]any{"enabled": tc.backup},
 				})
 			}
 			snapshot := func() []cloud.CloudResource {

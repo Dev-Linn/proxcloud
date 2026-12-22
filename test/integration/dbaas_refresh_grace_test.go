@@ -140,6 +140,19 @@ func (k *dbKube) change(f func()) {
 	f()
 	k.asked = 0
 }
+
+// synced makes one Application look as the API server and ArgoCD leave it: stored, compared and applied.
+func (k *dbKube) synced(id string) {
+	k.change(func() {
+		app := k.apps[id]
+		meta := app["metadata"].(map[string]any)
+		meta["uid"], meta["resourceVersion"] = "fixture-uid", "opaque"
+		spec := app["spec"].(map[string]any)
+		app["status"] = map[string]any{"health": map[string]any{"status": "Degraded"}, "sync": map[string]any{
+			"status": "Synced", "comparedTo": map[string]any{"source": spec["source"], "destination": spec["destination"]},
+		}}
+	})
+}
 func (k *dbKube) askedNow() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()

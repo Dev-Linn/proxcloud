@@ -168,6 +168,42 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 	if _, err := s3A.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucketA, Key: &mpKey}); err != nil {
 		t.Fatalf("HeadObject on the multipart object: %v", err)
 	}
+	// The other engines' tools send these beside HeadBucket, PUT, multipart, HEAD, GET and DELETE of an object.
+	// Seen from xbcloud and mariadb-operator's backup binary against this RustFS image: xbcloud lists with the V1 API,
+	// mariadb-operator with V2, a delimiter and the owner, and it reads parts of an object. Read from the sources, not
+	// run: the Percona operator lists with V1; its binlog server asks for the bucket's location and reads parts of an
+	// object; barman-cloud prunes with DeleteObjects.
+	for _, engine := range []string{"proxcloud/pc-d-00000002/", "proxcloud/pc-d-00000003/"} {
+		name := engine + "full/xtrabackup_info.00000000000000000000"
+		if _, err := s3A.PutObject(ctx, &s3.PutObjectInput{Bucket: &bucketA, Key: &name, Body: bytes.NewReader([]byte("payload"))}); err != nil {
+			t.Fatalf("PutObject %s: %v", name, err)
+		}
+	}
+	prefix := "proxcloud/pc-d-00000002/"
+	v1, err := s3A.ListObjects(ctx, &s3.ListObjectsInput{Bucket: &bucketA, Prefix: &prefix, MaxKeys: awsv2.Int32(1000)})
+	if err != nil || len(v1.Contents) != 1 {
+		t.Fatalf("ListObjects (V1): %v, %v", v1, err)
+	}
+	v2, err := s3A.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucketA, Prefix: &prefix, Delimiter: awsv2.String("/"), FetchOwner: awsv2.Bool(true)})
+	if err != nil || len(v2.CommonPrefixes) != 1 {
+		t.Fatalf("ListObjectsV2 with a delimiter and the owner: %v, %v", v2, err)
+	}
+	if _, err := s3A.GetBucketLocation(ctx, &s3.GetBucketLocationInput{Bucket: &bucketA}); err != nil {
+		t.Fatalf("GetBucketLocation: %v", err)
+	}
+	ranged, err := s3A.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucketA, Key: v1.Contents[0].Key, Range: awsv2.String("bytes=0-2")})
+	if err != nil {
+		t.Fatalf("GetObject with a range: %v", err)
+	}
+	body, _ = io.ReadAll(ranged.Body)
+	_ = ranged.Body.Close()
+	if string(body) != "pay" {
+		t.Fatalf("ranged GetObject body = %q", body)
+	}
+	pruned, err := s3A.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucketA, Delete: &s3types.Delete{Objects: []s3types.ObjectIdentifier{{Key: v1.Contents[0].Key}}}})
+	if err != nil || len(pruned.Errors) != 0 {
+		t.Fatalf("DeleteObjects: %v, %v", pruned, err)
+	}
 	// 5. Project B's bucket is unreachable with A's key: HeadBucket, List and Get are 403.
 	otherKey := "pc-d-00000002/base.tar"
 	if _, err := root.PutObject(ctx, &s3.PutObjectInput{Bucket: &bucketB, Key: &otherKey, Body: bytes.NewReader([]byte("b"))}); err != nil {
