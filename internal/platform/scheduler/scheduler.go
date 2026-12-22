@@ -72,6 +72,9 @@ const (
 	// FunctionDeploySyncSpec — every minute at :20, after the sandbox read at :10 and before the charge at :30:
 	// function records, cloud rows and the cluster are brought in line, so the charge reads rows that are true.
 	FunctionDeploySyncSpec = "20 * * * * *"
+	// FunctionFollowSpec — every 30 seconds at :25 and :55, clear of the deploy sync at :20 and the charge at :30: the
+	// tags that functions follow are read, and a function whose tag moved is rolled out.
+	FunctionFollowSpec = "25,55 * * * * *"
 
 	// PVETaskPollSpec — every 20 seconds (Proxmox task log poller).
 	PVETaskPollSpec = "*/20 * * * * *"

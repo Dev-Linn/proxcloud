@@ -439,8 +439,9 @@ always taken as that.
 
 ## The jobs that keep record, row and cluster equal
 
-Both run on the job scheduler ([jobs-scheduling.md](jobs-scheduling.md)), under a lock, once across the API
-replicas. Run twice on the same state, the second run changes nothing.
+They run on the job scheduler ([jobs-scheduling.md](jobs-scheduling.md)), under a lock, once across the API
+replicas. Run twice on the same state, the second run changes nothing. A third job, `functionFollow`, serves
+[functions that follow a tag](#functions-that-follow-a-tag).
 
 **`functionReaper`**, every 15 seconds. Beside the idle rule it stops every function of a provider that no longer
 offers functions and of a project that cannot be billed, and raises a function below its floor.
@@ -478,6 +479,34 @@ offers functions and of a project that cannot be billed, and raises a function b
   a ready one off the count;
 - forgets `sandbox-proxy` replicas not heard from for 90 seconds;
 - stamps the provider's meter heartbeat after each good list of its Deployments, and not otherwise.
+
+### Functions that follow a tag
+
+**State: not offered yet.** The job runs, but no route takes the choice (a `PATCH` with `imageFollow` answers
+`400`), so no function follows a tag and a run is one query to the database: no registry is asked.
+
+**`functionFollow`**, every 30 seconds, reads the tag of each function that follows one. When the tag points at
+another digest than the one deployed, the function is rolled out to `<repository>@<digest>` as a normal deployment:
+the old one serves until the new one is ready, and a function at zero instances is warmed with one.
+
+- **Where it connects.** To `registry-1.docker.io` and `auth.docker.io`, `ghcr.io`, and `quay.io`, over HTTPS on port
+  443, from the API replicas, directly: `HTTPS_PROXY` is not used. Nothing else: a redirect is not followed and the
+  token server a registry names in a challenge is not asked. An image on any other host is not followed.
+- **Without credentials.** Tags are read with the anonymous token anybody gets, so only public images can be
+  followed. A function with `registryAuth` never is, and its password is not used for it.
+- **The digest is the tag's own.** For a multi-platform image that is the index, and each machine pulls its platform
+  from it. The digest the instances report is the platform's; it is not compared with once the function is deployed
+  by digest.
+- **A read that fails changes nothing**: a registry that is down, a tag that is gone, an answer that is too slow (10
+  seconds), too large or not an image manifest. The next run reads again.
+- **Bounds.** A run looks at 100 functions and reads 20 images per registry, for 20 seconds, and the next run goes on
+  where it stopped. An image that several functions follow is read once. A registry that answers `429` or `5xx`, or
+  does not answer, is left alone for a minute, doubling up to 30 minutes until it answers a read again, or for as long
+  as its `Retry-After` says (an hour at most). The other registries are not held up by it.
+- **How often a function is deployed.** Not within 5 minutes of its newest deployment, whoever made that. An image
+  whose rollout fails is tried again after 10, 20 and 40 minutes, then no more, until the tag moves or the function
+  is deployed otherwise.
+- A successful rollback pauses following, so the tag does not undo it.
 
 ### A start that never serves
 

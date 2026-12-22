@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 )
@@ -67,11 +68,15 @@ func TestFunctionFollowServingProjection(t *testing.T) {
 
 func TestFunctionFollowSkipsInconsistentRecords(t *testing.T) {
 	for name, change := range map[string]func(*functionDoc, *functionDeployment){
-		"not following":       func(f *functionDoc, _ *functionDeployment) { f.ImageFollow = nil },
-		"paused":              func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Paused = true },
-		"missing tag":         func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Tag = "" },
-		"unversioned":         func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Revision = "" },
-		"suspended":           func(f *functionDoc, _ *functionDeployment) { f.Suspended = true },
+		"not following": func(f *functionDoc, _ *functionDeployment) { f.ImageFollow = nil },
+		"paused":        func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Paused = true },
+		"missing tag":   func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Tag = "" },
+		"unversioned":   func(f *functionDoc, _ *functionDeployment) { f.ImageFollow.Revision = "" },
+		"suspended":     func(f *functionDoc, _ *functionDeployment) { f.Suspended = true },
+		"registry login": func(f *functionDoc, d *functionDeployment) {
+			f.RegistryAuth = &function.RegistryAuth{Server: "ghcr.io"}
+			d.Snapshot = f.Snapshot
+		},
 		"rollout claimed":     func(f *functionDoc, _ *functionDeployment) { f.DeployingID = "busy" },
 		"missing id":          func(f *functionDoc, _ *functionDeployment) { f.ID = "" },
 		"missing project":     func(f *functionDoc, _ *functionDeployment) { f.ProjectID = "" },
@@ -97,5 +102,41 @@ func TestFunctionFollowSkipsInconsistentRecords(t *testing.T) {
 	fn, _ := followFixture()
 	if _, ok := fn.tagFollowTarget(nil); ok {
 		t.Fatal("a missing deployment cannot supply a digest")
+	}
+}
+
+func TestFunctionFollowDue(t *testing.T) {
+	now := time.Now()
+	dep := func(state, image string, ago time.Duration) functionDeployment {
+		at := now.Add(-ago)
+		return functionDeployment{State: state, Snapshot: function.Snapshot{Image: image}, CreatedAt: &at}
+	}
+	failures := func(n int, ago time.Duration) []functionDeployment {
+		deps := []functionDeployment{}
+		for range n {
+			deps = append(deps, dep(depFailed, "new", ago))
+		}
+		return append(deps, dep(depActive, "old", 48*time.Hour))
+	}
+	for _, tc := range []struct {
+		name  string
+		deps  []functionDeployment
+		image string
+		want  bool
+	}{
+		{"just deployed", []functionDeployment{dep(depActive, "old", followMinInterval-time.Second)}, "new", false},
+		{"deployed a while ago", []functionDeployment{dep(depActive, "old", followMinInterval)}, "new", true},
+		{"reading after a failure", failures(1, followMinInterval), "", true},
+		{"one failure, too soon", failures(1, 2*followMinInterval-time.Second), "new", false},
+		{"one failure", failures(1, 2*followMinInterval), "new", true},
+		{"three failures, too soon", failures(3, 8*followMinInterval-time.Second), "new", false},
+		{"three failures", failures(3, 8*followMinInterval), "new", true},
+		{"given up", failures(followMaxFailures, 24*time.Hour), "new", false},
+		{"another image after giving up", failures(followMaxFailures, followMinInterval), "newer", true},
+		{"deployed otherwise after giving up", append([]functionDeployment{dep(depActive, "old", time.Hour)}, failures(followMaxFailures, 24*time.Hour)...), "new", true},
+	} {
+		if got := followDue(tc.deps, tc.image, now); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

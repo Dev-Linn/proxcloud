@@ -18,11 +18,13 @@ type functionImageFollow struct {
 }
 
 // tagFollowTarget projects only the serving records. Unknown, suspended or
-// inconsistent state is not a reason to look up a tag. This is a read model,
-// not a rollout claim: a worker must recheck it under the claim transaction.
+// inconsistent state is not a reason to look up a tag. Nor is a function with
+// registry credentials ever followed: tags are read without credentials, and
+// the customer's are not for the portal to use. This is a read model, not a
+// rollout claim: a worker must recheck it under the claim transaction.
 func (fn *functionDoc) tagFollowTarget(dep *functionDeployment) (function.TagFollowTarget, bool) {
 	follow := fn.ImageFollow
-	if follow == nil || follow.Paused || follow.Tag == "" || follow.Revision == "" || fn.Suspended || fn.DeployingID != "" ||
+	if follow == nil || follow.Paused || follow.Tag == "" || follow.Revision == "" || fn.RegistryAuth != nil || fn.Suspended || fn.DeployingID != "" ||
 		fn.ID == "" || fn.ProjectID == "" || fn.ServiceID == "" || fn.CurrentDeploymentID == "" || fn.CurrentSeq < 1 || fn.DeploySeq < fn.CurrentSeq ||
 		dep == nil || dep.State != depActive || dep.ID != fn.CurrentDeploymentID || dep.FunctionID != fn.ID ||
 		dep.ProjectID != fn.ProjectID || dep.Seq != fn.CurrentSeq || !sameSnapshot(fn.Snapshot, dep.Snapshot) {
@@ -40,8 +42,8 @@ func (fn *functionDoc) tagFollowTarget(dep *functionDeployment) (function.TagFol
 
 var errFollowStale = errors.New("function tag observation is no longer current")
 
-// startFollowDeployment is the internal handoff to the normal rollout path.
-// Only tests supply proposals so far. Never run it inside an outer transaction:
+// startFollowDeployment is the handoff from the scan (FunctionFollowScan) to
+// the normal rollout path. Never run it inside an outer transaction:
 // startDeployment must commit its claim before applying anything to the cluster.
 func (h *Handler) startFollowDeployment(ctx context.Context, fn functionDoc, serving functionDeployment, proposal function.TagFollowProposal) error {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
