@@ -155,14 +155,14 @@ func TestStatefulSystemMemory(t *testing.T) {
 	baseline := before
 
 	// The shipped BOM has no stateful feature: nothing changes.
-	if got := in.statefulSystemMiB(); got != 0 {
+	if got := in.optionalMiB(GroupSystem); got != 0 {
 		t.Fatalf("shipped BOM counts %d MiB", got)
 	}
 	// A BOM with the store pair selects it only when the settings enable the block.
 	bom := Embedded{SHA256: "test", BOM: withStoreGateway(t, embedded(t))}
 	overrideCurrent(t, bom)
 	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
-	if got, want := in.statefulSystemMiB(), 2*statefulComponentMiB; got != want {
+	if got, want := in.optionalMiB(GroupSystem), 2*statefulComponentMiB; got != want {
 		t.Fatalf("store pair: %d MiB, want %d", got, want)
 	}
 	need, _ := in.PlannedMemoryMiB()
@@ -180,7 +180,7 @@ func TestStatefulSystemMemory(t *testing.T) {
 	}
 	// Disabled: not selected, nothing counted.
 	in.Spec.ObjectStore = &ObjectStoreSpec{}
-	if got := in.statefulSystemMiB(); got != 0 {
+	if got := in.optionalMiB(GroupSystem); got != 0 {
 		t.Errorf("disabled store counts %d MiB", got)
 	}
 }

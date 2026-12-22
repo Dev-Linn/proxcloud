@@ -182,6 +182,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		}
 	}
 	p.Changes = append(p.Changes, in.storeTLSChanges()...)
+	p.Changes = append(p.Changes, in.databaseChanges()...)
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {
 		p.Blocking = append(p.Blocking, ErrBOMNotHere.Error())
 		return p, nil
@@ -428,7 +429,8 @@ type thirdPartyChart struct {
 
 // thirdPartyMoves are the third-party charts an upgrade may move (docs/managed-services.md, "Third-party chart
 // moves"): cert-manager on the seed and on the platform cluster, and the platform cluster's cilium, CloudNativePG
-// (component cnpg, chart cloudnative-pg), kamaji, kamaji-etcd and proxmox-csi (chart proxmox-csi-plugin). Each moves
+// (component cnpg, chart cloudnative-pg), kamaji, kamaji-etcd, proxmox-csi (chart proxmox-csi-plugin) and the database
+// engines' operators (mariadb-operator), which a release also adds through this list (Classify). Each moves
 // under the rules of the product's own charts: to a version whose entry lists the installed one in upgradeFrom (the
 // release read that pair's upgrade notes and compared the render, thirdPartyReads and TestThirdPartyMoveRenders in
 // upgrade_chart_test.go), with every other field of the component unchanged and values changed only by the pair's
@@ -442,6 +444,7 @@ var thirdPartyMoves = []thirdPartyChart{
 	{ClusterWorkload, "cnpg", "cloudnative-pg"},
 	{ClusterWorkload, "kamaji", "kamaji"},
 	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"},
+	{ClusterWorkload, "mariadb-operator", "mariadb-operator"},
 	{ClusterWorkload, "proxmox-csi", "proxmox-csi-plugin"},
 }
 
@@ -761,6 +764,9 @@ func Classify(from, to *BOM) []PlanChange {
 			}
 			if feature == "" {
 				feature = FeatureObjectStore
+			}
+			if databaseOperatorOf(t) != nil {
+				setting = "databases"
 			}
 			out = append(out, PlanChange{Cluster: t.Cluster, Name: t.Name, To: t.Chart.Version, Class: ClassAdded, Stage: stageWorkloadPlatform, Wave: &wave,
 				Impact: "New in this release, and rendered only when the settings ask for it (feature " + feature + ", spec." + setting + "): nothing is synced for it on a " +

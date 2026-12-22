@@ -163,14 +163,18 @@ func TestApplyPreset(t *testing.T) {
 		return in.Spec.Clusters[0]
 	}
 
-	// Homelab on one node: one control plane machine, one small machine per group, a network the node routes.
+	// Homelab on one node: one control plane machine, one small machine per group (dbaas larger), a network the node routes.
 	in := bare(func(*Spec) {})
 	c := apply(PresetHomelab, in)
 	if !reflect.DeepEqual(c.ControlPlane, Machine{Node: "pve1", Replicas: 1, Cores: 2, MemoryMiB: 4096, DiskGiB: 30}) {
 		t.Errorf("homelab control plane: %+v", c.ControlPlane)
 	}
 	for i, name := range NodeGroupNames {
-		if want := (NodeGroup{Name: name, Nodes: []string{"pve1"}, Count: 1, Cores: 2, MemoryMiB: 4096, DiskGiB: 40}); !reflect.DeepEqual(c.NodeGroups[i], want) {
+		want := NodeGroup{Name: name, Nodes: []string{"pve1"}, Count: 1, Cores: 2, MemoryMiB: 4096, DiskGiB: 40}
+		if name == GroupDBaaS { // the databases' machine also holds their engines' operators and proxies
+			want.Cores, want.MemoryMiB = 4, 8192
+		}
+		if !reflect.DeepEqual(c.NodeGroups[i], want) {
 			t.Errorf("homelab group: %+v, want %+v", c.NodeGroups[i], want)
 		}
 	}
@@ -537,6 +541,7 @@ func TestPreflightCapacity(t *testing.T) {
 		three(in)
 		in.Status.BOM = &BOMRef{Release: old080.Release, SHA256: old080.SHA256}
 	}
+	want("a database engine on a previous BOM", run(func(in *Installation) { old(in); in.Spec.Databases = withMariaDB() }, node(56), others)["spec"], CheckFail, "has no operator for mariadb")
 	want("three on a previous BOM", run(old, node(56), others)["spec"], CheckFail, "3 control plane machines", "which builds one", "0.1.14")
 }
 

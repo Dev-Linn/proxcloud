@@ -128,7 +128,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // 1.36.8 node image and kube-vip v1.3.2 and moves cert-manager v1.20.2 -> v1.21.3: every kept BOM but 0.16.0-rc.1
 // sits on Kubernetes 1.36.6 or 1.35.10, so the pair gate refuses every pair that also plans cert-manager, and the
 // allowed plans below hold the rows that move no third-party chart. 0.16.0-rc.1 has every pin of this build's BOM:
-// the release alone. (When a pin release moves an allow-listed third-party chart, as cilium, cnpg, kamaji,
+// the release and workload/mariadb-operator, which this BOM adds (class added from every kept BOM, rendered only with
+// mariadb in spec.databases.engines; the pair gate holds back moves, not additions). (When a pin release moves an allow-listed third-party chart, as cilium, cnpg, kamaji,
 // kamaji-etcd or proxmox-csi on the platform cluster, tests to a BOM with this build's Kubernetes pins gain its rows
 // as class chart and every pair that replaces machines refuses them with the gate's sentence: the checks below
 // accept either without naming the chart, and allowed names the exact rows per release.) Every plan of another
@@ -157,7 +158,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"/tenantCharts.database"}
 	barman, sandbox := "workload/barman-cloud", "workload/sandbox"
 	stores := []string{"workload/objectstore", "workload/objectstore-internal"}
-	gateway := "workload/services-gateway"
+	gateway, engine := "workload/services-gateway", "workload/mariadb-operator"
 	platform := "/tenantCharts.kubernetes"
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
 	allowed := map[string][]string{}
@@ -172,23 +173,23 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", "seed/pc-platform", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
 			// From 0.12.0-rc.1 the three platform chart rows move instead (seed/capi, workload/capi-tenant, workload/platform).
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/capi", barman, "workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.14."):
 			// From 0.14.1 the tenant chart already is 0.1.21: only the sandbox row.
-			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman}, stores, []string{gateway, sandbox})
+			allowed[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{barman}, stores, []string{gateway, engine, sandbox})
 		case release == "0.15.0-rc.1":
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
-			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
+			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, engine, sandbox})
 		case release == "0.16.0-rc.1":
-			// 0.16.0-rc.1 keeps this build's pins: the release line alone.
-			allowed[release] = []string{"/release"}
+			// 0.16.0-rc.1 keeps this build's pins: the release line and the component this BOM adds.
+			allowed[release] = []string{"/release", engine}
 		default:
 			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones and the sandbox chart: the pinned rows,
 			// the plugin and the sandbox row.
-			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
+			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, engine, sandbox})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -202,7 +203,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		for _, c := range Classify(b.BOM, cur) {
 			row := c.Cluster + "/" + c.Name
 			rows = append(rows, row)
-			if thirdPartyRow(row) {
+			if thirdPartyRow(row) && c.Class != ClassAdded { // the pair gate holds a move back, not an addition
 				thirdPartyRows = append(thirdPartyRows, row)
 			}
 			if c.Blocking != "" {
@@ -214,7 +215,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if c.Name == "images.capmox" && (c.Class != ClassProviderImage || c.From != "" || c.To != cur.Images.CAPMOX || c.Stage != stageCluster || c.Blocking != "") {
 				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want provider image from no image at stage cluster", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking)
 			}
-			if thirdPartyRow(row) && row != "seed/cert-manager" && row != "workload/cert-manager" &&
+			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
+				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
+			}
+			if thirdPartyRow(row) && row != engine && row != "seed/cert-manager" && row != "workload/cert-manager" &&
 				(c.Blocking == "" && c.Class != ClassChart || c.From != comp(t, b.BOM, c.Cluster, c.Name).Chart.Version || c.To != comp(t, cur, c.Cluster, c.Name).Chart.Version) {
 				t.Errorf("%s: %s is class %s and moves %s to %s, want chart from the BOM's version to this BOM's", b.Release, row, c.Class, c.From, c.To)
 			}
@@ -735,6 +739,9 @@ func TestThirdPartyMovesPlan(t *testing.T) {
 		rows[c.Cluster+"/"+c.Name] = c
 	}
 	for _, m := range thirdPartyMoves {
+		if m.name == "mariadb-operator" {
+			continue // no earlier BOM has it, so no pair moves it yet: TestDatabaseOperatorMove
+		}
 		row := rows[m.cluster+"/"+m.name]
 		if row.Class != ClassChart || row.Blocking != "" || row.From == "" || row.To == "" || row.Wave == nil ||
 			row.Stage != map[string]string{ClusterSeed: stageSeedPlatform, ClusterWorkload: stageWorkloadPlatform}[m.cluster] {
@@ -889,38 +896,33 @@ func TestThirdPartyFeatureAddition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := copyBOM(cur.BOM)
-	to := copyBOM(cur.BOM)
-	const feature = "databases"
-	operator := Component{Name: "mariadb-operator", Cluster: ClusterWorkload, Wave: 2, Install: InstallApplication, Namespace: "mariadb-operator",
-		Chart: Chart{Repo: mirrorRepo, Name: "mariadb-operator", Version: "0.1.0", Digest: "sha256:" + strings.Repeat("e", 64)}, Feature: feature}
-	to.Components = append(to.Components, operator)
+	const name = "mariadb-operator"
+	to, from := cur.BOM, copyBOM(cur.BOM)
+	from.Components = slices.DeleteFunc(from.Components, func(c Component) bool { return c.Name == name })
 	rowOf := func(b *BOM) PlanChange {
-		for _, c := range Classify(from, b) {
-			if c.Name == operator.Name {
-				return c
-			}
+		rows := Classify(from, b)
+		if len(rows) != 1 || rows[0].Name != name {
+			t.Fatalf("want one row for %s: %+v", name, rows)
 		}
-		t.Fatalf("no row for %s", operator.Name)
-		return PlanChange{}
-	}
-	// Not on the allow-list yet: refused.
-	if c := rowOf(to); c.Class != ClassRefused || !strings.Contains(c.Blocking, "added to an installed platform") {
-		t.Fatalf("a third-party feature chart not on the allow-list: %+v", c)
+		return rows[0]
 	}
 	// On the allow-list: added, rendered only for its feature.
-	saved := thirdPartyMoves
-	thirdPartyMoves = append(slices.Clone(saved), thirdPartyChart{ClusterWorkload, operator.Name, operator.Chart.Name})
-	t.Cleanup(func() { thirdPartyMoves = saved })
-	if c := rowOf(to); c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.To != operator.Chart.Version ||
-		!strings.Contains(c.Impact, "only when the settings ask for it") || !strings.Contains(c.Impact, "feature "+feature) {
+	if c := rowOf(to); c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.To != comp(t, to, ClusterWorkload, name).Chart.Version ||
+		!strings.Contains(c.Impact, "only when the settings ask for it (feature db-mariadb, spec.databases)") {
 		t.Fatalf("an allow-listed third-party feature chart added: %+v", c)
 	}
 	// Without a feature it is refused as any addition.
 	unmarked := copyBOM(to)
-	comp(t, unmarked, ClusterWorkload, operator.Name).Feature = ""
+	comp(t, unmarked, ClusterWorkload, name).Feature = ""
 	if c := rowOf(unmarked); c.Class != ClassRefused {
 		t.Errorf("an allow-listed third-party chart added without a feature: %+v", c)
+	}
+	// Not on the allow-list: refused.
+	saved := thirdPartyMoves
+	t.Cleanup(func() { thirdPartyMoves = saved })
+	thirdPartyMoves = slices.DeleteFunc(slices.Clone(saved), func(m thirdPartyChart) bool { return m.name == name })
+	if c := rowOf(to); c.Class != ClassRefused || !strings.Contains(c.Blocking, "added to an installed platform") {
+		t.Fatalf("a third-party feature chart not on the allow-list: %+v", c)
 	}
 }
 

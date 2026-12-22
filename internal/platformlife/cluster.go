@@ -723,8 +723,8 @@ func gateRender(a appOf, live map[string]any) (map[string]any, error) {
 // with them (Kamaji runs beside the control planes), so both went on saying Healthy and Ready for five minutes while
 // the only tenant API server was away. Read as well, and written by the platform cluster's own controller manager
 // and kubelets, which a unit of the roll does not take away with the tenants:
-//   - every Deployment in the namespaces of the Kamaji and CloudNativePG operators (operators): an operator that is
-//     not available has stopped writing the status the first two reads rely on;
+//   - every Deployment in the namespaces of the Kamaji and CloudNativePG operators and of the installed operators of
+//     spec.databases (operators): an operator that is not available has stopped writing the status the first two reads rely on;
 //   - per TenantControlPlane the Deployment Kamaji runs it as (same namespace and name): its available replicas
 //     against its replicas, with its change observed;
 //   - per CloudNativePG Cluster its instance pods that are Ready, against spec.instances.
@@ -853,13 +853,17 @@ func downBefore(before []string, d string) bool {
 // and does not hold the run: an upgrade must not wait for a customer's broken database. The note is the upgrade's, not
 // the run's: a Retry after a wave broke a tenant must still wait for it, and would not if it read the tenants again.
 // The wait ends with the stage's deadline, under tenants_unhealthy and with the names still down.
+//
+// The operator of an engine of spec.databases counts only once a run has finished installing it (Status.Components).
+// Before that no tenant ran on it, and its own wave, the last, is what waits for it, syncs it again and applies its
+// corrected chart: held after the first wave, neither this run nor a Retry would get there.
 func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline bool) error {
 	if x.from == nil {
 		return nil
 	}
 	var operators []string
 	for _, c := range x.bom.Components {
-		if c.Cluster == ClusterWorkload && (c.Name == "kamaji" || c.Name == "cnpg") {
+		if c.Cluster == ClusterWorkload && (c.Name == "kamaji" || c.Name == "cnpg" || (databaseOperatorOf(&c) != nil && x.in.recorded(&c))) {
 			operators = append(operators, c.Namespace)
 		}
 	}
@@ -1508,6 +1512,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 	}
 	if err := x.tenantGate(ctx, wl, true); err != nil {
+		return err
+	}
+	if err := x.databaseOperators(ctx, wl); err != nil {
 		return err
 	}
 	if err := x.sandboxCertificate(ctx, wl); err != nil {

@@ -574,6 +574,14 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		return part{values: v, pin: group}, nil
 	case "workload/cnpg", "workload/barman-cloud":
 		return part{pin: group}, nil
+	case "workload/mariadb-operator":
+		// The controller and its webhook; the webhook's certificate is cert-manager's, which leaves out a third Deployment
+		// (the chart's own cert-controller). The chart renders its CRDs itself, so a later version moves them too.
+		v := placementValues(group)
+		v["crds"] = map[string]any{"enabled": true}
+		v["webhook"] = placementValues(group)
+		v["webhook"].(map[string]any)["cert"] = map[string]any{"certManager": map[string]any{"enabled": true}}
+		return part{values: v, pin: group}, nil
 	case "workload/proxmox-csi":
 		node := map[string]any{"tolerations": []any{map[string]any{"operator": "Exists"}}}
 		// The node plugin tolerates every taint. A sandbox machine takes no volume and its pods are tenant code's

@@ -184,10 +184,29 @@ func chartOrSkip(t *testing.T, what, path string, err error) string {
 	return path
 }
 
-// pinnedChart is the archive of a chart as a BOM pins it, by the BOM's digest.
+// pinnedChart is the archive of a chart as a BOM pins it, by the BOM's digest: the manifest digest in a registry, the
+// index digest (the sha256 of the archive) in an https:// repository.
 func pinnedChart(t *testing.T, c Chart) string {
 	t.Helper()
+	if strings.HasPrefix(c.Repo, "https://") {
+		return upstreamChart(t, c)
+	}
 	path, err := ociChart(chartCacheDir(), c, t.Logf)
+	return chartOrSkip(t, c.Name+" "+c.Version, path, err)
+}
+
+// upstreamChart is the archive of a chart in an https:// repository, by its index digest: pulled once, then from the
+// test chart cache.
+func upstreamChart(t *testing.T, c Chart) string {
+	t.Helper()
+	path, _, err := cachedBlob(chartCacheDir(), c.Digest, func() ([]byte, error) {
+		t.Logf("chart cache: pulling %s %s (%s) from %s", c.Name, c.Version, c.Digest, c.Repo)
+		dir := t.TempDir()
+		if out, err := exec.Command("helm", "pull", c.Name, "--repo", c.Repo, "--version", c.Version, "-d", dir).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("%v\n%s", err, out)
+		}
+		return os.ReadFile(filepath.Join(dir, c.Name+"-"+c.Version+".tgz"))
+	})
 	return chartOrSkip(t, c.Name+" "+c.Version, path, err)
 }
 
@@ -363,7 +382,7 @@ func TestChartHelpersPullOnce(t *testing.T) {
 	t.Setenv(chartCacheEnv, t.TempDir())
 	boms := []*BOM{{Components: []Component{{Name: "cert-manager", Chart: r.chart}}}}
 	for range 3 {
-		if a, b := clusterChart(t, helm, r.chart), thirdPartyArchive(t, helm, boms, r.chart.Name, r.chart.Version); a != b || filepath.Dir(a) != chartCacheDir() {
+		if a, b := clusterChart(t, helm, r.chart), thirdPartyArchive(t, boms, r.chart.Name, r.chart.Version); a != b || filepath.Dir(a) != chartCacheDir() {
 			t.Fatalf("the cluster chart is %q and cert-manager %q, want the one file of the cache in %s", a, b, chartCacheDir())
 		}
 	}

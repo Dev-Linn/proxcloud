@@ -143,7 +143,7 @@ func TestObjectStoreSelection(t *testing.T) {
 		if len(got.Components) != len(base.For(Spec{}).Components)+2 || got.Feature(FeatureSandbox) != nil {
 			t.Error("object storage alone must select both stores, not the sandbox")
 		}
-		if b.forFeatures(FeatureSandbox, FeatureObjectStore) != b {
+		if b.forFeatures(FeatureSandbox, FeatureObjectStore, "db-mariadb") != b {
 			t.Error("selecting every feature should return the original BOM")
 		}
 	}

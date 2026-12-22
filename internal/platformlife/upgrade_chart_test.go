@@ -1,7 +1,6 @@
 package platformlife
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,7 +298,7 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		if err := os.WriteFile(v, yamlDoc(t, values), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		from, to := thirdPartyArchive(t, helm, boms, m.chart, m.from), thirdPartyArchive(t, helm, boms, m.chart, m.to)
+		from, to := thirdPartyArchive(t, boms, m.chart, m.from), thirdPartyArchive(t, boms, m.chart, m.to)
 		ns := compBOM(cur, m.cluster, m.component).Namespace
 		old, now := thirdPartyRender(t, helm, from, m.component, ns, m.from, v, cur.Kubernetes.Version, m.chart == "cert-manager"),
 			thirdPartyRender(t, helm, to, m.component, ns, m.to, v, cur.Kubernetes.Version, m.chart == "cert-manager")
@@ -324,7 +323,7 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 
 // thirdPartyArchive is the archive of chart at version: from the chart mirror by the digest a BOM pins, else from
 // upstream with its index digest in thirdPartyUpstream. Either way once, then from the test chart cache.
-func thirdPartyArchive(t *testing.T, helm string, boms []*BOM, chart, version string) string {
+func thirdPartyArchive(t *testing.T, boms []*BOM, chart, version string) string {
 	t.Helper()
 	for _, b := range boms {
 		for _, c := range b.Components {
@@ -337,15 +336,7 @@ func thirdPartyArchive(t *testing.T, helm string, boms []*BOM, chart, version st
 	if !ok {
 		t.Fatalf("no BOM pins %s %s, and thirdPartyUpstream names no digest for it", chart, version)
 	}
-	path, _, err := cachedBlob(chartCacheDir(), up.digest, func() ([]byte, error) {
-		t.Logf("chart cache: pulling %s %s (%s) from upstream", chart, version, up.digest)
-		dir := t.TempDir()
-		if out, err := exec.Command(helm, "pull", chart, "--repo", up.repo, "--version", version, "-d", dir).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("%v\n%s", err, out)
-		}
-		return os.ReadFile(filepath.Join(dir, chart+"-"+version+".tgz"))
-	})
-	return chartOrSkip(t, chart+" "+version, path, err)
+	return upstreamChart(t, Chart{Repo: up.repo, Name: chart, Version: version, Digest: up.digest})
 }
 
 // thirdPartyRender renders chart with values at Kubernetes version kube, by object (objectKey), with the release name

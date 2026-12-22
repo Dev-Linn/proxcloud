@@ -21,6 +21,7 @@ package platformlife
 // count, and the node's real free memory can be less. Not verified on a lab.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -31,32 +32,39 @@ import (
 )
 
 const (
-	// statefulComponentMiB is the memory the capacity row counts for each selected optional stateful component on
-	// the system group. Its pods may land on any system machine and share a node, so every node of that group counts
-	// the whole set (as checkStoreCapacity fits the whole store pair on each system node).
+	// statefulComponentMiB is the memory the capacity row counts for each selected optional stateful component. Its pods
+	// may land on any machine of its group and share a node, so every node of that group counts the whole set (as
+	// checkStoreCapacity fits the whole store pair on each system node).
 	statefulComponentMiB = 512
+	// databaseOperatorMiB is the same for the operator of a database engine (databases.go). mariadb-operator 26.10.2 and its
+	// webhook used about 40 MiB with no database (measured on a kind cluster); the rest is for the databases they watch.
+	databaseOperatorMiB = 256
 )
 
-// statefulSystemMiB is the memory of the selected optional stateful components the BOM places on the system group
-// (Component.Feature and Component.Stateful; the components of an unselected feature are filtered out by bomOf).
-func (in *Installation) statefulSystemMiB() int {
+// optionalMiB is the memory of the selected optional components the BOM places on group: the stateful ones and the
+// database engines' operators (the components of an unselected feature are filtered out by bomOf).
+func (in *Installation) optionalMiB(group string) int {
 	bom, err := bomOf(in)
 	if err != nil || bom == nil {
 		return 0
 	}
 	n := 0
 	for _, c := range bom.Components {
-		if c.Feature != "" && c.Stateful && c.Cluster == ClusterWorkload && (c.Group == "" || c.Group == GroupSystem) {
-			n++
+		switch {
+		case c.Feature == "" || c.Cluster != ClusterWorkload || cmp.Or(c.Group, GroupSystem) != group:
+		case c.Stateful:
+			n += statefulComponentMiB
+		case databaseOperatorOf(&c) != nil:
+			n += databaseOperatorMiB
 		}
 	}
-	return n * statefulComponentMiB
+	return n
 }
 
 // PlannedMemoryMiB is the memory the settings place on each node. need: the seed, the control plane machines and one
 // more for their rolling update, each group's machines (split over its nodes as the chart splits machineCount, the
-// first nodes taking the remainder), and the selected optional stateful components on the system group (counted on
-// every node of that group). spare: one more machine of each group on each of its nodes, on top of need.
+// first nodes taking the remainder), and the selected optional components (optionalMiB: counted on every node of their
+// group). spare: one more machine of each group on each of its nodes, on top of need.
 func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
 	need, spare = map[string]int{}, map[string]int{}
 	s := in.Spec
@@ -83,15 +91,14 @@ func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
 			}
 		}
 	}
-	if extra := in.statefulSystemMiB(); extra > 0 {
-		for _, c := range s.Clusters {
-			for _, g := range c.NodeGroups {
-				if g.Name != GroupSystem || g.Count == 0 {
-					continue
-				}
-				for _, node := range g.Nodes {
-					need[node] += extra
-				}
+	for _, c := range s.Clusters {
+		for _, g := range c.NodeGroups {
+			extra := in.optionalMiB(g.Name)
+			if extra == 0 || g.Count == 0 {
+				continue
+			}
+			for _, node := range g.Nodes {
+				need[node] += extra
 			}
 		}
 	}

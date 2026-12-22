@@ -363,6 +363,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ArgoSourceProblems(stored)...)
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
+	problems = append(problems, in.DatabaseProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	var sec *platformlife.Secrets
 	if in.ID != "" {
@@ -467,6 +468,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			platformlife.KeepMachines(&old.Spec, &next.Spec)
 			platformlife.KeepSandbox(&old.Spec, &next.Spec)
+			platformlife.KeepDatabases(&old.Spec, &next.Spec)
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}

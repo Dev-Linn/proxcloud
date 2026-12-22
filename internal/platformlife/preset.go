@@ -19,7 +19,8 @@ const (
 type presetSize struct{ cores, memoryMiB, diskGiB int }
 
 // A preset's figures. homelab is the smallest machine Validate takes (minCores, minMemMiB), one control plane machine
-// and one machine per group and node: what the lab runs. standard is three control plane machines and at least two
+// and one machine per group and node, the dbaas machine alone with 4 cores and 8 GiB: a database engine's operator and
+// proxies run there beside the databases (spec.databases). standard is three control plane machines and at least two
 // machines per group, with the sizes the form has always started from.
 //
 // Sandboxes (measured on the spike of 2026-11-21: a node's own pods ask for about one core, an idle sandbox takes 35 to
@@ -28,14 +29,15 @@ type presetSize struct{ cores, memoryMiB, diskGiB int }
 // about three each, and its system machine runs sandbox-proxy and the sandbox controller.
 var presets = map[string]struct {
 	seed, controlPlane, group presetSize
+	dbaas                     presetSize
 	replicas, perGroup        int
 	sandboxPlacement          string
 	sandbox, sandboxSystem    presetSize
 	sandboxCount              int
 }{
-	PresetHomelab: {presetSize{minCores, minMemMiB, 30}, presetSize{minCores, minMemMiB, 30}, presetSize{minCores, minMemMiB, 40}, 1, 1,
+	PresetHomelab: {presetSize{minCores, minMemMiB, 30}, presetSize{minCores, minMemMiB, 30}, presetSize{minCores, minMemMiB, 40}, presetSize{4, 8192, 40}, 1, 1,
 		SandboxShared, presetSize{minCores, minMemMiB, 40}, presetSize{}, 1},
-	PresetStandard: {presetSize{2, 6144, 30}, presetSize{2, 4096, 30}, presetSize{4, 8192, 40}, 3, 2,
+	PresetStandard: {presetSize{2, 6144, 30}, presetSize{2, 4096, 30}, presetSize{4, 8192, 40}, presetSize{4, 8192, 40}, 3, 2,
 		SandboxSeparate, presetSize{4, 8192, 40}, presetSize{minCores, minMemMiB, 30}, 2},
 }
 
@@ -102,7 +104,11 @@ func ApplyPreset(preset string, s *Spec, three bool) error {
 			if g.Count == 0 {
 				g.Count = max(p.perGroup, len(g.Nodes))
 			}
-			p.group.fill(&g.Cores, &g.MemoryMiB, &g.DiskGiB)
+			size := p.group
+			if name == GroupDBaaS {
+				size = p.dbaas
+			}
+			size.fill(&g.Cores, &g.MemoryMiB, &g.DiskGiB)
 			oneNode = oneNode && len(g.Nodes) == 1 && g.Nodes[0] == s.Seed.Node
 		}
 	}

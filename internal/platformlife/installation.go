@@ -54,6 +54,10 @@ type Spec struct {
 	// ObjectStore is optional, including on a round trip through an older client.
 	// This build can preserve a pair but cannot provision or remove it.
 	ObjectStore *ObjectStoreSpec `json:"objectStore,omitempty"`
+	// Databases are the database engines the platform runs an operator for beyond PostgreSQL (databases.go). nil and an
+	// empty list mean PostgreSQL alone; a PUT without the block for an installed platform keeps the stored one
+	// (KeepDatabases).
+	Databases *DatabasesSpec `json:"databases,omitempty"`
 	// Access is what the operator opens to named networks. Not fixed: it may be set, changed and cleared on an
 	// installed platform, and the next apply makes it so.
 	Access Access `json:"access,omitzero"`
@@ -197,6 +201,10 @@ type Status struct {
 	// and MetalLB did not give the address (argocd_address_unavailable).
 	ArgoCDURL     string   `json:"argocdUrl,omitempty"`
 	ArgoCDSources []string `json:"argocdSources,omitempty"`
+	// DatabaseEngines are the engines of spec.databases whose operator a run took on: written before the operator's
+	// Application first reaches the seed (databaseOperators), so an engine named here may be installed, also after a
+	// run that failed. databasesFixed keeps it in the settings.
+	DatabaseEngines []string `json:"databaseEngines,omitempty"`
 	// Sandbox is what a run built for spec.sandbox (sandbox.go); nil = nothing, also after the apply that removed it.
 	Sandbox *SandboxStatus `json:"sandbox,omitempty"`
 	// ObjectStore is what a run built for spec.objectStore's gateway certificate (objectstore_tls.go): the certificate
@@ -582,6 +590,10 @@ func (in *Installation) validate(stored *Spec) error {
 		}
 	}
 
+	for _, p := range s.Databases.problems() {
+		bad("%s", p)
+	}
+
 	if len(s.Clusters) != 1 {
 		bad("spec.clusters: the shared layout has exactly one cluster")
 	}
@@ -853,6 +865,7 @@ func FixedChanges(old, next *Installation) []string {
 		}
 	}
 	same("serviceId", old.ServiceID, next.ServiceID)
+	out = append(out, databasesFixed(old, next)...) // also after a first install that failed
 	if !old.Installed() {
 		return out
 	}

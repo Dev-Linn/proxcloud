@@ -1411,6 +1411,12 @@ are several, `errors.details.problems`.
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
+- `spec.databases {engines[]}` names the database engines beyond PostgreSQL the platform runs an operator for: today
+  `mariadb`. An unknown engine, `postgresql` or one listed twice is `400 invalid_installation`, and so is an engine the
+  installed release's BOM has no operator for (the message names the release to upgrade to). A PUT of an installed
+  platform without the block keeps the stored one; `{}` empties it. `status.databaseEngines` lists the engines a run
+  took on; a save that drops one of them is `409 fixed_fields`. The databases provider still offers PostgreSQL only
+  ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when

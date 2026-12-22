@@ -218,6 +218,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	}
 	spec = append(spec, in.ControlPlaneCountProblems()...)
 	spec = append(spec, in.SandboxProblems()...)
+	spec = append(spec, in.DatabaseProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
 	spec = append(spec, in.ObjectStoreTLSProblems(&Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME}, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")

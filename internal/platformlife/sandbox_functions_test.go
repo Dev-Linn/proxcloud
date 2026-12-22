@@ -1068,7 +1068,7 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "workload/platform ("+ClassChart+")")
 	}
-	platform = append(platform, "workload/services-gateway ("+ClassAdded+")")
+	platform = append(platform, "workload/services-gateway ("+ClassAdded+")", "workload/mariadb-operator ("+ClassAdded+")")
 	if c, rows := row("none", func(*Installation) {}); c != nil || !slices.Equal(rows, platform) {
 		t.Errorf("no sandboxes: %v, with a row for a chart nothing renders: %+v", rows, c)
 	}

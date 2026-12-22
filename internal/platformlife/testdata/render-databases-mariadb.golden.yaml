@@ -1,0 +1,64 @@
+application:
+  apiVersion: argoproj.io/v1alpha1
+  kind: Application
+  metadata:
+    labels:
+      app.kubernetes.io/managed-by: proxcloud-platform
+      proxcloud.io/bom-release: 0.16.0-dev
+      proxcloud.io/component: mariadb-operator
+      proxcloud.io/platform-installation: pi-0123abcd
+    name: pc-platform-mariadb-operator
+    namespace: argocd
+  spec:
+    destination:
+      namespace: mariadb-operator
+      server: https://192.0.2.10:6443
+    project: proxcloud-platform
+    source:
+      chart: mariadb-operator
+      helm:
+        releaseName: mariadb-operator
+        valuesObject:
+          crds:
+            enabled: true
+          nodeSelector:
+            node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+          tolerations:
+            - effect: NoSchedule
+              key: proxcloud.io/node-group
+              operator: Equal
+              value: dbaas
+          webhook:
+            cert:
+              certManager:
+                enabled: true
+            nodeSelector:
+              node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+            tolerations:
+              - effect: NoSchedule
+                key: proxcloud.io/node-group
+                operator: Equal
+                value: dbaas
+      repoURL: https://helm.mariadb.com/mariadb-operator
+      targetRevision: 26.10.2
+    syncPolicy:
+      automated:
+        prune: true
+        selfHeal: true
+      managedNamespaceMetadata:
+        annotations:
+          scheduler.alpha.kubernetes.io/defaultTolerations: '[{"effect":"NoSchedule","key":"proxcloud.io/node-group","operator":"Equal","value":"dbaas"}]'
+          scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=dbaas
+      retry:
+        backoff:
+          duration: 30s
+          factor: 2
+          maxDuration: 5m
+        limit: 10
+      syncOptions:
+        - CreateNamespace=true
+        - ServerSideApply=true
+sourceRepos:
+  - ghcr.io/mutex-solutions/charts-mirror
+  - ghcr.io/mutex-solutions/charts
+  - https://helm.mariadb.com/mariadb-operator

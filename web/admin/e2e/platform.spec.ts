@@ -199,7 +199,7 @@ test("from an empty form to a failed run, then Retry and Cancel", async ({ page 
 
   // Review, then Install: the first run of the mock fails at the seed's API.
   await expect(page.getByText("1 control plane machine and 3 worker machines in the pool")).toBeVisible()
-  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 10 cores and 20 GiB of memory")
+  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 12 cores and 24 GiB of memory")
   await page.getByRole("button", { name: "Install", exact: true }).click()
   const stages = page.getByRole("list", { name: "Stages" })
   await expect(stages.locator('[data-stage="validate"]')).toContainText("Running")
@@ -951,7 +951,7 @@ async function fillAddresses(page: Page, bridge = "vmbr1") {
 }
 const sizes = (g: { name: string; nodes: string[]; count: number; cores: number; memoryMiB: number }) => [g.name, g.nodes, g.count, g.cores, g.memoryMiB]
 
-test("the Homelab preset: one control plane machine and one small machine per group on one node", async ({ page }) => {
+test("the Homelab preset: one control plane machine and one machine per group on one node, dbaas the larger one", async ({ page }) => {
   await open(page)
   await recordCalls(page)
   await expect(page.getByRole("checkbox", { name: "Group system: node pve1" })).toBeVisible() // the nodes are read
@@ -962,7 +962,7 @@ test("the Homelab preset: one control plane machine and one small machine per gr
   await expect(page.getByLabel("Control plane node", { exact: true })).toHaveValue("pve1")
   await expect(page.getByLabel("Control plane machines", { exact: true })).toHaveValue("1")
   await expect(page.getByLabel("Group dbaas: machines")).toHaveValue("1")
-  await expect(page.getByLabel("Group dbaas: Memory (GiB)")).toHaveValue("4")
+  await expect(page.getByLabel("Group dbaas: Memory (GiB)")).toHaveValue("8")
   // The site has two nodes, so the network stays an existing bridge.
   await expect(page.getByRole("radio", { name: /An existing bridge/ })).toBeChecked()
   await fillAddresses(page)
@@ -972,11 +972,11 @@ test("the Homelab preset: one control plane machine and one small machine per gr
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect(created.body.preset).toBeUndefined() // the form sends the fields, not the choice
   expect(created.body.spec.clusters[0].controlPlane).toEqual({ node: "pve1", cores: 2, memoryMiB: 4096, diskGiB: 30 })
-  expect(created.body.spec.clusters[0].nodeGroups.map(sizes)).toEqual([["system", ["pve1"], 1, 2, 4096], ["kamaji", ["pve1"], 1, 2, 4096], ["dbaas", ["pve1"], 1, 2, 4096]])
+  expect(created.body.spec.clusters[0].nodeGroups.map(sizes)).toEqual([["system", ["pve1"], 1, 2, 4096], ["kamaji", ["pve1"], 1, 2, 4096], ["dbaas", ["pve1"], 1, 4, 8192]])
   expect(created.body.spec.network.mode).toBeUndefined()
   // The review counts the machines and their spares against what the node has free.
   await expect(page.getByText("1 control plane machine and 3 worker machines in the pool")).toBeVisible()
-  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 10 cores and 20 GiB of memory; 24 GiB with the one more machine an update of the control plane makes, 36 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
+  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("pve1: 12 cores and 24 GiB of memory; 28 GiB with the one more machine an update of the control plane makes, 44 GiB with one more of each group as well. The node has 112 GiB free of 128 GiB.")
 })
 
 test("the Standard preset: three control plane machines on one node, two machines per group over two nodes", async ({ page }) => {
@@ -1015,7 +1015,7 @@ test("on one small node: Standard keeps one control plane machine, Homelab makes
   // Standard: three control plane machines would need more than the node has free, and the page says so.
   await page.getByRole("radio", { name: /^Standard/ }).check()
   await expect(page.getByLabel("Control plane machines", { exact: true })).toHaveValue("1")
-  await expect(page.getByRole("list", { name: "What the preset changed" })).toContainText("One control plane machine, not three: with three, pve1 would need 70 GiB of memory and has 24 GiB free.")
+  await expect(page.getByRole("list", { name: "What the preset changed" })).toContainText("One control plane machine, not three: with three, pve1 would need 70 GiB of memory and has 28 GiB free.")
   await expect(page.getByLabel("Group system: machines")).toHaveValue("2")
   // Homelab on a site with one node: the routed network, with its vnet named.
   await page.getByRole("radio", { name: /^Homelab/ }).check()
@@ -1027,22 +1027,22 @@ test("on one small node: Standard keeps one control plane machine, Homelab makes
   await expect(page.getByText("2. Proxmox identities")).toBeVisible()
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect(created.body.spec.network).toEqual({ mode: "routed", bridge: "pcplat0", prefix: "10.90.0.0/24", gateway: "10.90.0.1", dns: ["10.90.0.1"] })
-  // 24 GiB with the control plane's spare on a node with 24 free: the smallest preset installs on the smallest site.
-  // The groups' spares (36 GiB) do not fit, which the review says and the Check warns about.
+  // 28 GiB with the control plane's spare on a node with 28 free: the smallest preset installs on the smallest site.
+  // The groups' spares (44 GiB) do not fit, which the review says and the Check warns about.
   const load = page.getByRole("list", { name: "Cores and memory per node" })
-  await expect(load).toContainText("24 GiB with the one more machine an update of the control plane makes, 36 GiB with one more of each group as well. The node has 24 GiB free of 32 GiB. That holds the install")
+  await expect(load).toContainText("28 GiB with the one more machine an update of the control plane makes, 44 GiB with one more of each group as well. The node has 28 GiB free of 36 GiB. That holds the install")
   await expect(load.getByText("That is not enough.")).toHaveCount(0)
   await storeSecrets(page)
   await page.getByRole("button", { name: "Check", exact: true }).click()
   await expect(page.getByRole("status").filter({ hasText: "No check failed. 2 warnings do not stop the install" })).toBeVisible() // the capacity row and the scheduler row
-  await expect(page.getByText("Node pve1 holds the machines (24 GiB of 24 GiB), and not the spare machine of every group on it as well (12 GiB more)")).toBeVisible()
+  await expect(page.getByText("Node pve1 holds the machines (28 GiB of 28 GiB), and not the spare machine of every group on it as well (16 GiB more)")).toBeVisible()
   // One machine more in a group no longer fits: the review says it, and the Check refuses it.
   await page.getByLabel("Group system: machines").fill("2")
   await page.getByRole("button", { name: "Save settings" }).click()
-  await expect(load).toContainText("28 GiB with the one more machine an update of the control plane makes, 40 GiB with one more of each group as well. The node has 24 GiB free of 32 GiB. That is not enough.")
+  await expect(load).toContainText("32 GiB with the one more machine an update of the control plane makes, 48 GiB with one more of each group as well. The node has 28 GiB free of 36 GiB. That is not enough.")
   await page.getByRole("button", { name: "Check again", exact: true }).click()
   await expect(page.getByRole("status").filter({ hasText: "1 of " })).toContainText("checks failed")
-  await expect(page.getByText("Node pve1: the settings place 28 GiB of memory there, and 24 GiB can be reserved.")).toBeVisible()
+  await expect(page.getByText("Node pve1: the settings place 32 GiB of memory there, and 28 GiB can be reserved.")).toBeVisible()
   await expect(page.getByRole("list", { name: "What to do for each failed check" })).toContainText("one control plane machine in place of three")
   await expectAccessible(page)
 })

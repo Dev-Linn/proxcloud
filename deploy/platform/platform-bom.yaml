@@ -53,14 +53,16 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
 # for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
 # of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
-# platform cluster cilium, cnpg, kamaji, kamaji-etcd, proxmox-csi) may move, and only to a version whose move is
-# listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go, TestThirdPartyMoveRenders); a
+# platform cluster cilium, cnpg, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may move, and only to a version
+# whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go, TestThirdPartyMoveRenders); a
 # values change in such a move needs a row in thirdPartyDeltas (plan.go); another third-party chart is refused
 # whatever it lists);
 # feature: the component is rendered only for an installation whose settings ask for it. A component marked
 # feature is added to an installed platform as class added when its chart is ours, or has feature objectstore, or
 # is on thirdPartyMoves above; the services-gateway is added with the objectstore feature, and barman-cloud
-# without one (in cnpg's namespace); every other addition is refused. `sandbox`: spec.sandbox with placement
+# without one (in cnpg's namespace); every other addition is refused.
+# `db-mariadb`: mariadb in spec.databases.engines (an engine's operator runs in group dbaas, in the namespace the
+# database chart's NetworkPolicy lets in: internal/platformlife/databases.go). `sandbox`: spec.sandbox with placement
 # shared; with separate the sandbox cluster's own chart installs the same
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
@@ -204,6 +206,13 @@ components:
     namespace: platform-edge
     chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.1, digest: "sha256:6bd17ee7d6b9ef4029c994615c6e1ca29c717e2f9fb17157f347e8c1812e731c"}
     group: system
+  - name: mariadb-operator         # the MariaDB operator, only with mariadb in spec.databases.engines (feature db-mariadb); chart from upstream until the chart mirror serves it, then pin by mirror digest
+    cluster: workload
+    wave: 4                        # after cert-manager (its webhook's certificate) and last: one that does not come up holds back no Application of an earlier wave
+    namespace: mariadb-operator    # the database chart's NetworkPolicy lets the operator in by this name
+    chart: {repo: "https://helm.mariadb.com/mariadb-operator", name: mariadb-operator, version: 26.10.2, digest: "sha256:db364a229041e55bcd58e79dbdc723a8ff33e2a512c47551d1502cd7b0c75e07"}
+    group: dbaas
+    feature: db-mariadb
   - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
     cluster: workload
     wave: 4

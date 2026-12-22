@@ -151,7 +151,8 @@ const (
 	servicesGatewayChart = "proxcloud-services-gateway"
 )
 
-// Feature returns the first component marked with name, or nil. Only sandbox is a single-component feature.
+// Feature returns the first component marked with name, or nil. Sandbox and the database engines are single-component
+// features.
 func (b *BOM) Feature(name string) *Component {
 	for i := range b.Components {
 		if b.Components[i].Feature == name {
@@ -162,7 +163,8 @@ func (b *BOM) Feature(name string) *Component {
 }
 
 // enabledFeatures are the optional features the installation settings ask for, from the closed list of
-// Component.Feature: shared sandboxes select "sandbox", and an enabled object store block selects "objectstore".
+// Component.Feature: shared sandboxes select "sandbox", an enabled object store block selects "objectstore", and each
+// database engine of spec.databases selects its operator (databases.go).
 // Features the BOM does not declare have no components to keep.
 func (s Spec) enabledFeatures() []string {
 	var out []string
@@ -171,6 +173,11 @@ func (s Spec) enabledFeatures() []string {
 	}
 	if s.ObjectStore != nil && s.ObjectStore.Enabled {
 		out = append(out, FeatureObjectStore)
+	}
+	for _, name := range s.Databases.engines() {
+		if e := databaseEngineOf(name); e != nil {
+			out = append(out, e.feature)
+		}
 	}
 	return out
 }
@@ -406,6 +413,10 @@ func (b *BOM) Validate() error {
 			if (c.Chart.Repo != mirrorRepo && c.Chart.Repo != rustfsUpstreamRepo) || c.Chart.Name != "rustfs" || movingZero.MatchString(c.Chart.Version) {
 				bad("%s: feature %q requires a pinned rustfs chart from the chart mirror or its upstream repository", field, FeatureObjectStore)
 			}
+		case databaseOperatorOf(&c) != nil:
+			for _, p := range databaseOperatorOf(&c).problems(&c) {
+				bad("%s: %s", field, p)
+			}
 		case c.Feature == FeatureSandbox:
 			if !ownPackage(c.Chart.Repo) || !workloadApp || c.Group != "" || c.Stateful {
 				bad("%s: feature %q requires a workload application of our own chart, without a group and not stateful", field, c.Feature)
@@ -441,6 +452,17 @@ func (b *BOM) Validate() error {
 					(c.Namespace == tenantStore.Namespace || c.Namespace == internalStore.Namespace) {
 					bad("feature %q shares namespace %q with workload component %q", FeatureObjectStore, c.Namespace, c.Name)
 				}
+			}
+		}
+	}
+	// A run takes the operator's namespace as its own (databaseOperators), so no other component may bring it.
+	for _, op := range b.Components {
+		if op.Cluster != ClusterWorkload || databaseOperatorOf(&op) == nil {
+			continue
+		}
+		for _, c := range b.Components {
+			if c.Cluster == ClusterWorkload && c.Name != op.Name && c.Namespace == op.Namespace {
+				bad("%s shares namespace %q with workload component %q", op.Name, op.Namespace, c.Name)
 			}
 		}
 	}

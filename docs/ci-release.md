@@ -2825,8 +2825,8 @@ the release line, the tenant charts and the versions of the product's own
 charts may differ, and so may the seed's k3s and the Kubernetes version with
 its node image, each by a patch or by one minor up; and the versions of the
 allow-listed third-party charts (`thirdPartyMoves` in `plan.go`: cert-manager on
-both clusters; `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and `proxmox-csi` on
-the platform cluster), in a pair that changes no k3s, Kubernetes version or node
+both clusters; `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi` and
+`mariadb-operator` on the platform cluster), in a pair that changes no k3s, Kubernetes version or node
 image. `go test
 ./internal/platformlife` holds the rest:
 
@@ -2950,7 +2950,7 @@ What a release must do when it changes a pin, before its tag:
    `upgradeFrom` of both entries. A release that also moves k3s, Kubernetes or
    the node image refuses it: move cert-manager in a release of its own.
 4. Any other third-party chart: only one on the move allow-list (`thirdPartyMoves`: `cilium`, `cnpg`,
-   `kamaji`, `kamaji-etcd`, `proxmox-csi` on the platform cluster) moves in an upgrade. Read upstream's upgrade notes
+   `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade. Read upstream's upgrade notes
    for the pair, add it to `thirdPartyReads` in `upgrade_chart_test.go`, list the old version in its `upgradeFrom`,
    and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value; a release that also
    moves k3s, Kubernetes or the node image refuses it like cert-manager. A third-party chart not on the allow-list,
@@ -4068,7 +4068,9 @@ version, so between two checks it would install the replaced chart.
 Licences of the mirrored charts (the `LICENSE` file at the head of each upstream
 repository, read on 2026-11-16; for Kamaji also at the pinned commit). Read
 again on 2026-12-22 for the eight charts whose version moved, at the head of the
-repository and at the tag of the new version. All are
+repository and at the tag of the new version, and for mariadb-operator at the
+tag `26.10.2`. mariadb-operator is MIT, which allows redistribution when the
+copyright and licence text are kept; the others are
 Apache-2.0, which allows redistribution, also of a modified work when the
 licence is given, the change is stated and a `NOTICE` is kept (section 4). The
 script refuses a manifest entry whose `licence` is not Apache-2.0 or MIT; the
@@ -4086,18 +4088,19 @@ value is typed by a person, not detected.
 | kamaji-etcd | <https://github.com/clastix/kamaji-etcd> | `LICENSE`, from upstream. |
 | kamaji-crds | <https://github.com/clastix/kamaji> | `LICENSE` and `NOTICE`, added by the mirror from the pinned commit. |
 | kamaji | <https://github.com/clastix/kamaji> | `LICENSE` and `NOTICE`, added by the mirror from the pinned commit. |
+| mariadb-operator | <https://github.com/mariadb-operator/mariadb-operator> | None. Republished as upstream ships it. |
 
 Each upstream repository has a `LICENSE` file at its root; the link above is
-where a recipient of an archive without one finds the licence. Of the eight
+where a recipient of an archive without one finds the licence. Of these
 repositories only `clastix/kamaji` has a `NOTICE` file.
 
 Open, for the owner to decide:
 
-- Four archives (argo-cd, cert-manager, metallb, proxmox-csi-plugin) are
+- Five archives (argo-cd, cert-manager, metallb, proxmox-csi-plugin, mariadb-operator) are
   republished byte for byte without a licence file, because adding one would
   change the archive and its sha256 would no longer equal upstream's.
   Section 4(a) asks that recipients get a copy of the licence. Whether this
-  table is enough, or whether these four should be repackaged with a `LICENSE`
+  table is enough, or whether these five should be repackaged with a `LICENSE`
   like the Kamaji charts (and then pinned by the mirror's digest only), is not
   decided.
 

@@ -110,6 +110,15 @@
       "stage": "workload-platform",
       "wave": 3,
       "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "mariadb-operator",
+      "to": "26.10.2",
+      "class": "added",
+      "stage": "workload-platform",
+      "wave": 4,
+      "impact": "New in this release, and rendered only when the settings ask for it (feature db-mariadb, spec.databases): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
     }
   ],
   "blocking": []

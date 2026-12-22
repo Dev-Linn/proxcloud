@@ -515,11 +515,11 @@ func TestSandboxFeatureComponent(t *testing.T) {
 	if got := b.For(shared); got == b || got.Feature(FeatureSandbox) == nil || got.Feature(FeatureObjectStore) != nil {
 		t.Error("shared must select the sandbox chart alone")
 	}
-	// Without the sandbox chart, and the store pair and gateway the settings do not ask for either.
+	// Without the sandbox chart, and the store pair, the gateway and the MariaDB operator the settings do not ask for either.
 	base := withoutStores(t, b)
 	for name, s := range map[string]Spec{"no block": none, "separate": separate} {
 		got := b.For(s)
-		if got.Feature(FeatureSandbox) != nil || len(got.Components) != len(base.Components)-1 || b.Feature(FeatureSandbox) == nil {
+		if got.Feature(FeatureSandbox) != nil || len(got.Components) != len(base.Components)-2 || b.Feature(FeatureSandbox) == nil {
 			t.Errorf("%s: %d components of %d", name, len(got.Components), len(b.Components))
 		}
 	}

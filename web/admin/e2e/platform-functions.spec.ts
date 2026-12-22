@@ -111,6 +111,15 @@ test("provider form: no functions key unless one is stored or the form names one
   expect(got.storedCleared).toEqual({ enabled: false, minInstances: 0, maxMinInstances: 1, maxInstances: 3, somethingLater: "kept" })
 })
 
+test("a save keeps the stored database engines, which the form has no control for", async ({ page }) => {
+  await open(page)
+  const got = await page.evaluate(async (path) => {
+    const m = await import(/* @vite-ignore */ path)
+    return [m.formToSpec(m.emptyForm, { databases: { engines: ["mariadb"] } }).databases, "databases" in m.formToSpec(m.emptyForm)]
+  }, MODEL)
+  expect(got).toEqual([{ engines: ["mariadb"] }, false])
+})
+
 test("install settings: which BOM offers functions, what is sent, and what the form refuses", async ({ page }) => {
   await open(page)
   const got = await page.evaluate(async (path) => {

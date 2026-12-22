@@ -25,6 +25,8 @@ export type Spec = {
   // switches them off. Offered only by a release whose BOM has the sandbox chart (bomOffersSandboxes).
   sandbox?: SandboxSpec
   objectStore?: ManagedS3Spec // omitted on PUT when the S3 form is unchanged: the server keeps its saved pair
+  // Database engines beyond PostgreSQL (internal/platformlife/databases.go). The form has no control: a save sends it back as stored.
+  databases?: { engines?: string[] }
 }
 export type SandboxMachines = { nodes: string[]; count: number; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -262,7 +264,7 @@ export function bomBuildsThree(bom?: BOM): boolean {
 
 export type Preset = "homelab" | "standard" | "custom"
 export const PRESETS: { id: Preset; title: string; text: string }[] = [
-  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine, one small machine per group, everything on one node. On a site with one node the platform network is one that node routes." },
+  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine, one small machine per group (4 cores and 8 GiB for dbaas), everything on one node. On a site with one node the platform network is one that node routes." },
   { id: "standard", title: "Standard", text: "Three control plane machines on one node when that node has the memory, two machines per group, spread over two nodes when the site has several." },
   { id: "custom", title: "Custom", text: "Nothing is filled in: every count, size and node is yours to set." },
 ]
@@ -286,7 +288,8 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
     // Standard on several nodes: two nodes per group, each group starting one node further, so no node carries all.
     const all = [seedNode, ...others].filter(Boolean)
     const nodes = home || all.length < 2 ? all.slice(0, 1) : [all[i % all.length], all[(i + 1) % all.length]]
-    return [g, { ...f.groups[g], ...size, nodes, count: home ? "1" : "2" }]
+    // Homelab too: a database engine's operator and proxies run on dbaas beside the databases (preset.go).
+    return [g, { ...f.groups[g], ...(g === "dbaas" ? { cores: "4", memoryGiB: "8" } : size), nodes, count: home ? "1" : "2" }]
   }))
   let form: Form = {
     ...f, seedNode, cpNode: seedNode, cpReplicas: home ? "1" : "3",
