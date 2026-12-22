@@ -281,9 +281,22 @@ none.
 
 ## Advisories at the pin
 
-Research read the upstream RustFS 1.0.7 advisories before pinning it: all 44 GitHub advisories on the project have
-a vulnerable range ending at or before 1.0.1, each fixed by 1.0.2 or earlier, so none affects 1.0.7 (OSV reports
-none). Two things outside the advisories bear on the design: the default build compiles FTPS/WebDAV code in,
+When 1.0.7 was pinned, none of the project's 44 GitHub advisories affected it: each range ended at or before 1.0.1.
+**That changed on 2026-12-21**: upstream published nine more, and all nine cover 1.0.7. The fixes are in RustFS 1.1.0;
+this release still pins 1.0.7, and a later one moves it. Two of the nine bear on what this product uses:
+
+- [GHSA-5w3q-7xwp-p66h](https://github.com/rustfs/rustfs/security/advisories/GHSA-5w3q-7xwp-p66h) (high, versions up to
+  1.0.7): a bucket policy can grant what an identity policy explicitly denies. The product's project and backup users
+  have such denies, for example on creating and deleting buckets, so do not rely on them against a bucket policy.
+- [GHSA-f2x7-m8gh-p9q7](https://github.com/rustfs/rustfs/security/advisories/GHSA-f2x7-m8gh-p9q7) (moderate, 1.0.0 to
+  1.0.7): the staged parts of a multipart upload can take more space than the bucket's quota allows. Watch the free
+  space of the tenants' store.
+
+Both ranges also cover the installer's own RustFS 1.0.4. The other seven are about the second object API next to S3, remote storage tiers,
+legal holds, policy variables, table credentials, the recovery of an interrupted delete and the Console; the product
+configures no storage tier and keeps the Console off, and the effect of the others here was not tested.
+
+Two things outside the advisories bear on the design: the default build compiles FTPS/WebDAV code in,
 switched off by environment and fenced on the network as above (they stay off unless enabled), and the binary
 accepts legacy SigV2 and normalises repeated slashes — the gateway's ACLs refuse ambiguous paths and RustFS simple
 mode reads only the gateway's single forwarded address. Most historical advisories were IAM policy-evaluation
