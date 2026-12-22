@@ -525,6 +525,9 @@ func (s *Service) gcNamespace(ctx context.Context, ns string) error {
 	return s.api.DeleteNamespace(ctx, ns)
 }
 
+// ErrKubeconfigNotReady means the control plane or its generated Secret is absent.
+var ErrKubeconfigNotReady = errors.New("kamaji: admin kubeconfig not ready")
+
 // AdminKubeconfig fetches the cluster's admin kubeconfig from the Kamaji-generated secret —
 // read-on-demand, streamed to the caller, NEVER stored in proxcloud (plan D5).
 func (s *Service) AdminKubeconfig(ctx context.Context, projectID, clusterID string) ([]byte, error) {
@@ -534,14 +537,14 @@ func (s *Service) AdminKubeconfig(ctx context.Context, projectID, clusterID stri
 		return nil, err
 	}
 	if tcp == nil {
-		return nil, fmt.Errorf("kamaji: cluster %s: control plane not found (still provisioning?)", clusterID)
+		return nil, fmt.Errorf("%w: cluster %s: missing control plane", ErrKubeconfigNotReady, clusterID)
 	}
 	data, err := s.api.GetSecretData(ctx, ns, adminKubeconfigSecret(tcp, clusterID))
 	if err != nil {
 		return nil, err
 	}
 	if data == nil {
-		return nil, fmt.Errorf("kamaji: cluster %s: admin kubeconfig not ready", clusterID)
+		return nil, fmt.Errorf("%w: cluster %s: missing secret", ErrKubeconfigNotReady, clusterID)
 	}
 	// The secret holds the kubeconfig under "admin.conf" (kamaji convention); fall back to the
 	// single value if the key differs across kamaji versions.

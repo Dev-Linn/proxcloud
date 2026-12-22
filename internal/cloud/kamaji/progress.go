@@ -310,6 +310,20 @@ func groupProgress(states []MachineState, mds []map[string]any, desired int, app
 	return out
 }
 
+// KubeconfigPending reports whether a missing credential still fits initial control plane creation.
+func KubeconfigPending(data map[string]any, rowCreated *time.Time) bool {
+	c, _ := data["cluster"].(map[string]any)
+	if c["cp_status"] == "Ready" && c["endpoint"] != nil {
+		return false
+	}
+	// Progress can be absent or stale. Use the same clock and bound as clusterAttention, even before the first sync.
+	created := parseTime(digStr(c, "created_at"))
+	if created.IsZero() && rowCreated != nil {
+		created = *rowCreated
+	}
+	return created.IsZero() || time.Since(created) <= boundDefault
+}
+
 // clusterAttention is the cluster-level attention entry (nil when none): CAPMOX cannot use the Proxmox API, or the
 // control plane never came up. c is the cached cluster payload, pc the cluster's ProxmoxCluster (nil when unread).
 // A control plane stuck in a later upgrade is left out: nothing gives it a clock.
