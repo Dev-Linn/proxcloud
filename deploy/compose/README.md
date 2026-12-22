@@ -16,7 +16,7 @@ the stack, creates the first operator and prints the URLs.
 | API | `ghcr.io/mutex-solutions/proxcloud-api` | The portal API and its durable jobs |
 | Customer console | `ghcr.io/mutex-solutions/proxcloud-web` | |
 | Operator console | `ghcr.io/mutex-solutions/proxcloud-admin` | |
-| Keycloak | `quay.io/keycloak/keycloak:26.8.2` | Production mode, behind Traefik. Realm `clients` for customers, `master` for operators. The ProxCloud login theme, from the chart |
+| Keycloak | `quay.io/keycloak/keycloak:26.8.4` | Production mode, behind Traefik. Realm `clients` for customers, `master` for operators. The ProxCloud login theme, from the chart |
 | PostgreSQL | `postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67` | Databases `proxcloud` and `keycloak` |
 | keycloak-config, seed | one-shot | Realm settings (the same the Helm chart derives) and the first-run documents |
 

@@ -51,7 +51,7 @@ The installer turns this on and generates the secret.
 
 The file sets no mail server and names no identity provider.
 
-Pin Keycloak to 26.8.0 or newer, which fixes CVE-2026-14781, CVE-2026-12388 and CVE-2026-19608 in identity brokering. The chart's bundled Keycloak follows the keycloakx subchart default (26.6.2) unless you set `keycloakx.image.tag: "26.8.2"`, as `values-quickstart.yaml` and the installer do.
+Run Keycloak 26.8.3 or newer. It fixes CVE-2026-127227 (critical): with a post login flow on a provider, which ProxCloud sets on the sign-in providers for everybody, a person who signs in through that provider could become another user of the realm. The Compose install, the installer and the chart's bundled Keycloak (`keycloakx.image.tag`) run 26.8.4. A tag in your own values replaces the chart's, and a Keycloak of your own is yours to upgrade.
 
 The domains of `api.selfUrls` are always reserved. `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` (`auth.sso.allowInternalIdp`) lets a provider live on `http` and on private addresses; it is for development only.
 
@@ -67,6 +67,8 @@ Under **Organization, Single sign-on**, someone with `organization:manage_roles`
 Their people then enter their work email on the sign-in page and land at their provider.
 
 **Default projects.** With **Add people on first sign-in** on, a person the provider signs in for the first time joins the organization with the role their groups give and also joins each default project with the project role Member. This happens once, at that first sign-in: changing the list later adds nobody to a project and removes nobody, and someone already in the organization is never changed. Only projects of the organization can be chosen; one deleted or moved to another organization since is left out. Through the API, `PUT /api/v1/organizations/{id}/sso` takes `defaultProjectIds`: a body without the field keeps the stored list, `[]` clears it, and an id that is not a project of the organization answers `400`.
+
+**Trust email from the provider.** It vouches for an address the provider says nothing about. An address the provider's ID token marks `email_verified: false` counts as not verified even with it on, unless the UserInfo answer has its own value (Keycloak 26.8.3 and newer), and ProxCloud refuses the session (`sso_domain_not_allowed`).
 
 ### Microsoft Entra ID
 

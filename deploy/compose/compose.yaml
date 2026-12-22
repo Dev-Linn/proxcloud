@@ -129,7 +129,7 @@ services:
       retries: 30
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    image: quay.io/keycloak/keycloak:26.8.4
     restart: unless-stopped
     logging: *logging
     command: ["start"]

@@ -480,8 +480,23 @@ class ComposeFileTests(unittest.TestCase):
                     self.assertRegex(image, r":v?\d+[\w.-]*(@sha256:[0-9a-f]{64})?$")
                     self.assertNotIn("latest", image)
         self.assertEqual({i.split("@")[0] for i in images if "/proxcloud-" not in i}, {
-            "traefik:v3.7.18", "postgres:17.12-alpine", "quay.io/keycloak/keycloak:26.8.2",
+            "traefik:v3.7.18", "postgres:17.12-alpine", "quay.io/keycloak/keycloak:26.8.4",
             "docker.io/adorsys/keycloak-config-cli:6.5.1-26.5.5"})
+
+    def test_every_install_path_runs_the_same_keycloak(self):
+        # The chart's values.yaml counts: without a tag there the subchart runs the older version it was released with.
+        image = r"(?m)^    image: quay\.io/keycloak/keycloak:(\S+)$"
+        tag = r"(?m)^keycloakx:\n(?:(?:  .*)?\n)*?  image:\n(?:    #.*\n)*    tag: \"([^\"]+)\"$"
+        found = {path: re.findall(pattern, (ROOT / path).read_text()) for path, pattern in {
+            "deploy/compose/compose.yaml": image,
+            "docker-compose.yml": image,
+            "web/client/e2e-keycloak/compose.yaml": image,
+            "deploy/charts/proxcloud/values.yaml": tag,
+            "deploy/charts/proxcloud/values-quickstart.yaml": tag,
+            "installer/playbooks/group_vars/all/versions.yml": r"(?m)^  keycloak: \"([^\"]+)\"$",
+        }.items()}
+        self.assertEqual(found, dict.fromkeys(found, found["deploy/compose/compose.yaml"]))
+        self.assertEqual(len(found["deploy/compose/compose.yaml"]), 1)
 
     def test_the_database_image_is_pinned_by_digest(self):
         # The tag of a PostgreSQL version is rebuilt by its publisher. By the tag alone, the container an upgrade

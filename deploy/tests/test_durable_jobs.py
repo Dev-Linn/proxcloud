@@ -187,7 +187,7 @@ class InstallerTests(unittest.TestCase):
         variables = dict(pc=config or copy.deepcopy(DEFAULTS), pc_chart_repo="registry.test/charts", pc_chart_version="0.0.0-test",
                          pc_image_prefix="registry.test/proxcloud", pc_image_tag="test", pc_url_app="https://app.example.org",
                          pc_url_api="https://api.example.org", pc_url_admin="https://admin.example.org", pc_url_id="https://id.example.org",
-                         pc_domain="example.org", pc_ver={"keycloak": "26.8.2"}, pc_legacy_brokers=brokers or [],
+                         pc_domain="example.org", pc_ver={"keycloak": "26.8.4"}, pc_legacy_brokers=brokers or [],
                          pc_db_password="validation-only", pc_encryption_key="validation-only", pc_sso_client_secret="validation-only",
                          pc_keycloak_db_password="validation-only", pc_keycloak_admin_password="validation-only")
         return [doc for doc in yaml.safe_load_all(env.get_template(filename).render(**variables)) if doc]
