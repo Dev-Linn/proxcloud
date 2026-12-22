@@ -75,8 +75,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   native-test, external-envd, image-provenance and runtime acceptance limits.
 
 - [Managed PostgreSQL version baseline](managed-postgresql-version-baseline.md) —
-  same-major patch image targets, new-provider PG18 default, unchanged existing pins
-  and explicit registry/runtime/backup/major-migration acceptance limits.
+  the images of new databases (Debian 13), why an existing database keeps its image,
+  the refusal of new PostgreSQL 14 databases, and how to move a database.
 
 - [Dependency patch baseline](dependency-patch-baseline.md) — narrow verified Vite
   and Ansible security-floor pins, actual-new-byte test requirements and explicit

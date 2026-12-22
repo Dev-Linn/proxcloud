@@ -70,7 +70,7 @@ func (s *Service) platformBackupTarget(app map[string]any, projectID, dbID strin
 		digStr(app, "spec", "destination", "server") != "https://kubernetes.default.svc" || digStr(app, "spec", "source", "targetRevision") == "" ||
 		digStr(app, "spec", "source", "chart") != s.cfg.ChartName || digStr(app, "spec", "source", "repoURL") != s.cfg.ChartRepo ||
 		digStr(values, "proxcloud", "projectId") != projectID || digStr(values, "proxcloud", "resourceId") != dbID ||
-		!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) {
+		(!slices.Contains(s.cfg.Engines[engine].Versions, digStr(values, "engineVersion")) && !VersionRetired(engine, digStr(values, "engineVersion"))) {
 		return nil
 	}
 	return values

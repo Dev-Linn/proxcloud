@@ -654,7 +654,8 @@ function DatabaseFormDialog({
   const [engineSel, setEngineSel] = useState("")
   const engine = restoring ? restoreSource?.engine ?? "" : engineKeys.includes(engineSel) ? engineSel : engineKeys[0] ?? ""
   const offer = engines[engine] ?? {}
-  const versions = Array.isArray(offer.versions) ? offer.versions.filter(Boolean) : []
+  // A restore keeps its source's version, also one that no new database can have.
+  const versions = Array.isArray(offer.versions) ? [...offer.versions.filter(Boolean), ...(restoring ? offer.retiredVersions ?? [] : [])] : []
   const [versionSel, setVersionSel] = useState("")
   const preferredVersion = restoring ? restoreSource?.version : versionSel
   const version = preferredVersion && versions.includes(preferredVersion)
@@ -1279,6 +1280,9 @@ function DatabaseDetail({
             <Card>
               <CardHeader><CardTitle className="text-base">Details</CardTitle></CardHeader>
               <CardContent>
+                {typeof d.notice === "string" && d.notice && (
+                  <p role="note" className="mb-4 text-sm text-warning-text">{d.notice}</p>
+                )}
                 <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
                   <DbRow k="Instances" v={String(d.replicas ?? 1)} />
                   <DbRow k="Compute" v={computeOf(d) || "\u2014"} />

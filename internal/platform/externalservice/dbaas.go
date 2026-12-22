@@ -44,7 +44,8 @@ package externalservice
 //	      }                                  // ⚠ every version MUST have a key in the chart's
 //	                                         // engineVersion→image map (_helpers.tpl) — an
 //	                                         // unmapped version passes Validate and then hard-
-//	                                         // fails the ArgoCD render
+//	                                         // fails the ArgoCD render. PostgreSQL 14 may stay
+//	                                         // listed: a new database of it is refused (dbaas.VersionRetired)
 //	    },
 //	    "namespacePlacement": {              // optional: pins every pod of pc-db-* to a node group through the
 //	                                         // PodNodeSelector/PodTolerationRestriction namespace annotations

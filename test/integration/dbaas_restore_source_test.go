@@ -160,7 +160,8 @@ func TestDatabasePostgresRestoreLocation(t *testing.T) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		after, _ := json.Marshal(k.apps[src.ExternalID])
-		if string(before) != string(after) || len(k.apps) != 2 || !reflect.DeepEqual(k.appReads, []string{"argocd/" + src.ExternalID}) {
+		// Two reads of the source, and of nothing else: the check of the source, then the Debian release of its image.
+		if read := "argocd/" + src.ExternalID; string(before) != string(after) || len(k.apps) != 2 || !reflect.DeepEqual(k.appReads, []string{read, read}) {
 			t.Fatal("did not leave the original database and provider intact")
 		}
 		values := k.apps[dest.ExternalID]["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)

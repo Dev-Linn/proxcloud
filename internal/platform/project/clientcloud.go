@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -755,7 +756,16 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		dcfg := es.DbaasConfig()
 		engines := map[string]any{}
 		for name, offer := range dcfg.Engines {
-			entry := map[string]any{"versions": offer.Versions, "default": offer.Default}
+			// versions is what a new database can have. A retired version is listed apart: its existing databases
+			// still take backups and restore into a new one.
+			versions := slices.DeleteFunc(slices.Clone(offer.Versions), func(v string) bool { return dbaas.VersionRetired(name, v) })
+			entry := map[string]any{"versions": versions}
+			if slices.Contains(versions, offer.Default) {
+				entry["default"] = offer.Default
+			}
+			if retired := dbaas.RetiredVersions(name); len(retired) > 0 {
+				entry["retiredVersions"] = retired
+			}
 			replicas := []any{}
 			for _, n := range offer.ReplicaChoices() {
 				replicas = append(replicas, n)

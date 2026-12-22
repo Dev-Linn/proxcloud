@@ -609,6 +609,11 @@ func TestRestoreFrom(t *testing.T) {
 		AccessKey: "AK", SecretKey: "SK", PathStyle: true,
 	}
 	svc := NewWithAPI(api, cfg, "svc-1")
+	source := testSpec(EnginePostgreSQL, "17")
+	source.ID = "pc-d-source01"
+	if err := api.ApplyApplication(t.Context(), BuildApplication(cfg, source, "svc-1", "", BuildValues(cfg, source))); err != nil {
+		t.Fatal(err)
+	}
 	spec := testSpec(EnginePostgreSQL, "17")
 	spec.RestoreFrom = &RestoreSource{SourceID: "pc-d-source01", TargetTime: "2026-08-03T10:00:00Z"}
 	if _, err := svc.CreateDatabase(context.Background(), spec); err != nil {

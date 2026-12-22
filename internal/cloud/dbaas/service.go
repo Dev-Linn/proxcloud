@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // K8sAPI is the DB-cluster surface Service consumes — implemented by *kamajik8s.Client,
@@ -204,6 +206,15 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	if err := spec.Validate(s.cfg); err != nil {
 		return nil, err
 	}
+	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
+		base, err := s.restoreOSBase(ctx, spec.RestoreFrom.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		from := *spec.RestoreFrom
+		from.OSBase = base
+		spec.RestoreFrom = &from
+	}
 	ns := NamespaceFor(spec.ProjectID)
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
 		return nil, fmt.Errorf("dbaas: ensure namespace: %w", err)
@@ -247,6 +258,27 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	}
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
+
+// restoreOSBase reads the OS base a restored database must run on: the source's (PostgresOSBase). Without the answer
+// nothing is created, because a guess could open the copy with another sort order.
+func (s *Service) restoreOSBase(ctx context.Context, sourceID string) (string, error) {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, sourceID)
+	if err != nil {
+		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+	}
+	if app == nil {
+		return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
+	}
+	base := postgresOSBase(app)
+	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
+		return "", errChartWithoutOSBase
+	}
+	return base, nil
+}
+
+// errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
+var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"the provider's database chart is older than this database's system image; pin database-cluster 0.6.0 or later first")
 
 // DeleteDatabase removes the database: Application delete only (the resources-finalizer
 // cascades the rendered chart, LB Service included). The marker secret deliberately STAYS —
@@ -1048,6 +1080,9 @@ func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) err
 		if src == nil {
 			return fmt.Errorf("dbaas: database %s: application carries no source", dbID)
 		}
+		if postgresOSBase(app) != "" && !chartReadsOSBase(version) {
+			return errChartWithoutOSBase
+		}
 		src["targetRevision"] = version
 		return nil
 	})
@@ -1060,6 +1095,8 @@ type DatabasePin struct {
 	ProjectID    string `json:"projectId"`
 	Engine       string `json:"engine"`
 	ChartVersion string `json:"chartVersion"`
+	// Notice says why a PostgreSQL database gets no more fixes where it is (postgresNotice).
+	Notice string `json:"notice,omitempty"`
 }
 
 // ListDatabasePins lists every proxcloud-managed database on this provider with its chart pin
@@ -1084,6 +1121,7 @@ func (s *Service) ListDatabasePins(ctx context.Context) ([]DatabasePin, error) {
 			ProjectID:    digStr(app, "metadata", "labels", LabelProject),
 			Engine:       digStr(app, "spec", "source", "helm", "valuesObject", "engine"),
 			ChartVersion: digStr(app, "spec", "source", "targetRevision"),
+			Notice:       postgresNotice(app, s.cfg.ChartVersion),
 		})
 	}
 	return out, nil

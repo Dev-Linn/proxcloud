@@ -145,6 +145,8 @@ export type DatabaseLimits = {
 
 export type DatabaseEngineOffer = {
   versions?: string[]
+  // Out of support: no new database, but an existing one still takes backups and restores into a new one.
+  retiredVersions?: string[]
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]

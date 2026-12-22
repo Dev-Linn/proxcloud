@@ -60,4 +60,9 @@ type: application
 # 0.5.3 passes path-style addressing to barman-cloud-restore for base data,
 # not just WAL. Requires an ObjectStore CRD with data.restoreAdditionalCommandArgs.
 # FerretDB recovery reads the source CNPG server <id>-pg inside the <id> folder.
-version: 0.5.3
+#
+# 0.6.0 adds postgresql.osBase: the PostgreSQL images on Debian 13 (18.7, 17.12, 16.16, 15.20, pinned by digest),
+# which the portal sets on a NEW database. Without the key the image is the one 0.5.1 to 0.5.3 render, so an existing
+# database that takes this chart keeps its image and does not restart for it. See
+# docs/managed-postgresql-version-baseline.md.
+version: 0.6.0

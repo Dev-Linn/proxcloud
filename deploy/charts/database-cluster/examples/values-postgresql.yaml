@@ -37,6 +37,7 @@ users:
     databases: [keycloak_stag]
     inRoles: [keycloak_stag]
 postgresql:
+  osBase: trixie
   parameters:
     max_connections: "200"
     shared_buffers: 1GB

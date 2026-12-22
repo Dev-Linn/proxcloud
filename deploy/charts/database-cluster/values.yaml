@@ -27,7 +27,8 @@ engine: ""
 # a version with no mapping fails the render. EXCEPTION: opensearch/kafka
 # have NO image map — both operators resolve images from the version field
 # natively (spec.general.version / spec.kafka.version).
-#   postgresql: "14" | "15" | "16" | "17" | "18"
+#   postgresql: "15" | "16" | "17" | "18" ("14", out of support, only without
+#               postgresql.osBase: for the databases that already run it)
 #   mysql:      "8.0" | "8.4"
 #   mariadb:    "10.6" | "10.11" | "11.4" | "11.8"
 #   valkey:     "9.0" | "9.1"
@@ -259,6 +260,12 @@ autoscale:
 # =============================================================================
 
 postgresql:
+  # -- Debian release of the PostgreSQL image: "trixie" for a new database (the
+  # portal sets it). Empty = the Debian 11 images of the databases made before
+  # this key, which get no more updates. Do NOT set it on an existing database
+  # without the steps of docs/managed-postgresql-version-baseline.md: text sorts
+  # differently on another release, so indexes on text must be rebuilt first.
+  osBase: ""
   # -- postgresql.conf parameters (string map), passed to CNPG
   # spec.postgresql.parameters verbatim.
   parameters: {}

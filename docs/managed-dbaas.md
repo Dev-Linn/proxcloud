@@ -200,7 +200,8 @@ sequenceDiagram
 
 - **Create** — client `POST /project/{id}/cloud` `{type: DATABASE_CLUSTER, data: {name,
   engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?, allowedCidrs, beta?,
-  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. Nothing is placed on a tenant network, so
+  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. A version out of support (PostgreSQL 14) answers `400` with
+  `errors.details.reason` = `version_retired`, unless `restoreFrom` is set. Nothing is placed on a tenant network, so
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
   to the provider's limit (by default 32, 128 and 2048); outside that the answer is `400`, for
   example `database: cpu must be a whole number from 1 to 32`. `restoreFrom` recovers another database of the project into
@@ -376,7 +377,7 @@ POST /api/v1/project/{projectId}/cloud
 
 | Engine | Restore |
 |---|---|
-| postgresql | The same major version. Recovers to `targetTime`; omitted, replays the archive to its end |
+| postgresql | The same major version, also one that is out of support, on the Debian release of the source. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores the last physical backup taken at or before `targetTime`; omitted, the newest one. Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
@@ -463,6 +464,9 @@ cluster: the VPA recommender, and Prometheus metrics config on the provider for 
 see `deploy/dbaas-cluster/README.md`.
 
 ## Chart pin / platform update
+
+From chart 0.6.0 a new PostgreSQL database runs an image on Debian 13. An existing one keeps its image when it takes the
+chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-baseline.md) says why, and how to move it.
 
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`

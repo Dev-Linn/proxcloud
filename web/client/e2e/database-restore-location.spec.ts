@@ -7,7 +7,7 @@ const east = { serviceId: "svc-dbaas-2", region: "RegionTwo" }
 
 type Scenario = "normal" | "same-name" | "hold" | "duplicate-id" | "duplicate-location" | "duplicate-service" | "missing-service"
   | "missing-region" | "missing-project" | "wrong-project" | "unknown-region" | "no-type" | "disabled"
-  | "missing-version" | "retired-version" | "bad-catalog" | "service-error" | "location-error" | "refused"
+  | "missing-version" | "retired-version" | "out-of-support" | "bad-catalog" | "service-error" | "location-error" | "refused"
   | "mysql" | "mysql-error" | "mysql-duplicate" | "mysql-retired" | "mysql-scheduled" | "mariadb" | "ferretdb" | "bad-major" | "duplicate-row"
   | "bad-ack" | "hold-create" | "disappeared" | "missing-row-id" | "unknown-engine" | "mysql-expired"
 type Trace = {
@@ -32,7 +32,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
       ...service, id: east.serviceId, databaseEngines: {
         mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"] }, ferretdb: { versions: ["2.5"] },
         unknown: { versions: ["17"] },
-        postgresql: { versions: scenario === "retired-version" ? ["18"] : scenario === "bad-catalog" ? "17" : scenario === "bad-major" ? ["17.1"] : ["18", "17"], default: "18" },
+        postgresql: { ...(scenario === "out-of-support" ? { retiredVersions: ["14"] } : {}), versions: scenario === "retired-version" ? ["18"] : scenario === "bad-catalog" ? "17" : scenario === "bad-major" ? ["17.1"] : ["18", "17"], default: "18" },
       },
     }
     function row(id: string, scope: typeof east) {
@@ -83,6 +83,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
         if (scenario.startsWith("mysql")) Object.assign(source.data.database, { engine: "mysql", version: "8.4" })
         if (scenario === "mariadb") Object.assign(source.data.database, { engine: "mariadb", version: "11.8" })
         if (scenario === "ferretdb") Object.assign(source.data.database, { engine: "ferretdb", version: "2.5" })
+        if (scenario === "out-of-support") source.data.database.version = "14"
         if (scenario === "unknown-engine") source.data.database.engine = "unknown"
         if (scenario === "bad-major") source.data.database.version = "17.1"
         if (scenario === "missing-row-id") source.data.database.id = ""
@@ -366,6 +367,20 @@ test("MySQL offers its scheduled runs and no recovery time", async ({ page }) =>
   await expect(dialog.getByLabel(/Recover to/)).toHaveCount(0)
   await submit.click()
   await expect.poll(() => writes(page)).toMatchObject([{ cloud: east, body: { data: { restoreFrom: { sourceDatabaseId: "pc-d-00000002", backupName: scheduled } } } }])
+})
+
+test("a version out of support restores, but is not offered for a new database", async ({ page }) => {
+  const { dialog, version, submit } = await open(page, "out-of-support")
+  await expect(version).toHaveText("14")
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine: "postgresql", version: "14", restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])
+  await page.getByRole("button", { name: "Create database", exact: true }).click()
+  await dialog.getByRole("combobox", { name: "Location" }).click()
+  await page.getByRole("option", { name: east.region }).click()
+  await dialog.getByRole("button", { name: "PostgreSQL" }).click()
+  await version.click()
+  await expect(page.getByRole("option")).toHaveText(["18", "17"])
 })
 
 for (const [scenario, name] of [["mysql", "pc-d-00000002-running"], ["mysql", "pc-d-00000001-other"], ["mysql-duplicate", "pc-d-00000002-daily"], ["mysql-retired", "pc-d-00000002-daily"], ["mysql-error", "pc-d-00000002-daily"]] as const) {

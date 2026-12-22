@@ -16,7 +16,7 @@ type Fixture = {
   refuse?: number
   change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
     | "no-type" | "revoked-type" | "wrong-provider" | "bad-catalog" | "missing-project" | "malformed-history"
-    | "legacy-region" | "ambiguous" | "duplicate-service" | "hold-list" | "recreated" | "lost-created" | "refresh-recreated"
+    | "legacy-region" | "ambiguous" | "duplicate-service" | "hold-list" | "recreated" | "lost-created" | "refresh-recreated" | "out-of-support"
 }
 
 type Trace = {
@@ -48,7 +48,7 @@ async function open(page: Page, fixture: Fixture) {
     const service = {
       id: scope.serviceId, type: "CLOUD", provider: fixture.change === "wrong-provider" ? "other" : "dbaas",
       status: "PRIVATE", databaseBackupConfigured: fixture.configured ?? true,
-      databaseBackupPolicy: fixture.servicePolicy, databaseEngines: { postgresql: { versions: fixture.change === "bad-catalog" ? "17" : ["17", "18"] },
+      databaseBackupPolicy: fixture.servicePolicy, databaseEngines: { postgresql: { retiredVersions: ["14"], versions: fixture.change === "bad-catalog" ? "17" : ["17", "18"] },
         ferretdb: { versions: ["2.7"] }, mariadb: { versions: ["11.8"] }, mysql: { versions: ["8.4"] } },
     }
     const rows = ["a", "b"].map((id) => ({
@@ -59,6 +59,7 @@ async function open(page: Page, fixture: Fixture) {
         created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
     }))
+    if (fixture.change === "out-of-support") Object.assign(rows[0].data.database, { version: "14", notice: "PostgreSQL 14 is out of support" })
     let services = 0
     if (fixture.change === "no-scope") rows[0].region = "absent-location"
     if (fixture.change === "missing-project") rows[0].projectId = ""
@@ -155,6 +156,17 @@ test("clearing an operator schedule preserves unlimited retention", async ({ pag
   await dialog.getByRole("button", { name: "Apply" }).click()
   await expect(dialog).toHaveCount(0)
   expect(await writes(page)).toEqual(sent({ schedule: "", retentionDays: 0 }))
+})
+
+test("a database out of support says so and keeps its backup schedule", async ({ page }) => {
+  await open(page, { ...platform, change: "out-of-support" })
+  const dialog = await schedule(page)
+  await dialog.getByRole("switch").click()
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "" }))
+  await page.getByRole("tab", { name: "Overview" }).click()
+  await expect(page.getByRole("note").filter({ hasText: "PostgreSQL 14 is out of support" })).toBeVisible()
 })
 
 test("managed schedule-only edits omit retention and use the database's own service", async ({ page }) => {

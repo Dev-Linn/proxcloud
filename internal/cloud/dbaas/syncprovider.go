@@ -235,6 +235,11 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 			d[key] = n
 		}
 	}
+	if source.svc != nil {
+		if notice := postgresNotice(app, source.svc.cfg.ChartVersion); notice != "" {
+			d["notice"] = notice
+		}
+	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc
 	}

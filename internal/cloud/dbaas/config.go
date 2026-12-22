@@ -268,7 +268,11 @@ func (s DatabaseSpec) Validate(c Config) error {
 	if offer.Beta && !s.BetaAck {
 		return fmt.Errorf("database: engine %q is in beta — pass beta:true to acknowledge", s.Engine)
 	}
-	if s.Version == "" || !slices.Contains(offer.Versions, s.Version) {
+	retired := VersionRetired(s.Engine, s.Version)
+	if retired && s.RestoreFrom == nil {
+		return fmt.Errorf("database: %s %s is %w", s.Engine, s.Version, ErrVersionRetired)
+	}
+	if s.Version == "" || (!retired && !slices.Contains(offer.Versions, s.Version)) {
 		return fmt.Errorf("database: version %q is not offered for engine %s", s.Version, s.Engine)
 	}
 	if replicas := offer.ReplicaChoices(); !slices.Contains(replicas, s.Replicas) {
@@ -475,6 +479,8 @@ type RestoreSource struct {
 	// mariadb-operator archives binlogs only from a source with spec.pointInTimeRecoveryRef,
 	// which the chart does not render, and a replay without an archive never finishes.
 	PITR bool
+	// OSBase is the source's PostgresOSBase. CreateDatabase reads it off the source; customers never send it.
+	OSBase string
 	// BackupName pins WHICH backup to start from. Optional for CNPG and mariadb, which find
 	// the right base backup themselves; REQUIRED for mysql, whose restore CR names a specific
 	// PerconaServerMySQLBackup object rather than searching the object store.

@@ -39,8 +39,8 @@ export function restoreSourcesFor(pid: string, rows: CloudResource[], locations:
       (service.provider !== undefined && service.provider !== "dbaas")) return []
     const { engine, version } = db
     if (!["postgresql", "mysql", "mariadb", "ferretdb"].includes(engine) || typeof version !== "string" || !version) return []
-    const versions = service.databaseEngines?.[engine]?.versions
-    if (!Array.isArray(versions) || !versions.includes(version)) return []
+    const offer = service.databaseEngines?.[engine]
+    if (!Array.isArray(offer?.versions) || !(offer.versions.includes(version) || offer.retiredVersions?.includes(version))) return []
     if (engine === "postgresql" && (!/^[1-9][0-9]+$/.test(version) || !/^(pc-d-|std-)[0-9a-f]{8}$/.test(externalId))) return []
     if (db.created_at !== undefined && typeof db.created_at !== "string") return []
     return [{ id: externalId, resourceId: id, name: typeof db.name === "string" && db.name || externalId, engine, version,

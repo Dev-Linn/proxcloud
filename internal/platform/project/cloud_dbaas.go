@@ -62,7 +62,10 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		return
 	}
 	cfg := ds.Config()
-	if err := spec.Validate(cfg); err != nil {
+	if err := spec.Validate(cfg); errors.Is(err, dbaas.ErrVersionRetired) {
+		h.fail(w, httpx.BadRequest(err.Error()).WithDetails(map[string]any{"reason": "version_retired"}))
+		return
+	} else if err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}

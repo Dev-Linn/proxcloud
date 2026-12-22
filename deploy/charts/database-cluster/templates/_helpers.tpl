@@ -99,10 +99,16 @@ engineVersion -> image, per engine. Ops-updatable per chart release: bump a
 tag here -> bump Chart.yaml version -> re-pin providers. A version with no
 mapping fails the render — better a loud sync error than a silently wrong
 major. The original map recorded registry tag checks on 2026-08-03 (Docker
-Hub / ghcr). PostgreSQL 15–18 patch targets now follow official metadata
-collected on 2026-11-10; this source update does not recheck registry tags or
-digests. See docs/managed-postgresql-version-baseline.md for release limits.
-Other engine images are unchanged.
+Hub / ghcr).
+
+postgresql has TWO maps. $postgresqlByBase holds the images of a database that
+names its Debian release (postgresql.osBase), pinned by digest; bump these. The
+"postgresql" entry of $maps is FROZEN: it serves the databases made before the
+key, on Debian 11 images that upstream no longer builds. Never point it at
+another Debian release: its glibc and ICU sort text differently, and an index
+built with the old order then answers wrong, without an error. Never change a
+string in it either: CloudNativePG restarts the database for a changed name.
+See docs/managed-postgresql-version-baseline.md.
 
 opensearch/kafka have NO map here BY DESIGN: both operators resolve images
 from the version field natively (OpenSearchCluster spec.general.version,
@@ -150,7 +156,20 @@ of a database that never boots.
         "2.5" "ghcr.io/ferretdb/ferretdb:2.5.0"
         "2.7" "ghcr.io/ferretdb/ferretdb:2.7.0")
 -}}
+{{- $postgresqlByBase := dict
+      "trixie" (dict
+        "15" "ghcr.io/cloudnative-pg/postgresql:15.20-standard-trixie@sha256:d49d3aeeefb86de3a8ea68362122ba9f678922a341d310aedd7738a53077c22e"
+        "16" "ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:d113a4d06ea216c8a52a971f538f73008a94c5ddcc717617c5496b3ea6501264"
+        "17" "ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie@sha256:dc2d793bc3dcadc6b956ebe666f0f16e56e8112feda6d3940b9f7d6f37cd7e8b"
+        "18" "ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54")
+-}}
 {{- $m := index $maps .Values.engine -}}
+{{- if and (eq .Values.engine "postgresql") .Values.postgresql.osBase -}}
+{{- $m = index $postgresqlByBase .Values.postgresql.osBase -}}
+{{- if not $m -}}
+{{- fail (printf "unknown postgresql.osBase %q (want trixie, or empty for a database made before the key)" .Values.postgresql.osBase) -}}
+{{- end -}}
+{{- end -}}
 {{- $img := index $m $v -}}
 {{- if not $img -}}
 {{- fail (printf "no image mapping for %s %q — extend database-cluster.image in _helpers.tpl (and release a new chart version)" .Values.engine $v) -}}

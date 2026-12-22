@@ -31,10 +31,10 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
     !["postgresql", "mysql", "mariadb", "ferretdb"].includes(db?.engine)) return null
 
   const managed = service.databaseBackupPolicy !== undefined || block?.policy !== undefined
-  const versions = service.databaseEngines?.[db.engine]?.versions
+  const { versions, retiredVersions } = service.databaseEngines?.[db.engine] ?? {}
   if (managed && (!isPlatform(service.databaseBackupPolicy, db.engine) || !isPlatform(block?.policy, db.engine) ||
     !resource.serviceId || !resource.region ||
-    !Array.isArray(versions) || typeof db.version !== "string" || !db.version || !versions.includes(db.version) ||
+    !Array.isArray(versions) || typeof db.version !== "string" || !db.version || !(versions.includes(db.version) || retiredVersions?.includes(db.version)) ||
     resource.projectId !== pid || !resource.externalId || resource.externalId !== db.id)) return null
 
   // A store added to a legacy location can be configured for the first time.

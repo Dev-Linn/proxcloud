@@ -33,6 +33,8 @@ backup:
     prefix: backups
     pathStyle: true
     credsSecret: pc-d-7a8b9c0d-backup-s3
+# postgresql.osBase is the SOURCE's (a restore is a physical copy). This source was
+# made before the key, so the key is absent here too.
 restore:
   sourceId: pc-d-1a2b3c4d
   targetTime: "2026-11-01T09:30:00Z"

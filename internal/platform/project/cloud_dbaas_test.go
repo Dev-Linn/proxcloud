@@ -9,12 +9,15 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -307,5 +310,24 @@ func TestDbaasIndexPoliciesFromData(t *testing.T) {
 	}
 	if _, err := dbaasIndexPoliciesFromData(map[string]any{"policies": "all"}); err == nil {
 		t.Fatal("non-array must be rejected")
+	}
+}
+
+// A new database of a version out of support is refused with a reason a client can act on, before any write; the
+// service lists the version apart, so that its existing databases can still be restored.
+func TestDbaasRetiredVersion(t *testing.T) {
+	h, a, p, es, _ := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+	w := httptest.NewRecorder()
+	h.dbaasCreate(w, httptest.NewRequest(http.MethodPost, "/fixture", nil), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: map[string]any{
+		"name": "fixture", "engine": "postgresql", "version": "14", "replicas": float64(1), "cpu": float64(2), "memoryGiB": float64(4), "storageGiB": float64(20)}})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"reason":"version_retired"`) || a.applies != 0 || a.secretWrites != 0 {
+		t.Fatalf("a new PostgreSQL 14 database: %d %s", w.Code, w.Body.String())
+	}
+
+	es.Config["database"] = map[string]any{"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"14", "17"}, "default": "14"}}}
+	got := externalServiceDto(es)["databaseEngines"].(map[string]any)["postgresql"]
+	want := map[string]any{"versions": []string{"17"}, "retiredVersions": []string{"14"}, "replicas": []any{1}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("databaseEngines.postgresql = %v, want %v", got, want)
 	}
 }

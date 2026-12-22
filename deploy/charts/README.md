@@ -236,10 +236,12 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.5.3`, Kubernetes `0.1.21`, platform
-`0.1.4`, sandbox `0.2.6` and services gateway `0.3.1`. Database `0.5.3` passes the path-style flag to the Barman base restore command. Sandbox `0.2.6` gives
+the matching tag. The current source versions are database `0.6.0`, Kubernetes `0.1.21`, platform
+`0.1.4`, sandbox `0.2.6` and services gateway `0.3.1`. Database `0.6.0` runs a
+new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
+([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.6` gives
 the warming deny-all policy a rule Cilium accepts.
-Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
+Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting it on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM of `main` still pins the published versions (sandbox: see above;

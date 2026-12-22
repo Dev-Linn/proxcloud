@@ -385,7 +385,11 @@ cnpg:
   # Derives a db-read-url at <cluster>-ro with the same credentials. Jobs/billing stay on -rw.
   # With api.existingSecret, put the optional db-read-url in that Secret yourself instead.
   statusReadReplica: false
-  imageName: ghcr.io/cloudnative-pg/postgresql:18.6
+  # Debian 13. Up to app chart 0.16 this was ":18.6", on Debian 11; the operator restarts the database once for the
+  # change. The databases this chart makes sort text with the C collation, which no Debian release changes. If you made
+  # a database, column or index in this Cluster with another collation, keep the old image until you have read
+  # docs/managed-postgresql-version-baseline.md. The image has no barman binaries: back up with the barman-cloud plugin.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54
   storage:
     size: 10Gi
     storageClass: ""   # "" = cluster default StorageClass
