@@ -65,4 +65,11 @@ type: application
 # which the portal sets on a NEW database. Without the key the image is the one 0.5.1 to 0.5.3 render, so an existing
 # database that takes this chart keeps its image and does not restart for it. See
 # docs/managed-postgresql-version-baseline.md.
-version: 0.6.0
+#
+# 0.6.1 sets smartShutdownTimeout: 5 on a CloudNativePG Cluster (postgresql, and
+# the backend of ferretdb), so a planned restart does not wait three minutes for
+# pooled connections, and puts ScheduledBackup and Backup in sync wave 1, so the
+# first backup starts once the restart that adds the plugin's sidecar is over.
+# An existing database that takes it does not restart. The portal must end a sync
+# that waits for wave 0 when it writes a newer change (dbaas.PatchDatabaseApp).
+version: 0.6.1

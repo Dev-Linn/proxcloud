@@ -324,7 +324,9 @@ without a base backup underneath it restores nothing. ProxCloud writes a per-dat
 `<id>-backup-s3` on the DB cluster (the values never carry credentials). `SET_BACKUP
 {enabled?, schedule, retentionDays}` changes the schedule (a 5-field cron, `""` = on demand
 only; the store stays wired so continuous archiving and point-in-time recovery keep working),
-`CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live.
+`CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live, newest first: `name`, `phase`,
+`createdAt`, `startedAt`, `finishedAt` and `error`, the operator's own text on why a run failed (empty when it did
+not fail). For mariadb it is always empty: its operator keeps no object per run. The console shows it under the run.
 
 **A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
 by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took
@@ -334,15 +336,22 @@ with `SET_BACKUP {"enabled": true, "schedule": "0 2 * * 0", "retentionDays": 7}`
 this database; …` and change nothing.
 
 - **It restarts a postgresql or ferretdb database.** The barman-cloud sidecar joins every instance pod, so
-  CloudNativePG replaces the pods: a database of one instance is down while it restarts. With replicas, the replicas
+  CloudNativePG replaces the pods: a database of one instance is down while it restarts, usually for about half a
+  minute ([Planned restarts](#planned-restarts)). With replicas, the replicas
   restart first and then the primary in place, without a switchover: the database accepts no writes until
-  the primary is back. Open connections are dropped. The console says so before the click. For mysql the
+  the primary is back. Open connections are closed after 5 seconds with chart 0.6.1, which the next point brings, and after 180
+  where the provider still has an older one. The console says which before the click. For mysql the
   Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and leaves
   the `MariaDB` object as it is. Neither was tried on a cluster, so the console says that the database can restart.
-- **Recovery reaches back to the first completed backup**, not further. With a schedule the first
-  backup is requested at once, and it can fail because the instances do not have the sidecar yet. A failed
-  run is not repeated before the next scheduled time, up to a week later. After the restart, check
-  `LIST_BACKUPS` for a completed run and take one with `CREATE_BACKUP` if there is none. Without a
+- **A postgresql or ferretdb database takes the provider's chart in the same change**, if that is newer than its own:
+  it restarts anyway, and only chart 0.6.1 and later have the short restart and the right first backup. mysql and
+  mariadb keep their chart, because a newer one can restart them. An operator-configured store changes no chart:
+  `bump-chart` first.
+- **Recovery reaches back to the first completed backup**, not further. With a schedule, the first backup of a
+  postgresql or ferretdb database starts by itself once the database is healthy again, and the history is empty until
+  then (chart 0.6.1; the backup objects are in ArgoCD sync wave 1). On an older chart, and for mysql and mariadb, it can start
+  before the restart and fail, and a failed run is not repeated before the next scheduled time, up to a week later:
+  check `LIST_BACKUPS` for a completed run and take one with `CREATE_BACKUP` if there is none. Without a
   schedule, always take the first one with `CREATE_BACKUP`.
 - The portal applies the project namespace again (its egress fence then admits the store), writes the
   project's own credentials into `<id>-backup-s3`, then changes the Application in one patch. If a step
@@ -463,6 +472,45 @@ declared-size totals (the tick raises the declared values), plus a flat surcharg
 cluster: the VPA recommender, and Prometheus metrics config on the provider for the disk leg —
 see `deploy/dbaas-cluster/README.md`.
 
+## Planned restarts
+
+**A planned restart of a postgresql or ferretdb database closes open connections after 5 seconds.** That holds for a
+restart asked for, turning backups on, a new size, a setting that needs a restart, and a move of the operator. The
+database chart sets it from 0.6.1 on (`smartShutdownTimeout: 5`); it is no setting. PostgreSQL first shuts down in
+*smart* mode, which refuses new connections and waits for the open ones, and a pooled connection never ends by itself.
+After the 5 seconds it shuts down in *fast* mode: open transactions roll back, and nothing that was committed is lost. *Immediate*
+mode is not used here.
+
+How long a database of one instance takes no connection, measured with clients connected (PostgreSQL 18, a one-node test
+cluster with the images on the node; a real volume adds the time it needs to detach and attach):
+
+| What | 5 seconds | CloudNativePG's default, 180 seconds |
+|---|---|---|
+| Backups turned on | 20 to 31 s; 48 s the first time on a node, which pulls the sidecar's image | 209 s |
+| The operator moves to a new version | 21 s | 200 s |
+| Restart from the console | 24 s | not measured |
+
+**An application must reconnect**, and should try again for a minute.
+
+**A database on an older chart has the 180 seconds** until one of these gives it the 5. The first two do not restart it,
+and the third restarts it once with the 5 seconds already in place:
+
+- the upgrade of a managed-services platform to this release, which sets the field on every postgresql and ferretdb
+  database before its first wave ([A database operator move](managed-services.md#a-database-operator-move)); the
+  installer's stage 50 does the same;
+- `bump-chart` onto 0.6.1 or later ([below](#chart-pin--platform-update));
+- turning backups on, on the platform's store, when the provider's chart is 0.6.1 or later.
+
+The database's row carries the live value as `database.shutdown_wait_seconds` (postgresql and ferretdb; absent while it
+cannot be read), and the console's dialogs state it. They say 180 when it is absent.
+
+By hand, for one database: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
+'{"spec":{"smartShutdownTimeout":5}}'` (`<id>-pg` for ferretdb). ArgoCD leaves it, because the older chart does not name
+the field.
+
+The other engines do not wait for open connections. With an idle session and a running query, a plain container of the
+image stopped in 0.3 s (mariadb), 3.8 s (mysql) and 0.3 s (valkey).
+
 ## Chart pin / platform update
 
 From chart 0.6.0 a new PostgreSQL database runs an image on Debian 13. An existing one keeps its image when it takes the
@@ -484,6 +532,13 @@ existing database takes the change with `bump-chart`, once the provider pins
 0.5.2 or later; until then it keeps its budget. On CloudNativePG 1.30.1 the bump of a database of
 one instance from 0.5.1 to 0.5.2 removed its budget without restarting it (one production site,
 2026-11-20: the same pod and postmaster start, no failed connection).
+
+From chart 0.6.1 a planned restart of a postgresql or ferretdb database is short
+([Planned restarts](#planned-restarts)) and its first backup waits until the database is healthy. The bump itself
+restarted no PostgreSQL database (test cluster, from 0.5.3). Such a sync waits for the database, and ArgoCD reads no
+newer values while a sync waits: so when a database is changed, the portal ends the sync that still runs, and a size
+that fits reaches a database that is down because its size did not. A delete ends that sync too: ArgoCD deletes nothing
+while a sync runs.
 
 An upgrade of a managed-services platform that replaces the platform cluster's machines checks
 this before it starts: its plan lists every PodDisruptionBudget on the platform cluster that
@@ -528,6 +583,13 @@ Application CR is readable by anyone with argocd read).
   `barmancloud.cnpg.io` `ObjectStore` CRD is missing: install `plugin-barman-cloud`.
 - **Application Degraded on first create (ferretdb)** — frontend crash-loops until the CNPG
   backend accepts connections; the startup probe absorbs the normal window.
+- **A backup was asked for and the history does not show it (postgresql, ferretdb, chart 0.6.1 or later)** — backups
+  are applied once the database is healthy. Look at the database's own status first; the backup follows by itself.
+- **A restart took over three minutes** — the database still has the 180 seconds: `kubectl -n pc-db-<project> get
+  clusters.postgresql.cnpg.io <id> -o jsonpath='{.spec.smartShutdownTimeout}'` ([Planned restarts](#planned-restarts)).
+- **A deleted database's Application stays with a `deletionTimestamp`** — ArgoCD deletes nothing while a sync runs
+  (`status.operationState.phase` is `Running`), and a sync that waits for an unhealthy database does not end by itself. The
+  portal ends it at the delete, and every sweep tries again, from 30 minutes after the database was created.
 - **`not managed by proxcloud — refusing`** — the object lacks the
   `app.kubernetes.io/managed-by: proxcloud` label; pre-existing/hand-made objects are invisible
   and untouchable by design.

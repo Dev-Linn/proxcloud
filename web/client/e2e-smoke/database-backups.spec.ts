@@ -9,12 +9,13 @@ const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers
 const policy = "platform-db-v1"
 const at = { serviceId: "svc", region: "r1" }
 
-for (const [replicas, effect] of [[1, "The database restarts once."], [3, "then the primary restarts in place. The database accepts no writes"]] as const) {
+for (const [replicas, effect] of [[1, "Open connections are closed after 5 seconds"], [3, "then the primary restarts in place. The database accepts no writes"]] as const) {
   test(`backups of an older database with ${replicas} instance(s) are turned on by the customer only`, async ({ page }) => {
     const writes: unknown[] = []
+    let runs: unknown[] = []
     const database = {
       id: "db", type: "DATABASE_CLUSTER", ...at, projectId: "p1", externalId: "pc-d-1",
-      data: { database: { id: "pc-d-1", name: "older", engine: "postgresql", version: "17", replicas, status: "READY", backup: { policy, enabled: false } } },
+      data: { database: { id: "pc-d-1", name: "older", engine: "postgresql", version: "17", chart_version: "0.5.3", shutdown_wait_seconds: 180, replicas, status: "READY", backup: { policy, enabled: false } as object } },
     }
     await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
       `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -29,15 +30,17 @@ for (const [replicas, effect] of [[1, "The database restarts once."], [3, "then 
       if (path === "/project") return ok([{ id: "p1", name: "p1", status: "ENABLED", services: [at] }])
       if (path === "/project/p1") return ok({ id: "p1", name: "p1", status: "ENABLED", services: [at] })
       if (path === "/project/p1/service") {
-        return ok([{ id: "svc", type: "CLOUD", provider: "dbaas", status: "PUBLIC", databaseBackupConfigured: true, databaseBackupPolicy: policy, databaseEngines: { postgresql: { versions: ["17"] } } }])
+        return ok([{ id: "svc", type: "CLOUD", provider: "dbaas", status: "PUBLIC", databaseBackupConfigured: true, databasePlatformVersion: "0.6.1", databaseBackupPolicy: policy, databaseEngines: { postgresql: { versions: ["17"] } } }])
       }
       if (path === "/project/p1/resource-types") return ok([{ ...at, provider: "dbaas", resourceTypes: ["DATABASE_CLUSTER"] }])
       if (path === "/project/p1/resource?type=DATABASE_CLUSTER") return ok([database])
       if (path === "/project/p1/cloud/db") return ok(database)
       if (path === "/project/p1/cloud/db/action") {
         const body = request.postDataJSON()
-        if (body.action === "LIST_BACKUPS") return ok({ result: [] })
+        if (body.action === "LIST_BACKUPS") return ok({ result: runs })
         writes.push(body)
+        database.data.database.backup = { ...body.data, policy }
+        database.data.database.chart_version = "0.6.1"
         return ok({ result: "UPDATING" })
       }
       return route.fulfill({ status: 404, headers: CORS, json: { errors: { code: 404, message: "not found" } } })
@@ -50,10 +53,15 @@ for (const [replicas, effect] of [[1, "The database restarts once."], [3, "then 
     const dialog = page.getByRole("dialog", { name: "Turn on backups" })
     await expect(dialog.getByRole("note")).toContainText(effect)
     await expect(dialog.getByRole("note")).toContainText("Recovery reaches back to the first completed backup")
-    await expect(dialog.getByRole("note")).toContainText("check the backup history for a completed backup, and use Back up now if there is none")
+    await expect(dialog.getByRole("note")).toContainText("The first backup starts by itself once the database is ready again.")
     expect(writes).toEqual([])
     await dialog.getByRole("button", { name: "Turn on", exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(writes).toEqual([{ action: "SET_BACKUP", data: { enabled: true, schedule: "0 2 * * 0", retentionDays: 7 } }])
+    // The page waits for the first backup, and says why one failed.
+    await expect(page.getByText("No backups yet. The first one starts by itself once the database is ready.")).toBeVisible()
+    runs = [{ name: "pc-d-1-schedule-1", phase: "failed", error: "no space left on the store" }]
+    await page.getByRole("button", { name: "Refresh", exact: true }).last().click()
+    await expect(page.getByText("no space left on the store", { exact: true })).toBeVisible()
   })
 }

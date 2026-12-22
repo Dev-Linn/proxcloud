@@ -1588,6 +1588,11 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err := x.tenantGate(ctx, wl, true); err != nil {
 		return err
 	}
+	if x.from != nil {
+		if err := x.shortDatabaseStops(ctx, wl); err != nil {
+			return err
+		}
+	}
 	if err := x.databaseOperators(ctx, wl); err != nil {
 		return err
 	}

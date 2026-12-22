@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,10 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 }
 func (f *fakeAPI) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
 	return f.apps[key(ns, name)], nil
+}
+func (f *fakeAPI) EndSync(_ context.Context, _, name, startedAt string) error {
+	f.ops = append(f.ops, "endsync:"+name+"@"+startedAt)
+	return nil
 }
 func (f *fakeAPI) ListApplications(_ context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	var out []map[string]any
@@ -1137,6 +1142,96 @@ func TestSetChartVersionAndPins(t *testing.T) {
 	fins, _ := dig(app, "metadata", "finalizers").([]any)
 	if len(fins) != 1 {
 		t.Fatal("patch dropped the resources-finalizer")
+	}
+}
+
+// A sync that waits for the database to be healthy does not read a newer spec, so a change ends it, once the change is
+// stored. An unchanged spec must not: ArgoCD does not repeat an ended sync of the same spec.
+func TestPatchEndsTheRunningSync(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		cpu         int
+		fail        bool
+		want        []string
+	}{
+		{"a change under a running sync", "Running", 4, false, []string{"app:pc-d-1a2b3c4d", "endsync:pc-d-1a2b3c4d@2026-12-22T10:00:00Z"}},
+		{"nothing changed", "Running", 2, false, []string{"app:pc-d-1a2b3c4d"}},
+		{"no sync runs", "Succeeded", 4, false, []string{"app:pc-d-1a2b3c4d"}},
+		{"the change is refused", "Running", 4, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, spec := newFakeAPI(), testSpec(EnginePostgreSQL, "17")
+			spec.ID, spec.CPU = "pc-d-1a2b3c4d", 2
+			s := NewWithAPI(copyReadAPI{api}, testConfig(), "svc-dbaas")
+			if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			api.apps[key("argocd", spec.ID)]["status"] = map[string]any{"operationState": map[string]any{"phase": tc.phase, "startedAt": "2026-12-22T10:00:00Z"}}
+			api.ops, api.failApply = nil, tc.fail
+			err := s.PatchDatabaseValues(t.Context(), spec.ID, func(values map[string]any) error {
+				values["resources"].(map[string]any)["cpu"] = tc.cpu
+				return nil
+			})
+			if (err != nil) != tc.fail || !slices.Equal(api.ops, tc.want) {
+				t.Fatalf("%v: %v, want %v", err, api.ops, tc.want)
+			}
+		})
+	}
+}
+
+// ArgoCD starts no delete while a sync runs, and the sync of a database that never gets healthy does not end by itself:
+// the delete ends it, after the Application is marked deleted (before, ArgoCD could start the next one). The sweep does it
+// again for one that is still there.
+func TestDeleteEndsTheRunningSync(t *testing.T) {
+	for phase, end := range map[string][]string{"Running": {"endsync:pc-d-1@2026-12-22T10:00:00Z"}, "Succeeded": nil, "": nil} {
+		api := newFakeAPI()
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		labels := map[string]any{LabelProject: "p1", LabelService: "svc-dbaas", LabelManagedBy: ManagedByValue}
+		app := map[string]any{
+			"metadata": map[string]any{"name": "pc-d-1", "namespace": "argocd", "labels": labels},
+			"status":   map[string]any{"operationState": map[string]any{"phase": phase, "startedAt": "2026-12-22T10:00:00Z"}},
+		}
+		api.apps[key("argocd", "pc-d-1")] = app
+		if err := s.DeleteDatabase(t.Context(), "p1", "pc-d-1"); err != nil || !slices.Equal(api.ops, append([]string{"delapp:pc-d-1"}, end...)) {
+			t.Errorf("delete, sync %q: %v (%v)", phase, api.ops, err)
+		}
+
+		api.ops = nil
+		app["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-22T10:05:00Z"
+		api.apps[key("argocd", "pc-d-1")] = app
+		api.secrets[key("pc-db-p1", MarkerSecretName("pc-d-1"))] = map[string]any{"metadata": map[string]any{
+			"name": MarkerSecretName("pc-d-1"), "namespace": "pc-db-p1", "creationTimestamp": "2026-12-22T09:00:00Z", "labels": labels}}
+		if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 1 || !slices.Equal(api.ops, end) {
+			t.Errorf("sweep, sync %q: %d pending, %v (%v)", phase, n, api.ops, err)
+		}
+	}
+}
+
+// The row carries the live wait of a planned restart: a platform upgrade sets it on a database that keeps its chart.
+func TestSyncProviderShutdownWait(t *testing.T) {
+	for engine, cluster := range map[string]string{EnginePostgreSQL: "", EngineFerretDB: "-pg", EngineMySQL: ""} {
+		api := newFakeAPI()
+		s := NewWithAPI(api, testConfig(), "svc-dbaas")
+		spec := testSpec(engine, testConfig().Engines[engine].Default)
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		wait := func() any {
+			rows, err := s.SyncProvider("RegionOne", "p1").List(t.Context())
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("rows %v, %v", rows, err)
+			}
+			return rows[0].Data["database"].(map[string]any)["shutdown_wait_seconds"]
+		}
+		if got := wait(); got != nil {
+			t.Errorf("%s, no Cluster read: %v", engine, got)
+		}
+		name := spec.ID + cluster
+		api.crs["clusters"] = map[string]map[string]any{key("pc-db-p1", name): {
+			"metadata": map[string]any{"name": name}, "spec": map[string]any{"smartShutdownTimeout": 180.0}}}
+		if got := wait(); (engine == EngineMySQL && got != nil) || (engine != EngineMySQL && got != 180.0) {
+			t.Errorf("%s: %v", engine, got)
+		}
 	}
 }
 

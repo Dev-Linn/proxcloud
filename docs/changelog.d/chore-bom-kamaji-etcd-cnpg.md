@@ -6,7 +6,8 @@
   until etcd is back and each tenant API server has reconnected or restarted, for some of them minutes. Pull the etcd
   image first to shorten it ([commands](docs/managed-services.md#a-kamaji-and-etcd-move)). The data, the volume and the
   certificates stay.
-- **Each database restarts once, or twice when it has backups.** With one instance it does not answer meanwhile. With
+- **Each database restarts once, and can restart twice when it has backups.** With one instance it does not answer
+  meanwhile: about half a minute a time on a test cluster, longer when the node pulls a new image. With
   more the primary restarts in place, with no switchover, and takes no writes until it is Ready
   ([details](docs/managed-services.md#a-database-operator-move)).
 - **In every tenant cluster the konnectivity agent is replaced**, one node at a time: `kubectl logs` and `exec` can fail

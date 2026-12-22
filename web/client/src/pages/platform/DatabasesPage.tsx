@@ -44,7 +44,7 @@ import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { DatabaseBackups } from "./DatabaseBackups"
-import { backupLocation } from "./backupPolicy"
+import { backupLocation, closesConnections } from "./backupPolicy"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
@@ -1691,8 +1691,9 @@ function DatabaseDetail({
           <DialogHeader>
             <DialogTitle>Restart database</DialogTitle>
             <DialogDescription>
-              Restarts “{name}”. Connections are dropped; with a single replica the database is
-              briefly unavailable.
+              Restarts “{name}”. {engine === "mariadb"
+                ? "Connections are dropped; with a single replica the database is briefly unavailable."
+                : `${closesConnections(d.shutdown_wait_seconds)} With a single replica the database is usually back about half a minute after that. Your application must reconnect.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

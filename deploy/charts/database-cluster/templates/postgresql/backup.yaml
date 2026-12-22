@@ -79,6 +79,10 @@ metadata:
   name: {{ $name }}-schedule
   labels:
     {{- include "database-cluster.labels" $ | nindent 4 }}
+  annotations:
+    # After the Cluster (wave 0) is healthy again: turning backups on restarts the instances to add the plugin's
+    # sidecar, and a backup that starts in a pod without it fails and is never tried again.
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   {{/* SIX fields — see database-cluster.backupCron6. A 5-field string here does
        not fail, it runs at the wrong time. */}}
@@ -101,6 +105,9 @@ metadata:
   name: {{ printf "%s-ondemand-%s" $name . | trunc 63 | trimSuffix "-" }}
   labels:
     {{- include "database-cluster.labels" $ | nindent 4 }}
+  annotations:
+    # As the ScheduledBackup above.
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   cluster:
     name: {{ if eq $.Values.engine "ferretdb" }}{{ printf "%s-pg" $name }}{{ else }}{{ $name }}{{ end }}

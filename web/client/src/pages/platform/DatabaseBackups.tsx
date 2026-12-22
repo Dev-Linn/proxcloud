@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
-import { backupEdit, backupLocation, backupPolicy, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, type BackupEdit, type BackupPolicy } from "./backupPolicy"
 import { isCompletedBackup, ownsMySQLBackup, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
@@ -23,7 +23,7 @@ const schedules = [
 ]
 const scheduleLabel = (cron: string) => schedules.find((s) => s.value === cron)?.label ?? (cron || "On demand only")
 
-type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string }
+type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string }
 type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService }
 
 export function DatabaseBackups({ pid, resource, scope, service }: Props) {
@@ -48,14 +48,22 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   // between the old and new databases while the replacement list is loading.
   const mutationKey = ["database-backups", pid, resource.id, scope?.serviceId, scope?.region, resource.externalId]
   const key = [...mutationKey, resource.data?.database?.created_at]
+  const db = resource.data?.database
+  const engine = db?.engine
+  const firstComes = !!policy?.enabled && !!policy.schedule && firstBackupWaits(engine, db?.chart_version)
+  // Turning backups on also moves the database to the location's chart, if that is newer.
+  const turnOnWaits = [db?.chart_version, service?.databasePlatformVersion].some((chart) => firstBackupWaits(engine, chart))
   const history = useQuery({
     queryKey: key, enabled: !!scope, retry: false, staleTime: 0, gcTime: 0,
+    // Until the first or the newest run has ended. A mariadb run reports no phase.
+    refetchInterval: ({ state: { data } }) => data && (data.length
+      ? engine !== "mariadb" && !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes) ? 15_000 : false,
     queryFn: async () => {
       const data = await apiFetch<{ result: BackupRun[] }>(`${path}/action`, {
         method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: scope,
       })
       if (!Array.isArray(data?.result) || data.result.some((b) => typeof b?.name !== "string" || !b.name ||
-        (b.phase !== undefined && typeof b.phase !== "string"))) throw new Error("Backup history unavailable")
+        (b.phase !== undefined && typeof b.phase !== "string") || (b.error !== undefined && typeof b.error !== "string"))) throw new Error("Backup history unavailable")
       return data.result.slice(0, 10)
     },
   })
@@ -155,15 +163,16 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
           <div className="text-xs text-muted-foreground">Backup history</div>
           {!scope || history.isError ? <p role="alert">Could not load backup history. Refresh to try again.</p>
             : history.isPending ? <p role="status">Loading…</p>
-              : !history.data.length ? <p className="text-sm text-muted-foreground">No backups found.</p>
+              : !history.data.length ? <p className="text-sm text-muted-foreground">
+                {firstComes ? "No backups yet. The first one starts by itself once the database is ready." : "No backups found."}</p>
                 : history.data.map((b) => (
                   <div key={b.name} className="flex flex-wrap items-center justify-between gap-3 border p-2 text-xs">
                     <span className="truncate font-mono">{b.name}</span>
                     <span className="flex items-center gap-3">
                       <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
                       <StatusBadge status={b.phase} />
-                      <Button size="sm" variant="outline" disabled={!canRestore || pending || !isCompletedBackup(resource.data?.database?.engine, b.phase) ||
-                        (resource.data?.database?.engine === "mysql" && !ownsMySQLBackup(resource.externalId ?? "", b.name))}
+                      <Button size="sm" variant="outline" disabled={!canRestore || pending || !isCompletedBackup(engine, b.phase) ||
+                        (engine === "mysql" && !ownsMySQLBackup(resource.externalId ?? "", b.name))}
                         onClick={() => {
                           const q = new URLSearchParams({ restore: resource.externalId ?? "", backup: b.name })
                           navigate(`/p/${pid}/databases?${q}`, { state: { restoreIdentity: restoreIdentity(resource) } })
@@ -171,20 +180,23 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                         Restore
                       </Button>
                     </span>
+                    {b.error && !isCompletedBackup(engine, b.phase) && (
+                      <p className="line-clamp-4 w-full break-words text-destructive" title={b.error}>{b.error}</p>
+                    )}
                   </div>
                 ))}
         </div>
         <p className="text-xs text-muted-foreground">Restore creates a new database and leaves this one running.</p>
         {editing && policy && (
-          <BackupDialog policy={policy} turnOn={turnOn} engine={resource.data?.database?.engine} instances={Number(resource.data?.database?.replicas ?? 1)} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
+          <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={Number(db?.replicas ?? 1)} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
         )}
       </CardContent>
     </Card>
   )
 }
 
-function BackupDialog({ policy, turnOn, engine, instances, pending, onClose, onSubmit }: {
-  policy: BackupPolicy; turnOn: boolean; engine?: string; instances: number; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
+function BackupDialog({ policy, turnOn, engine, instances, firstWaits, shutdownWait, pending, onClose, onSubmit }: {
+  policy: BackupPolicy; turnOn: boolean; engine?: string; instances: number; firstWaits: boolean; shutdownWait: unknown; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
 }) {
   const [scheduled, setScheduled] = useState(turnOn || !!policy.schedule)
   const [schedule, setSchedule] = useState(policy.schedule || schedules[0].value)
@@ -204,11 +216,12 @@ function BackupDialog({ policy, turnOn, engine, instances, pending, onClose, onS
             <p>{engine === "mysql" || engine === "mariadb"
               ? "The database can restart while backups are set up. It accepts no writes during a restart, and open connections are dropped."
               : instances > 1
-              ? "The replicas restart first, then the primary restarts in place. The database accepts no writes while the primary restarts, and open connections are dropped."
-              : "The database restarts once. It is unavailable while it restarts, and open connections are dropped."}</p>
+              ? "The replicas restart first, then the primary restarts in place. The database accepts no writes while the primary restarts. " + closesConnections(shutdownWait) + " Your application must reconnect."
+              : `The database restarts once. ${closesConnections(shutdownWait)} It is usually back about half a minute after that, longer the first time. Your application must reconnect.`}</p>
             <p>Recovery reaches back to the first completed backup, not to the time before it.
-              {scheduled
-                ? " The first backup may fail while the database restarts. After the restart, check the backup history for a completed backup, and use Back up now if there is none."
+              {scheduled && firstWaits
+                ? " The first backup starts by itself once the database is ready again. It then shows in the backup history."
+                : scheduled ? " The first backup may fail while the database restarts. After the restart, check the backup history for a completed backup, and use Back up now if there is none."
                 : " Without a schedule, take that backup yourself: after the restart use Back up now, then check the backup history for its completion."}</p>
           </div>
         )}

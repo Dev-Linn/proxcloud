@@ -205,3 +205,41 @@ func (x *acq) databaseOperators(ctx context.Context, wl *kamajik8s.Client) error
 		in.Status.DatabaseEngines = append(in.Status.DatabaseEngines, added...)
 	})
 }
+
+// shortDatabaseStops gives every CloudNativePG database the customers have the smartShutdownTimeout of database chart
+// 0.6.1, before an upgrade moves the operator or the backup plugin and so restarts them all. An existing database keeps
+// its chart, and an older one leaves CloudNativePG's default: 180 seconds without a new connection while open ones are
+// waited for. The operator reads the field when it stops an instance, so the patch restarts nothing, and ArgoCD does not
+// take it back: the older chart does not name the field. A value somebody else set stays.
+//
+// The operator admits every write to a Cluster. When it was down before the upgrade a refused patch does not hold the
+// run, which may be what repairs the operator.
+func (x *acq) shortDatabaseStops(ctx context.Context, wl *kamajik8s.Client) error {
+	const group, version, plural, chartDefault, seconds = "postgresql.cnpg.io", "v1", "clusters", 180, 5
+	dbs, err := wl.ListCRsAllNamespaces(ctx, group, version, plural, tenantSelector)
+	if kamajik8s.NotFound(err) { // no CRD, no database
+		return nil
+	}
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	for _, d := range dbs {
+		if v, ok := dig(d, "spec", "smartShutdownTimeout").(float64); ok && v != chartDefault {
+			continue
+		}
+		ns, name := str(d, "metadata", "namespace"), str(d, "metadata", "name")
+		_, err := wl.MergePatchCR(ctx, group, version, plural, ns, name, map[string]any{"spec": map[string]any{"smartShutdownTimeout": seconds}})
+		if err == nil || kamajik8s.NotFound(err) { // deleted since the list
+			continue
+		}
+		i := slices.IndexFunc(x.bom.Components, func(c Component) bool { return c.Name == "cnpg" })
+		if down := x.in.Status.TenantsDownBefore; i >= 0 && down != nil && slices.ContainsFunc(*down, func(s string) bool {
+			return strings.HasPrefix(s, "Operator "+x.bom.Components[i].Namespace+"/")
+		}) {
+			x.r.Log.Warn("platform run: the database operator was down before the upgrade, so its databases keep their long shutdown", "run", x.runID, "err", err)
+			return nil
+		}
+		return classify(CodeWorkloadUnreachable, fmt.Errorf("set the shutdown time of database %s/%s before its restart: %w", ns, name, err))
+	}
+	return nil
+}

@@ -1283,6 +1283,14 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		if d, ok := f.refuse["PATCH "+path]; ok {
+			w.WriteHeader(d.status)
+			answer(map[string]any{"message": d.message})
+			return
+		}
+		if spec, ok := body["spec"].(map[string]any); ok {
+			maps.Copy(cur["spec"].(map[string]any), spec)
+		}
 		if add, ok := dig(body, "metadata", "annotations").(map[string]any); ok { // annotations are merged, as the API server does
 			m := cur["metadata"].(map[string]any)
 			if m["annotations"] == nil {
@@ -1422,9 +1430,10 @@ func isCollection(path string) bool {
 
 // matches is a label selector of "k=v" and "k" terms.
 func matches(obj map[string]any, selector string) bool {
+	labels, _ := dig(obj, "metadata", "labels").(map[string]any)
 	for _, term := range strings.FieldsFunc(selector, func(r rune) bool { return r == ',' }) {
 		k, v, eq := strings.Cut(term, "=")
-		got, has := dig(obj, "metadata", "labels").(map[string]any)[k]
+		got, has := labels[k]
 		if !has || (eq && got != v) {
 			return false
 		}

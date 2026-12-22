@@ -1,11 +1,14 @@
 package dbaas
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"slices"
@@ -32,6 +35,7 @@ type K8sAPI interface {
 	DeleteSecret(ctx context.Context, ns, name string) error
 	ApplyApplication(ctx context.Context, app map[string]any) error
 	GetApplication(ctx context.Context, ns, name string) (map[string]any, error)
+	EndSync(ctx context.Context, ns, name, startedAt string) error
 	ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	DeleteApplication(ctx context.Context, ns, name string) error
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
@@ -284,6 +288,9 @@ var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConfl
 // cascades the rendered chart, LB Service included). The marker secret deliberately STAYS —
 // FinalizeOrphans (sync-driven) reaps it and the auth secret once the cascade has finished.
 // Idempotent; ownership-guarded like kamaji.
+//
+// ArgoCD starts the cascade only once no sync runs, and the first sync of a database that never gets healthy does not
+// end by itself (backups wait in a later sync wave), so a running one is ended.
 func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
@@ -296,8 +303,20 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 		if err := s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, dbID); err != nil {
 			return fmt.Errorf("dbaas: delete application: %w", err)
 		}
+		s.endSync(ctx, app, dbID)
 	}
 	return nil
+}
+
+// endSync ends the sync that app, as it was read, still runs. The caller's own write is stored by then, so a failure is
+// not the caller's: a change then waits for that sync, and a delete is tried again by the orphan sweep.
+func (s *Service) endSync(ctx context.Context, app map[string]any, dbID string) {
+	if digStr(app, "status", "operationState", "phase") != "Running" {
+		return
+	}
+	if err := s.api.EndSync(ctx, s.cfg.ArgoNamespace, dbID, digStr(app, "status", "operationState", "startedAt")); err != nil {
+		slog.WarnContext(ctx, "dbaas: the running sync was not ended, the change or the delete waits for it", "database", dbID, "error", err)
+	}
 }
 
 // FinalizeOrphans completes asynchronous database deletions for ONE project (teardown + tests);
@@ -367,7 +386,8 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 		if app != nil {
 			if dig(app, "metadata", "deletionTimestamp") != nil {
-				pending++ // delete cascade in flight
+				pending++                 // delete cascade in flight
+				s.endSync(ctx, app, dbID) // or held by a sync that DeleteDatabase did not see or could not end
 			}
 			continue // database alive (or deleting) — its marker is in use
 		}
@@ -897,7 +917,8 @@ func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine strin
 			"createdAt":  digStr(it, "metadata", "creationTimestamp"),
 			"startedAt":  digStr(it, "status", "startedAt"),
 			"finishedAt": digStr(it, "status", "stoppedAt"),
-			"error":      digStr(it, "status", "error"),
+			// Percona says why in stateDescription, CloudNativePG in error.
+			"error": cmp.Or(digStr(it, "status", "error"), digStr(it, "status", "stateDescription")),
 		})
 	}
 	// The API server lists by name, and the console shows only the first few. Its timestamps are
@@ -1004,6 +1025,11 @@ func (s *Service) lbHost(ctx context.Context, ns, svcName string) (string, error
 // field manager, so a partial apply is an ownership retraction — every owned field absent from
 // the patch is REMOVED and the api server rejects the result with 422 (or silently drops the
 // resources-finalizer). Hence the full metadata + spec re-apply.
+//
+// A sync that still runs is ended when the spec changed: the chart puts backups in a later sync wave than the database,
+// and while a sync waits for the database to be healthy ArgoCD does not read a newer spec. A size that fits would never
+// reach a database that is down because its size does not. Not for an unchanged spec: ArgoCD does not repeat an ended
+// sync of the same spec.
 func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func(app map[string]any) error) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
@@ -1035,7 +1061,15 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		}
 		meta["uid"], meta["resourceVersion"] = uid, rv
 	}
+	before, err := json.Marshal(app["spec"])
+	if err != nil {
+		return err
+	}
 	if err := mutate(app); err != nil {
+		return err
+	}
+	after, err := json.Marshal(app["spec"])
+	if err != nil {
 		return err
 	}
 	for _, k := range []string{"labels", "annotations", "finalizers"} {
@@ -1054,7 +1088,13 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	if s.cfg.Backup.PlatformManaged && errors.As(err, &apiErr) && apiErr.Status == 409 {
 		return ErrBackupConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(before, after) {
+		s.endSync(ctx, app, dbID)
+	}
+	return nil
 }
 
 // PatchDatabaseValues mutates the Application's helm values in place (RESIZE, SCALE_REPLICAS…):

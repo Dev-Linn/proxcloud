@@ -1,6 +1,7 @@
 package dbaas
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -51,6 +52,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 	}
 	ns := NamespaceFor(p.projectID)
 	var pods []map[string]any // the namespace's, read when the first database is not ready
+	var waits map[string]any  // smartShutdownTimeout by Cluster, read when the first database is on CloudNativePG
 	out := make([]cloud.CloudResource, 0, len(apps))
 	for _, app := range apps {
 		id := digStr(app, "metadata", "name")
@@ -90,6 +92,20 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			}
 			if msg := unschedulable(pods, PodNamePrefixFor(engine, id)); msg != "" {
 				d["status_message"] = msg
+			}
+		}
+		// How long a planned restart waits for open connections: the live value, because a platform upgrade sets it
+		// without a new chart. Best effort, once per project: absent means not known, and the console says 180.
+		if engine == EnginePostgreSQL || engine == EngineFerretDB {
+			if waits == nil {
+				waits = map[string]any{}
+				clusters, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
+				for _, c := range clusters {
+					waits[digStr(c, "metadata", "name")] = dig(c, "spec", "smartShutdownTimeout")
+				}
+			}
+			if v := cmp.Or(waits[id], waits[id+"-pg"]); v != nil { // ferretdb's Cluster is <id>-pg
+				data["database"].(map[string]any)["shutdown_wait_seconds"] = v
 			}
 		}
 		out = append(out, cloud.CloudResource{

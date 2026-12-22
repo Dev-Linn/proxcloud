@@ -132,6 +132,9 @@ func (k *dbKube) GetService(_ context.Context, _, name string) (map[string]any, 
 func (k *dbKube) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
+func (k *dbKube) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, errors.New("the Clusters cannot be read") // best effort: no row may be lost for it
+}
 
 // change edits the cluster as its operators and ArgoCD would, behind the portal's back, and forgets what was asked.
 func (k *dbKube) change(f func()) {

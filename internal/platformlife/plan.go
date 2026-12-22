@@ -589,7 +589,9 @@ const certManagerImpact = "cert-manager moves to the new chart version. ArgoCD a
 	"on the seed and on the platform cluster)."
 
 // cnpgPrimaryRestart is how CloudNativePG replaces the pods of one database, for the two rows that make it do so.
-const cnpgPrimaryRestart = "A database with one instance does not answer until its pod is back. One with more instances replaces its replicas first, " +
+const cnpgPrimaryRestart = "The run first sets on each database that a restart closes open connections after 5 seconds; without that a database " +
+	"with connected clients would be away for over three minutes. A database with one instance does not answer until its pod is back: 20 to 40 seconds " +
+	"on a test cluster, plus the pull of a new image and the time a volume takes. One with more instances replaces its replicas first, " +
 	"one at a time; then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until " +
 	"that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Open connections are cut and " +
 	"applications must reconnect. "

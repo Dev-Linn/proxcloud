@@ -395,6 +395,29 @@ func TestChartBarmanRecoverySource(t *testing.T) {
 	}
 }
 
+// CloudNativePG waits 180 seconds for open connections by default, and starts a backup before the restart that adds its
+// sidecar unless the backup is applied after the Cluster is healthy again (chart 0.6.1).
+func TestChartPlannedRestartAndFirstBackup(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backup = BackupConfig{Endpoint: "https://s3.example", Bucket: "b", AccessKey: "a", SecretKey: "s"}
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		values := BuildValues(cfg, chartSpec(engine, 1))
+		StampBackupRun(values, "20261222-010203")
+		got := map[string]any{}
+		for _, d := range renderChart(t, values) {
+			switch kind := digStr(d, "kind"); kind {
+			case "Cluster":
+				got[kind] = dig(d, "spec", "smartShutdownTimeout")
+			case "ObjectStore", "ScheduledBackup", "Backup":
+				got[kind] = digStr(d, "metadata", "annotations", "argocd.argoproj.io/sync-wave")
+			}
+		}
+		if want := (map[string]any{"Cluster": 5, "ObjectStore": "", "ScheduledBackup": "1", "Backup": "1"}); asJSON(t, got) != asJSON(t, want) {
+			t.Errorf("%s: %v, want %v", engine, got, want)
+		}
+	}
+}
+
 // A CloudNativePG Cluster of one instance carries no disruption budget (chart 0.5.2): its budget allows no eviction,
 // so a drain of its node would wait without limit. With more instances the budget stays (the key is absent).
 func TestChartSingleInstanceHasNoPDB(t *testing.T) {

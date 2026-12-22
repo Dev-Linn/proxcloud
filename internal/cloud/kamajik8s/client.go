@@ -496,6 +496,23 @@ func (c *Client) GetApplication(ctx context.Context, ns, name string) (map[strin
 	return c.get(ctx, fmt.Sprintf(pathApplications, ns), name)
 }
 
+// EndSync ends the sync of an Application that began at startedAt (status.operationState), as `argocd app
+// terminate-op` does. The patch tests both facts first, so a sync that is over, or a newer one, is left alone: the API
+// server then answers 422, which is no error here.
+func (c *Client) EndSync(ctx context.Context, ns, name, startedAt string) error {
+	const state = "/status/operationState/"
+	_, err := c.do(ctx, http.MethodPatch, fmt.Sprintf(pathApplications, ns)+"/"+url.PathEscape(name), nil, []any{
+		map[string]any{"op": "test", "path": state + "startedAt", "value": startedAt},
+		map[string]any{"op": "test", "path": state + "phase", "value": "Running"},
+		map[string]any{"op": "replace", "path": state + "phase", "value": "Terminating"},
+	}, "application/json-patch+json")
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+		return nil
+	}
+	return err
+}
+
 // ListApplications lists Applications in ns filtered by labelSelector.
 func (c *Client) ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	return c.list(ctx, fmt.Sprintf(pathApplications, ns), labelSelector)

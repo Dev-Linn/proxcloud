@@ -3,6 +3,8 @@ package platformlife
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -496,5 +498,64 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 	}
 	if _, in, _ := p.state.snapshot(); version(in, ClusterWorkload, op.Name) != op.Chart.Version {
 		t.Errorf("components %+v", in.Status.Components)
+	}
+}
+
+// An upgrade gives the customers' CloudNativePG databases the short shutdown before its first wave, because the waves
+// restart them all. Only an unset value or CloudNativePG's default is replaced, only on a database of the product, and
+// an apply that is no upgrade writes to none.
+func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
+	const clusters = "/apis/postgresql.cnpg.io/v1/namespaces/pc-db-1/clusters/"
+	put := func(p *platform) {
+		for name, timeout := range map[string]any{"unset": nil, "default": 180.0, "own": 60.0, "foreign": 180.0} {
+			c := meta(name, map[string]any{"app.kubernetes.io/managed-by": "proxcloud"})
+			c["metadata"].(map[string]any)["namespace"], c["spec"] = "pc-db-1", map[string]any{"instances": 0.0}
+			if timeout != nil {
+				c["spec"].(map[string]any)["smartShutdownTimeout"] = timeout
+			}
+			if name == "foreign" {
+				delete(c["metadata"].(map[string]any), "labels")
+			}
+			p.wl.put(clusters+name, c)
+		}
+	}
+	timeouts := func(p *platform) string {
+		var out []any
+		for _, name := range []string{"unset", "default", "own", "foreign"} {
+			out = append(out, dig(p.wl.obj(clusters+name), "spec", "smartShutdownTimeout"))
+		}
+		return fmt.Sprint(out...)
+	}
+	waves := func(p *platform) []string {
+		return slices.DeleteFunc(p.appliedRevisions(), func(r string) bool { return !strings.HasPrefix(r, ClusterName+"-") })
+	}
+	const before, after = "<nil> 180 60 180", "5 5 60 180"
+
+	p := newPlatform(t, RunApply)
+	put(p)
+	p.upTo(stageSeedPlatform)
+	if end := p.until(30); end != "complete" || timeouts(p) != before {
+		t.Fatalf("an apply that is no upgrade: %s, %s", end, timeouts(p))
+	}
+
+	p, _, _ = upgrading(t)
+	put(p)
+	broken := denial{http.StatusInternalServerError, "failed calling webhook"}
+	p.wl.refuse = map[string]denial{"PATCH " + clusters + "unset": broken}
+	if end := p.until(3); end != "defer:retry_workload_platform" || len(waves(p)) != 0 || !strings.Contains(p.stage(stageWorkloadPlatform).Message, "pc-db-1/unset") {
+		t.Fatalf("a patch that fails: %s, applied %v: %+v", end, waves(p), p.stage(stageWorkloadPlatform))
+	}
+	p.wl.refuse = nil
+	if end := p.until(30); end != "complete" || timeouts(p) != after || len(waves(p)) == 0 {
+		t.Fatalf("the upgrade: %s, %s, applied %v: %+v", end, timeouts(p), waves(p), p.stage(stageWorkloadPlatform))
+	}
+
+	// The operator admits the patch: one that was down before the upgrade must not keep the run from repairing it.
+	p, _, _ = upgrading(t)
+	put(p)
+	tenants{p}.cnpg(0)
+	p.wl.refuse = map[string]denial{"PATCH " + clusters + "unset": broken, "PATCH " + clusters + "default": broken}
+	if end := p.until(30); end != "complete" || timeouts(p) != before {
+		t.Fatalf("with the operator down before: %s, %s: %+v", end, timeouts(p), p.stage(stageWorkloadPlatform))
 	}
 }

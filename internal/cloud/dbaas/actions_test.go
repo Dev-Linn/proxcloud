@@ -567,6 +567,17 @@ func TestListBackups(t *testing.T) {
 		got[0]["name"] != "cron-pc-d-mine-proxcloud-20261220020000-abcde" || got[0]["phase"] != "Succeeded" {
 		t.Fatalf("mysql list = %v (%v), want this database's scheduled backup only", got, err)
 	}
+	// Why a run failed: CloudNativePG says it in error, Percona in stateDescription.
+	mine["status"] = map[string]any{"phase": "failed", "error": "no space left"}
+	failed := mysqlBackup("pc-d-mine-ondemand-2", "pc-d-mine", "Failed")
+	failed["status"].(map[string]any)["stateDescription"] = "storage not found"
+	api.crs["perconaservermysqlbackups"] = map[string]map[string]any{key(ns, "a"): failed}
+	for engine, want := range map[string]string{EnginePostgreSQL: "no space left", EngineMySQL: "storage not found"} {
+		got, err := svc.ListBackups(context.Background(), "p1", "pc-d-mine", engine)
+		if err != nil || got[len(got)-1]["error"] != want {
+			t.Errorf("%s: %v (%v), want the reason %q", engine, got, err, want)
+		}
+	}
 	// Newest first: the console shows the first ten, and "cron-…" sorts before "<id>-ondemand-…" by name.
 	runs := map[string]map[string]any{}
 	add := func(name, created string) {

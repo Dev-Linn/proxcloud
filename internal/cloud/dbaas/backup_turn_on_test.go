@@ -175,6 +175,35 @@ func TestPlatformBackupTurnedOnEveryEngine(t *testing.T) {
 	}
 }
 
+// The restart that adds the sidecar brings postgresql and ferretdb to the provider's chart, whose first backup waits for
+// that restart. The other engines keep their pin (a newer chart can restart them), and no pin goes back.
+func TestPlatformBackupTurnOnChartPin(t *testing.T) {
+	for _, tc := range []struct{ engine, version, pin, provider, want string }{
+		{EnginePostgreSQL, "17", "0.5.3", "0.6.1", "0.6.1"},
+		{EngineFerretDB, "2.7", "0.5.3", "0.6.1", "0.6.1"},
+		{EnginePostgreSQL, "17", "0.6.2", "0.6.1", "0.6.2"},
+		{EngineMariaDB, "11.8", "0.5.3", "0.6.1", "0.5.3"},
+		{EngineMySQL, "8.4", "0.5.3", "0.6.1", "0.5.3"},
+	} {
+		api, spec := newFakeAPI(), testSpec(tc.engine, tc.version)
+		svc := olderDatabase(t, api, spec)
+		svc.cfg.ChartVersion = tc.provider
+		pin := func() map[string]any {
+			return dig(api.apps[key(svc.cfg.ArgoNamespace, spec.ID)], "spec", "source").(map[string]any)
+		}
+		pin()["targetRevision"] = tc.pin
+		for range 2 { // turned on, then a schedule change of a wired database
+			if err := svc.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: DefaultBackupSchedule}); err != nil {
+				t.Fatal(err)
+			}
+			if got := pin()["targetRevision"]; got != tc.want {
+				t.Errorf("%s from %s with %s offered: %v, want %s", tc.engine, tc.pin, tc.provider, got, tc.want)
+			}
+			svc.cfg.ChartVersion = "0.9.0"
+		}
+	}
+}
+
 // Turning backups on never moves a database from another store and never wires another Application.
 func TestPlatformBackupTurnOnRefusesOthers(t *testing.T) {
 	for _, fault := range []string{"operator store", "disabled block", "null block", "unknown marker", "other engine", "other chart", "other version"} {

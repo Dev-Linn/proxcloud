@@ -32,6 +32,8 @@ spec:
   # restarts on another node of the group. More instances keep their budget.
   enablePDB: false
   {{- end }}
+  # As in templates/postgresql/cluster.yaml. Here the frontend itself keeps a pool of connections.
+  smartShutdownTimeout: 5
   imageName: {{ include "database-cluster.ferretdbPostgresImage" . }}
   # The postgres user in the FerretDB image is uid/gid 999 (it is built on the
   # official postgres image), NOT the 26/26 CNPG assumes for its OWN images.

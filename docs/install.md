@@ -110,8 +110,10 @@ controller, no reports to the vendor, and a defragmentation of etcd on Sundays
 **CloudNativePG 0.29.2** (`cnpg_chart`) is on both clusters. `make upgrade` moves it on the management cluster, where
 the new operator restarts the portal's own database; the next `make install` moves it on the services cluster,
 where it restarts every PostgreSQL and FerretDB database of the tenants
-([managed-services.md](managed-services.md#a-database-operator-move)). Run each in a quiet hour.
-**No drill covers this path.**
+([managed-services.md](managed-services.md#a-database-operator-move)). Stages 40 and 50 first shorten the shutdown of
+each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a restart), so each is away for about half a minute
+and not for over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
+`WARNING`. Run each in a quiet hour. **No drill covers this path.**
 
 ## Options
 

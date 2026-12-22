@@ -99,6 +99,21 @@
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars: {manifest: "{{ secrets_manifest }}", apply_name: secrets, apply_no_log: true}
 
+    # A new CloudNativePG restarts the portal's database, and one of an app chart before 0.17 waits 180 seconds for the
+    # portal's own connections to end, refusing new ones. This restarts nothing. An operator that is down refuses it, and
+    # the next task may be what repairs that.
+    - name: Let the portal's database restart within seconds
+      when: "'clusters.postgresql.cnpg.io' in (pc_migration_crds.stdout | from_json)['items'] | map(attribute='metadata.name') | list"
+      ansible.builtin.shell: |
+        set -o pipefail
+        k3s kubectl -n {{ ns }} get clusters.postgresql.cnpg.io -l app.kubernetes.io/component=postgresql \
+          -o jsonpath='{range .items[?(@.spec.smartShutdownTimeout==180)]}{.metadata.name}{"\n"}{end}' |
+          xargs -r -I NAME k3s kubectl -n {{ ns }} patch clusters.postgresql.cnpg.io NAME --type merge -p '{"spec":{"smartShutdownTimeout":5}}'
+      args: {executable: /bin/bash}
+      register: pc_db_stop
+      changed_when: pc_db_stop.stdout | length > 0
+      ignore_errors: true
+
     - name: Apply the operator Applications
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars: {manifest: "{{ apps_operators }}", apply_name: operators}

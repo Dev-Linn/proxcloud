@@ -32,6 +32,10 @@ spec:
   # restarts on another node of the group. More instances keep their budget.
   enablePDB: false
   {{- end }}
+  # A planned restart closes open connections after 5 seconds (then `pg_ctl -m fast`: open transactions roll back,
+  # nothing committed is lost). CloudNativePG's default is 180: a smart shutdown refuses new connections and waits that
+  # long for pooled ones, which never end. The operator reads a change without a restart.
+  smartShutdownTimeout: 5
   imageName: {{ include "database-cluster.image" . }}
   enableSuperuserAccess: {{ .Values.postgresql.superuserAccess | default false }}
   {{- if or (gt (int .Values.instances) 1) .Values.scheduling.nodeSelector .Values.scheduling.tolerations }}

@@ -110,6 +110,17 @@ up argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version "$ARGOCD_VERSION" -
   --set 'configs.params.server\.insecure=true'
 
 log database operators
+# A new operator or backup plugin restarts every PostgreSQL and FerretDB database. A database of a chart before 0.6.1 has
+# CloudNativePG's default smartShutdownTimeout: 180 seconds without a new connection while open ones are waited for. This
+# restarts nothing. An operator that is down refuses it, and the upgrade below may be what repairs that.
+if kubectl get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
+  kubectl get clusters.postgresql.cnpg.io -A -l app.kubernetes.io/managed-by=proxcloud \
+    -o jsonpath='{range .items[?(@.spec.smartShutdownTimeout==180)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' |
+    while read -r ns name; do
+      kubectl -n "$ns" patch clusters.postgresql.cnpg.io "$name" --type merge -p '{"spec":{"smartShutdownTimeout":5}}' ||
+        echo "WARNING: database $ns/$name can be away for over three minutes when it restarts"
+    done
+fi
 up cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_VERSION" -n cnpg-system --create-namespace
 kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$BARMAN_PLUGIN_VERSION/manifest.yaml"
 

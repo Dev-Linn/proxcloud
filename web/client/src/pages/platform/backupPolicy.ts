@@ -11,6 +11,14 @@ const managedDefaultDays = 7
 export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string }
 export type BackupEdit = { enabled: true; schedule: string; retentionDays?: number }
 
+// From database chart 0.6.1 on, the first backup of an engine on CloudNativePG waits for the restart that adds the backup
+// sidecar. On an older chart it starts before it and fails.
+export const firstBackupWaits = (engine?: string, chart?: string) =>
+  (engine === "postgresql" || engine === "ferretdb") && (chart ?? "").localeCompare("0.6.1", undefined, { numeric: true }) >= 0
+// How long a planned restart on CloudNativePG waits for open connections: the live value, or the operator's default.
+export const closesConnections = (wait: unknown) =>
+  `Open connections are closed after ${typeof wait === "number" ? wait : 180} seconds, and no new ones are accepted in the meantime.`
+
 // Old rows can omit the service or region. Do not guess when more than
 // one location fits, or when the service is no longer attached.
 export function backupLocation(resource: CloudResource, locations: Location[]): CloudScope | undefined {

@@ -142,7 +142,14 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 			}
 			annotations[backupPolicyAnnotation] = platformBackupPolicy
 			values := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
-			values["backup"] = backupValues(s.cfg, digStr(values, "engine"), dbID, projectID, on)
+			engine := digStr(values, "engine")
+			values["backup"] = backupValues(s.cfg, engine, dbID, projectID, on)
+			// The sidecar restarts these two anyway, so they take the provider's chart if it is newer: an older one starts
+			// the first backup before that restart, and it fails. The other engines keep their pin: a newer chart can restart them.
+			src := dig(app, "spec", "source").(map[string]any)
+			if pin := digStr(src, "targetRevision"); (engine == EnginePostgreSQL || engine == EngineFerretDB) && ValidateUpgradePath(pin, s.cfg.ChartVersion) == nil {
+				src["targetRevision"] = s.cfg.ChartVersion
+			}
 			return nil
 		}
 		block, err := s.platformBackupBlock(app, projectID, dbID)
