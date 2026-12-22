@@ -172,10 +172,10 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 	return saved, err
 }
 
-// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet, or not configured: a 202 answers
-// before the clone, so creates sent one after the other would all take the node the first one found the emptiest, and
-// several members of a strict spread group one node. Each counts on the node it was placed on, as PlaceReplicas counts
-// its picks. A read that fails counts none (the creates sent together before the jobs existed never counted either).
+// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet, or not configured:
+// a 202 answers before the clone, so creates sent one after the other would all take the node the first one found the
+// emptiest, and several members of a strict spread group one node. Each counts on the node it was placed on, as
+// PlaceReplicas counts its picks. A read that fails counts none (the creates sent together before the jobs existed never counted either).
 // ponytail: CPU, memory and spread group; a queued disk is not taken off its storage's free space.
 func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, serviceID string, vms []pve.ClusterResource) []pve.ClusterResource {
 	if h.serverBuilds == nil {
@@ -186,7 +186,9 @@ func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, service
 		slog.Warn("pve create: read the queued creates for placement", "serviceId", serviceID, "err", err)
 		return nil
 	}
-	// A clone has the template's size and no spread group until the write that also gives it its created stamp.
+	// A clone has the template's size and no spread group until the write that also gives it its created stamp. The list
+	// shows the stamp and the group at once; the listed CPU and memory can lag them by one status round of the node
+	// (about 10 s), for which the create counts with the template's size.
 	configured := map[int]bool{}
 	for _, vm := range vms {
 		configured[vm.VMID] = pve.CreatedStamp(vm.Tags) != ""

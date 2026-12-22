@@ -1257,8 +1257,10 @@ server behind (`internal/cloud/pve/building.go`):
 
 **A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
 name before the clone, the clone's vmid once PVE accepted it, and the VM's SMBIOS uuid once the clone's task is done
-(until then the vmid can still turn out to be another create's, and the create counts on its node for placement beside
-whatever VM is listed under that number, until its own VM has its size and spread group). The process that runs it renews its lease while it
+(until then the vmid can still turn out to be another create's). For placement the create counts on its node beside
+whatever VM is listed under that number, until its own VM is listed with its created stamp, and with it its spread
+group. The CPU and memory Proxmox lists for the VM can lag the stamp by one status round (about 10 seconds): for that
+long the node looks emptier than it is. The process that runs it renews its lease while it
 builds (each renewal bounded by a third of the lease), and stops the build two thirds of a lease after the last
 renewal that held, or as soon as one finds the lease lost: before another process may take the job. At a stop the
 process cancels its builds and waits for them to undo what they made, within the shutdown grace. Once the lease has
