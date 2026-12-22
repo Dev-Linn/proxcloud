@@ -102,7 +102,7 @@ func (in *Installation) ObjectStoreBlocked() bool {
 
 // errStoreRemove is ErrObjectStorePreserved for a Remove, with what the operator can do.
 var errStoreRemove = fmt.Errorf("%w. A Remove deletes the disks of both stores: every bucket, object and database backup in them. "+
-	"Copy what you need first, then start the Remove through the API with deleteData %q", ErrObjectStorePreserved, DeleteDataApproval)
+	"Copy what you need first, then start the Remove again with the approval (deleteData) %q", ErrObjectStorePreserved, DeleteDataApproval)
 
 // storeRefusal is why a run of kind may not start or go on without the operator's deleteData approval, or nil. StartRun
 // and every acquisition of the runner ask it. A Remove deletes every recorded volume, so any store record at all

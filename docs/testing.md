@@ -83,8 +83,10 @@ reach. Representative areas (one file each, `test/integration/`):
 
 Each frontend has `npm run build`, `npm run lint` and Playwright scripts; use
 `npm ci` with its lockfile. Hosted `test:smoke` opens the built sign-in surface and
-checks runtime errors. It does **not** prove authenticated client/admin workflows,
-external IdP setup, payment delivery or PVE resource lifecycle.
+checks runtime errors; the admin console's also walks object storage on **Managed
+services** (settings, Check, apply, upgrade, Remove) against the mock app. It does
+**not** prove authenticated client/admin workflows, external IdP setup, payment delivery
+or PVE resource lifecycle.
 
 The local Playwright suites (`test:e2e`, `test:a11y`, `shots`) run against the mock
 app (`npm run dev:mock`). The screenshot and axe matrices open every entry of

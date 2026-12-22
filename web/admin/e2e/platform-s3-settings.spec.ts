@@ -39,8 +39,8 @@ test("the platform install settings show the managed S3 form and send an enabled
   await ui.getByLabel("TLS Secret", { exact: true }).fill("s3-tls")
   await expect(ui.getByRole("alert")).toHaveCount(0)
   await page.getByRole("button", { name: "Save settings" }).click()
-  // This build cannot enable a pair: the API refuses with 409 object_store_preserved, shown in the page's save error.
-  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("cannot manage or remove recorded object storage")
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  await expect(box).toBeChecked()
   const saves = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
   expect(saves).toHaveLength(1)
   expect(saves[0].body.spec.objectStore).toEqual({
@@ -131,7 +131,8 @@ test("a stored disabled pair can be switched on again with its stored values and
   await ui.getByRole("checkbox", { name: switchName }).check()
   await expect(ui.getByText("Stored hostname:", { exact: false })).toHaveCount(0)
   await page.getByRole("button", { name: "Save settings" }).click()
-  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toBeVisible()
+  // The API keeps a block it stored as disabled: 409 object_store_preserved, shown in the page's save error.
+  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("existing stores must be preserved")
   const [saved] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
   expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true, tls: { mode: "internal" } })
 })

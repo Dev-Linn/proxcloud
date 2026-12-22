@@ -7,6 +7,7 @@
 // running | waiting (stage 4 is trying again) | failed | dead (the run's job died: the stored phase stays applying) |
 // ready | previous (ready, installed by the release before this one: the plan names a newer release and why this one does not move the platform to it) |
 // upgrade (the same, and the move is allowed: the plan lists it, the run wants the typed confirmation) |
+// upgradestore (the same, and the release before this one has the object stores already, as 0.16.0 has: every other preset's has none, as every release before it) |
 // upgradek3s (the same, and the move also replaces the seed's k3s: the plan blocks with seed_backup_missing until the apply says seedBackupTaken) |
 // upgradek8s (the same, and the move names the next Kubernetes patch: the plan has two parts, the platform part blocked by node_image_missing until the seed part has run) |
 // replace (the same, with an unfinished upgrade toward the release of an earlier ProxCloud: the plan also offers the move to this one's in its place) |
@@ -38,7 +39,8 @@ const PROGRESS: Record<string, string> = {
 }
 const SERVICE = "svc-proxmox-01"
 
-const preset = typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("mock-platform") ?? "")
+const asked = typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("mock-platform") ?? "")
+const preset = asked === "upgradestore" ? "upgrade" : asked
 
 // "Publish on all nodes" per "<provider>/<digest>": the step each node is at (handlers/setup.ts moves it). It lives
 // here because this module is loaded first and reads it when a run registers the providers.
@@ -77,18 +79,24 @@ const OBJECT_STORE: Shape = {
   tls: { mode: true, acmeEmail: true },
 }
 const PRESERVED = "object_store_preserved"
-const STORE_MESSAGE = "This build cannot manage or remove recorded object storage."
+const STORE_MESSAGE = "managed object storage was left as it is: existing stores must be preserved"
+const DELETE_DATA = "delete the data"
+const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
+const storeRecords = (row: Doc) => !!(row.status.storeClaims || row.status.components?.some((c: Doc) => isStore(c.name)) || row.status.volumes?.some((v: Doc) => isStore(v.component)))
+// Installation.ObjectStoreBlocked: an enabled pair is installed and applied like the rest, unless its claim journal
+// has a claim that was sent and never confirmed; records without an enabled pair block.
 function storeBlocked(row: Doc) {
-  const store = (name: string) => name === "objectstore" || name === "objectstore-internal"
-  return row.spec.objectStore?.enabled || row.status.components?.some((c: Doc) => store(c.name)) || row.status.volumes?.some((v: Doc) => store(v.component))
+  const claims = row.status.storeClaims
+  if (row.spec.objectStore?.enabled) return !!claims && [claims.tenant, claims.internal].some((c) => !c?.sent || !c.uid || !c.resourceVersion)
+  return storeRecords(row)
 }
 
-// As in Spec.PreserveObjectStore, the saved block wins over a disabled form's
-// defaults. Reject any attempt to activate, change or retire an enabled pair.
+// As Spec.PreserveObjectStore: a save may add the block, enabled or not. After that it never switches the pair on or
+// off (off takes an approval this page does not send) and changes the tls sub-object of an enabled one only.
 function preserveStores(spec: Doc, old?: Doc) {
   const request = spec.objectStore
-  if (request && (Boolean(old?.enabled) !== Boolean(request.enabled) ||
-    (old?.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && old[k] !== request[k])))) {
+  if (old && request && (Boolean(old.enabled) !== Boolean(request.enabled) ||
+    (old.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && old[k] !== request[k])))) {
     throw fail(409, PRESERVED, STORE_MESSAGE)
   }
   if (old) {
@@ -98,8 +106,8 @@ function preserveStores(spec: Doc, old?: Doc) {
     if (tls) spec.objectStore.tls = tls
     return
   }
-  if (request) spec.objectStore = { enabled: false }
-  else delete spec.objectStore
+  if (!request) delete spec.objectStore
+  else if (!request.enabled) spec.objectStore = { enabled: false }
 }
 
 const INSTALLATION: Shape = {
@@ -165,6 +173,11 @@ const functionsBuilt = preset === "functionsready" || preset === "functionson"
 if (sandboxesOffered) {
   bom.components.splice(bom.components.length - 1, 0, { name: "sandbox", cluster: "workload", wave: 3, group: "", feature: "sandbox", chart: { version: functionsOffered ? "0.2.0" : "0.1.0", digest: "sha256:8899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677" } } as any)
 }
+// Object storage as in deploy/platform/platform-bom.yaml: this release's BOM has the stores and their gateway. A platform
+// on the BOM before it has them only after its upgrade, unless the preset says that release had them too.
+const STORES = [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", "0.1.0"]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
+  ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
+for (const b of asked === "upgradestore" ? [bom, previous] : [bom]) b.components.splice(b.components.length - 1, 0, ...STORES)
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
 const SELF_API_URL = "https://cloud.example.org"
@@ -228,6 +241,11 @@ function tick(run: Doc): Doc {
     if (i > at) break
     Object.assign(s, { startedAt: t(i), deadline: t(i + 1800), progress: PROGRESS[s.id] })
     if (s.id === "validate") s.items = checks(in_).map((c) => ({ id: c.id, state: c.status, message: c.message }))
+    if (s.id === "validate" && storeMissing(in_)) {
+      Object.assign(s, { state: "failed", finishedAt: t(i + 1), code: "preflight_failed", message: "Failed checks: object-store." })
+      end("failed", "failed", s.code, s.message)
+      return run
+    }
     if (s.id === "seed-vm") s.receipt = { vmid: 9100, name: `pc-seed-${in_.id}`, generation: 1 }
     if (s.id === run.failAt) {
       Object.assign(s, { state: "failed", finishedAt: t(i + 1), retries: 3, code: "seed_api_unreachable", message: `The seed's API at ${in_.spec.seed.address}:6443 did not answer in time: dial tcp: i/o timeout.` })
@@ -274,6 +292,18 @@ function settleDead(in_: Doc) {
   }
 }
 
+// What an apply records of an enabled pair: the components of the feature, a volume of each store, the complete claim
+// journal and the certificate mode it applied.
+function storesBuilt(in_: Doc) {
+  const claim = (n: number) => ({ sent: true, uid: `00000000-0000-4000-8000-00000000000${n}`, resourceVersion: String(1000 + n) })
+  const mode = in_.spec.objectStore.tls?.mode || "internal"
+  Object.assign(in_.status, {
+    storeClaims: { tenant: claim(1), internal: claim(2) },
+    volumes: ["objectstore", "objectstore-internal"].map((name, i) => ({ component: name, pvc: `${name}/data`, handle: `lab/pve1/local-zfs/vm-9999-pvc-${i}` })),
+    objectStore: { tlsMode: mode, ...(mode === "internal" ? { tlsCa: "-----BEGIN CERTIFICATE-----\nMIIBmockStoreCA\n-----END CERTIFICATE-----\n", tlsCaSum: "c4".repeat(32) } : {}) },
+  })
+}
+
 function ready(in_: Doc) {
   const provider = (kind: string, label: string) => {
     let svc = db.services.find((s) => s.config?.platformInstallationId === in_.id && s.config?.provider === kind)
@@ -293,11 +323,12 @@ function ready(in_: Doc) {
   }
   offerVersion(in_, k8s)
   Object.assign(in_.status, {
-    phase: "ready", bom: bomRef,
+    phase: "ready", bom: in_.status.bom ?? bomRef, // an apply without a target stays on the installed release; tick moves an upgrade
     clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
-    components: bom.components.map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
+    components: bom.components.filter((c) => in_.spec.objectStore?.enabled || !STORES.some((s) => s.name === c.name)).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
     providers: { kubernetes: k8s, database: dbs },
   })
+  if (in_.spec.objectStore?.enabled) storesBuilt(in_)
   // Stage 9 records where the platform cluster's ArgoCD answers, and clears it with the block.
   const argo = in_.spec.access?.argocd
   if (argo) Object.assign(in_.status, { argocdUrl: `https://${argo.address}`, argocdSources: argo.sources })
@@ -349,6 +380,9 @@ function offerVersion(in_: Doc, serviceId: string) {
   return { version: bom.kubernetes.version, line, missing, offered, versions }
 }
 
+// Preflight.objectStoreChecks reads the installed BOM, also while an upgrade runs.
+const storeMissing = (in_: Doc) => !!in_.spec.objectStore?.enabled && in_.status.bom?.sha256 === previous.sha256 && !previous.components.some((c) => c.name === "objectstore")
+
 function checks(in_: Doc): Doc[] {
   const sec = mockPlatform.secrets[in_.id] ?? {}
   const both = !!sec.capi && !!sec.csi
@@ -376,6 +410,9 @@ function checks(in_: Doc): Doc[] {
     row("boot-store", true, `The boot store ${in_.spec.storage.boot} exists and takes disk images.${both ? " It holds no disk of a VM that is not the platform's." : " Whether it also holds other VMs' disks is read once the token csi@pve!csi is stored."}`, ""),
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
     row("images", true, "Neither BOM image is on the blocklist.", ""),
+    ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
+    ...(storeMissing(in_) ? [{ id: "object-store", status: "fail", message: "The BOM declares no object store route: platform: S3 needs the gateway and both object stores" }] : []),
+    ...(storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : []),
     // FunctionsPortalCheck: present while the settings ask for functions.
     ...(in_.spec.sandbox?.functions?.enabled ? [row("functions-portal", true, `sandbox-proxy can verify the portal's certificate at ${in_.spec.sandbox.functions.portalURL} with the system's roots and spec.sandbox.functions.portalCA.`, "")] : []),
   ]
@@ -521,7 +558,7 @@ on("GET /admin/platform/installations/:id", ({ params, query }) => {
   if (in_.status.phase !== "ready") return { data: { ...view(in_), live: { phase: in_.status.phase, components: [] } } }
   if (preset === "unread") throw new ApiError(500, 500, "The installation's secrets could not be read")
   if (preset === "silent") return { data: { ...view(in_), live: { phase: "degraded", components: [], code: "seed_api_unreachable", error: "The seed's API at https://10.90.0.5:6443 does not answer. The record still says ready: nothing stores this state. The platform cluster and what runs on it keep running, but an apply or a Remove waits on the seed and then fails. Check that seed VM 9100 runs on pve1 and open its console (qm terminal 9100): the guide's section 'When the seed does not answer' has the steps." } } }
-  const components = bom.components.map((c) => ({ name: c.name, cluster: c.cluster, sync: "Synced", health: "Healthy" }))
+  const components = (in_.status.components as Doc[]).map((c) => ({ name: c.name, cluster: c.cluster, sync: "Synced", health: "Healthy" }))
   if (preset === "degraded") Object.assign(components[2], { sync: "OutOfSync", health: "Progressing" })
   return { data: { ...view(in_), live: { phase: preset === "degraded" ? "degraded" : "ready", components } } }
 })
@@ -689,7 +726,7 @@ on("POST /admin/platform/installations/:id/kubernetes-version", ({ params }) => 
 
 on("POST /admin/platform/installations/:id/preflight", ({ params }) => {
   const in_ = find(params.id)
-  const rows = storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : checks(in_)
+  const rows = checks(in_)
   return { data: { ok: rows.every((c) => c.status !== "fail"), checks: rows } }
 })
 
@@ -795,10 +832,13 @@ on("POST /admin/platform/installations/:id/runs", ({ params, opts }) => {
   const in_ = find(params.id)
   if (preset === "norunner") throw fail(409, "platform_disabled", "Runs need the platform runner: set PROXCLOUD_PLATFORM_ENABLED=true and PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true")
   const b = (opts.body ?? {}) as Doc
-  strict(b, { kind: true, confirm: true, targetBom: true, seedBackupTaken: true, part: true })
+  strict(b, { kind: true, confirm: true, targetBom: true, seedBackupTaken: true, part: true, deleteData: true })
   if (b.part !== undefined && b.part !== "seed") throw fail(400, "bad_part", 'bad_part: part must be "seed" or empty')
   if (b.kind !== "apply" && b.kind !== "remove") throw fail(400, "invalid_kind", "kind is apply or remove")
-  if (storeBlocked(in_)) throw fail(409, PRESERVED, STORE_MESSAGE)
+  if (b.deleteData && b.deleteData !== DELETE_DATA) throw fail(400, "invalid_delete_data", 'deleteData must be "delete the data": the operator\'s confirmation that the data of a removed or switched-off stateful feature may be deleted, after a backup of their own')
+  // A Remove deletes whatever stores are recorded, so it needs the approval for any. The approval also opens an apply
+  // whose settings switched the pair off; the console starts none, so the mock refuses it.
+  if (b.kind === "remove" ? storeRecords(in_) && !b.deleteData : storeBlocked(in_)) throw fail(409, PRESERVED, STORE_MESSAGE)
   // An apply that names this release as its target is an upgrade: allowed as the plan says, with the plan's phrase.
   // The platform part of an upgrade that replaces machines continues a started upgrade and still takes its phrase.
   const continues = preset === "upgradek8s" && b.kind === "apply" && !b.targetBom && !!in_.status.targetBom && !in_.rollBegun

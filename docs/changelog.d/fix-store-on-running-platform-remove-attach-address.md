@@ -3,8 +3,8 @@
 - **Do not use Remove on a `v0.16.0` platform with object storage before the portal is upgraded.** `v0.16.0` deletes
   the disks of both stores, with every bucket, object and database backup, without the `deleteData` approval its
   documentation asks for. The upgrade itself changes nothing on the platform. After it a Remove of such a platform is
-  `409 object_store_preserved` unless the API request carries `deleteData: "delete the data"`; the admin page does not
-  send it. A Remove that `v0.16.0` started and the new portal resumes stops with the same code before it deletes
+  `409 object_store_preserved` unless the request carries `deleteData: "delete the data"`; the admin page asks for the
+  phrase and sends it. A Remove that `v0.16.0` started and the new portal resumes stops with the same code before it deletes
   anything more: start it again with the approval if the data may go.
 - **Object storage enabled on a platform that already runs is now attached to projects.** The first apply that
   registers its provider applies `spec.tenants.attach`; with `all`, every existing project gets it. The other

@@ -30,7 +30,8 @@ npx playwright install --only-shell chromium
 npm run test:smoke
 ```
 
-`test:smoke` opens the built login surface and checks for runtime errors; it is not
+`test:smoke` is the set CI runs. It opens the built login surface and checks for
+runtime errors, and runs `e2e-smoke/*.mock.spec.ts` against the mock app; it is not
 an authenticated admin acceptance test. `test:e2e`, `test:a11y` and `shots` are
 separate Playwright tasks and may need their configured environment. See
 [Testing](../../docs/testing.md).

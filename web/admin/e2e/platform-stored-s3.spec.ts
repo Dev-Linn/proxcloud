@@ -57,12 +57,13 @@ test("only actual stored values are shown and settings never write the pair", as
   for (const value of ["212 GiB", "37 GiB", "s3.previous.example.org", "std"]) await expect(saved).toContainText(value)
   await expect(saved.locator("input,button,select,textarea,a")).toHaveCount(0)
   await expect(saved).not.toContainText("old-gateway-tls")
-  await expect(page.getByRole("button", { name: "Apply this release" })).toBeDisabled()
-  await expect(page.getByRole("button", { name: "Apply this release" })).toHaveAccessibleDescription(/Keep the saved settings/)
-  await expect(page.getByRole("button", { name: "Remove managed services" })).toBeDisabled()
+  // An enabled pair is no refusal: the server applies and removes such an installation.
+  await expect(saved).not.toContainText("blocked")
+  await expect(page.getByRole("button", { name: "Apply this release" })).toBeEnabled()
+  await expect(page.getByRole("button", { name: "Remove managed services" })).toBeEnabled()
   await saveUnrelated(page, pair)
   await expect(saved).toContainText("212 GiB")
-  await expect(page.getByText(/This change is saved but cannot be applied/)).toBeVisible()
+  await expect(page.getByText(/That is not applied yet: press “Apply this release”/)).toBeVisible()
 })
 
 test("an explicitly disabled draft gets no display defaults", async ({ page }) => {
@@ -77,13 +78,14 @@ test("an explicitly disabled draft gets no display defaults", async ({ page }) =
 })
 
 for (const source of ["component", "volume"] as const) {
-  test(`a retained ${source} blocks actions without an enabled pair`, async ({ page }) => {
+  test(`a retained ${source} without an enabled pair blocks an apply and says why`, async ({ page }) => {
     const stored = source === "component" ? undefined : { enabled: false }
     await open(page, stored, source, "failed")
     await expect(panel(page)).toContainText("Recorded storage resources")
     await expect(panel(page)).not.toContainText(/private-handle|internal\/data|100 GiB/)
     await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeDisabled()
-    await expect(page.getByRole("button", { name: "Remove managed services" })).toBeDisabled()
+    await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveAccessibleDescription(/Install, Apply and Retry are blocked.*Keep the saved settings/)
+    await expect(page.getByRole("button", { name: "Remove managed services" })).toBeEnabled() // with the approval
     await expect(page.getByRole("button", { name: "Install", exact: true })).toBeDisabled()
     await saveUnrelated(page, stored)
   })
@@ -92,12 +94,12 @@ for (const source of ["component", "volume"] as const) {
 test("a partial record blocks an upgrade and explains a failed check without suggesting a retry", async ({ page }) => {
   await open(page, undefined, "volume", "upgrade")
   const refusal = page.getByRole("alert").filter({ hasText: "This release cannot be applied" })
-  await expect(refusal).toContainText("Keep the saved settings and volume records intact")
+  await expect(refusal).toContainText("Keep the saved settings and the records intact")
   await expect(page.getByRole("button", { name: /^Upgrade to release/ })).toHaveCount(0)
   await page.getByRole("button", { name: "Check", exact: true }).click()
   const advice = page.getByRole("list", { name: "What to do for each failed check" })
   await expect(advice.getByRole("listitem")).toHaveCount(1)
-  await expect(advice).toContainText("Keep the saved settings and volume records intact")
+  await expect(advice).toContainText("Keep the saved settings and the records intact")
   expect(await calls(page, "POST", /\/runs$/)).toHaveLength(0)
 })
 
@@ -120,11 +122,11 @@ test("another session's saved pair appears on revision conflict without replayin
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByText("Someone else changed these settings")).toBeVisible()
   await expect(panel(page)).toContainText("212 GiB")
-  await expect(page.getByRole("button", { name: "Install", exact: true })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled()
   expect(await calls(page, "PUT", /\/admin\/platform\/installations\//)).toHaveLength(1)
 })
 
-test("the mock preserves a null PUT and refuses edits or removal before starting a run", async ({ page }) => {
+test("the mock preserves a null PUT and refuses edits, and a removal of recorded stores without the approval", async ({ page }) => {
   await open(page, pair)
   const result = await page.evaluate(async () => {
     const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
@@ -136,11 +138,13 @@ test("the mock preserves a null PUT and refuses edits or removal before starting
     const put = (objectStore: unknown) => dispatch(path, { method: "PUT", body: { name: row.name, rev: row.rev, spec: { ...row.spec, objectStore } } })
     await put(null)
     const edit = await put({ ...row.spec.objectStore, tenantSizeGiB: 400 }).then(() => "accepted", refusal)
-    const remove = await dispatch(`${path}/runs`, { method: "POST", body: { kind: "remove", confirm: `remove ${row.name}` } }).then(() => "accepted", refusal)
-    return { stored: row.spec.objectStore, newRuns: mockPlatform.runs.length - count, edit, remove }
+    row.status.volumes = [{ component: "objectstore", pvc: "objectstore/data", handle: "private-handle" }]
+    const remove = (deleteData?: string) => dispatch(`${path}/runs`, { method: "POST", body: { kind: "remove", confirm: `remove ${row.name}`, ...(deleteData ? { deleteData } : {}) } }).then(() => "accepted", refusal)
+    const refused = [await remove(), await remove("yes")]
+    return { stored: row.spec.objectStore, refused, newRuns: mockPlatform.runs.length - count, edit, approved: await remove("delete the data") }
   })
   const blocked = [409, "object_store_preserved"]
-  expect(result).toEqual({ stored: pair, newRuns: 0, edit: blocked, remove: blocked })
+  expect(result).toEqual({ stored: pair, refused: [blocked, [400, "invalid_delete_data"]], newRuns: 0, edit: blocked, approved: "accepted" })
 })
 
 test("a long saved hostname wraps on a narrow screen without exposing a gateway or certificate reference", async ({ page }) => {

@@ -269,6 +269,17 @@ none.
   enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
   released by a store namespace, or that has no owner and the class `std`; other volumes, NFS and hostPath ones
   included, do not matter.
+- **Enabled too early**: upgrading the portal does not move the platform, and the API saves an enabled pair also while
+  the platform is still on a BOM without the stores (`status.bom` before `0.16.0`). The console no longer offers the
+  switch there; the form of `v0.16.0` did. On such a platform the Check row `object-store` fails ("The BOM declares no
+  object store route"), and with it every apply, Retry and upgrade, because the check reads the installed BOM. A run
+  started through the API then marks the platform failed; what runs on it keeps running. The console switches these
+  buttons off and says why. No store was built, so no data is at stake. There are two ways on:
+  - Without object storage: save through the API with `spec.objectStore` as `{"enabled": false}` and
+    `deleteData: "delete the data"`, then upgrade the platform. This build does not enable the pair again on that
+    installation (`object_store_preserved`).
+  - With object storage: remove managed services and install again; the new install takes this build's BOM and builds
+    the stores. It deletes the platform cluster, and is refused while tenant clusters or databases exist.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
   keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
@@ -282,11 +293,21 @@ none.
   passed validation does not repeat that stage. The settings cannot be corrected on an enabled pair.
   Before upgrading the portal, read `spec.objectStore` (`GET /api/v1/admin/platform/installations/{id}`); if it
   holds such settings, contact the maintainers before you upgrade.
-- **Removing or switching off**: refused without `deleteData: "delete the data"` on the API request (an operator's own
-  backup first). An apply with the approval deletes the store Applications and the recorded volumes; a Remove with it
-  deletes the volumes with the CSI token. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
+- **In the operator console** (**Managed services**), an installation with the pair enabled is installed, applied and
+  upgraded like any other, once the platform is on a BOM with the stores. `v0.16.0` switched off its **Apply this
+  release**, **Retry**, upgrade and **Remove managed services** whatever the server said; a later release follows the
+  server's plan. The server still refuses an apply
+  with `object_store_preserved` when the creation of a store's claim was not confirmed, or when stores are recorded
+  that the settings no longer enable; the page then shows why.
+- **Removing** deletes both stores with their data. The console asks for the typed approval `delete the data` next to
+  the installation's name whenever a store is recorded or the last run failed with `object_store_preserved`, and
+  sends it as `deleteData`; the API takes the same field. Make a copy of your own first. The run
+  deletes the recorded volumes with the CSI token.
+  Without it the server refuses the Remove. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
   stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
+- **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
+  `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

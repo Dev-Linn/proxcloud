@@ -1814,8 +1814,8 @@ Three pieces are in this build:
   - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
     none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
   The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
-  stops. A save deletes no store volume. Neither the admin page nor the settings form sends `deleteData`; it is
-  the API field.
+  stops. A save deletes no store volume. The admin page sends `deleteData` with a Remove, after
+  the operator typed the phrase; with a save or an apply it is the API field.
 
 What object storage offers an operator and a tenant is in [managed-object-storage.md](managed-object-storage.md).
 
@@ -2407,7 +2407,8 @@ Cancelling an apply deletes nothing. Cancelling a Remove does not bring back wha
 
 ### Remove
 
-**Remove managed services** asks you to type `remove <name>`. It is not offered for a draft, for a
+**Remove managed services** asks you to type `remove <name>`, and `delete the data` as well when a managed S3 store
+is recorded or the last run failed with `object_store_preserved`: the page sends that one as `deleteData` (below). It is not offered for a draft, for a
 removed installation or during a run. The typed text is the page's own safeguard: the page sends
 `{"kind":"remove"}` to `POST …/installations/{id}/runs`, and that is the whole body of a plain
 Remove for an API caller too. The API field `confirm` is not a confirmation of every Remove: it
@@ -4597,7 +4598,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   object storage are in this build
   ([Optional stateful components: feature selection and the delete-data approval](#optional-stateful-components-feature-selection-and-the-delete-data-approval)):
   `objectstore`, `objectstore-internal` and `services-gateway` render only with `spec.objectStore` enabled, and the
-  admin page sends no `deleteData` approval (it is the API field).
+  admin page sends the `deleteData` approval with a Remove only (switching the pair off is an API step).
 - **No IPv6** on the platform network, and one platform network per installation. A VLAN tag needs
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one
