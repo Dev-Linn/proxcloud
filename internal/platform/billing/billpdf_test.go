@@ -171,6 +171,50 @@ func checkBillCells(t *testing.T, out string, cells ...string) {
 	}
 }
 
+func TestBillStatementPDF_GrossMatchesCollection(t *testing.T) {
+	bill := goldenBill(pricing.BillStatusSent, "111.17")
+	discount := decimal.RequireFromString("-11.117")
+	bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}}
+	// Collection taxes the unpaid net of 100.05. Taxing 100.053 instead gives 109.06.
+	collected := pricing.ChargeableAmount(pricing.CalculateGrossAmount(pricing.GetUnpaidAmountBillProductCurrency(bill), gst9), "USD")
+	if collected.String() != "109.05" {
+		t.Fatalf("collection changed: %s", collected)
+	}
+	for _, status := range []pricing.BillStatus{pricing.BillStatusOpen, pricing.BillStatusSent, pricing.BillStatusPaid} {
+		t.Run(string(status), func(t *testing.T) {
+			bill.Status = status
+			want, tax := collected.String(), "9.00 USD"
+			if status == pricing.BillStatusOpen {
+				want, tax = "109.06", "9.01 USD"
+			}
+			dto, err := ToBillDto(&BillingProfile{Currency: "USD"}, bill, gst9, "USD", pricing.NewExchanger(nil), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dto.GrossAmount.String() != want || dto.NetAmount.String() != "100.053" {
+				t.Errorf("API gross %s, want %s; net %s, want 100.053", dto.GrossAmount, want, dto.NetAmount)
+			}
+			out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+			checkBillCells(t, out, "GST 9%", tax, "Total", want+" USD")
+		})
+	}
+}
+
+func TestBillStatementPDF_IssuedTaxLinesUseRoundedNet(t *testing.T) {
+	bill := goldenBill(pricing.BillStatusSent, "111.17")
+	discount := decimal.RequireFromString("-11.115")
+	bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}}
+	// The half-cent puts the first tax line on the wrong side of a tie if it uses the raw net.
+	rates := []pricing.TaxRate{
+		{Name: "VAT", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 5}}},
+		{Name: "Levy", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 4}}},
+	}
+	out, _ := renderBill(t, bill, IssuerInfo{}, rates)
+	checkBillCells(t, out, "VAT 5%", "5.00 USD", "Levy 4%", "4.01 USD", "Total", "109.07 USD")
+	out, _ = renderBill(t, bill, IssuerInfo{}, []pricing.TaxRate{{Name: "VAT", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 0}}}})
+	checkBillCells(t, out, "VAT 0%", "0.00 USD", "Total", "100.06 USD")
+}
+
 func TestBillStatementPDF_DifferenceLabelsByStatus(t *testing.T) {
 	const usage = "Usage so far minus the rounded items above: this statement only"
 	const adjustments = "Total after adjustments minus the rounded lines above"

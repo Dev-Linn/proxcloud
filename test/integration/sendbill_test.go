@@ -365,15 +365,7 @@ func TestSendReopenedBillDueDate(t *testing.T) {
 			if got, present := detail.Data["dueAt"]; present != (tc.due != "") || present && got != tc.due {
 				t.Errorf("the API answers dueAt %v, want %q", got, tc.due)
 			}
-			_, stream, _ := bytes.Cut(get("/bill/"+bpID+"/download/"+billID+"/statement"), []byte("stream\n"))
-			page, err := zlib.NewReader(bytes.NewReader(stream))
-			if err != nil {
-				t.Fatal(err)
-			}
-			text, err := io.ReadAll(page)
-			if err != nil {
-				t.Fatal(err)
-			}
+			text := invoiceFirstPage(t, get("/bill/"+bpID+"/download/"+billID+"/statement"))
 			_, due, _ := strings.Cut(string(text), "(Due date)")
 			due, _, _ = strings.Cut(due, "(Billing period)")
 			if !strings.Contains(due, "("+tc.pdfDue+")") {
@@ -381,4 +373,19 @@ func TestSendReopenedBillDueDate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func invoiceFirstPage(t *testing.T, pdf []byte) []byte {
+	t.Helper()
+	_, stream, _ := bytes.Cut(pdf, []byte("stream\n"))
+	page, err := zlib.NewReader(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close()
+	text, err := io.ReadAll(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
 }

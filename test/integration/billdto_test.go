@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -68,6 +70,58 @@ func TestBillListTypedEndToEnd(t *testing.T) {
 		t.Fatalf("BillDto passthrough wrong: %+v", dto)
 	}
 	t.Logf("bill-list typed e2e: net=%s gross=%s", dto.NetAmount, dto.GrossAmount)
+}
+
+func TestBillGrossMatchesStoredCollection(t *testing.T) {
+	f := newAuthzFixture(t)
+	ctx := context.Background()
+	profile, _ := seedPostpaid(t, f.db, billing.PaymentModePostpaid)
+	payer := f.org("payer", map[string]string{"owner": rbac.RoleOwner})
+	if ok, err := f.db.C("billingProfile").SetByID(ctx, profile.ID, pgdoc.M{"organizationId": payer}, nil); err != nil || !ok {
+		t.Fatalf("set payer: %v, %v", ok, err)
+	}
+	mustInsert(t, f.db, "taxRate", pgdoc.M{"name": "GST", "level": "ALL", "rateLevels": []any{pgdoc.M{"level": 1, "percentage": 9}}})
+	id := mustInsertID(t, f.db, "bill", pgdoc.M{
+		"billingProfileId": profile.ID, "status": "SENT", "invoiceCurrency": "USD",
+		"items":       []pgdoc.M{{"netAmount": decimalOf(t, "111.17")}},
+		"adjustments": []pgdoc.M{{"amount": decimalOf(t, "-11.117")}},
+	})
+	prices := pricing.NewRepo(f.db)
+	gw := &fakeGW{}
+	collect := payment.NewCollectService(f.billing, prices, func(*billing.Gateway) payment.Gateway { return gw })
+	if paid, err := collect.CollectBillingProfile(ctx, profile); err != nil || paid != 1 || gw.lastAmountCents != 10905 {
+		t.Fatalf("paid %d, charged %d cents, want one payment of 10905 cents: %v", paid, gw.lastAmountCents, err)
+	}
+	var txn pricing.CollectTransaction
+	if ok, err := f.db.C("collectTransaction").FindOne(ctx, pgdoc.M{"billId": id, "status": "SUCCESS"}, &txn); err != nil || !ok || txn.GrossAmount == nil || txn.GrossAmount.String() != "109.05" {
+		t.Fatalf("stored collection: gross %v, found %v, err %v", txn.GrossAmount, ok, err)
+	}
+	org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, prices, nil, nil, nil, nil, "", user.NewRepo(f.db), nil).Routes(f.router)
+	owner := &httpx.RequestContext{Sub: "owner"}
+	path := "/bill/" + profile.ID
+	detail := dataOf(t, doAdmin(f.router, owner, http.MethodGet, path+"/"+id, ""))
+	var list struct{ Data []billing.BillDto }
+	w := doAdmin(f.router, owner, http.MethodGet, path, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Data) != 1 {
+		t.Fatalf("bill list: %s (%v)", w.Body, err)
+	}
+	admin := newAdminRouter(f.db, "iss", "cid", nil)
+	op := &httpx.RequestContext{Sub: "operator", Issuer: "iss", Azp: "cid"}
+	overview := dataOf(t, doAdmin(admin, op, http.MethodGet, "/admin/bill/"+id, ""))
+	if detail["status"] != "PAID" || detail["unpaidGrossAmount"] != 0.0 || detail["netAmount"] != 100.053 {
+		t.Fatalf("paid bill: %v", detail)
+	}
+	if list.Data[0].GrossAmount.String() != txn.GrossAmount.String() || detail["grossAmount"] != 109.05 || overview["totalInvoiceAmount"] != 109.05 {
+		t.Errorf("collected %s; list %s, detail %v, operator %v", txn.GrossAmount, list.Data[0].GrossAmount, detail["grossAmount"], overview["totalInvoiceAmount"])
+	}
+	// The same amount appears again under Payments. Check the invoice total itself.
+	pdf := doAdmin(f.router, owner, http.MethodGet, path+"/download/"+id+"/statement", "")
+	text := invoiceFirstPage(t, pdf.Body.Bytes())
+	_, total, _ := bytes.Cut(text, []byte("(Total)"))
+	total, _, _ = bytes.Cut(total, []byte("(Payments)"))
+	if !bytes.Contains(total, []byte("("+txn.GrossAmount.StringFixed(2)+" USD)")) {
+		t.Errorf("collected %s; PDF total: %s", txn.GrossAmount, total)
+	}
 }
 
 // TestBillDatesOverHTTP: the customer's bill list and detail carry the stored instants an issued bill

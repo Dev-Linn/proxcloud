@@ -705,6 +705,11 @@ downstream (collect, dunning) has anything to act on.
   runs grouped by project (see `ScaleUpItems` above). It omits items that round to
   zero. The provisional total uses full-precision usage. The invoice uses the rounded
   items, so its total can change even if usage stays the same.
+  On a `SENT` or `PAID` invoice the PDF and API round the net after adjustments to two
+  decimal places before applying tax, as collection does. For example, 111.17 less a
+  10% discount leaves 100.053. At 9% tax the open statement shows 109.06. The invoice
+  taxes 100.05 and shows 109.05, including 9.00 tax. Payments reduce the outstanding
+  amount without changing the invoice total.
   - **Open statement only:** **Usage so far minus the rounded items above: this statement only**
     shows the difference before the subtotal when it exceeds one cent in either direction.
     A $0.11 server and ten disks at $0.0049 each show $0.11 in items and a $0.05 difference.
@@ -780,6 +785,8 @@ credits for the remainder:
 A completed **card** payment is applied via `ApplyPaidCollectOnBill`, which appends
 an `AppliedCollectedCredit` using the transaction's **own frozen** exchange rate
 and flips the bill `PAID` when nothing is left unpaid.
+When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
+to a cent more or less than the invoice total.
 
 An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
 the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).
