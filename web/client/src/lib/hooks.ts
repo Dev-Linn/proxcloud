@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useParams } from "react-router-dom"
 import { ApiError, apiFetch, apiFetchEnvelope, type CloudScope } from "./api"
 import type {
-  BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectQuotaUsage,
+  BillingSummary, CloudResource, CostInfo, GpuCapacityUsage, Location, Project, ProjectCostResponse, ProjectQuotaUsage,
   ProjectService,
 } from "./types"
 import { isObjectProvider } from "./types"
@@ -111,7 +111,7 @@ export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (
 export function useCostInfo(pid: string) {
   return useQuery({
     queryKey: ["cost-info", pid],
-    queryFn: () => apiFetch<CostInfo>(`/project/${pid}/cost-info`),
+    queryFn: () => apiFetch<ProjectCostResponse>(`/project/${pid}/cost-info`),
     enabled: !!pid,
   })
 }

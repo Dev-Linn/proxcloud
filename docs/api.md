@@ -40,6 +40,17 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Project cost overview: outstanding amount
+
+`GET /api/v1/project/{id}/cost-info` returns the billing profile's
+`data.dueAmount` as a number when known: the unpaid amount before tax on open
+and issued bills. An authorized caller receives `0` when nothing is outstanding
+or the project has no paying billing profile. The field is omitted if the caller
+lacks `billing_profile:read`, the organization lookup for the paying profile
+fails, or the outstanding amount cannot be read. The rest of the cost
+overview still returns; an omitted field does not mean zero. The MCP
+`get_project_cost` tool passes through the same response.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to

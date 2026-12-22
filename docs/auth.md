@@ -246,8 +246,9 @@ The cloud read routes of a project (`POST /project/{id}/resource`,
 `gpu-capacity`, `instance-metadata-options`) require `project:cloud_resource:read`, not
 membership alone; `MEMBER`, `ADMIN`, `OWNER` and a project `OWNER` all hold it. In
 `cost-info` the balance, credits and bill-derived costs need `billing_profile:read` and
-read zero without it; in search, bills need `billing_profile:read_invoices`. The member
-list of a project needs `project:cloud_resource:read` or `project:manage_members`.
+read zero without it; `dueAmount` is omitted. In search, bills need
+`billing_profile:read_invoices`. The member list of a project needs
+`project:cloud_resource:read` or `project:manage_members`.
 Redeeming a promotion code needs `billing_profile:update` on the profile's organization.
 
 **What a `MEMBER` reads of billing.** The built-in `MEMBER` role holds `billing_profile:read`,
@@ -271,8 +272,9 @@ owner: a profile its owner no longer pays with is not listed to the owner's memb
 open it by its id. The bills cover the projects of both organizations. An organization that
 wants members without those reads gives them a custom role without the `billing_profile:*`
 patterns: the organization's billing routes that read a profile's bills, transactions, cards,
-credits or savings then refuse them (`403`), the profile list (`GET /billing-profile`) answers empty, `cost-info` reads zeros and search returns no
-bill. Four reads stay open under such a role. The read of one profile
+credits or savings then refuse them (`403`), and the profile list (`GET /billing-profile`)
+answers empty. Project `cost-info` returns zeros for balance, credits and costs and omits
+`dueAmount`; search returns no bill. Four reads stay open under such a role. The read of one profile
 (`GET /billing-profile/{billingProfileId}`) asks only that the caller is a member of the
 organization that owns the profile, so it answers the profile's summary with its balance and
 credits to every member of the organization, whatever their role. The project's billing summary

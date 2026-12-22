@@ -261,7 +261,8 @@ export function DashboardPage() {
           />
           <StatCard
             label="This month"
-            numericValue={projectCost?.currentMonthCosts ?? 0}
+            value="—"
+            numericValue={projectCost && (projectCost.currentMonthCosts ?? 0)}
             format={{ style: "currency", currency }}
             hint={forecastLabel(projectCost, currency)}
             hintTitle={forecastExplanation(projectCost)}
@@ -288,10 +289,11 @@ export function DashboardPage() {
             }
           />
           <StatCard
-            label="Due now"
-            numericValue={projectCost?.dueAmount ?? 0}
+            label="Outstanding"
+            value="—"
+            numericValue={cost?.dueAmount}
             format={{ style: "currency", currency }}
-            hint={summary?.status ? `Billing profile ${String(summary.status).toLowerCase()}` : undefined}
+            hint="Billing profile · open and issued bills, before tax"
             icon={Receipt}
           />
         </div>
