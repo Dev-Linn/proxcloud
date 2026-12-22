@@ -14,7 +14,7 @@ var ErrBackupConflict = errors.New("database or backup settings changed; refresh
 
 // ErrBackupOff answers a backup request for a database made before its location
 // had the platform store: only its owner turns backups on, with SET_BACKUP.
-var ErrBackupOff = errors.New("backups are not turned on for this database; turn them on first (SET_BACKUP with enabled: true), which restarts its instances")
+var ErrBackupOff = errors.New("backups are not turned on for this database; turn them on first (SET_BACKUP with enabled: true), which can restart its instances")
 
 // errBackupUnwired stops a first patch before any write: the namespace and the
 // credentials come first, then the patch runs again on a fresh read.

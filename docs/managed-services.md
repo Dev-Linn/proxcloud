@@ -3281,8 +3281,9 @@ together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 o
 kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) has the `machines` rows and the
 `seed.k3s` rows, with the rows of the starting BOM beside them
 ([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOMs of
-`0.16.0-rc.1`, `0.16.0` and `0.16.1` are on 1.36.8 with this build's pins: from them the plan has the release row alone,
-record only, and no machines or `seed.k3s` row.
+`0.16.0-rc.1`, `0.16.0` and `0.16.1` are on 1.36.8 with this build's pins: from them the plan has the release row, record only,
+and the added `workload/mariadb-operator`, rendered only when `spec.databases.engines` names `mariadb`; it has no machines
+or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
@@ -3909,7 +3910,8 @@ VIP holder was replaced (the table above).
 
 **The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
 (0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1, 0.16.0 and 0.16.1 are on 1.36.8 with this build's pins, so from
-them the plan has the release row alone, record only, and replaces no machine. From the 32 kept BOMs on
+them the plan has the release row, record only, and the added `workload/mariadb-operator`, rendered only when
+`spec.databases.engines` names `mariadb`, and replaces no machine. From the 32 kept BOMs on
 1.36.6 that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
@@ -4789,7 +4791,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
     stage 11 only. Any later change of the file, a digest filled in for an entry that said
     `pending` or a comment, is another BOM. Only the BOMs of releases are kept as previous ones. A
     platform installed on a `-dev` build (a `dev-<sha>` build of `main`, `0.8.0-dev`,
-    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev`, `0.14.0-dev`, `0.15.0-dev` or `0.16.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
+    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev`, `0.14.0-dev`, `0.15.0-dev`, `0.16.0-dev` or `0.17.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
     differs, a release included: keep the build that installed it, or Remove and install again.
     Finish an install you want to keep only on a release.
   - An installation that never finished has no recorded BOM. **Retry** after a ProxCloud upgrade

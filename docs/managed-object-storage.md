@@ -209,7 +209,7 @@ backup Secret in the project's namespace. The database provider row holds the in
 to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`
 bucket created by an earlier platform candidate is left unused. Enabling object storage on a running platform
 wires no existing database: new databases of an engine with backups have them from their creation, and the owner of an older one
-turns them on, which restarts it
+turns them on, which can restart it
 ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)). An installer-registered provider (an operator store)
 is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
 
