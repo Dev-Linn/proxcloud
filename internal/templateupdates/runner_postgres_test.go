@@ -427,45 +427,119 @@ func TestPGCleanupDeadThrottled(t *testing.T) {
 	}
 }
 
-// The cleanup acquisition renews its lease like a run does (a slow cleanup outlives one lease).
+// The cleanup acquisition keeps extending its lease while cleanup is in progress.
 func TestPGCleanupDeadRenewsLease(t *testing.T) {
 	db, jobs := pgFixture(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	x, pv, _, _, p := setup(t)
 	rec := PGReceipts{DB: db}
 	x.Receipts = rec
 	id := enqueue(t, db, jobs, p)
 	pv.vms[9201] = &fakeVM{node: "pve1", cfg: pve.VMConfig{"pool": "pc-templates", "tags": "proxcloud;" + OwnerTag(id)}}
-	r0, _ := rec.Load(ctx, id)
+	pv.vms[9202] = &fakeVM{node: "pve1", cfg: pve.VMConfig{"pool": "pc-tenant", "tags": "proxcloud;" + OwnerTag(id)}}
+	r0, err := rec.Load(ctx, id)
+	if err != nil || r0 == nil {
+		t.Fatalf("load seeded receipt: %v (found=%v)", err, r0 != nil)
+	}
 	r0.Step, r0.VMID = StepCreating, 9201
-	_ = rec.Save(ctx, r0)
+	if err := rec.Save(ctx, r0); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET state='dead',finished_at=clock_timestamp(),last_error='lease_expired' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	// Deleting the VM takes 3 leases' worth of time.
-	slow := &slowPVE{fakePVE: pv, delay: 900 * time.Millisecond}
-	x.PVE = slow
-	r := &Runner{Store: jobs, Receipts: rec, Lease: 300 * time.Millisecond, Dead: rec.DeadUncleaned, ClaimDead: jobs.ClaimDead,
+	var originalOwner string
+	var originalEpoch int64
+	var originalDeadline time.Time
+	renewed := make(chan *durablejobs.Job, 2)
+	x.PVE = &renewalGatedPVE{fakePVE: pv, beforeDelete: func(work context.Context) {
+		var first *durablejobs.Job
+		select {
+		case first = <-renewed:
+		case <-work.Done():
+			t.Fatalf("waiting for the first cleanup lease renewal: %v", work.Err())
+		}
+		select {
+		case second := <-renewed:
+			if first.Owner != originalOwner || first.Epoch != originalEpoch ||
+				second.Owner != originalOwner || second.Epoch != originalEpoch {
+				t.Fatal("renewal changed the cleanup acquisition's owner or epoch")
+			}
+			if !second.LeaseUntil.After(*first.LeaseUntil) {
+				t.Fatal("second renewal did not extend the cleanup acquisition's lease")
+			}
+		case <-work.Done():
+			t.Fatalf("waiting for the second cleanup lease renewal: %v", work.Err())
+		}
+		// Let the original deadline pass on the same clock that fences the final receipt write.
+		if _, err := db.Pool.Exec(work, `SELECT pg_sleep_until($1)`, originalDeadline); err != nil {
+			t.Fatalf("waiting for the original cleanup lease deadline: %v", err)
+		}
+	}}
+	r := &Runner{Store: pgRenewalObserver{Store: jobs, db: db, renewed: renewed}, Receipts: rec, Lease: 3 * time.Second,
+		Dead: rec.DeadUncleaned,
+		ClaimDead: func(ctx context.Context, id string, ttl time.Duration) (*durablejobs.Job, error) {
+			job, err := jobs.ClaimDead(ctx, id, ttl)
+			if job != nil {
+				if job.LeaseUntil == nil {
+					t.Fatal("cleanup claim has no lease deadline")
+				}
+				originalOwner, originalEpoch, originalDeadline = job.Owner, job.Epoch, *job.LeaseUntil
+			}
+			return job, err
+		},
 		BuildCleanup: func(context.Context, VMPayload) (*Executor, error) { return x, nil }}
 	if did, err := r.RunOnce(ctx); !did || err != nil {
 		t.Fatalf("did=%v err=%v", did, err)
 	}
-	got, _ := rec.Load(ctx, id)
-	if !got.Cleaned {
-		t.Fatalf("a slow cleanup lost its lease: %+v", got)
+	got, err := rec.Load(ctx, id)
+	if err != nil || got == nil || !got.Cleaned {
+		t.Fatalf("cleanup receipt: %+v err=%v", got, err)
 	}
 	if _, ok := pv.vms[9201]; ok {
-		t.Fatal("not cleaned")
+		t.Fatal("dead job's unfinished VM survived")
+	}
+	if _, ok := pv.vms[9202]; !ok {
+		t.Fatal("a clone outside pc-templates was destroyed")
 	}
 }
 
-type slowPVE struct {
-	*fakePVE
-	delay time.Duration
+type pgRenewalObserver struct {
+	*durablejobs.Store
+	db      *pgdoc.DB
+	renewed chan<- *durablejobs.Job
 }
 
-func (s *slowPVE) DeleteVM(ctx context.Context, node string, vmid int) (pve.UPID, error) {
-	time.Sleep(s.delay)
+func (s pgRenewalObserver) Renew(ctx context.Context, j *durablejobs.Job, ttl time.Duration) error {
+	var before time.Time
+	if err := s.db.Pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&before); err != nil {
+		return err
+	}
+	if err := s.Store.Renew(ctx, j, ttl); err != nil {
+		return err
+	}
+	current, err := s.Get(ctx, j.ID)
+	if err != nil {
+		return err
+	}
+	if current.LeaseUntil == nil || current.LeaseUntil.Before(before.Add(ttl)) {
+		return errors.New("renewal did not grant a full lease")
+	}
+	select {
+	case s.renewed <- current:
+	default:
+	}
+	return nil
+}
+
+type renewalGatedPVE struct {
+	*fakePVE
+	beforeDelete func(context.Context)
+}
+
+func (s *renewalGatedPVE) DeleteVM(ctx context.Context, node string, vmid int) (pve.UPID, error) {
+	s.beforeDelete(ctx)
 	return s.fakePVE.DeleteVM(ctx, node, vmid)
 }
 
