@@ -756,7 +756,7 @@ The single per-deployment config the UI bootstraps from. The active doc has
 |---|---|---|
 | `_id` | string | hex id |
 | `name`, `language` | string | |
-| `branding` | object | logos, colors, favicon, theme, scripts |
+| `branding` | object | logos, colors, favicon, theme, scripts; `showVersion` (boolean, unset = on): `/init` tells customers the portal's version. An update that leaves `showVersion` out keeps it |
 | `regions` | array | `{serviceId → externalService, region, order}` display config |
 | `dateConfiguration` | object | `{dateFormat}` |
 | `projectProvisioningQuota` | object | `{enabled, limit}` platform-default project cap |

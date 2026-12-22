@@ -62,8 +62,11 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "deploy/mgmt-cluster/argocd-health.yaml ./deploy/mgmt-cluster/"),
             ("COPY", "deploy/dbaas-cluster/argocd-health.yaml ./deploy/dbaas-cluster/"),
             ("COPY", "deploy/templates/images.yaml ./deploy/templates/"),
+            # The release tag or the commit, for the version the API shows: after the downloads, so their layers stay.
+            ("ARG", "REVISION="),
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
-             '-ldflags="-s -w" -o /out/proxcloud-api ./cmd/api'),
+             '-ldflags="-s -w -X github.com/mutex-solutions/proxcloud/internal/version.revision=${REVISION}" '
+             '-o /out/proxcloud-api ./cmd/api'),
             # The managed clusters' load balancer controller, the same way: a second binary, no image of its own.
             ("RUN", 'CGO_ENABLED=0 GOOS=linux go build -trimpath '
              '-ldflags="-s -w" -o /out/lb-controller ./cmd/lb-controller'),

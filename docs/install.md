@@ -53,7 +53,7 @@ installer's split path end to end; dated lab reports below remain historical.
 | 25 | `25-mgmt-vms.yml` | `placement: pve-vm` only: the management VMs. |
 | 20 | `20-templates.yml` | OS templates through [images/build.py](../images/README.md), from the first management host. |
 | 30 | `30-mgmt-cluster.yml` | k3s, always with `--cluster-init`. |
-| 35 | `35-local-images.yml` | `images.build`: builds images and chart from this checkout, into a registry on the management cluster. A tag already there is not rebuilt. |
+| 35 | `35-local-images.yml` | `images.build`: builds images and chart from this checkout, into a registry on the management cluster. A tag already there is not rebuilt. The consoles show the release when the checkout is at its tag with no local change to the image sources, else `X.Y.Z-dev+<commit>`. |
 | 40 | `40-mgmt-platform.yml` | Read-only existing-site migration gate, then ArgoCD and Applications: cert-manager, CloudNativePG, ProxCloud (API, consoles, Keycloak, PostgreSQL durable jobs). No new RabbitMQ. Scheduler/debug off unless explicitly enabled; workers always finish queued work. |
 | 45 | `45-object-store.yml` | The object store, see below. |
 | 50 | `50-services-cluster.yml` | `mode: split`: Cluster API and CAPMOX on the mgmt cluster, then the services cluster and its platform. See "Split mode" below. |

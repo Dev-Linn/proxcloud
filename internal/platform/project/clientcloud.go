@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -39,7 +40,7 @@ func emptyCostInfo() map[string]any {
 // nil keeps the forecast at the current cost, flagged approximate.
 func (h *Handler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
 
-// initUI returns {id, menu, kycRequests}. The menu = base
+// initUI returns {id, menu, features, kycRequests}, and the portal's version unless the operator hides it. The menu = base
 // provider items (admin Custom Menu) + the cloud service items derived from every non-disabled
 // CLOUD externalService's config.services (keyed by serviceName, {newMenuItem:false, enabled}).
 // KYC requests are empty (no KYC integration). Project-membership-gated.
@@ -58,12 +59,16 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 			features[es.ID] = cloudFeatures(es)
 		}
 	}
-	httpx.OK(w, map[string]any{
+	out := map[string]any{
 		"id":          p.ID,
 		"menu":        map[string]any{"items": h.uiMenuItems(r)},
 		"features":    features,
 		"kycRequests": []any{},
-	})
+	}
+	if h.svc.ShowVersion(r.Context()) {
+		out["version"] = version.String()
+	}
+	httpx.OK(w, out)
 }
 
 // cloudFeatures lists the optional client actions a provider's backend serves, keyed into

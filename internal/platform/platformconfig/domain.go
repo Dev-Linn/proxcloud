@@ -19,6 +19,8 @@ type Branding struct {
 	Links      map[string]any `json:"links,omitempty"`
 	Theme      map[string]any `json:"theme,omitempty"`
 	Scripts    map[string]any `json:"scripts,omitempty"`
+	// ShowVersion: customers see the portal's version in their console (/init). Unset is on.
+	ShowVersion *bool `json:"showVersion,omitempty"`
 }
 
 // DateFormat is the platform date-format config.

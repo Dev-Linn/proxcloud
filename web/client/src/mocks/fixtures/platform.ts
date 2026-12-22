@@ -117,6 +117,7 @@ export const locations: Location[] = [
 // Sidebar service gating — keys are service slugs (AppShell.tsx).
 export const uiMenu = {
   id: PID,
+  version: "0.17.0",
   menu: {
     items: {
       compute: { enabled: true },

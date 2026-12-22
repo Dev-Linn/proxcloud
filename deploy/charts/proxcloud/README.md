@@ -42,7 +42,7 @@ verified pullable, build the three images from the core-containing checkout and
 load them into the cluster:
 
 ```sh
-docker build -t proxcloud-api:local -f deploy/Dockerfile .
+docker build -t proxcloud-api:local -f deploy/Dockerfile --build-arg REVISION="$(git rev-parse HEAD)" .
 docker build -t proxcloud-web:local --build-arg APP=client web
 docker build -t proxcloud-admin:local --build-arg APP=admin web
 kind load docker-image proxcloud-api:local proxcloud-web:local proxcloud-admin:local

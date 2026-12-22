@@ -222,7 +222,9 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           tags: ${{ env.IMAGE_REF }}:${{ steps.meta.outputs.tag }}
-          build-args: ${{ matrix.build-args }}
+          # REVISION: what the API shows as its version (internal/version). The consoles read it from the API: in their
+          # own bundles, which anybody can fetch, it would tell the version to people who are not signed in.
+          build-args: ${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && github.ref_name || github.sha) || matrix.build-args }}
           load: true
           provenance: false
           # Fresh OS packages in every build, the tag's included. The final stage of each Dockerfile is named
@@ -261,6 +263,18 @@ jobs:
           printf 'LOCAL_IMAGE=%s:%s\n' "$IMAGE_REF" "$IMAGE_TAG" >> "$GITHUB_ENV"
           printf '%s\n' "$GITHUB_SHA" > result/source-sha.txt
           docker image inspect "$IMAGE_REF:$IMAGE_TAG" --format '{{.Id}}' > result/image-id.txt
+
+      # The linker ignores an -X whose variable does not exist, so a release could silently call itself a dev build.
+      - name: The API knows the version it was built as
+        if: matrix.image == 'proxcloud-api'
+        run: |
+          set -euo pipefail
+          got="$(docker run --rm --network none "$LOCAL_IMAGE" version)"
+          want="*-dev+${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then want="${GITHUB_REF_NAME#v}"; fi
+          echo "version $got"
+          # shellcheck disable=SC2053 # the right side is a pattern
+          [[ "$got" == $want ]] || { echo "::error::the image says version '$got', want '$want'"; exit 1; }
 
       - name: Download and verify official Trivy release before extracting binary
         run: |

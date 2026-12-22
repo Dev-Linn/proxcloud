@@ -44,11 +44,36 @@ func (h *Handler) platformConfigCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if httpx.WriteError(w, keepShowVersion(nil, body)) {
+		return
+	}
 	saved, err := h.repo.InsertDoc(r.Context(), pcfgCollection, body)
 	if httpx.WriteError(w, err) {
 		return
 	}
 	httpx.OK(w, shapeDoc(saved))
+}
+
+// keepShowVersion copies the stored branding.showVersion into a body without one: an update replaces the document, and
+// a client that does not know the switch (an older console, a script) must not turn it back on. A value that is not a
+// boolean is refused, because the typed read of the document (sign-in page, quotas) would fail on it.
+func keepShowVersion(stored, body pgdoc.M) error {
+	branding, _ := body["branding"].(map[string]any)
+	if v, ok := branding["showVersion"]; ok {
+		if _, isBool := v.(bool); !isBool {
+			return httpx.BadRequest("branding.showVersion must be true or false")
+		}
+		return nil
+	}
+	was, _ := stored["branding"].(map[string]any)
+	if v, ok := was["showVersion"]; ok && body != nil {
+		if branding == nil {
+			branding = map[string]any{}
+			body["branding"] = branding
+		}
+		branding["showVersion"] = v
+	}
+	return nil
 }
 
 // platformConfigUpdate handles update(id, body): getConfiguration(id)-or-500 → save(body, id-preserved) → single.
@@ -68,6 +93,9 @@ func (h *Handler) platformConfigUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing == nil {
 		httpx.WriteError(w, platformConfigNotFound(id))
+		return
+	}
+	if httpx.WriteError(w, keepShowVersion(existing, body)) {
 		return
 	}
 	if err := h.repo.ReplaceDoc(r.Context(), pcfgCollection, id, body); httpx.WriteError(w, err) {

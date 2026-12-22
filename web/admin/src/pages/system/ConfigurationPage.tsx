@@ -19,7 +19,7 @@ type PlatformConfig = {
   id: string | Record<string, unknown>
   name?: string
   language?: string
-  branding?: { name?: string; color?: string; logo?: string; faviconUrl?: string } & Record<string, unknown>
+  branding?: { name?: string; color?: string; logo?: string; faviconUrl?: string; showVersion?: boolean } & Record<string, unknown>
   dateConfiguration?: { dateFormat?: string }
   projectProvisioningQuota?: { enabled: boolean; limit: number }
   organizationProvisioningQuota?: { enabled: boolean; limit: number }
@@ -56,6 +56,7 @@ type PlatformForm = {
   brandingColor: string
   brandingLogo: string
   brandingFaviconUrl: string
+  showVersion: boolean
   dateFormat: string
   quotaEnabled: boolean
   quotaLimit: string
@@ -71,6 +72,7 @@ function platformConfigToForm(cfg: PlatformConfig): PlatformForm {
     brandingColor: cfg.branding?.color ?? "",
     brandingLogo: cfg.branding?.logo ?? "",
     brandingFaviconUrl: cfg.branding?.faviconUrl ?? "",
+    showVersion: cfg.branding?.showVersion !== false, // unset is on
     dateFormat: cfg.dateConfiguration?.dateFormat ?? "",
     quotaEnabled: cfg.projectProvisioningQuota?.enabled === true,
     quotaLimit: String(cfg.projectProvisioningQuota?.limit ?? 0),
@@ -200,6 +202,7 @@ export default function ConfigurationPage() {
           color: form.brandingColor,
           logo: form.brandingLogo.trim(),
           faviconUrl: form.brandingFaviconUrl.trim(),
+          showVersion: form.showVersion,
         },
         dateConfiguration: { ...(cfg.dateConfiguration ?? {}), dateFormat: form.dateFormat },
         projectProvisioningQuota: { enabled: form.quotaEnabled, limit: Number(form.quotaLimit) || 0 },
@@ -330,6 +333,19 @@ export default function ConfigurationPage() {
                 </div>
 
                 <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="pc-show-version"
+                        checked={form.showVersion}
+                        onCheckedChange={(v) => setForm({ ...form, showVersion: v })}
+                      />
+                      <Label htmlFor="pc-show-version" className="text-sm font-normal">Show the version to customers</Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Signed-in customers see the installed ProxCloud version at the foot of the sidebar. Operators always see it.
+                    </p>
+                  </div>
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border p-4">
                     <div className="flex items-center gap-2">
                       <Switch

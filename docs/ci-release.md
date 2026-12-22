@@ -674,6 +674,16 @@ Do not assume `latest` or the Compose-only `dev` tag is a CI output. Pin an
 actually published version/digest; source `main` image tags use `dev-<short-sha>`.
 No image is produced for some documentation/chart-only commits.
 
+The API image knows its version: `docker.yml` passes the build argument `REVISION` (the tag on a tag, else the
+commit), the Go build stamps it into `internal/version`, and `proxcloud-api version` prints `0.17.0`, `0.17.0-rc.1`
+or `0.17.0-dev+<7-char-sha>`. Before the scan and the push, the build runs that command and fails when the answer is
+not the version it builds (the linker ignores a stamp whose variable was renamed). The images of a tag are built at
+the tag, so a release never carries the stamp of the `dev-<short-sha>` image of its commit. Stage 35 of the
+installer (`images.build`, the default) passes the same argument: the `vX.Y.Z` or `vX.Y.Z-rc.N` tag of its checkout
+when no image source is modified, else the commit. A build without the argument, or from a source archive without
+git, says `X.Y.Z-dev`: the base is `PortalVersion`, whose meaning does not change. The consoles read the version from
+the API after the sign-in; it is not stamped into their images, whose files anybody can fetch.
+
 The configured destination for app Helm publication is
 `oci://ghcr.io/mutex-solutions/charts` (it holds the `0.4.0-rc.1` prerelease and
 `0.4.0` stable charts).

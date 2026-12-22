@@ -28,6 +28,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/providerattach"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
+	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -701,9 +702,10 @@ type AdminProfileDto struct {
 	Role        string   `json:"role,omitempty"`
 	Pending     bool     `json:"pending"` // primitive — always emitted; /me never sets it → false
 	Permissions []string `json:"permissions"`
+	Version     string   `json:"version"` // of the portal, for the console's sidebar
 }
 
-// me returns the caller's admin profile: sub/role + expanded permission keys
+// me returns the caller's admin profile: sub/role + expanded permission keys + the portal's version
 // (+ the User's email/names when a User doc exists; omitted otherwise, e.g. the master admin).
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	role, granted, ok := h.adminContext(r)
@@ -712,7 +714,7 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := httpx.RC(r.Context())
-	dto := AdminProfileDto{Sub: rc.Sub, Role: role, Permissions: ExpandPatterns(granted)}
+	dto := AdminProfileDto{Sub: rc.Sub, Role: role, Permissions: ExpandPatterns(granted), Version: version.String()}
 	if u, err := h.users.FindBySub(r.Context(), rc.Sub); err == nil && u != nil {
 		dto.Email, dto.FirstName, dto.LastName = u.Email, u.FirstName, u.LastName
 	}

@@ -15,9 +15,13 @@ type Dto struct {
 func toDto(c *PlatformConfiguration, authenticated bool, authStrategy string) Dto {
 	d := Dto{
 		ID:                "default",
-		Branding:          c.Branding,
 		DateConfiguration: c.DateConfiguration,
 		AuthStrategy:      authStrategy,
+	}
+	if c.Branding != nil {
+		b := *c.Branding
+		b.ShowVersion = nil // the portal's own setting, not for this public answer
+		d.Branding = &b
 	}
 	if authenticated {
 		d.Regions = c.Regions

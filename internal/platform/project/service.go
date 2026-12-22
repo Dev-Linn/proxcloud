@@ -160,6 +160,19 @@ func (s *Service) HiddenServices(ctx context.Context) []string {
 	return cfg.HiddenServices
 }
 
+// ShowVersion says whether customers see the portal's version (platformConfiguration.branding.showVersion, on when
+// unset). A read error says no: the operator may have turned it off.
+func (s *Service) ShowVersion(ctx context.Context) bool {
+	if s.platformcfg == nil {
+		return false
+	}
+	cfg, err := s.platformcfg.FindDefault(ctx)
+	if err != nil {
+		return false
+	}
+	return cfg == nil || cfg.Branding == nil || cfg.Branding.ShowVersion == nil || *cfg.Branding.ShowVersion
+}
+
 // Save persists a project's fields other than its status (services from cloud bootstrap).
 func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Save(ctx, p) }
 

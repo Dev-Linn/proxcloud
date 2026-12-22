@@ -156,6 +156,7 @@ export type AdminMe = {
   lastName?: string
   role?: string
   permissions?: string[]
+  version?: string // of the portal
 }
 
 // Permission match supports the wildcard grants /admin/me can carry

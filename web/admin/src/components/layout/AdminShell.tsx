@@ -23,6 +23,7 @@ import { hasPermission } from "@/lib/permissions"
 import { adminRoleLabel } from "@/lib/roles"
 import { cn } from "@/lib/utils"
 import SearchModal from "@/components/search-modal"
+import { ConsoleVersion } from "./ConsoleVersion"
 import { SETUP_READ_PERMS } from "@/pages/setup/common"
 
 // Mirrors the OLD admin's structure: Dashboard · Client Area (users → cloud
@@ -197,6 +198,7 @@ export function AdminShell() {
             </SidebarGroup>
           ))}
         </SidebarContent>
+        <ConsoleVersion version={me?.version} />
       </Sidebar>
 
       <SidebarInset>

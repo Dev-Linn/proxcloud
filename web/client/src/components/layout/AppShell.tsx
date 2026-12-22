@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 import SearchModal from "@/components/search-modal"
+import { ConsoleVersion } from "./ConsoleVersion"
 import { ProjectStatusNotice } from "./ProjectStatusNotice"
 
 type Item = {
@@ -222,6 +223,7 @@ export function AppShell() {
   // A project /init could not bring up (billing not active, suspended, operator's disable, deletion) gets a notice saying
   // why, instead of the pages carrying on as if it worked (#216).
   const { data: init } = useProjectInit(pid)
+  const { data: menu } = useUIMenu(pid)
 
   const email = auth.user?.profile.email
   const initial = (email ?? "?").slice(0, 1).toUpperCase()
@@ -299,6 +301,7 @@ export function AppShell() {
             </SidebarGroup>
           ))}
         </SidebarContent>
+        <ConsoleVersion version={menu?.version} />
       </Sidebar>
 
       <SidebarInset>

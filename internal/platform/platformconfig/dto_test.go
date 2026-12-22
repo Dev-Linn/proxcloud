@@ -6,8 +6,9 @@ import (
 )
 
 func sampleConfig() *PlatformConfiguration {
+	off := false
 	return &PlatformConfiguration{
-		Branding:          &Branding{Name: "ProxCloud", Logo: "https://x/logo.png", Color: "#0066cc"},
+		Branding:          &Branding{Name: "ProxCloud", Logo: "https://x/logo.png", Color: "#0066cc", ShowVersion: &off},
 		DateConfiguration: &DateFormat{DateFormat: "DD/MM/YYYY"},
 		Regions:           []RegionDisplayConfig{{ServiceID: "svc1", Region: "r1", Order: 0}},
 	}
@@ -23,8 +24,10 @@ func TestToDtoUnauthenticated(t *testing.T) {
 	if m["authStrategy"] != "REMOTE_OIDC" {
 		t.Errorf("authStrategy = %v", m["authStrategy"])
 	}
-	if _, ok := m["branding"]; !ok {
-		t.Error("branding should be present")
+	if b, _ := m["branding"].(map[string]any); b["name"] != "ProxCloud" {
+		t.Errorf("branding = %v", m["branding"])
+	} else if _, ok := b["showVersion"]; ok {
+		t.Error("showVersion should not be in the public answer")
 	}
 	if _, ok := m["dateConfiguration"]; !ok {
 		t.Error("dateConfiguration should be present")

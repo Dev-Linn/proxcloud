@@ -38,7 +38,7 @@
     pushed: "{{ hostvars[groups['mgmt'][0]].pc_pushed.status | default(404) == 200 }}"
     work: "{{ pc_gen }}/build"
     builds:
-      - {name: proxcloud-api, context: ".", args: ["-f", "deploy/Dockerfile"]}
+      - {name: proxcloud-api, context: ".", args: ["-f", "deploy/Dockerfile", "--build-arg", "REVISION={{ pc_build_revision }}"]}
       - {name: proxcloud-web, context: web, args: ["--build-arg", "APP=client"]}
       - {name: proxcloud-admin, context: web, args: ["--build-arg", "APP=admin"]}
   tasks:

@@ -13,6 +13,7 @@ export const adminMe: Doc = {
   // The admin:* wildcard grant expands to every permission (AdminShell's
   // hasPermission understands it), so all nav items are visible.
   permissions: ["admin:*"],
+  version: "0.17.0",
 }
 
 // Last 12 calendar months, oldest first.

@@ -226,7 +226,8 @@ export function useUIMenu(pid: string) {
   return useQuery({
     queryKey: ["ui-menu", pid],
     queryFn: () =>
-      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]> }>(`/init/${pid}`),
+      // version: absent when the operator hides it (System -> Platform in the admin console).
+      apiFetch<{ id: string; menu?: UIMenu; features?: Record<string, CloudFeature[]>; version?: string }>(`/init/${pid}`),
     enabled: !!pid,
     staleTime: 60_000,
   })

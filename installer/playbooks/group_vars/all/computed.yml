@@ -51,7 +51,15 @@ pc_sandbox_own_snat: "{{ pc.sandbox.network.snat | string not in ['', 'node'] }}
 # The k3s-bundled local registry (images.build).
 pc_local_registry: 127.0.0.1:5000
 pc_cluster_registry: pc-registry.proxcloud-registry.svc.cluster.local:5000
-pc_build_tag: "{{ lookup('ansible.builtin.pipe', 'cd ' ~ (pc_repo_root | quote) ~ ' && echo dev-$(git rev-parse --short HEAD)-$( (git diff HEAD -- cmd internal pkg web deploy go.mod go.sum; git ls-files -o --exclude-standard -- cmd internal pkg web deploy | xargs -r sha1sum) | sha1sum | cut -c1-8)') }}"
+# What stage 35 stamps into the API image, the version the consoles show: the release tag of an unmodified checkout
+# (the stable one before a candidate of the same commit), else the commit, empty without git.
+pc_build_revision: >-
+  {{ lookup('ansible.builtin.pipe', 'cd ' ~ (pc_repo_root | quote) ~ ' && (
+  test -z "$(git status --porcelain -unormal -- cmd internal pkg web deploy go.mod go.sum)" &&
+  git -c versionsort.suffix=-rc tag --points-at HEAD --sort=-version:refname |
+  grep -m1 -xE "v[0-9]+[.][0-9]+[.][0-9]+(-rc[.][0-9]+)?" || git rev-parse --verify -q HEAD || true)') }}
+# The hash covers the revision: the same commit, tagged after a first install, is another image.
+pc_build_tag: "{{ lookup('ansible.builtin.pipe', 'cd ' ~ (pc_repo_root | quote) ~ ' && echo dev-$(git rev-parse --short HEAD)-$( (echo ' ~ (pc_build_revision | quote) ~ '; git diff HEAD -- cmd internal pkg web deploy go.mod go.sum; git ls-files -o --exclude-standard -- cmd internal pkg web deploy | xargs -r sha1sum) | sha1sum | cut -c1-8)') }}"
 pc_image_prefix: "{{ pc_local_registry if pc.images.build else pc.images.registry }}/proxcloud"
 pc_image_tag: "{{ pc_build_tag if pc.images.build else pc_ver.proxcloud }}"
 pc_chart_repo: "{{ (pc_cluster_registry ~ '/charts') if pc.images.build else pc.images.chart_repo }}"

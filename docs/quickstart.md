@@ -399,7 +399,7 @@ those in the operator console as in [A2](#a2-connect-an-existing-proxmox-cluster
 release is published, build the images from this checkout and load them into the cluster (kind shown):
 
 ```sh
-docker build -t proxcloud-api:local -f deploy/Dockerfile .
+docker build -t proxcloud-api:local -f deploy/Dockerfile --build-arg REVISION="$(git rev-parse HEAD)" .
 docker build -t proxcloud-web:local --build-arg APP=client web
 docker build -t proxcloud-admin:local --build-arg APP=admin web
 kind load docker-image proxcloud-api:local proxcloud-web:local proxcloud-admin:local

@@ -187,6 +187,13 @@ Each domain registers its own `Routes()` under `/api/v1` (see `AppRouter` in
 | `streaming` | SSE real-time event stream (`/events/{projectId}`) |
 | `callbacks`, `payments`, `webhooks` | Inbound webhooks (public whitelist) |
 
+The portal's version: `GET /api/v1/admin/me` always answers `version` to an operator.
+`GET /api/v1/init/{projectId}` answers it to the members who read the project's cloud resources, unless the
+operator turned off `branding.showVersion` of the platform configuration (System → Platform); then the key is absent.
+It is `X.Y.Z` or `X.Y.Z-rc.N` in a release image and in an image the installer builds from an unmodified checkout of
+a release tag, `X.Y.Z-dev+<short commit>` in an image built from another commit, and `X.Y.Z-dev` in a build that was
+not told its commit (`go run`, a plain `docker build`). No route that answers without a sign-in names it.
+
 Deleting a project: `DELETE /api/v1/project/{id}/now` (and the operator's
 `DELETE /api/v1/admin/project/{id}/now`) only flags the project; the deletion job
 of the scheduler tears its cloud resources down and removes it. While the scheduler

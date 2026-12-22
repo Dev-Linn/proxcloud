@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
+	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/projectinvite"
@@ -61,7 +62,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	as := audit.NewService(audit.NewRepo(db), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.orgPolicy = org.NewPolicy(f.orgs)
 	f.orgSvc = org.NewService(f.orgs, f.billing, nil)
-	f.projSvc = project.NewService(f.projects, f.orgs, f.billing, users, nil)
+	f.projSvc = project.NewService(f.projects, f.orgs, f.billing, users, platformconfig.NewRepo(db))
 	f.projPolicy = project.NewPolicy(f.orgPolicy)
 	orgH := org.NewHandler(f.orgSvc, f.orgPolicy, f.orgs, users, as)
 	orgH.SetProjectMemberAdder(f.projSvc)

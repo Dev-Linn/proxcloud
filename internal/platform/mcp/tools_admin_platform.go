@@ -14,7 +14,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:        "update_platform_configuration",
-		desc:        "Update the platform configuration. WARNING: the body REPLACES the stored document — call get_platform_configuration first and send the full document back with your edits (fields: name, language, branding{name,color,logo,faviconUrl}, dateConfiguration{dateFormat}, projectProvisioningQuota{enabled,limit}, organizationProvisioningQuota{enabled,limit}, regions[], mailGatewayId, ...).",
+		desc:        "Update the platform configuration. WARNING: the body REPLACES the stored document — call get_platform_configuration first and send the full document back with your edits (fields: name, language, branding{name,color,logo,faviconUrl,showVersion: customers see the portal's version, kept when omitted}, dateConfiguration{dateFormat}, projectProvisioningQuota{enabled,limit}, organizationProvisioningQuota{enabled,limit}, regions[], mailGatewayId, ...).",
 		method:      "PUT",
 		destructive: true,
 		path:        "/api/v1/admin/platform-configuration/{id}",

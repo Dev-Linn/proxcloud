@@ -41,7 +41,7 @@ Your Proxmox VE clusters and other providers are managed from **System → Cloud
 
 ### Look and settings
 
-- **System → Platform** — general platform configuration.
+- **System → Platform** — general platform configuration. **Show the version to customers** decides whether signed-in customers see the installed ProxCloud version at the foot of their sidebar (on by default); your own console always shows it.
 - **System → Flavors (Proxmox)** — the flavor catalog (vCPU, RAM, disk, optional GPU and storage profile).
 - **System → Instances** — the flavor tiers customers pick from.
 - **System → Custom menu** — extra entries in the customer navigation.

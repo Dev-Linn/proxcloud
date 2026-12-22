@@ -21,7 +21,7 @@ test:    ; go test ./...
 # real-guest load balancer tests (tag guest: privileged systemd containers, the kernel's IPVS for UDP).
 test-integration: ; go test -tags=integration,guest ./test/integration/...
 binary:  ; CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/proxcloud-api ./cmd/api
-image:   ; docker build -f deploy/Dockerfile -t $(IMAGE) .
+image:   ; docker build -f deploy/Dockerfile --build-arg REVISION=$(shell git rev-parse HEAD 2>/dev/null) -t $(IMAGE) .
 push:    ; docker push $(IMAGE)
 deploy:  ; helm upgrade --install proxcloud $(CHART) -n $(NS) --create-namespace $(if $(KUBECTX),--kube-context $(KUBECTX)) $(if $(VALUES),-f $(VALUES)) --set api.image.tag=$(TAG)
 print-image: ; @echo $(IMAGE)

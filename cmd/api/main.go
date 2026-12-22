@@ -77,6 +77,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/server"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
+	"github.com/mutex-solutions/proxcloud/internal/version"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/certfile"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -89,6 +90,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "admin-key:", err)
 			os.Exit(1)
 		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(version.String())
 		return
 	}
 	if err := run(); err != nil {
@@ -111,7 +116,7 @@ func run() error {
 		log.Warn("operators sign in to the customer realm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM): development only, " +
 			"every account of that realm can reach the operator console")
 	}
-	log.Info("starting proxcloud-api (go)",
+	log.Info("starting proxcloud-api (go)", "version", version.String(),
 		"appPort", cfg.Server.Port, "mgmtPort", cfg.Management.Port,
 		"durableJobs", "postgres-primary")
 
