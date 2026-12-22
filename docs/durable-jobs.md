@@ -112,8 +112,10 @@ job's record (collection `pveServerBuild`: the checked plan, user data encrypted
 password only as its hash), key = the row's first `externalId`. Its runner
 (`project.ServerJobRunner`, always on, 8 builds at a time per process) renews a lease of
 `PROXCLOUD_JOBS_LEASE_DURATION` every third of it while the build runs, and stops the
-build when the lease is lost. Before each run it records the clone's build name, and
-the vmid once PVE accepted the clone (`Store.Checkpoint`). A run that finds what a
+build when the lease is lost. Before each run it records the clone's build name, then
+the vmid once PVE accepted the clone, and the VM's SMBIOS uuid once the clone's task is
+done (`Store.Checkpoint`): an accepted vmid can still be another create's, so a server
+is taken only by its uuid. A run that finds what a
 stopped run left removes a clone still under its build name, with its address and seed
 (`pve.Service.RemoveBuild`), and builds again, or takes a server that already has its
 name (`pve.Service.ResumedServer`). A clone that is still locked (PVE goes on with a

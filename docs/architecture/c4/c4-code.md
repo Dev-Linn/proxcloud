@@ -899,22 +899,23 @@ sequenceDiagram
   J->>R: claim the job (lease renewed every third of it, each renewal bounded by a third; the build is cancelled 2/3 of a lease after the last renewal that held, or at a lost lease)
   opt a run that stopped left something
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
-    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
+    J->>PS: ResumedServer: its vmid holds the VM of the recorded uuid under the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
   end
   J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried); a clone refused for a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
-  PS->>J: Cloned: Checkpoint the vmid
-  opt the clone's task ended because another create has the vmid (its lock, or its VM is there), nothing was made
-    PS->>J: Cloned: Checkpoint vmid 0
-    PS->>PVE: after the same wait: NextID and the clone again, within the same 15 minutes
+  loop until a clone is done, within the create's 15 minutes
+    PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name (refused for a taken vmid or a lock: again)
+    PS->>J: Cloned: Checkpoint the vmid, no uuid yet
+    PS->>PVE: wait for the clone's task (lost polls retried, another create has the vmid: again)
+    Note over PS,PVE: again = NextID and the clone once more, after a jittered wait doubling to 15 s
   end
   alt clone failed for another reason or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
     PS-->>J: error (VMLeftError while the task is not known to have stopped)
   end
   PS->>PVE: read config
+  PS->>J: Cloned: Checkpoint the vmid with the VM's SMBIOS uuid
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
   PS->>PVE: grow boot disk when it is smaller than asked
   PS->>PVE: add security group rules

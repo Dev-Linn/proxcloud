@@ -1232,15 +1232,20 @@ server behind (`internal/cloud/pve/building.go`):
   `data.createWarning`.
 - **A vmid another create took.** Proxmox hands out the lowest free vmid of the whole cluster and reserves nothing, so
   two creates, of one project or of two, can ask for the same one. The one that comes second is refused at once, or
-  its clone is accepted and the clone's task ends before it made anything: on the lock of that vmid
-  (`can't lock file '/var/lock/qemu-server/lock-<vmid>.conf' - got timeout`), which the first clone holds while it
-  copies the disk, or because the VM is there already (`VM <vmid> already exists`, `CT <vmid> already exists`,
-  `unable to create VM <vmid>: config file already exists`). Either way a create (and a rebuild's clone) asks for a
-  fresh vmid and clones again (`retryClone`, `vmidTaken`), after a wait that doubles from 0.5 s up to 15 s, drawn
-  between half and all of it so a burst of creates does not ask in step. The row stays in `BUILD`. When the create's
-  15 minutes run out first, the row shows `ERROR`, with "The server is busy with another operation. Try again in a
-  moment" when a lock was the last answer. A clone's task that ends for any other reason (`clone failed: ...`, the
-  template's lock) is not tried again.
+  its clone is accepted and the clone's task ends before it made anything, with one of these (`vmidTaken`):
+  - `can't lock file '/var/lock/qemu-server/lock-<vmid>.conf' - got timeout`: the first clone runs on the same node
+    and holds the lock while it copies the disk (the lock is each node's own);
+  - `unable to create VM <vmid>: config file already exists`: the VM is there already, on the same node;
+  - `VM <vmid> already exists`, with `on node '<node>'` or without, and the same for `CT` (qemu-server 9.2.16 and
+    later): a VM or container of the cluster has it;
+  - `close (rename) atomic file '/etc/pve/nodes/<node>/qemu-server/<vmid>.conf' failed: File exists`: a VM on another
+    node has it, as qemu-server before 9.2.16 says it.
+
+  Either way a create (and a rebuild's clone) asks for a fresh vmid and clones again, after a wait that doubles from
+  0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in step. The row stays in
+  `BUILD`. When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
+  operation. Try again in a moment" when a lock was the last answer. A clone's task that ends for any other reason
+  (`clone failed: ...`, the template's lock) is not tried again.
 - **The template's clone lock.** A clone Proxmox refuses with `can't lock file` is asked for again in the same way,
   until the create's 15 minutes run out (`retryClone`). Up to v0.13.0 it was asked for three times within about 3
   seconds, so the fourth create of a burst on one template failed while the first clone still copied its disk.
@@ -1251,7 +1256,8 @@ server behind (`internal/cloud/pve/building.go`):
   create that finished after the teardown had read the pool left a server in a project on its way out.
 
 **A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
-name before the clone and the clone's vmid once PVE accepted it. The process that runs it renews its lease while it
+name before the clone, the clone's vmid once PVE accepted it, and the VM's SMBIOS uuid once the clone's task is done
+(until then the vmid can still turn out to be another create's). The process that runs it renews its lease while it
 builds (each renewal bounded by a third of the lease), and stops the build two thirds of a lease after the last
 renewal that held, or as soon as one finds the lease lost: before another process may take the job. At a stop the
 process cancels its builds and waits for them to undo what they made, within the shutdown grace. Once the lease has
@@ -1261,7 +1267,8 @@ left:
 - a VM of the pool under the run's build name: still locked (PVE goes on with a clone task whatever became of the
   process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address, seed and egress record
   (`RemoveBuild`), and the build runs again under a new build name;
-- the vmid holding the server's name with the `proxcloud` tag (the run stopped after the rename): that server is
+- the vmid holding the VM of the recorded uuid, under the server's name with the `proxcloud` tag (the run stopped after
+  the rename; a record of an earlier release has no uuid field, and the name and the tag decide): that server is
   taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
   deleted since keeps it stopped; `ResumedServer`); no second clone is made. A vmid on a node that is down is waited
   for, 15 s at a time, as a locked clone is: whether it holds the server cannot be told;

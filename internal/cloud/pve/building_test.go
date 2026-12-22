@@ -254,11 +254,12 @@ func shortCloneBackoff(t *testing.T) {
 // takenVMID is every way a clone's task ends because another create has the vmid.
 func takenVMID(vmid int) map[string]string {
 	return map[string]string{
-		"its clone runs":              fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", vmid),
-		"its VM is there":             fmt.Sprintf("VM %d already exists", vmid),
-		"its VM is on another node":   fmt.Sprintf("VM %d already exists on node 'pve2'", vmid),
-		"a container has it":          fmt.Sprintf("CT %d already exists on node 'pve1'", vmid),
-		"its config was just written": fmt.Sprintf("unable to create VM %d: config file already exists", vmid),
+		"its clone runs":                           fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", vmid),
+		"its VM is there":                          fmt.Sprintf("VM %d already exists", vmid),
+		"its VM is on another node":                fmt.Sprintf("VM %d already exists on node 'pve2'", vmid),
+		"a container has it":                       fmt.Sprintf("CT %d already exists on node 'pve1'", vmid),
+		"its VM is on another node, before 9.2.16": fmt.Sprintf("close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/%d.conf' failed: File exists", vmid),
+		"its config was just written":              fmt.Sprintf("unable to create VM %d: config file already exists", vmid),
 	}
 }
 
@@ -329,10 +330,21 @@ func TestCreateServerTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
 func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
 	shortCloneBackoff(t)
 	for name, exit := range map[string]string{
-		"a disk that exists, while it copied":  "clone failed: volume 'vm-499-disk-0' already exists",
+		"a disk image that exists":             "clone failed: unable to create image: '/mnt/pve/nfs/images/499/vm-499-disk-0.qcow2' already exists",
+		"a disk image file that exists":        "clone failed: close (rename) atomic file '/mnt/pve/nfs/images/499/vm-499-disk-0.raw' failed: File exists",
+		"a cloud-init volume that exists":      `clone failed: lvcreate 'pve/vm-499-cloudinit' error: Logical Volume "vm-499-cloudinit" already exists in volume group "pve"`,
+		"a seed ISO that exists":               "clone failed: '/var/lib/vz/template/iso/user-data-499.iso' failed: File exists",
 		"a storage lock, while it copied":      "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local-lvm' - got timeout",
 		"the vmid's own lock, while it copied": "clone failed: can't lock file '/var/lock/qemu-server/lock-499.conf' - got timeout",
+		"the vmid's own config, at its end":    "clone failed: close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/499.conf' failed: File exists",
 		"the template's lock":                  "can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout",
+		"a backup of the template":             "VM is locked (backup)",
+		"the vmid's lock, not a timeout":       "can't lock file '/var/lock/qemu-server/lock-499.conf' - Permission denied",
+		"the vmid's firewall file":             "close (rename) atomic file '/etc/pve/firewall/499.fw' failed: File exists",
+		"its config, no quorum":                "close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/499.conf' failed: Permission denied",
+		"a file of that name elsewhere":        "close (rename) atomic file '/mnt/pve/nfs/qemu-server/499.conf' failed: File exists",
+		"more than the vmid's answer":          "VM 499 already exists in backup group 'vm/499'",
+		"another VM's config":                  "close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/4990.conf' failed: File exists",
 		"another VM exists":                    "VM 4990 already exists",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -367,22 +379,37 @@ func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
 	})
 }
 
-// A job that cannot forget the lost vmid makes no second clone: its record would name another create's VM.
-func TestCreateServerStopsWhenTheLostVMIDCannotBeForgotten(t *testing.T) {
+// A create says which VM is its own only once its clone is done: a number PVE accepted a clone under can be another
+// create's. One that cannot be recorded undoes the clone.
+func TestCreateServerRecordsTheVMOnceItIsItsOwn(t *testing.T) {
 	shortCloneBackoff(t)
-	b := &buildCluster{}
-	var asked askedVMIDs
-	leaseLost := errors.New("lease lost")
-	req := buildReq
-	req.Cloned = func(_ context.Context, vmid int) error {
-		if vmid == 0 {
-			return leaseLost
+	const config = "GET /api2/json/nodes/pve1/qemu/500/config"
+	run := func(fail string) (b *buildCluster, records []string, err error) {
+		b = &buildCluster{}
+		var asked askedVMIDs
+		routes := loseClones(b.routes(), 1, 499, takenVMID(499)["its clone runs"], &asked)
+		routes[config] = func(w http.ResponseWriter, _ *http.Request) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			fmt.Fprintf(w, `{"data":{"name":%q,"scsi0":"local-zfs:vm-500-disk-0,size=20G","smbios1":"uuid=ours"}}`, b.name)
 		}
-		return nil
+		req := buildReq
+		req.Cloned = func(_ context.Context, vmid int, uuid string) error {
+			records = append(records, fmt.Sprintf("%d %s", vmid, uuid))
+			if uuid == fail {
+				return errors.New("lease lost")
+			}
+			return nil
+		}
+		_, err = b.service(t, routes).CreateServer(context.Background(), req)
+		return b, records, err
 	}
-	_, err := b.service(t, loseClones(b.routes(), 1, 499, takenVMID(499)["its clone runs"], &asked)).CreateServer(context.Background(), req)
-	if !errors.Is(err, leaseLost) || len(asked.list()) != 1 || b.deleted != 0 {
-		t.Fatalf("err = %v after clones under %v, deleted %d; want the record's error after one clone", err, asked.list(), b.deleted)
+	if _, records, err := run("none"); err != nil || !slices.Equal(records, []string{"499 ", "500 ", "500 ours"}) {
+		t.Fatalf("records %q, err %v", records, err)
+	}
+	b, records, err := run("ours")
+	if err == nil || len(records) != 3 || b.deleted != 1 || b.started != 0 || len(b.configs) != 0 {
+		t.Fatalf("err %v, records %q, deleted %d, started %d: want the clone undone, not configured", err, records, b.deleted, b.started)
 	}
 }
 

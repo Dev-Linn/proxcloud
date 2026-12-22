@@ -33,6 +33,7 @@ import (
 // buildFakeVM is one VM of buildFake.
 type buildFakeVM struct {
 	name, pool, lock, tags, status string
+	uuid                           string // SMBIOS UUID: PVE gives every clone its own
 	template                       bool
 }
 
@@ -172,7 +173,8 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		f.vms[id] = &buildFakeVM{name: r.PostForm.Get("name"), pool: r.PostForm.Get("pool"), status: "stopped"}
+		f.vms[id] = &buildFakeVM{name: r.PostForm.Get("name"), pool: r.PostForm.Get("pool"), status: "stopped",
+			uuid: fmt.Sprintf("00000000-0000-4000-8000-%012d", f.clones)}
 		if f.hold {
 			f.vms[id].lock = "clone"
 		}
@@ -187,7 +189,7 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method + " " + m[2] {
 		case "GET /config":
-			say(map[string]any{"name": vm.name, "lock": vm.lock, "tags": vm.tags, "template": vm.templateFlag(), "scsi0": "local:vm-" + m[1] + "-disk-0,size=10G"})
+			say(map[string]any{"name": vm.name, "lock": vm.lock, "tags": vm.tags, "template": vm.templateFlag(), "smbios1": "uuid=" + vm.uuid, "scsi0": "local:vm-" + m[1] + "-disk-0,size=10G"})
 		case "POST /config":
 			if v := r.PostForm.Get("name"); v != "" {
 				vm.name = v
@@ -525,34 +527,42 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	}
 	stopD()
 
-	// 3. Killed while it asks for a fresh vmid, its first one lost to a create of the same name in the same project. The
-	// next process makes this create's server; the one under the lost number is not it.
-	var lost int
+	// 3. Killed once it recorded the vmid of a clone whose task is about to find that number taken, by a create of the
+	// same name in the same project. The next process makes this create's server and leaves the other one alone.
+	lost := 0
 	fake.set(func(f *buildFake) {
 		f.lose = func(newid int) string {
 			if lost != 0 {
 				return ""
 			}
 			lost = newid
-			f.vms[newid] = &buildFakeVM{name: "web-twin", pool: pool, tags: pve.TagManaged, status: "running"}
+			f.vms[newid] = &buildFakeVM{name: "web-twin", pool: pool, tags: pve.TagManaged, status: "running", uuid: "11111111-1111-4111-8111-111111111111"}
 			return fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", newid)
 		}
 	})
-	asks := 0
 	frontT := &buildFakeFront{f: fake, gone: make(chan struct{}), dieAfter: func(r *http.Request) bool {
-		if r.URL.Path == "/api2/json/cluster/nextid" {
-			asks++
-		}
-		return asks == 2
+		return lost != 0 && r.URL.Path == "/api2/json/nodes/pve1/qemu/9000/clone"
 	}}
 	hT, stopT := newProcess(frontT)
 	rowT, reservationT := queue(hT, "web-twin")
-	until("the second vmid", frontT.isDead)
+	until("the lost vmid on the record", func() bool {
+		var b pveServerBuild
+		found, _ := db.C("pveServerBuild").Get(ctx, rowT.ExternalID, &b)
+		return found && b.VMID != 0
+	})
 	stopT()
+	theirs, err := cloud.NewRepo(db).Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", Type: cloud.TypeServer, ExternalID: strconv.Itoa(lost),
+		Data: map[string]any{"server": map[string]any{"name": "web-twin"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	hU, stopU := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
 	done(hU, rowT, reservationT, "web-twin")
 	if got, err := hU.cloud.FindByID(ctx, rowT.ID); err != nil || got.ExternalID == strconv.Itoa(lost) || len(fake.pool(pool)) != 4 {
 		t.Fatalf("the create took vmid %s (%v), pool %+v: want a server of its own next to the other create's %d", got.ExternalID, err, fake.pool(pool), lost)
+	}
+	if got, err := hU.cloud.FindByID(ctx, theirs.ID); err != nil || got == nil || got.ExternalID != strconv.Itoa(lost) {
+		t.Fatalf("the other create's row is %+v (%v), want it as it was", got, err)
 	}
 	stopU()
 
@@ -566,6 +576,10 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	until("the rename", frontE.isDead)
 	stopE()
 	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": StatusDisabled}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Its record is one of a release that kept no uuid on it: the name and the tag tell the server then.
+	if _, err := db.Pool.Exec(ctx, `UPDATE "pveServerBuild" SET doc=doc-'uuid' WHERE id=$1`, row3.ExternalID); err != nil {
 		t.Fatal(err)
 	}
 	hF, stopF := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
@@ -757,9 +771,19 @@ func TestServerCreateJobFailures(t *testing.T) {
 }
 
 // Two creates asked Proxmox for the next vmid before either had its VM: both clones are accepted under the same number,
-// and the task of the one that comes second ends on the other's lock. That create is made under the next number: its
+// and the task of the one that comes second ends on the other's lock, or, when the other clone runs on another node
+// (the lock is a node's own), on its config. That create is made under the next number: its
 // row stays in BUILD until it is the server's, and the other create's VM is left as it is.
 func TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt(t *testing.T) {
+	t.Run("on the same node", func(t *testing.T) {
+		serverJobLosesItsVMID(t, "can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout")
+	})
+	t.Run("on another node", func(t *testing.T) {
+		serverJobLosesItsVMID(t, "close (rename) atomic file '/etc/pve/nodes/pve1/qemu-server/%d.conf' failed: File exists")
+	})
+}
+
+func serverJobLosesItsVMID(t *testing.T, exit string) {
 	ctx := context.Background()
 	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1, "p2": 1})
 	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}}, tasks: map[string]int{}}
@@ -776,7 +800,7 @@ func TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt(t *testing.T) {
 		}
 		vm := theirs
 		fake.vms[newid] = &vm
-		return fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", newid)
+		return fmt.Sprintf(exit, newid)
 	}
 	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1")
 	var between []any // the row's status each time a vmid is asked for

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,11 +63,11 @@ type CreateServerReq struct {
 	// BuildName names the clone until the server is whole ("" = a new one, NewBuildName). A create that runs as a job
 	// records it before the clone, so the job's next run finds what a run cut off left (building.go).
 	BuildName string `json:"-"`
-	// Cloned runs once PVE has accepted the clone, with the clone's vmid: a job records it, to find the server again
-	// should its run stop after the rename. An error undoes the clone.
-	// It runs again with 0 when that vmid turned out to be another create's, before a fresh one is asked for: a next
-	// run that still had it could take the other create's server for its own.
-	Cloned func(ctx context.Context, vmid int) error `json:"-"`
+	// Cloned runs twice for a create that gets its server, for its job to record. First once PVE has accepted the
+	// clone, with the clone's vmid and no uuid: the number can still turn out to be another create's, and it runs again
+	// for the next one. Then once the clone's task is done, with the SMBIOS uuid PVE gave the VM: only that says which
+	// VM is this create's, should the job's run stop later. An error undoes the clone.
+	Cloned func(ctx context.Context, vmid int, uuid string) error `json:"-"`
 	// EgressDeny creates the server with its outbound traffic filtered (egressPolicy deny, egress.go): RecordEgress
 	// stores what was asked first, then the platform's DNS rules, then policy_out DROP, all before the first boot.
 	// false = policy_out ACCEPT, written explicitly whatever the clone inherited.
@@ -130,48 +131,22 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 	}
 
-	// vmid: NextID is racy by design. A clone refused, or whose task ends, because another create has the number is
-	// made again under a fresh one.
 	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
 	buildName := cmp.Or(req.BuildName, NewBuildName())
-	var vmid int
-	for attempt := 0; ; attempt++ {
-		id, err := s.C.NextID(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("pve create: next vmid: %w", err)
+	var accepted func(int) error
+	if req.Cloned != nil {
+		accepted = func(id int) error { return req.Cloned(ctx, id, "") }
+	}
+	vmid, upid, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
+		Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: true,
+	}, accepted)
+	if err != nil {
+		err = fmt.Errorf("pve create: clone: %w", err)
+		if upid == "" {
+			return nil, err
 		}
-		vmid = id
-		upid, err := s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-			NewID: vmid, Name: buildName, Pool: pool,
-			Target: req.TargetNode, Storage: req.Storage, Full: true,
-		})
-		if err != nil {
-			if retryClone(ctx, attempt, err) {
-				continue
-			}
-			return nil, fmt.Errorf("pve create: clone: %w", err)
-		}
-		if req.Cloned != nil {
-			if err := req.Cloned(ctx, vmid); err != nil {
-				return nil, s.undoClone(ctx, vmid, upid, buildName, fmt.Errorf("pve create: record the clone: %w", err))
-			}
-		}
-		err = s.C.WaitTask(ctx, upid)
-		if err == nil {
-			break
-		}
-		if vmidTaken(err, upid, vmid) {
-			if req.Cloned != nil {
-				if cerr := req.Cloned(ctx, 0); cerr != nil {
-					return nil, fmt.Errorf("pve create: clone: %w; forget its vmid: %w", err, cerr)
-				}
-			}
-			if sleepCtx(ctx, cloneBackoff(attempt)) {
-				continue
-			}
-		}
-		// The task was accepted: whatever the wait says, a clone may exist or still be written.
-		return nil, s.undoClone(ctx, vmid, upid, buildName, fmt.Errorf("pve create: clone: %w", err))
+		// A task was accepted: whatever its wait says, a clone may exist or still be written.
+		return nil, s.undoClone(ctx, vmid, upid, buildName, err)
 	}
 	node := req.TargetNode
 	if node == "" {
@@ -183,6 +158,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	cloned, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: read config: %w", err))
+	}
+	if req.Cloned != nil {
+		if err := req.Cloned(ctx, vmid, vmConfigUUID(cloned)); err != nil {
+			return nil, s.undoCreate(ctx, node, vmid, fmt.Errorf("pve create: record the clone: %w", err))
+		}
 	}
 	req.createdUnix = nowUTC().Unix()
 	params := nicFirewallParams(cloned)
@@ -327,9 +307,10 @@ const createNotStarted = "The server was created but could not be started. Start
 // ResumedServer is the server a create made whole before its run stopped (a restart after the rename): vmid holds
 // req.Name, with the portal's tag, in the project's pool. It is started if it does not run and req.StillWanted lets
 // it (a project suspended or being deleted since keeps it stopped), and read back as CreateServer answers. nil = vmid
-// holds no such server, so nothing of that run is left there. ErrBuildBusy: vmid is on a node that is down, so
-// whether it holds the server cannot be told yet.
-func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid int) (*cloud.CloudResource, error) {
+// holds no such server, so nothing of that run is left there. uuid is the SMBIOS uuid of the VM the run cloned:
+// another VM under vmid is not it, whatever its name ("" = not recorded, and the name and the tag decide).
+// ErrBuildBusy: vmid is on a node that is down, so whether it holds the server cannot be told yet.
+func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid int, uuid string) (*cloud.CloudResource, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	rows, err := s.C.ClusterResources(ctx, "vm")
@@ -350,7 +331,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if err != nil {
 			return nil, err
 		}
-		if cfg.Str("name") != req.Name || !hasTag(cfg.Str("tags"), TagManaged) {
+		if cfg.Str("name") != req.Name || !hasTag(cfg.Str("tags"), TagManaged) || (uuid != "" && vmConfigUUID(cfg) != uuid) {
 			return nil, nil
 		}
 		req.createdUnix, _ = strconv.ParseInt(CreatedStamp(cfg.Str("tags")), 10, 64)
@@ -1114,10 +1095,14 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 	}
 
 	// The fresh disk first: nothing has happened to the server if this fails.
-	tmpID, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-		Name: newRebuildDonorName(time.Now(), req.ServerID), Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
-	})
+	donor := newRebuildDonorName(time.Now(), req.ServerID)
+	tmpID, clone, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
+		Name: donor, Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
+	}, nil)
 	if err != nil {
+		if clone != "" {
+			s.dropLostClone(ctx, tmpID, clone, donor)
+		}
 		return "", fmt.Errorf("pve rebuild: clone: %w", err)
 	}
 	defer s.destroyBestEffort(context.WithoutCancel(ctx), node, tmpID)
@@ -1230,30 +1215,34 @@ func nodeIfOther(node, templateNode string) string {
 	return node
 }
 
-// cloneRetry clones under a fresh vmid, asking again when the clone is refused for a taken vmid or a lock (retryClone)
-// and when its task finds the vmid taken (vmidTaken).
-func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts) (int, error) {
+// cloneRetry clones under a fresh vmid and waits for the clone. NextID is racy by design, so it asks for another vmid
+// when the clone is refused for a taken one or a lock (retryClone), and when its task finds the vmid taken (vmidTaken).
+// accepted (nil = none) hears each vmid PVE accepted a clone under, before the wait. An error with a task is the
+// caller's to clean up after: that task's clone may be there, under the vmid answered.
+func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts, accepted func(vmid int) error) (int, UPID, error) {
 	for attempt := 0; ; attempt++ {
 		id, err := s.C.NextID(ctx)
 		if err != nil {
-			return 0, err
+			return 0, "", fmt.Errorf("next vmid: %w", err)
 		}
 		o.NewID = id
 		up, err := s.C.CloneVM(ctx, node, vmid, o)
-		if err == nil {
-			if err = s.C.WaitTask(ctx, up); err == nil {
-				return id, nil
-			}
-			if vmidTaken(err, up, id) && sleepCtx(ctx, cloneBackoff(attempt)) {
+		if err != nil {
+			if retryClone(ctx, attempt, err) {
 				continue
 			}
-			s.dropLostClone(ctx, id, up, o.Name)
-			return 0, err
+			return 0, "", err
 		}
-		if retryClone(ctx, attempt, err) {
+		if accepted != nil {
+			if err := accepted(id); err != nil {
+				return id, up, fmt.Errorf("record its vmid: %w", err)
+			}
+		}
+		err = s.C.WaitTask(ctx, up)
+		if err != nil && vmidTaken(err, up, id) && sleepCtx(ctx, cloneBackoff(attempt)) {
 			continue
 		}
-		return 0, err
+		return id, up, err
 	}
 }
 
@@ -1273,16 +1262,22 @@ func retryClone(ctx context.Context, attempt int, err error) bool {
 	return sleepCtx(ctx, cloneBackoff(attempt))
 }
 
-// vmidTaken reports that the clone task up ended because another create has vmid: that create holds the number's lock
-// for as long as its own clone runs, or its VM is there already. PVE takes the lock and looks for the VM before it
-// writes anything, so such a task made nothing. What fails later reads "clone failed: ..." and is not this.
+// vmidTaken reports that the clone task up ended because another VM or container has vmid. PVE finds that out before it
+// writes anything, so such a task made nothing. Its texts, each whole and for this very number:
+//   - the lock of the number, which a clone, a create or a restore on the same node holds while it runs;
+//   - the config file of the number, on the same node ("unable to create VM");
+//   - the number in the cluster's guest list (qemu-server 9.2.16 and later);
+//   - the cluster file system refusing a second config of the number, the other one being on another node: how
+//     qemu-server before 9.2.16 finds out, and later ones when their guest list is behind.
+//
+// What fails once the VM is this clone's reads "clone failed: ..." and is not this.
 func vmidTaken(err error, up UPID, vmid int) bool {
-	// The error of a wait that failed keeps its own start and matches nothing below: that task may still run.
+	// The error of a wait that failed keeps its own start and matches nothing: that task may still run.
 	exit := strings.TrimPrefix(err.Error(), fmt.Sprintf("pve: task %s failed: ", up))
-	return strings.HasPrefix(exit, fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", vmid)) ||
-		strings.HasPrefix(exit, fmt.Sprintf("VM %d already exists", vmid)) ||
-		strings.HasPrefix(exit, fmt.Sprintf("CT %d already exists", vmid)) ||
-		strings.HasPrefix(exit, fmt.Sprintf("unable to create VM %d: config file already exists", vmid))
+	return regexp.MustCompile(fmt.Sprintf(`^(can't lock file '/var/lock/qemu-server/lock-%[1]d\.conf' - got timeout`+
+		`|unable to create VM %[1]d: config file already exists`+
+		`|(VM|CT) %[1]d already exists( on node '[^']+')?`+
+		`|close \(rename\) atomic file '/etc/pve/nodes/[^/']+/qemu-server/%[1]d\.conf' failed: File exists)$`, vmid)).MatchString(exit)
 }
 
 func cloneBackoff(attempt int) time.Duration {

@@ -9,7 +9,7 @@ import (
 )
 
 // A create job's next run takes the server a stopped run named only if the vmid holds it: the server's name and the
-// portal's tag, in the project's pool. A node that is down cannot tell, so the run waits; and a project that takes no
+// portal's tag, in the project's pool, on the VM the run cloned when it recorded its uuid. A node that is down cannot tell, so the run waits; and a project that takes no
 // new usage any more keeps the server stopped.
 func TestResumedServer(t *testing.T) {
 	const vm = "/api2/json/nodes/pve1/qemu/500"
@@ -18,6 +18,7 @@ func TestResumedServer(t *testing.T) {
 		nodeDown, refused  bool
 		want               string // "server", "none" or "busy"
 		started            int
+		uuid               string // the VM's; the run recorded "ours", or nothing when this is empty
 	}{
 		{name: "web-1", tags: TagManaged, status: "running", want: "server"},
 		{name: "web-1", tags: TagManaged, status: "stopped", want: "server", started: 1},
@@ -25,11 +26,13 @@ func TestResumedServer(t *testing.T) {
 		{name: "web-2", tags: TagManaged, status: "running", want: "none"},
 		{name: "web-1", tags: "", status: "running", want: "none"},
 		{name: "web-1", tags: TagManaged, status: "running", nodeDown: true, want: "busy"},
+		{name: "web-1", tags: TagManaged, status: "running", uuid: "ours", want: "server"},
+		{name: "web-1", tags: TagManaged, status: "stopped", uuid: "theirs", want: "none"},
 	} {
-		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v", c.name, c.tags, c.status, c.nodeDown, c.refused), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v uuid=%s", c.name, c.tags, c.status, c.nodeDown, c.refused, c.uuid), func(t *testing.T) {
 			b := &buildCluster{name: c.name}
 			ps := b.service(t, fakeRoutes{
-				"GET " + vm + "/config":         say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q}}`, c.name, c.tags)),
+				"GET " + vm + "/config":         say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s"}}`, c.name, c.tags, c.uuid)),
 				"GET " + vm + "/status/current": say(fmt.Sprintf(`{"data":{"status":%q,"name":%q}}`, c.status, c.name)),
 				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("type") == "node" {
@@ -47,7 +50,11 @@ func TestResumedServer(t *testing.T) {
 			if c.refused {
 				req.StillWanted = func(context.Context) error { return errors.New("the project is suspended") }
 			}
-			cr, err := ps.ResumedServer(context.Background(), req, 500)
+			recorded := ""
+			if c.uuid != "" {
+				recorded = "ours"
+			}
+			cr, err := ps.ResumedServer(context.Background(), req, 500, recorded)
 			got := "none"
 			switch {
 			case errors.Is(err, ErrBuildBusy):
