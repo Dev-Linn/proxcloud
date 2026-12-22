@@ -7,6 +7,186 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-22
+
+The first patch of `v0.16`, on `release/v0.16`, without a release candidate. Managed object storage can be enabled on a
+platform that already runs (#1102: #1116, #1127), a Remove no longer deletes both stores without the approval (#1127),
+the operator console applies, upgrades and removes a platform with object storage (#1161), and the owner of a PostgreSQL
+database made before the store can turn on backups (#1143). Keycloak moves to 26.8.4 and with it out of CVE-2026-127227
+(#1122). The rest are fixes of the kubeconfig answers (#1119, #1146) and of what bills, statements and cost pages show
+(#1118, #1120, #1121, #1145, #1150). The BOM `0.16.1` has the pins of `0.16.0`. Entries below that say something was not
+run on a lab were true when each was merged; the images of the release commit are drilled on a lab before the tag, and
+the pull request after the tag records the result.
+
+### Upgrade notes
+
+- **The upgrade recreates the bundled Keycloak on 26.8.4.** Sign-in is away while it restarts; sessions are kept in its
+  database. What to look at before:
+  - **A Keycloak tag of your own** (`keycloakx.image.tag` in your chart values) replaces the chart's: raise it to 26.8.3
+    or newer, or remove it. An external Keycloak is yours to upgrade.
+  - **A Helm install with `keycloakx.enabled` and no tag** ran the subchart's 26.6.2 and now moves to 26.8.4, with the
+    database migrations of 26.7 and 26.8. Back up Keycloak's database first, and read Keycloak's
+    [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/) for those versions.
+  - **An organization's OIDC provider that sends `email_verified: false` in the ID token** and nothing about it in
+    UserInfo: Keycloak now believes it also with **Trust email from the provider** on, so ProxCloud refuses that sign-in
+    (`sso_domain_not_allowed`) until the provider verifies the address. People who already sign in that way are
+    affected too.
+
+- `GET /api/v1/project/{id}/cost-info` and the MCP tool `get_project_cost` now omit `data.dueAmount` when the
+  caller lacks `billing_profile:read` or the amount cannot be read. They previously returned `0` in those cases.
+  Treat a missing field as unknown (#1118, `docs/api.md`, `docs/auth.md`, `internal/platform/mcp/tools_client.go`).
+
+- **Do not use Remove on a `v0.16.0` platform with object storage before the portal is upgraded.** `v0.16.0` deletes
+  the disks of both stores, with every bucket, object and database backup, without the `deleteData` approval its
+  documentation asks for. The upgrade itself changes nothing on the platform. After it a Remove of such a platform is
+  `409 object_store_preserved` unless the request carries `deleteData: "delete the data"`; the admin page asks for the
+  phrase and sends it. A Remove that `v0.16.0` started and the new portal resumes stops with the same code before it deletes
+  anything more: start it again with the approval if the data may go.
+- **Object storage enabled on a platform that already runs is now attached to projects.** The first apply that
+  registers its provider applies `spec.tenants.attach`; with `all`, every existing project gets it. The other
+  providers are not attached again, and a site that had object storage in its first install under `v0.16.0` is not
+  attached twice.
+
+- **PostgreSQL databases made before the platform had object storage need one action of their owner for backups.**
+  Enabling the store does not touch them. Tell their owners: the Backups tab of such a database now has **Turn on
+  backups**. It restarts the database: one instance is down meanwhile; with replicas, the replicas restart first, then
+  the primary in place, and there are no writes until it is back. Recovery reaches back to the first completed backup
+  only. The first scheduled run can fail during the restart: check the history afterwards and use **Back up now** if
+  no backup completed ([managed-dbaas.md](docs/managed-dbaas.md#backups-and-restore)).
+
+### Changed
+
+- **The build carries the BOM of `0.16.0`** (#1100, `deploy/platform/previous/0.16.0.yaml`, sha256
+  `035d9a234e1e8c66e283a393ad95c4282bd011832bcb8f8255bbcb45adda1fa0`, the file of the tag byte for byte): a platform
+  that `v0.16.0` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only. The branch and `PortalVersion` move to `0.16.1-dev`. On 2026-12-22, before the tag, a lab moved
+  a platform from `0.16.0-rc.1` to `0.16.0` on CI's images of the release commit.
+
+### Fixed
+
+- **Object storage can be enabled on a platform that already runs** (`internal/platformlife/objectstore_run.go`). In
+  `v0.16.0` the apply stopped in stage `workload-platform` with `object_store_preserved`, "The workload already holds
+  claims or volumes under the store namespaces": the check counted every volume of the platform cluster, and Kamaji's
+  etcd always has one. Only an installation that had object storage in its first apply got through. The check now looks
+  at the volumes of the two store namespaces, bound or released, and at `std` volumes without an owner, which a fresh
+  claim could bind. A site that met the refusal applies again after the upgrade; nothing has to be cleaned up. The text
+  of `object_store_preserved` no longer says that the build cannot enable object storage (#1102).
+
+- **Only an issued bill shows an issue date** (#1120, refs #1108, `internal/platform/billing/billdto.go`,
+  `web/client/src/pages/billing/BillDetailPage.tsx`). The bill page of the customer console printed the day the bill
+  was created as "Issued", also on a bill that was still open. It now shows the day the bill was sent, in UTC as on the
+  PDF, and no issue date on an open bill. `GET /api/v1/bill/{billingProfileId}` and
+  `GET /api/v1/bill/{billingProfileId}/{billId}` answer the instant as `sentAt`, absent while the bill is open.
+
+- **Downloading a kubeconfig during control plane creation now tells the caller to try again** (#1119, refs #1105,
+  `internal/cloud/kamaji/service.go`, `internal/cloud/kamaji/progress.go`, `internal/platform/project/cloud_kamaji.go`,
+  `test/integration/kamaji_kubeconfig_test.go`, `docs/api.md`, `docs/managed-k8s.md`). The API and the `get_kubeconfig`
+  MCP tool now report `409` instead of an internal error. If the control plane is ready or stalled, or the creation
+  window has elapsed, a missing control plane or Secret prompts the caller to contact the operator.
+
+- **Statement and invoice PDF lines add up to the total** (#1121, `internal/platform/billing/billpdf.go`,
+  `internal/platform/billing/billpdf_test.go`, `docs/billing.md`). Open statements group short sandbox runs by project.
+  **Usage so far minus the rounded items above: this statement only** explains gaps over one cent on open statements.
+  A $0.11 server and ten disks at $0.0049 show $0.11 in items, a $0.05 difference and a $0.16 total before tax.
+  If each disk reaches $0.10, those rows bring the total to $1.11 with the same server cost.
+  **Total after adjustments minus the rounded lines above** explains gaps over one cent on open statements and
+  issued invoices (sent or paid). Three discounts of −$1.0045 print as −$1.00 each with a −$0.01 difference.
+  On both statements and invoices, **Rounding** covers only a remaining gap after tax.
+
+- The project dashboard shows the billing profile’s outstanding amount before tax for open and issued bills. An
+  unavailable amount shows as a dash (#1118).
+  `web/client/src/pages/Dashboard.tsx`, `web/client/src/components/stat-card.tsx`, `web/client/src/lib/hooks.ts`,
+  `web/client/src/lib/types.ts`, `web/client/src/mocks/fixtures/billing.ts`, `web/client/src/mocks/handlers/billing.ts`,
+  `web/client/e2e/dashboard-billing.spec.ts`, `internal/platform/project/clientcloud.go`,
+  `test/integration/project_cost_test.go`, `docs/api.md`, `docs/billing.md`.
+
+- **A Remove no longer deletes the object stores without the approval** (`internal/platformlife`:
+  `objectstore_preserve.go`, `job.go`, `runner.go`, `remove.go`). Once a run had completed the pair, a Remove without
+  `deleteData` went through. Any store record (claim journal, component, volume, admin check, certificate state) now
+  refuses it when the run starts and again whenever a run is picked up. A store volume that no run recorded stops it
+  before anything is disabled or deleted. An ordinary apply or upgrade of a completed pair needs no approval, as
+  before.
+- **The object storage provider is attached on a running platform** (`cluster.go`). The choice was applied only when it
+  differed from the one applied to the two other providers, so a later enable attached nothing. It is recorded apart in
+  `status.objectStoreAttach`.
+- **A gateway address that something else has is refused** (`objectstore_gateway_values.go`). A save refuses the address
+  of ArgoCD or sandbox-proxy, in either direction. The new Check row `object-store-address` fails when another
+  LoadBalancer Service of the platform cluster has the address, and a run stops before it creates the claims. A clash
+  that `v0.16.0` stored does not stop a save of other settings; the Check names it.
+- **A volume that is not CSI no longer stops the first enable** (`internal/cloud/kamajik8s/volume_inventory.go`). One
+  NFS or hostPath volume anywhere in the platform cluster ended the run. Only a volume of a store namespace, or one
+  of the class `std` without an owner, does now.
+- **The plan shows the first enable of object storage** (`plan.go`) as the change `object-store`, until an apply has
+  finished with it.
+
+- **A PostgreSQL database made before its platform had object storage can have backups**
+  (`internal/cloud/dbaas/managed_backup.go`). In `v0.16.0` `SET_BACKUP` and `CREATE_BACKUP` on it answered `409`
+  "database or backup settings changed" for good, the console showed "Backup settings unavailable", and it could not be
+  a restore source. Its `backup.policy` is now the one of the location with `enabled: false`: available, not turned on.
+  `SET_BACKUP` with `enabled: true` writes the project's own credentials, opens the namespace's egress fence to the
+  store and wires the database; a failed try is repeated with the same request. `CREATE_BACKUP`, and `SET_BACKUP`
+  without `enabled: true`, answer `409` and say to turn backups on first. Databases with another store are never moved.
+  Not run on a lab.
+- **A Databases provider that offers a second engine keeps working when the platform's backup store arrives**
+  (`internal/cloud/dbaas/config.go`). The whole provider was refused and every database action answered `503`. The
+  store takes the PostgreSQL databases only; the others get no backup block, and their backup actions answer `400`.
+
+- The customer console explains why invoice rounding can change running usage totals and links to the billing guide
+  (#1145, `web/client/src/components/invoice-rounding-note.tsx`, `web/client/src/lib/hooks.ts`,
+  `web/client/src/pages/Dashboard.tsx`, `web/client/src/pages/org/OrgBillingPage.tsx`,
+  `web/client/src/pages/billing/BillingLayout.tsx`, `web/client/src/pages/billing/HistoryPage.tsx`,
+  `web/client/src/pages/billing/BillDetailPage.tsx`, `web/client/src/docs/manifest.ts`,
+  `web/client/src/docs/content/concepts/billing-and-metering.md`,
+  `web/client/src/docs/content/concepts/billing-and-metering/invoice-rounding.md`, `docs/billing.md`,
+  `web/client/src/mocks/handlers/billing.ts`, `web/client/e2e/cost-disclosure.spec.ts`).
+
+- **Kubeconfig rotation during cluster creation now gives the same retry advice as a download** (#1146, refs #1128,
+  `internal/cloud/kamaji/service.go`, `internal/platform/project/cloud_kamaji.go`). If the control plane or its
+  generated Secret is missing, rotation now answers `409` instead of `500`. Once the control plane is ready or the
+  creation window has elapsed, the message asks the caller to contact the operator.
+
+- **The operator console applies, upgrades and removes a platform with object storage** (`web/admin`, page **Managed
+  services**). In `v0.16.0` saving the settings with managed S3 enabled switched off **Install**, **Apply this
+  release**, **Retry**, the upgrade and **Remove managed services** for good, although the API accepted all of them.
+  The page now follows the server's plan: they are off only while the plan has `object_store_preserved`, and the page
+  says why.
+- **The console no longer lets object storage be enabled before the platform has a release with it**. After an upgrade
+  of the portal the platform stays on its own release until it is upgraded in step 4. Enabled on a release before
+  `0.16.0`, the pair makes the check fail every apply and upgrade, and the console cannot take it back. The switch now
+  says to upgrade the platform first. Where the pair was already saved too early, the page keeps Apply, Retry and the
+  upgrade off and says why; `docs/managed-object-storage.md`, "Enabled too early", has the two ways on.
+- **The removal of a platform with recorded stores asks for its own approval in the console**: type `delete the data`
+  next to the installation's name. The page sends it as `deleteData`. The removal deletes both stores, with the
+  tenants' buckets and the database backups in them; copy what you need to another place first.
+
+- **Issued bills show their due date, open bills no date** (#1150, refs #1132, #1133,
+  `internal/platform/billing/billdto.go`, `internal/platform/billing/billpdf.go`,
+  `internal/platform/billing/sendbill.go`, `web/client/src/pages/billing/BillDetailPage.tsx`). The bill page showed a
+  dash as the due date of every bill. `GET /api/v1/bill/{billingProfileId}` and
+  `GET /api/v1/bill/{billingProfileId}/{billId}` now answer the stored due date of a sent or paid bill as `dueAt`, and
+  the page shows its UTC day, or no field when the bill has none. The PDF of a bill that an operator moved back to
+  `OPEN` no longer prints the old issue and due dates. When such a bill is sent again and nothing is left to pay, the
+  due date of the earlier send is no longer kept. Bills already stored are not changed; a stored due date before the
+  issue date is not shown.
+
+### Security
+
+- **The notes of `v0.16.0` name the known issues of its pins** (#1100): Keycloak 26.8.2 (CVE-2026-127227), RustFS 1.0.7
+  (GHSA-5w3q-7xwp-p66h and GHSA-f2x7-m8gh-p9q7), the optional tenant add-on NGINX Gateway Fabric 2.8.1, tenant clusters
+  on Kubernetes versions without the fixes of CVE-2026-124275 and CVE-2026-126533, and the bundled `keycloakx` chart's
+  default Keycloak 26.6.2 (CVE-2026-18963). `docs/managed-object-storage.md` no longer says that no advisory affects
+  the pinned RustFS. No pin moves.
+
+- **Keycloak moves to 26.8.4** (was 26.8.2), in the Compose install, the installer, the chart and the development
+  stack. 26.8.3 fixes CVE-2026-127227 (critical): with a post login flow on an identity provider, which ProxCloud sets
+  on the sign-in providers for everybody, a person who signs in through the provider could become another user of the
+  realm. 26.8.3 and 26.8.4 fix further issues ([26.8.3](https://www.keycloak.org/2026/12/keycloak-2683-released),
+  [26.8.4](https://www.keycloak.org/2026/12/keycloak-2684-released)).
+- **The chart's bundled Keycloak runs that version by default.** `keycloakx.image.tag` was set only by
+  `values-quickstart.yaml` and the installer; without it the chart ran the subchart's 26.6.2. A test keeps the tag equal
+  in every install path (`deploy/tests/test_compose_production.py`).
+
 ## [0.16.0] - 2026-12-22
 
 The minor release after `v0.15.3`. It adds managed object storage and per-project backups of managed PostgreSQL, moves
