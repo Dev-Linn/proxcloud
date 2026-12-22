@@ -8,6 +8,7 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { BookOpen, Check, ChevronDown, Monitor, Moon, PanelsTopLeft, Sun } from "lucide-react"
 import { docsTitle, sections, defaultSlug } from "@/docs/manifest"
+import { headingIds } from "@/lib/heading-ids"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,6 +25,34 @@ const files = import.meta.glob("../../docs/content/**/*.md", {
 
 function contentFor(slug: string): string | undefined {
   return files[`../../docs/content/${slug}.md`] ?? files[`../../docs/content/${slug}/index.md`]
+}
+
+// Fonts and screenshots that arrive late move the text: keeps the heading at `top` until the reader scrolls or tries to.
+function holdHeading(heading: HTMLElement, top: number) {
+  const page = document.documentElement
+  let y = page.scrollTop
+  let height = page.scrollHeight
+  const resized = new ResizeObserver(() => {
+    window.scrollBy(0, heading.getBoundingClientRect().top - top)
+    y = page.scrollTop
+    height = page.scrollHeight
+  })
+  const listeners = new AbortController()
+  const { signal } = listeners
+  const release = () => {
+    resized.disconnect()
+    listeners.abort()
+  }
+  resized.observe(heading.parentElement!)
+  // What ends the hold: wheel, touch or a scrolling key (not Tab), and for the scrollbar or a search the scroll itself.
+  window.addEventListener("wheel", release, { signal, passive: true })
+  window.addEventListener("touchmove", release, { signal, passive: true })
+  window.addEventListener("keydown", (e) => { if (/^(Arrow|Page|Home|End| )/.test(e.key)) release() }, { signal })
+  window.addEventListener("scroll", () => {
+    // With another height it is the browser that scrolled, for text that has just moved.
+    if (page.scrollTop !== y && page.scrollHeight === height) release()
+  }, { signal })
+  return release
 }
 
 const THEME_OPTIONS: Array<{ value: ThemePref; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -98,7 +127,27 @@ export default function DocsPage() {
 
   useEffect(() => {
     document.title = `${page?.title ?? slug} — ${docsTitle}`
-    window.scrollTo(0, 0)
+    const heading = () => document.getElementById(window.location.hash.slice(1))
+    let release = () => {}
+    // The browser looked for the #heading before the guide was rendered.
+    const target = heading()
+    if (target) {
+      target.scrollIntoView()
+      target.tabIndex = -1
+      target.focus({ preventScroll: true })
+      release = holdHeading(target, parseFloat(getComputedStyle(target).scrollMarginTop))
+    } else window.scrollTo(0, 0)
+    // A #link within the guide: the browser has scrolled already. Back too, to where the reader was.
+    const onHashChange = () => {
+      release()
+      const next = heading()
+      if (next) release = holdHeading(next, next.getBoundingClientRect().top)
+    }
+    window.addEventListener("hashchange", onHashChange)
+    return () => {
+      release()
+      window.removeEventListener("hashchange", onHashChange)
+    }
   }, [slug, page?.title])
 
   return (
@@ -128,7 +177,7 @@ export default function DocsPage() {
             <DocsNav slug={slug} />
           </div>
         </aside>
-        <main className="min-w-0 max-w-3xl flex-1 pb-16">
+        <main className="min-w-0 max-w-3xl flex-1 pb-16 [&_:is(h1,h2,h3)]:scroll-mt-[calc(var(--navbar-height)+1rem)] [&_:is(h1,h2,h3)]:outline-none">
           {/* Mobile: the rail is hidden, so docs need a way to move between
               pages. Keyed by slug so it re-collapses after navigating. */}
           <details key={slug} className="group mb-6 border bg-card md:hidden">
@@ -145,6 +194,7 @@ export default function DocsPage() {
               {section ? <div className="text-eyebrow mb-3">{section.title}</div> : null}
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={[headingIds]}
                 components={{
                   h1: ({ children, ...p }) => (
                     <>
