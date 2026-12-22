@@ -440,6 +440,12 @@ and the node of a server left naming it stops applying firewall changes. The
 check and the delete hold the lock that `ADD_SECURITY_GROUP` and a server's
 create take, so an attach and a delete at the same moment never both succeed.
 
+**Server backup capability.** `GET /api/v1/init/{projectId}` returns project features by provider ID. On a
+Proxmox provider, `serverBackups` means a backup store is configured, so clients can offer archive listing,
+restore and delete. `serverBackupCreate` is present only when the configured store was last detected as shared,
+accepting `backup` content and active on at least one node. `CREATE_BACKUP` checks live storage and may still answer
+`409` if the store is ineligible, unavailable on the server's node, or has insufficient room there.
+
 Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
 on its row) destroys the VM, its boot disk and its backups, and **keeps its data
 volumes**, attached and detached alike: each stays in the project as a detached
@@ -1279,6 +1285,10 @@ and is not one of its inputs. An item's `state` is `done`, `attention` (works, b
 `todo`, `blocked` (needs another step first) or `unknown` (could not be read).
 The worst item decides the step's state and its `summary`; a `blocked` item
 makes the step `todo`, and a step is `blocked` only when it cannot start.
+
+The `storage` step includes `backupStore` when `config.backupStorage` is set. It reports `attention` if the last
+detection does not show a shared store that accepts backup content and is active on at least one node. This warning
+does not block go-live.
 
 - **Without `live`** only the database is read: the provider, its
   `cidrPool` and default zone, storage detection, profiles and the default

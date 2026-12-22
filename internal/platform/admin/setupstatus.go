@@ -282,6 +282,14 @@ func storageStep(s setupSnapshot) setupStep {
 		}
 		items = append(items, it)
 	}
+	if store := p.PVEBackupStorage(); store != "" {
+		item := setupItem{ID: "backupStore", State: stateDone, Message: fmt.Sprintf("Backup storage %q is shared, allows backup content and is active on at least one node (as last detected)", store)}
+		if !caps.Storages[store].SupportsServerBackups() {
+			item.State = stateAttention
+			item.Message = fmt.Sprintf("Backup storage %q must be shared, allow backup content and be active on at least one node. Check Datacenter → Storage in Proxmox, then run storage detection in Platform setup → Storage", store)
+		}
+		items = append(items, item)
+	}
 	return newStep(stepStorage, "Storage profiles are saved, default "+def, withChecks(stepStorage, items, s.Live)...)
 }
 

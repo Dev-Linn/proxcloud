@@ -229,8 +229,12 @@ func TestCreateServerBackup(t *testing.T) {
 		t.Fatalf("the store's retention must not touch tenant archives: %v", b.vzdump)
 	}
 	b.vzdump = nil
-	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", StorageCapability{Content: []string{"backup"}}, 10), "shared")
-	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", StorageCapability{Shared: true, Content: []string{"images"}}, 10), "backup content")
+	local := goodStore
+	local.Shared = false
+	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", local, 10), "shared")
+	images := goodStore
+	images.Content = []string{"images"}
+	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", images, 10), "backup content")
 	full := goodStore
 	full.Nodes = map[string]StorageNodeState{"pve1": {Active: true, Total: 100 << 30, Avail: 12 << 30}}
 	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", full, 10), "no room")
@@ -239,6 +243,26 @@ func TestCreateServerBackup(t *testing.T) {
 	}
 	b.deny = "vzdump"
 	wantConflict(t, b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", goodStore, 10), "VM.Backup")
+}
+
+func TestCreateServerBackupRefusesUnavailableStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		nodes         map[string]StorageNodeState
+	}{
+		{name: "inactive on every node", message: "active on at least one node", nodes: map[string]StorageNodeState{"pve1": {}}},
+		{name: "active only on another node", message: "not available on this server's node", nodes: map[string]StorageNodeState{"pve2": {Active: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBackupCluster(t)
+			store := goodStore
+			store.Nodes = tc.nodes
+			wantConflict(t, b.s.CreateServerBackup(context.Background(), "p1", "101", "nas-backup", store, 10), tc.message)
+			if b.vzdump != nil {
+				t.Fatal("a refused backup started")
+			}
+		})
+	}
 }
 
 // A restore brings back the archive's tags, and those of a protection since removed would bring back its bill line.

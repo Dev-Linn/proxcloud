@@ -67,7 +67,11 @@ The provider's **Connection** tab has a **Proxmox resources** card with one JSON
 | `gpus` | GPU PCI mappings by mapping id, each with the model `alias` used everywhere GPU-related, e.g. `{"<mapping-id>": {"alias": "nvidia-4090"}}`. |
 | `metadata` | Server seeds (cloud-init user-data delivery), all optional: `url` (the API as tenant networks reach it), `isoStorage`, `forceIso`, `vendorData`. |
 
-Two more keys have no editor yet; set them with `PUT /api/v1/admin/service/{id}` (the installer sets both on a site with a NAS): `backupStorage`, the shared store server backups go to, which turns on the client **Backups** tab, and `importStorage`, the store with `import` content, which turns on **Import image** from a URL.
+Set **Backup store** (`backupStorage`) and **Import store** (`importStorage`) in **Platform setup → Storage**. The
+installer sets both on a site with a NAS. The import store must allow `import` content to offer **Import image** from
+a URL. The backup store turns on the client's **Backups** tab. To create new backups, it must be shared, allow
+`backup` content and be active on at least one node. If setup status warns about the backup store, check it under
+**Datacenter → Storage** in Proxmox, run storage detection again in Platform setup and save an eligible store.
 
 ### Public networks
 

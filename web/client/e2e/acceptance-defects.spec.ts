@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import type {} from "../src/mocks/backup-fixture.d.ts"
 
 // The customer console defects of the production acceptance on v0.8.0 that the console decides (D9 to D15 and two
 // of its UX findings). Runs on the mock app: src/mocks answers as a Proxmox site whose images show their display on
@@ -33,6 +34,98 @@ test("D12: a backup asks before it starts", async ({ page }) => {
   await page.getByRole("button", { name: "Create backup" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Create backup" }).click()
   await expect(page.getByText("Backup started")).toBeVisible()
+})
+
+test("an ineligible backup store still offers restore and delete for existing archives", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__mockIneligibleBackupStore = true
+  })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  await expect(page.getByRole("button", { name: "Create backup" })).toBeDisabled()
+  await expect(page.getByText(/ask your operator to check the backup storage/i)).toBeVisible()
+  const archive = page.getByRole("row").filter({ hasText: "1 GiB" })
+  const dialog = page.getByRole("dialog")
+  await archive.getByRole("button", { name: "Restore" }).click()
+  await expect(dialog.getByRole("button", { name: "Restore" })).toBeEnabled()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await archive.getByRole("button", { name: /Delete backup/ }).click()
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeEnabled()
+})
+
+test("Create backup confirmation is disabled when the provider withdraws eligibility", async ({ page }) => {
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  await page.getByRole("button", { name: "Create backup" }).click()
+  const dialog = page.getByRole("dialog")
+  const confirm = dialog.getByRole("button", { name: "Create backup" })
+  await expect(confirm).toBeEnabled()
+
+  // Reconnecting after the project features go stale lets the API withdraw the offer while the dialog is open.
+  await page.clock.setFixedTime(Date.now() + 61_000)
+  await page.evaluate(() => {
+    globalThis.__mockIneligibleBackupStore = true
+    window.dispatchEvent(new Event("offline"))
+    window.dispatchEvent(new Event("online"))
+  })
+  await expect(dialog.getByText(/ask your operator to check the backup storage/i)).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(dialog).toBeHidden()
+})
+
+test("the Backups tab reports a failed archive listing instead of an empty list", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__mockIneligibleBackupStore = true
+    const mocks = globalThis as { __mockFail?: (call: string) => number | undefined }
+    mocks.__mockFail = (call) => call === "POST /project/prj-aurora/cloud/res-server-001/action" ? 500 : undefined
+  })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  await expect(tab.getByText("Backups could not be loaded.")).toBeVisible()
+  await expect(tab.getByText("No backups of this server yet.")).toHaveCount(0)
+})
+
+test("a failed refresh keeps previously loaded backups and their actions", async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => { globalThis.__mockIneligibleBackupStore = true })
+  await page.goto(`${P}/servers/res-server-001`)
+  await page.getByRole("tab", { name: "Backups" }).click()
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  const archive = tab.getByRole("row").filter({ hasText: "1 GiB" })
+  await expect(archive).toBeVisible()
+
+  const actionCall = "POST /project/prj-aurora/cloud/res-server-001/action"
+  await page.clock.fastForward(16_000)
+  await page.evaluate((actionCall) => {
+    const mocks = globalThis as { __mockFail?: (call: string) => number | undefined }
+    mocks.__mockFail = (call) => call === actionCall ? 500 : undefined
+    window.dispatchEvent(new Event("offline"))
+    window.dispatchEvent(new Event("online"))
+  }, actionCall)
+  // Finish the failed refresh and its retry before checking the retained rows.
+  await page.clock.runFor(2_000)
+  const calls = await page.evaluate(() => (globalThis as { __mockCalls?: string[] }).__mockCalls ?? [])
+  expect(calls.filter((call) => call === actionCall)).toHaveLength(3)
+  await expect(archive.getByRole("button", { name: "Restore" })).toBeEnabled()
+  await expect(archive.getByRole("button", { name: /Delete backup/ })).toBeEnabled()
+  await expect(tab.getByText("Backups could not be loaded.")).toHaveCount(0)
+})
+
+test("the first backup listing waits for the connection instead of showing an empty list", async ({ page }) => {
+  await page.addInitScript(() => { globalThis.__mockIneligibleBackupStore = true })
+  await page.goto(`${P}/servers/res-server-001`)
+  const backups = page.getByRole("tab", { name: "Backups" })
+  await expect(backups).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")))
+  await backups.click()
+
+  const tab = page.getByRole("tabpanel", { name: "Backups" })
+  await expect(tab.locator('[data-slot="skeleton"]')).toBeVisible()
+  await expect(tab.getByText("No backups of this server yet.")).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event("online")))
+  await expect(tab.getByRole("row").filter({ hasText: "1 GiB" })).toBeVisible()
 })
 
 test("D14: Rebuild offers the project's own images, as Create does", async ({ page }) => {

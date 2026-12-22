@@ -354,7 +354,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     // A cloud image: the display is the serial port. A spec restarts the server by setting __mockServerUptime.
     case "GET_CONSOLE_STATE":
       return ok({ status: "running", serialDisplay: true, uptime: (globalThis as { __mockServerUptime?: number }).__mockServerUptime ?? 86_400 })
-    case "LIST_BACKUPS": return ok([])
+    case "LIST_BACKUPS": return ok(globalThis.__mockIneligibleBackupStore
+      ? [{ id: "local:backup/vzdump-qemu-101-mock.vma.zst", createdAt: 1781256600, sizeBytes: 1024 ** 3 }]
+      : [])
     case "CREATE_BACKUP": return ok({ id: "nas-backup:backup/vzdump-qemu-101-mock.vma.zst" })
     case "ATTACH": case "DETACH": return ok()
     case "ATTACH_PORT": case "DETACH_PORT": return ok()

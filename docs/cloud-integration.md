@@ -662,9 +662,11 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   found (the proxy closes the browser's side when Proxmox closes its side); not tried on a lab.
 - **Backup id**: `CREATE_BACKUP` answers `{id}`, the new archive's volid, from v0.8.2. vzdump reports none, so it is
   the newest archive of this server and project on the store after the task; before, the id was empty.
-- **Backups** (`LIST_/CREATE_/RESTORE_/DELETE_BACKUP {id}`, offered when `config.backupStorage` names a shared store
-  with `backup` content: NFS, CephFS or PBS; where it is absent, `LIST_BACKUPS` answers an empty list and the other
-  three actions `409`): vzdump in snapshot mode, zstd, with the store's retention left out so it
+- **Backups** (`LIST_BACKUPS`, `CREATE_BACKUP`, `RESTORE_BACKUP {id}`, `DELETE_BACKUP {id}`): the console offers
+  creation only when `config.backupStorage` names a store last detected as shared, accepting `backup` content
+  (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
+  actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
+  actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
   cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
   store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs

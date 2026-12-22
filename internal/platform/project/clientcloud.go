@@ -82,8 +82,11 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 	if len(es.PVENetworkConfig().PublicNetworks) > 0 {
 		out = append(out, "publicIp")
 	}
-	if es.PVEBackupStorage() != "" {
+	if store := es.PVEBackupStorage(); store != "" {
 		out = append(out, "serverBackups")
+		if es.PVECapabilities().Storages[store].SupportsServerBackups() {
+			out = append(out, "serverBackupCreate")
+		}
 	}
 	if es.PVEImportStorage() != "" {
 		out = append(out, "imageImport")

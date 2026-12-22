@@ -98,7 +98,7 @@ func TestAdminSetupStatus_CatalogAfterDefaults(t *testing.T) {
 	ctx := context.Background()
 	db, call := setupStatusEnv(t, map[string][]pgdoc.M{
 		"externalService": {
-			{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "lab", "apiUrl": "https://pve.invalid:8006", "attachToNewProjects": false}},
+			{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "proxmox", "region": "lab", "apiUrl": "https://pve.invalid:8006", "attachToNewProjects": false, "backupStorage": "missing-store"}},
 		},
 		"pricePlan":     {{"_id": "other", "name": "Other site", "enabled": true, "accessMode": "PUBLIC", "serviceProviders": []any{pgdoc.M{"serviceId": "svc-other"}}}},
 		"pricePlanRule": {{"_id": "other-cpu", "pricePlanId": "other", "name": "cpu", "resourceType": "instance", "timeUnit": "hour"}},
@@ -108,6 +108,9 @@ func TestAdminSetupStatus_CatalogAfterDefaults(t *testing.T) {
 	got := setupStatusStates(steps)
 	if code != 200 || got["catalog/pricePlan"] != "todo" || got["catalog/flavors"] != "todo" || got["connect"] != "done" || got["golive"] != "blocked" {
 		t.Fatalf("before the defaults: %d %v", code, got)
+	}
+	if got["storage/backupStore"] != "attention" {
+		t.Fatalf("unknown backup store: %v", got)
 	}
 	if code, _ := call(http.MethodPost, "/admin/setup/defaults", `{"serviceId":"svc-pve","items":["flavors","quota","region"]}`); code != 200 {
 		t.Fatalf("apply: %d", code)

@@ -32,6 +32,8 @@ export const detectedStorages: Doc = {
   "local": { type: "dir", content: ["iso", "vztmpl", "backup"], shared: false, nodes: { pve1: { active: true }, pve2: { active: true } } },
   "local-zfs": { type: "zfspool", content: ["images", "rootdir"], shared: false, snapshots: true, thin: true, replication: true, nodes: { pve1: { active: true }, pve2: { active: true } } },
   "nas-capacity": { type: "nfs", content: ["images"], shared: true, liveMigrate: true, nodes: { pve1: { active: true }, pve2: { active: true } } },
+  "nas-backup": { type: "nfs", content: ["backup"], shared: true, nodes: { pve1: { active: true } } },
+  "nas-offline": { type: "nfs", content: ["backup"], shared: true, nodes: { pve1: { active: false } } },
 }
 export const proposedProfiles: Doc = {
   std: { storages: { "*": "local-zfs" }, snapshots: true, thin: true, replication: true },

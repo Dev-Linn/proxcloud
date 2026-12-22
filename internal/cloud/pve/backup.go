@@ -128,8 +128,12 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if err != nil {
 		return err
 	}
-	if !capability.HasContent("backup") || !capability.Shared {
-		return conflictf("Storage %s cannot hold server backups: it must be shared and allow backup content", store)
+	if !capability.SupportsServerBackups() {
+		return conflictf("Storage %s cannot hold server backups: it must be shared, allow backup content and be active on at least one node", store)
+	}
+	nodeStorage := capability.Nodes[vm.Node]
+	if !nodeStorage.Active {
+		return conflictf("Backup storage %s is not available on this server's node. Ask your operator to check the backup storage", store)
 	}
 	existing, err := s.ListServerBackups(ctx, projectID, externalID, store)
 	if err != nil {
@@ -142,7 +146,7 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if err != nil {
 		return err
 	}
-	if !StorageHasRoom(capability.Nodes[vm.Node], int64(diskGbOf(cfg))<<30, headroomPct) {
+	if !StorageHasRoom(nodeStorage, int64(diskGbOf(cfg))<<30, headroomPct) {
 		return conflictf("Backup storage %s has no room for server %s right now. Try again later", store, vm.Name)
 	}
 	up, err := s.C.Vzdump(ctx, vm.Node, vm.VMID, store, backupStamp(projectID)+"server={{guestname}}")

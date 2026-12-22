@@ -81,9 +81,10 @@ disks, so nothing is copied.
 
 ## Backups
 
-When the operator has set up a backup store, the **Backups** tab creates full backups of the server and restores one,
-which replaces the disks. **Create backup** asks before it starts: a backup can take minutes, the server keeps
-running, and it takes no other action until the backup is done. Backups survive a disk or node failure, but they
+When the operator has configured a backup store, the **Backups** tab lists the server's backups. If **Create backup**
+is disabled, ask your operator to check backup storage. You can still restore or delete backups listed on the tab.
+Restoring a backup replaces the server's disks. **Create backup** asks before it starts: a backup can take minutes, the server
+keeps running, and it takes no other action until the backup is done. Backups survive a disk or node failure, but they
 are deleted with the server: to keep a server's state beyond that, create an image.
 
 ## Snapshots

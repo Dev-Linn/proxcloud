@@ -34,7 +34,9 @@ var (
 		"defaultStorageProfile": "std",
 		"capabilities": map[string]any{"detectedAt": "2026-11-01T00:00:00Z", "storages": map[string]any{
 			"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}},
-			"local":     map[string]any{"storage": "local", "type": "dir", "content": []any{"iso", "import"}},
+			"local":     map[string]any{"storage": "local", "type": "dir", "content": []any{"iso", "import", "backup"}, "nodes": map[string]any{"pve1": map[string]any{"active": true}}},
+			"nas":       map[string]any{"shared": true, "content": []any{"backup"}, "nodes": map[string]any{"pve1": map[string]any{"active": true}}},
+			"nas-off":   map[string]any{"shared": true, "content": []any{"backup"}},
 		}},
 	}
 	setupQuota = map[string]any{"provisioning": map[string]any{"quota": func() map[string]any {
@@ -102,6 +104,12 @@ func TestSetupStatus(t *testing.T) {
 		}(), map[string]string{stepGoLive: stateAttention}, map[string]string{"golive/attachPolicy": stateDone, "golive/scheduler": stateAttention}},
 		{"a template pinned in the configuration counts without live", ready(setupPinned),
 			map[string]string{stepTemplates: stateDone, stepGoLive: stateTodo}, nil},
+		{"non-shared backup store warns and blocks nothing", ready(setupPinned, map[string]any{"backupStorage": "local"}),
+			map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateAttention}},
+		{"inactive backup store warns and blocks nothing", ready(setupPinned, map[string]any{"backupStorage": "nas-off"}),
+			map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateAttention}},
+		{"active shared backup store is ready", ready(setupPinned, map[string]any{"backupStorage": "nas"}),
+			map[string]string{stepStorage: stateDone, stepGoLive: stateTodo}, map[string]string{"storage/backupStore": stateDone}},
 		{"live: a step that could not be read holds go live", withLive(ready(), &setupLive{Images: 1, ImportErr: "the cluster's storage could not be read"}),
 			map[string]string{stepStorage: stateUnknown, stepGoLive: stateUnknown}, map[string]string{"golive/attachPolicy": stateTodo}},
 		{"attached while a step could not be read", ready(setupOn),

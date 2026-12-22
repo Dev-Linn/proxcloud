@@ -299,8 +299,11 @@ test("Storage saves the confirmed proposals with the default and the backup stor
   await expect(page.getByLabel("pvesm set command", { exact: true })).toHaveText("pvesm set local --content iso,vztmpl,backup,import")
   await page.getByRole("combobox", { name: "Default profile" }).click()
   await page.getByRole("option", { name: "std" }).click()
-  await page.getByRole("combobox", { name: "Backup store (backup content)" }).click()
-  await page.getByRole("option", { name: "local" }).click()
+  const backupLabel = "Backup store (shared, active, backup content)"
+  await expect(page.getByText(backupLabel, { exact: true })).toBeVisible()
+  await page.getByRole("combobox", { name: backupLabel }).click()
+  await expect(page.getByRole("option")).toHaveText(["Leave unchanged", "nas-backup"])
+  await page.getByRole("option", { name: "nas-backup" }).click()
   await page.getByRole("button", { name: "Save storage" }).click()
 
   await expect.poll(() => calls(page, "PUT", "/admin/service/svc-proxmox-01")).toHaveLength(1)
@@ -311,8 +314,18 @@ test("Storage saves the confirmed proposals with the default and the backup stor
       std: { storages: { "*": "local-zfs" }, shared: false, snapshots: true, thin: true, liveMigrate: false, replication: false },
     },
     defaultStorageProfile: "std",
-    backupStorage: "local",
+    backupStorage: "nas-backup",
   })
+})
+
+test("Storage keeps the saved backup store visible when it was not detected", async ({ page }) => {
+  await page.goto("/system/taxes")
+  await expect(page.getByRole("heading", { name: "Taxes", level: 1 })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-proxmox-01": { config: { backupStorage: "old-backups" } } })
+  await navigate(page, "/setup?tab=storage")
+  const backup = page.getByRole("combobox", { name: "Backup store (shared, active, backup content)" })
+  await backup.click()
+  await expect(page.getByRole("option", { name: "old-backups" })).toHaveAttribute("aria-selected", "true")
 })
 
 const templatesTodo = statusWith({ templates: "todo", golive: "blocked" }, {

@@ -217,6 +217,7 @@ export type CloudFeature =
   | "volumeSnapshots"
   | "serverDiskSnapshots"
   | "serverBackups"
+  | "serverBackupCreate"
   | "imageImport"
   | "spreadGroups"
   | "publicIp"

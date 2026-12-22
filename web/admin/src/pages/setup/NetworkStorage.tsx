@@ -341,6 +341,9 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
   const storages: Record<string, StorageCap> = detect.data?.storages ?? cfg.capabilities?.storages ?? {}
   const ids = Object.keys(storages).sort()
   const withContent = (c: string) => ids.filter((id) => storages[id].content?.includes(c))
+  const backupStores = withContent("backup").filter((id) => storages[id].shared && Object.values(storages[id].nodes ?? {}).some((node) => node.active))
+  if (cfg.backupStorage && !backupStores.includes(cfg.backupStorage)) backupStores.unshift(cfg.backupStorage)
+  const selectedBackupStore = backupStores.includes(backupStorage) ? backupStorage : ""
   const profileSlugs = [...new Set([...Object.keys(storedProfiles), ...chosen])].sort()
   // No store takes import content: the command for one, run as root (the portal token may not change storage).
   const importCandidate = withContent("iso")[0] ?? ids[0]
@@ -356,7 +359,7 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
             storageProfiles: { ...added, ...fresh }, // a saved profile wins over a proposal of the same slug
             defaultStorageProfile: defaultProfile,
             ...(importStorage ? { importStorage } : {}),
-            ...(backupStorage ? { backupStorage } : {}),
+            ...(selectedBackupStore ? { backupStorage: selectedBackupStore } : {}),
           },
         },
       })
@@ -462,7 +465,7 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
           </Select>
         </div>
         {storeSelect("st-import", "Import store (import content)", importStorage, setImportStorage, withContent("import"))}
-        {storeSelect("st-backup", "Backup store (backup content)", backupStorage, setBackupStorage, withContent("backup"))}
+        {storeSelect("st-backup", "Backup store (shared, active, backup content)", selectedBackupStore, setBackupStorage, backupStores)}
       </div>
 
       {ids.length && !withContent("import").length ? (
