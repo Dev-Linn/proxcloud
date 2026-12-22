@@ -651,3 +651,33 @@ func TestDeleteSeedVolumeReportsWhatItCouldNotRemove(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+// The size on the row is what the replica is billed by. A read that cannot get the config keeps it: a protection
+// written without one would bill, and once ended owe, nothing.
+func TestStampProtectionKeepsTheRowWhenTheConfigIsUnread(t *testing.T) {
+	refused := true
+	answer := func(body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"data":` + body + `}`)) }
+	}
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/replication":            answer(`[{"id":"7-0","guest":7,"target":"b"}]`),
+		"GET /api2/json/nodes/a/replication/7-0/status": answer(`{"last_sync":1000,"fail_count":0}`),
+		"GET /api2/json/cluster/ha/resources":           answer(`[{"sid":"vm:7"}]`),
+		"GET /api2/json/cluster/ha/rules":               answer(`[{"rule":"` + haRuleID(7) + `"}]`),
+		"GET /api2/json/nodes/a/qemu/7/config": func(w http.ResponseWriter, _ *http.Request) {
+			if refused {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			_, _ = w.Write([]byte(`{"data":null}`))
+		},
+	})
+	svc := &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}
+	for _, refused = range []bool{true, false} { // refused, or answered with no config
+		data := map[string]any{"server": map[string]any{"protection": map[string]any{"state": "active", "diskGb": 20, "since": "2026-11-07T01:00:00Z"}}}
+		svc.StampProtection(context.Background(), ClusterResource{VMID: 7, Node: "a", Tags: tagProtected + ";" + tagProtectedSince + "1794013200"}, data)
+		pr, _ := data["server"].(map[string]any)["protection"].(map[string]any)
+		if pr["diskGb"] != 20 || pr["since"] != "2026-11-07T01:00:00Z" {
+			t.Fatalf("refused %v: protection = %v, want the row's", refused, pr)
+		}
+	}
+}

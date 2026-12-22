@@ -734,6 +734,8 @@ flowchart TB
 | `Service.chargeBillingResource` | `billingjob.go:128` | Per provider: resolve resources, select plans and rules, rate |
 | `Service.billingResources` | `billingjob.go:252` | Every active project of the profile bound to the provider |
 | `GetBillingResources`, `stampResourceValues` | `internal/cloud/billingresource/billingresource.go:26`, `:55` | Cache rows to billing resources via the type registry; stamps region, service id, createdAt |
+| `MergeServerAddons`, `settleAddons` | `internal/cloud/server_addons.go` | A server's snapshots and protection live in its row's data. Every write of a stored server row settles them under the row lock: one that was on the row is live there or archived as a `SERVER_ADDON` history row, never both, never neither; a late writer cannot end what began after its read, nor bring back what ended. A running protection keeps the start its row holds whatever the VM's tag says; one seen after its end is a new one |
+| `GetArchivedBillingResources` | `internal/cloud/billingresource/billingresource.go` | History rows of the cycle to billing resources with their end, so the last interval is billed. A `SERVER_ADDON` row goes to the server provider, which makes that add-on's line only |
 | Registry | `cmd/api/main.go` (`billingRegistry`) | Server (with its snapshots and protection), volume, floating IP, image, K8s cluster, DB cluster, bucket, share, sandbox, sandbox snapshot, function. A load balancer bills as the VM, disk and address it is made of |
 | `FunctionProvider.GetBillingInformation` | `internal/cloud/billingresource/function.go` | `function` unit charged by its running intervals: `chargeFrom` = the interval's start, `variableRate`, the ended intervals as `earlierInterval` resources, not eligible until a start is seen serving, nothing for an interval that ended before the cycle; a stale sandbox provider's function time is written off in `Service.billingResources` |
 | `ServerProvider.GetBillingInformation` | `internal/cloud/billingresource/server.go:34` | `instance` unit (flavor, GPU) plus `instance_traffic` unit; not billed in DELETED, ERROR, UNKNOWN, BUILD |
@@ -935,7 +937,8 @@ sequenceDiagram
   SJ->>SJ: right after each destroy, PublicIPRepo.ReleaseServerBefore: the project's addresses of that vmid made before it (own 30 s context)
   SJ->>PVE: pool VMs (a build-named VM, or one without the proxcloud tag and without a row, is no server)
   SJ->>R: Reconcile rows
-  BJ->>R: every minute, GetBillingResources
+  SJ->>R: a snapshot or protection that ended: its SERVER_ADDON history row, in the row's transaction
+  BJ->>R: every minute, GetBillingResources, and the rows archived this month
   BJ->>BJ: instance and traffic units, rate, bill item
 ```
 

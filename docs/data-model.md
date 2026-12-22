@@ -688,12 +688,16 @@ over this table (not the filter DSL).
 
 ### `cloudResourceHistory`
 A soft-delete archive: when a cached resource is removed, a history row is
-written (idempotent per `cloudResourceID`) so recreation can be detected.
+written (idempotent per `cloudResourceId`) so recreation can be detected and its last interval billed. A row of type
+`SERVER_ADDON` is one ended snapshot or protection of a server that may still be there. It never had a
+`cloudResource` row: its `cloudResourceId` is a made-up dedupe key (server id, kind, name, start), it has no
+`externalId`, and `data.addonOf` is what references the server.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `_id` | string | hex id |
-| `cloudResourceID` | string FK → `cloudResource` | original id (dedupe key) |
+| `cloudResourceId` | string FK → `cloudResource`; on a `SERVER_ADDON` row a key that references nothing | original id (dedupe key) |
+| `data.addonOf` | string FK → `cloudResource` | `SERVER_ADDON` rows only: the server |
 | `projectId`, `serviceId` | string FK | as on the resource |
 | `externalId`, `type`, `region`, `data` | mixed | archived snapshot |
 | `createdAt`, `deletedAt` | time | original create / archive time |

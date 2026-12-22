@@ -137,10 +137,29 @@ func TestMonthEndForecastFollowsTheCharge(t *testing.T) {
 		t.Fatalf("suspended profile projected %s", f.Projected)
 	}
 
-	// Past the resource cap the resolution refuses rather than run unbounded.
 	if _, err := db.C("billingProfile").SetByID(ctx, profileID, pgdoc.M{"status": billing.StatusActive, "currency": "USD"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Snapshots that ended this month (an hourly rotation) do not use up the resource cap, and change no projection.
+	want = billing.MonthEndForecast(ctx, driver, profileID, bills, now).Projected
+	ended := now.Add(-time.Hour)
+	for i := 0; i <= billing.ForecastMaxResources; i++ {
+		started := ended.Add(-time.Duration(i+1) * time.Second)
+		mustInsert(t, db, "cloudResourceHistory", cloud.History{
+			CloudResourceID: fmt.Sprintf("%s-snapshots-s-%d", vm.ID, started.Unix()), ServiceID: "svc-x", ProjectID: projectID,
+			Type: cloud.TypeServerAddon, CreatedAt: &started, DeletedAt: &ended,
+			Data: map[string]any{cloud.DataAddonOf: vm.ID, "server": map[string]any{"snapshots": map[string]any{
+				"diskGb": 20, "items": []any{map[string]any{"name": "s", "createdAt": started.Format(time.RFC3339)}}}}},
+		})
+	}
+	if _, err := driver.ForecastInput(ctx, profileID, now); err != nil {
+		t.Fatalf("ended snapshots: %v", err)
+	}
+	if got := billing.MonthEndForecast(ctx, driver, profileID, bills, now).Projected; !got.Equal(want) {
+		t.Fatalf("ended snapshots moved the projection: %s, want %s", got, want)
+	}
+
+	// Past the resource cap the resolution refuses rather than run unbounded.
 	for i := 0; i < billing.ForecastMaxResources; i++ {
 		if _, err := cloudRepo.Insert(ctx, server(fmt.Sprintf("bulk-%d", i), "ACTIVE")); err != nil {
 			t.Fatal(err)

@@ -142,8 +142,8 @@ attribute schema (`BillingResourceType`):
 | `volume` | `VolumeProvider` (`volume.go`) | `size`, `bootable`, `type`, `status`, `availability_zone` | status `error`/`deleting`/`creating`/`error_deleting` (a legacy set: Proxmox volumes report only `in-use`/`available`) |
 | `floating_ip` | `FloatingIPProvider` (`floatingip.go`) | `existence` (typically a flat per-IP charge), `status`, `floating_network_id`. Rows derive from the public-IP allocations (`pvePublicIp`), one per allocation, billed from the moment of allocation. A load balancer pair's address (VIP) is an allocation of owner `lb:<id>` (`server_id` on the row), billed the same way; the VM inventory's orphan sweep never releases it, it goes with the balancer | — |
 | `image` | `ImageProvider` (`image.go`) | `size_gb` (a project template's disk, rounded up to whole GiB), `status`. Catalog templates are the operator's and never bill | — |
-| `server_snapshot` | `ServerProvider` | `size_gb` (the server's provisioned disks, not the blocks the snapshot pins: Proxmox reports no per-snapshot usage). One line per snapshot, billed from the moment it was taken, read at each full sync and after a portal action on the server; replication and backup snapshots do not count | — |
-| `server_protection` | `ServerProvider` | `size_gb` (the replica's space), `state`. The Protected add-on, one line per protection from its first successful replication sync until it is disabled; a server on shared storage has no replica and costs nothing | before the first sync |
+| `server_snapshot` | `ServerProvider` | `size_gb` (the server's provisioned disks, not the blocks the snapshot pins: Proxmox reports no per-snapshot usage). One line per snapshot, billed from the moment it was taken, read at each full sync and after a portal action on the server; replication and backup snapshots do not count. One removed before the next charge still owes the hour it started in (see *Accrual onto the bill*) | — |
+| `server_protection` | `ServerProvider` | `size_gb` (the replica's space), `state`. The Protected add-on, one line per protection from its first successful replication sync until it is disabled; one disabled before the next charge still owes the hour it started in (see *Accrual onto the bill*). A server on shared storage has no replica and costs nothing | before the first sync |
 | `kubernetes_cluster` | `KubernetesClusterProvider` (`kubernetescluster.go`) | `version`, `status`, `endpoint`, `cp_replicas`, `node_groups`. The control-plane fee only: the worker VMs are the project's own servers and bill as such | until the control plane has an endpoint |
 | `database_cluster` | `DatabaseClusterProvider` (`databasecluster.go`) | `engine`, `version`, `status`, `replicas`, `vcpus_total`, `ram_gb_total`, `storage_gb_total`, `autoscale_enabled`, `read_endpoint_lb`. The full price (it runs on platform nodes), totals already multiplied by replicas | until it has an endpoint |
 | `bucket` | `BucketProvider` (`bucket.go`) | `size_gb` (used, rounded up), `quota_gb` (the quota, or the used size without one), `object_count` | — |
@@ -307,6 +307,34 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   from being a refund. A row deleted after the cycle's timestamp but before its charge ran is
   rated up to its `deletedAt`, and the watermark moves there, not to the cycle: otherwise the
   next charge rates the unit between the two again. `month` rules skip them, being paid up front when first rated.
+- A server's snapshots and its protection have no row of their own: they are part of the server's data. Once one was
+  written to the server's row it is either on that row (live) or archived on its own (ended), never both and never
+  neither (`internal/cloud/server_addons.go`). A write of the row that ends one archives it in the same transaction,
+  and the rule above then bills it: created and removed between two hourly charges is one hour, once, on the line it
+  would have had. A write that started from an older read of the row decides only on what it knew: what another
+  request added or ended since stays as that one left it (`MergeServerAddons`).
+  A protection is one unbroken time that the server was seen protected. The start on the VM's tag gives the line its
+  start, or, if the tag has none yet, the moment the portal first sees a completed sync, but a tag that a rollback, a
+  restore or an operator changes neither ends the line nor moves its start. A protection is billed from its first
+  completed sync on, also while it reads `syncing` again because its HA resource is gone: that time is billed at the
+  next charge, not only once it is active again. One whose replication job has never completed a sync is not billed,
+  whatever start an earlier protection left on the tag: a job made again by hand is another job, also when no read saw
+  the server without one, and is billed from its own first completed sync on. A protection seen again after its end
+  (its replication job removed and made again by hand) is a new line from then on, and so is one that a server's new
+  row gets, or whose tag is more than an hour old when the row first gets it: the time before is not billed again. A
+  new line costs what it costs for a server or a volume deleted and made again: with an `hour` rule the hour the job
+  is made again in can be on both lines, and with a `month` rule the new line, if it is still there on a later day
+  (UTC), is charged for the rest of the month on top of what the ended line paid. The upgrade to this behaviour
+  changes no running protection: one that is on its server's row keeps its line and its start. A snapshot on a
+  server's new row is billed from when that row was made, on a line of its own: the time before is on the old row's
+  line. With an `hour` rule the hour of the change can be on both, and with a `month` rule the rest of the month is
+  charged again, as for the server itself (see the known limits below). For a server that the portal takes over with
+  its snapshots there is no old row: they are billed from that moment, and the time before is not billed.
+  It ends when the portal sees it gone: right after a portal action, at the next full sync for a removal made in
+  Proxmox. A read that fails or is incomplete ends nothing: the row keeps what it had until a read can tell. One that
+  came and went without any read seeing it is not billed. Lifetimes that ended before the upgrade to this behaviour are
+  not on record, and no issued bill changes. One charge of the running month can: a server deleted this month while its
+  protection read `syncing` after a completed sync owes the time from that protection's last charge to the delete, once.
 - Update per-rule/per-attribute applied amounts: `round16(perUnit) × diff` (a new
   amount), accumulated for `ADD_TO_TOTAL`. Each applied rule carries the time unit of the pass
   that charged it (`timeUnit`). `OVERWRITE_TOTAL` stores the amount as is, on
@@ -315,6 +343,48 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
   applied, cap))`.
 
 The result is a bill whose items track a running, capped, cadence-accurate cost.
+
+**Known limits of the snapshot and protection lines.** What is billed in cases the portal cannot tell apart, or does not
+see in time:
+
+- A removal made in Proxmox is seen at the next full sync, up to 15 minutes later: at most one started hour too much.
+  The same when a protection is disabled while a refresh of the server is running.
+- A snapshot or protection that came and went without any read seeing it is not billed, also a protection whose first
+  sync completes and that ends before the next full sync or refresh: its short life is lost.
+- A server deleted while a refresh is just seeing its protection's first completed sync is not billed for that
+  protection: at most one started hour lost.
+- A job made by hand after a full sync has read the VM, whose first sync completes before that sync's repair step
+  seconds later: the VM gets its start tag and its HA resource although the server has no bill line yet. An operator
+  sees high availability on and no protection line until the next full sync or refresh. If the protection ends before
+  that, it is not billed: at most one started hour lost.
+- A row that the release before this one left with a completed sync and no start, and whose protection ends before the
+  row's next write after the upgrade (15 minutes at most), is not billed: at most one started hour lost, once.
+- A row that the release before this one billed for a job that had never synced, because its HA resource was there,
+  stays billed after the upgrade until the protection ends.
+- A replication job made again by hand with its HA resource left in place, and no read in between, stays billed
+  through its first sync, however long that takes: it reads the same as a server that HA has just moved to its other
+  node. The same if Proxmox still holds the old job's last sync, which a forced removal can leave for a moment.
+- A server that HA has moved, and whose HA resource is removed before its first sync from the new node, reads like a
+  job made again: its line ends, the time until that sync is not billed, and a new line starts there. The same if
+  Proxmox has lost its record of the last sync and the HA resource is gone. With a `month` rule that new line is
+  charged for the rest of the month again.
+- Every end and return that the portal sees is a new line, with no upper bound: with an `hour` rule, a job removed and
+  made again by hand ten times in an hour is ten more started hours. With a `month` rule only a line that is still
+  there at a month pass of a later day (UTC) pays, for the rest of the month from its start: ten times within an hour
+  is paid once, and such a protection pays at most once a day.
+- A protection that no read could see for more than an hour after its start is billed from when it is seen: the time
+  before is lost.
+- When a server gets a new row, for example because its VM got another hardware UUID, its snapshots and its protection
+  get new lines. With an `hour` rule the hour of the change can be on both lines: one started hour too much for each.
+  With a `month` rule the rest of the month is charged again on each new line, as for the server itself: with a rule
+  of 10 a month that is 9.96 too much for a change on the 1st, 5.01 on the 16th and 0.50 on the 30th. Only a site that
+  prices snapshots, protection or servers by the month is affected; the default prices have no `month` rule. The
+  customer cannot avoid it. The old row is archived and the new one made in two steps, and the time between them is
+  not billed.
+- While Proxmox cannot be read, the row keeps what it had and stays billed until a read can tell; after 30 minutes
+  without a good read nothing on that provider is billed (*Metering staleness*).
+- Hours are counted from elapsed time. If the charge at a full hour did not run, something that lived from 05:50 to
+  06:10 is one hour at the next charge and not two: one started hour lost. This holds for servers and volumes too.
 
 **Each time unit has its own cap** (`ownApplied`, #596). A pass rates the rules of its own time unit
 only, so once another time unit has charged an item (its `minute`, `hour` or `month` counter is above
@@ -563,7 +633,7 @@ rows, archived rows, metering, rules), on the primary. The request path goes thr
 `billing.CachedForecaster`: the resolved input is cached 60 s per (profile, UTC billing month),
 concurrent requests share one resolution (singleflight), and a resolution is bounded to 3 s,
 detached from the caller's cancellation. A profile with more than 2000 billable resources is not
-resolved. A timeout, the cap, an error or a panic all give `unavailable`, never a failed read.
+resolved (snapshots and protections that ended this month are not counted: they add nothing more). A timeout, the cap, an error or a panic all give `unavailable`, never a failed read.
 A timeout or the cap is remembered for the same 60 s, so such a profile costs one bounded
 resolution per minute rather than one per request; other errors are retried on the next request.
 Only the resolution is cached: bills are read fresh and the projection uses the request's time.

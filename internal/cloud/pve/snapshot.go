@@ -7,6 +7,7 @@ package pve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -193,28 +194,52 @@ const snapshotLockAttempts = 3
 // "used" excludes its snapshots), so the metered size is the VM's provisioned disks.
 // ponytail: provisioned GiB per snapshot is a proxy for the blocks each one pins; real usage needs a node-side read
 // (zfs list -t snapshot, rbd du), add it if the price is ever to follow the actual delta.
-// Best effort: a failed read leaves the row without them until the next pass.
+// Best effort: a failed read leaves data as it is. Without them they end on the bill, so data comes with what the row
+// had (cloud.CopyServerAddons).
 func (s *Service) StampSnapshots(ctx context.Context, r ClusterResource, data map[string]any) {
+	srv, ok := data["server"].(map[string]any)
+	if !ok {
+		return
+	}
 	rows, err := s.C.ListSnapshots(ctx, r.Node, r.VMID)
 	if err != nil {
 		return
 	}
-	rows = slices.DeleteFunc(rows, func(x Snapshot) bool { return isPlatformSnapshot(x.Name) })
-	if len(rows) == 0 {
-		return
-	}
-	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+	items, err := snapshotItems(rows)
 	if err != nil {
 		return
 	}
+	if len(items) == 0 {
+		delete(srv, "snapshots")
+		return
+	}
+	cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+	if err != nil || cfg == nil {
+		return
+	}
+	srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
+}
+
+// snapshotItems is a VM's snapshot list as its row holds the tenant's, in a stable order. A list that is missing, or has
+// an entry without a name or a time, says nothing: a snapshot's start is part of what it is on the bill.
+func snapshotItems(rows []Snapshot) ([]any, error) {
+	if rows == nil {
+		return nil, errors.New("snapshot inventory unknown")
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Name == "" || seen[row.Name] || !isPlatformSnapshot(row.Name) && row.SnapTime <= 0 {
+			return nil, errors.New("snapshot identity/time malformed")
+		}
+		seen[row.Name] = true
+	}
+	rows = slices.DeleteFunc(rows, func(r Snapshot) bool { return isPlatformSnapshot(r.Name) })
 	slices.SortFunc(rows, func(a, b Snapshot) int { return strings.Compare(a.Name, b.Name) })
 	items := make([]any, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, map[string]any{"name": row.Name, "createdAt": time.Unix(row.SnapTime, 0).UTC().Format(time.RFC3339)})
 	}
-	if srv, ok := data["server"].(map[string]any); ok {
-		srv["snapshots"] = map[string]any{"items": items, "diskGb": diskGbOf(cfg)}
-	}
+	return items, nil
 }
 
 func (s *Service) resolveOwned(ctx context.Context, projectID, externalID string) (*ClusterResource, error) {

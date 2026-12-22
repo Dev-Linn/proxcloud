@@ -131,12 +131,19 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 		if err != nil {
 			return err
 		}
+		// A server's refresh or rename that comes after its delete must not bring the row, and its bill, back.
+		if merge != nil && res.Type == TypeServer && res.ID != "" && (!found || id != res.ID) {
+			return ErrRowGone
+		}
 		if found {
 			if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
 				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 			}
 			if merge != nil && res.Data != nil {
 				merge(cur.Data, res.Data)
+			}
+			if err := r.settleAddons(tc, &cur, res.Data); err != nil {
+				return err
 			}
 			rec := toDbRecord(res)
 			if own {
@@ -198,6 +205,9 @@ func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*Cloud
 		// would leave the row out of every sync, for good.
 		if res.UpdatedAt == nil || (cur.UpdatedAt != nil && cur.UpdatedAt.After(*res.UpdatedAt)) {
 			return nil // OCC reject (DB newer) — caller re-reads latest
+		}
+		if err := r.settleAddons(tc, &cur, res.Data); err != nil {
+			return err
 		}
 		if _, err := r.resources.SetByID(tc, id, toDbRecord(res), nil); err != nil {
 			return err
@@ -460,6 +470,10 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		return err
 	}
 	return r.db.WithTx(ctx, func(tc context.Context) error {
+		res, err := r.withStoredAddons(tc, res)
+		if err != nil {
+			return err
+		}
 		if res.ID != "" {
 			if _, err := r.resources.DeleteByID(tc, res.ID); err != nil {
 				return err

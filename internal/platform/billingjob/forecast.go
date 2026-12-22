@@ -27,7 +27,7 @@ var forecastTimeUnits = []string{pricing.TimeUnitMinute, pricing.TimeUnitHour, p
 //
 // A resource the charge does not bill now (NotEligibleForBilling) is left out; one the rules fail to
 // rate is reported unrated (the charge would fail on it too). Nothing is written. More than
-// billing.ForecastMaxResources billable resources → billing.ErrForecastTooLarge. The request path
+// billing.ForecastMaxResources billable resources (ended snapshots and protections not counted) → billing.ErrForecastTooLarge. The request path
 // wraps this in billing.CachedForecaster (cache, singleflight, timeout).
 func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.Time) (billing.ForecastInput, error) {
 	in := billing.ForecastInput{}
@@ -75,7 +75,13 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 		if len(resources) == 0 {
 			continue
 		}
-		if seen += len(resources); seen > billing.ForecastMaxResources {
+		for _, r := range resources {
+			// A server's ended snapshot or protection accrues nothing more: an hourly rotation must not end the forecast.
+			if r.DeletedAt == nil || (r.ResourceType != "server_snapshot" && r.ResourceType != "server_protection") {
+				seen++
+			}
+		}
+		if seen > billing.ForecastMaxResources {
 			return billing.ForecastInput{}, billing.ErrForecastTooLarge
 		}
 		rules := map[string][]pricing.PricePlanRule{}

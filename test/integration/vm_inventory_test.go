@@ -50,11 +50,32 @@ type vmInventoryWire struct {
 	lb         bool
 	agentIPs   []string
 	agentAsked int
+	// snaps are VM 101's snapshots next to PVE's "current" entry. protectedSince (unix) makes it a replicated,
+	// HA-managed VM whose first sync landed then.
+	snaps          []any
+	protectedSince int64
+	// protectedUnstamped: the protection is up and its tags hold no start (a rollback to before the enable).
+	// protectedNoJob: the replication job was removed by hand; the tags and HA are as they were.
+	// protectedNoHA: the HA resource was removed by hand, which reads as syncing.
+	// protectedNeverSynced: the job's status has no sync yet.
+	protectedUnstamped, protectedNoJob, protectedNoHA, protectedNeverSynced bool
+	// heals lets the portal write what it repairs of a protection: the HA resource, its rule and the VM's tags.
+	heals bool
+	// refuseTag and refuseHA make the VM's tags or its HA resource refuse that repair.
+	refuseTag, refuseHA bool
+	snapsRead           func() // runs once the snapshot list has been answered
+	listing             func() // runs before a VM list is answered
 }
 
 func (f *vmInventoryWire) tags() string {
 	if f.lb {
 		return "proxcloud;pc-c-1;pc-lb-abc"
+	}
+	if f.protectedUnstamped {
+		return "proxcloud;pc-c-1;pc-protected"
+	}
+	if f.protectedSince != 0 {
+		return fmt.Sprintf("proxcloud;pc-c-1;pc-protected;pc-p-%d", f.protectedSince)
 	}
 	return "proxcloud;pc-c-1"
 }
@@ -80,6 +101,25 @@ func vmWireRow(id int, template bool) map[string]any {
 func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		f.mutations++
+	}
+	if f.heals && r.Method != "GET" {
+		_ = r.ParseForm()
+		if f.refuseTag && strings.HasSuffix(r.URL.Path, "/config") || f.refuseHA && strings.HasSuffix(r.URL.Path, "/ha/resources") {
+			w.WriteHeader(500)
+			return
+		}
+		switch path := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+		case path == "/cluster/ha/resources":
+			f.protectedNoHA = false
+		case strings.HasSuffix(path, "/config"):
+			if _, since, ok := strings.Cut(r.Form.Get("tags"), "pc-p-"); ok {
+				since, _, _ = strings.Cut(since, ";")
+				f.protectedSince, _ = strconv.ParseInt(since, 10, 64)
+				f.protectedUnstamped = false
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil})
+		return
 	}
 	if r.Method != "GET" || r.Header.Get("Authorization") != "PVEAPIToken=portal@pve!inventory=key" || r.URL.Query().Get("userid") != "" {
 		w.WriteHeader(403)
@@ -131,7 +171,19 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(path, "/replication/") && strings.HasSuffix(path, "/status"):
 		f.protectionReads++
-		write(map[string]any{"last_sync": 1, "fail_count": 0})
+		if f.mode == "status-403" {
+			w.WriteHeader(403)
+			return
+		}
+		if f.mode == "status-empty" {
+			write(map[string]any{})
+			return
+		}
+		lastSync := 1
+		if f.protectedNeverSynced {
+			lastSync = 0
+		}
+		write(map[string]any{"last_sync": lastSync, "fail_count": 0})
 		return
 	case path == "/cluster/replication":
 		if f.mode == "partial-protected" {
@@ -140,17 +192,31 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.mode == "protection-null" {
 			write(nil)
+		} else if f.protectedSince != 0 && !f.protectedNoJob {
+			job := map[string]any{"id": "101-0", "guest": 101, "target": "n2", "schedule": "*/15"}
+			if f.mode == "job-no-guest" {
+				delete(job, "guest")
+			}
+			write([]any{job})
 		} else {
 			write([]any{})
 		}
+		return
+	case path == "/cluster/ha/resources" && f.protectedSince != 0 && !f.protectedNoHA:
+		write([]any{map[string]any{"sid": "vm:101", "state": "started"}})
 		return
 	case strings.HasSuffix(path, "/snapshot"):
 		if f.mode == "snapshot-null" {
 			write(nil)
 		} else if f.mode == "snapshot-403" {
 			w.WriteHeader(403)
+		} else if f.mode == "snapshot-no-time" {
+			write([]any{map[string]any{"name": "current"}, map[string]any{"name": "before-upgrade"}})
 		} else {
-			write([]any{})
+			write(append([]any{map[string]any{"name": "current"}}, f.snaps...))
+			if f.snapsRead != nil {
+				f.snapsRead()
+			}
 		}
 		return
 	case strings.Contains(path, "/storage/"):
@@ -181,6 +247,9 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("type") == "node" {
 			write([]any{map[string]any{"type": "node", "node": "n1", "status": "online"}})
 			return
+		}
+		if f.listing != nil {
+			f.listing()
 		}
 		if f.mode == "null-page" {
 			write(nil)
@@ -225,7 +294,7 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "migration" {
 			row["lock"] = "migrate"
 		}
-		if f.lb {
+		if f.lb || f.protectedSince != 0 {
 			row["tags"] = f.tags()
 		}
 		if f.power == "stopped" || f.power == "paused" {
@@ -319,6 +388,10 @@ func (f *vmInventoryWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.WriteHeader(500)
 			_ = json.NewEncoder(w).Encode(map[string]any{"errors": map[string]string{"vmid": fmt.Sprintf("Configuration file 'nodes/n1/qemu-server/%d.conf' does not exist", id)}})
+			return
+		}
+		if f.mode == "config-null" {
+			write(nil)
 			return
 		}
 		f.reads++

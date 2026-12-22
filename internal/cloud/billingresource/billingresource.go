@@ -61,7 +61,11 @@ func GetArchivedBillingResources(ctx context.Context, repo *cloud.Repo, registry
 	out := []*billingapi.BillingResource{}
 	for i := range archived {
 		h := &archived[i]
-		p, ok := registry[h.Type]
+		typ := h.Type
+		if typ == cloud.TypeServerAddon {
+			typ = cloud.TypeServer // its provider makes the line, as it did while the server had the add-on
+		}
+		p, ok := registry[typ]
 		if !ok {
 			continue
 		}

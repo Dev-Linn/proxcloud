@@ -1346,7 +1346,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		if srv, ok := cr.Data["server"].(map[string]any); ok {
 			srv["name"] = name
 		}
-		if saved, err := h.cloud.Insert(ctx, cr); err == nil {
+		if saved, err := h.saveServerRow(ctx, cr, cr.Data); err == nil {
 			cr = saved
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
@@ -1446,11 +1446,18 @@ func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj
 	stored := cr.Data
 	cr.Data = pve.ServerData(*vm, ps.ServerAddresses(ctx, *vm), nil)
 	pve.KeepRowIdentity(stored, cr.Data)
+	cloud.CopyServerAddons(stored, cr.Data)
 	ps.StampProtection(ctx, *vm, cr.Data)
 	ps.StampSnapshots(ctx, *vm, cr.Data)
-	if saved, err := h.cloud.Insert(ctx, cr); err == nil {
+	if saved, err := h.saveServerRow(ctx, cr, stored); err == nil {
 		*cr = *saved
 	}
+}
+
+// saveServerRow writes a server's row that this request loaded as before: a snapshot or protection another request put on
+// the row or ended since stays as that one left it.
+func (h *Handler) saveServerRow(ctx context.Context, cr *cloud.CloudResource, before map[string]any) (*cloud.CloudResource, error) {
+	return h.cloud.Upsert(ctx, cr, func(cur, fresh map[string]any) { cloud.MergeServerAddons(before, cur, fresh) })
 }
 
 // pvePasswordErr refuses what bcrypt cannot hash, up front: a seed holds the password as bcrypt, which takes 72 bytes.

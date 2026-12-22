@@ -38,6 +38,9 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 		if !sameInventoryRow(&cur, expected) {
 			return nil
 		}
+		if err := r.settleAddons(tc, &cur, fresh.Data); err != nil {
+			return err
+		}
 		changed, err = r.resources.SetByID(tc, cur.ID, toDbRecord(fresh), nil)
 		return err
 	})
@@ -84,6 +87,10 @@ func (r *Repo) InsertIfAbsent(ctx context.Context, res *CloudResource) (bool, er
 		var cur CloudResource
 		_, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &cur)
 		if err != nil || found {
+			return err
+		}
+		// A server that gets a new row has its protection billed on the old one's line up to now.
+		if err := r.settleAddons(tc, &CloudResource{Type: res.Type}, res.Data); err != nil {
 			return err
 		}
 		doc := toDbRecord(res)

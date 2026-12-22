@@ -13,13 +13,11 @@ import (
 func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cfg VMConfig) (map[string]any, error) {
 	var jobs []ReplicationJob
 	err := s.C.inventoryRead(ctx, "/cluster/replication", nil, &jobs)
-	if err != nil || jobs == nil {
-		return nil, errors.Join(err, errors.New("protection inventory unknown"))
+	if err == nil {
+		err = knownReplicationJobs(jobs)
 	}
-	for _, j := range jobs {
-		if j.ID == "" || j.Guest <= 0 || j.Target == "" {
-			return nil, errors.New("replication identity unknown")
-		}
+	if err != nil {
+		return nil, err
 	}
 	var job *ReplicationJob
 	for i := range jobs {
@@ -56,15 +54,7 @@ func (s *Service) inventoryProtection(ctx context.Context, r ClusterResource, cf
 		if err != nil {
 			return nil, err
 		}
-		for _, key := range []string{"last_sync", "fail_count"} {
-			var n int64
-			if raw, ok := status[key]; !ok || string(raw) == "null" || json.Unmarshal(raw, &n) != nil || n < 0 {
-				return nil, errors.New("replication status incomplete")
-			}
-		}
-		raw, _ := json.Marshal(status)
-		var st ReplicationStatus
-		err = json.Unmarshal(raw, &st)
+		st, err := knownReplicationStatus(status)
 		if err != nil {
 			return nil, err
 		}
@@ -96,6 +86,9 @@ func (p *ServerSyncProvider) ReconcileVerifiedProtection(ctx context.Context) er
 	}
 	for _, r := range p.inventory.page {
 		if r.Type != "qemu" || r.Pool != p.inventory.pool.PoolID || r.Template == 1 || isHolder(r.Tags) {
+			continue
+		}
+		if p.unsynced[r.VMID] { // a sync that has completed since is not on the row: tag and HA follow the row, next pass
 			continue
 		}
 		if _, err := p.svc.ReconcileProtection(ctx, r); err != nil {

@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 func (v *vmInventory) disks(ctx context.Context, r ClusterResource) ([]VMDisk, error) {
@@ -108,24 +106,12 @@ func (v *vmInventory) addresses(ctx context.Context, r ClusterResource) (map[str
 
 func (v *vmInventory) snapshots(ctx context.Context, r ClusterResource) (map[string]any, error) {
 	var rows []Snapshot
-	if err := v.svc.C.inventoryRead(ctx, qemuPath(r.Node, r.VMID)+"/snapshot", nil, &rows); err != nil || rows == nil {
-		return nil, errors.Join(err, errors.New("snapshot inventory unknown"))
+	if err := v.svc.C.inventoryRead(ctx, qemuPath(r.Node, r.VMID)+"/snapshot", nil, &rows); err != nil {
+		return nil, err
 	}
-	seen := map[string]bool{}
-	for _, row := range rows {
-		if row.Name == "" || seen[row.Name] || !isPlatformSnapshot(row.Name) && row.SnapTime <= 0 {
-			return nil, fmt.Errorf("snapshot identity/time malformed")
-		}
-		seen[row.Name] = true
-	}
-	rows = slices.DeleteFunc(rows, func(r Snapshot) bool { return isPlatformSnapshot(r.Name) })
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	slices.SortFunc(rows, func(a, b Snapshot) int { return strings.Compare(a.Name, b.Name) })
-	items := make([]any, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, map[string]any{"name": row.Name, "createdAt": time.Unix(row.SnapTime, 0).UTC().Format(time.RFC3339)})
+	items, err := snapshotItems(rows)
+	if err != nil || len(items) == 0 {
+		return nil, err
 	}
 	return map[string]any{"items": items, "diskGb": diskGbOf(v.configs[r.VMID])}, nil
 }

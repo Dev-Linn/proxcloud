@@ -121,14 +121,6 @@ type ReconcileStats struct{ Created, Updated, Deleted int }
 // `now` is the sync snapshot time (stamped on writes + the delete-guard cutoff).
 func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID string, now time.Time) (ReconcileStats, error) {
 	var st ReconcileStats
-	// The rows are read after the list. A row that followed its resource onto another id since (a retype's follow,
-	// ChangeExternalID stamps ExternalIDSince with the wall clock) is newer than the list: the list may still show the
-	// old id, which no row has any more, and not the new one, which the row has.
-	listedAt := time.Now().UTC()
-	list, err := p.List(ctx)
-	if err != nil {
-		return st, err
-	}
 	// own is the project a ProjectScoped provider syncs for. Its sync writes rows of that project only: an id the list
 	// shares with a row of another project (on Proxmox a freed VM number goes to the next VM of any project) is left as
 	// it is, compared on the read and again on the row each write finds in its transaction.
@@ -150,6 +142,26 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 			return repo.FindByServiceProjectAndType(ctx, serviceID, own, p.Type())
 		}
 		return repo.FindByServiceAndType(ctx, serviceID, p.Type())
+	}
+	// The servers' rows from before the list: what tells an add-on that ended from one that began meanwhile
+	// (cloud.MergeServerAddons).
+	before := map[string]map[string]any{}
+	if p.Type() == cloud.TypeServer {
+		rows, err := scopeRows()
+		if err != nil {
+			return st, err
+		}
+		for i := range rows {
+			before[rows[i].ExternalID] = rows[i].Data
+		}
+	}
+	// The rows are read after the list. A row that followed its resource onto another id since (a retype's follow,
+	// ChangeExternalID stamps ExternalIDSince with the wall clock) is newer than the list: the list may still show the
+	// old id, which no row has any more, and not the new one, which the row has.
+	listedAt := time.Now().UTC()
+	list, err := p.List(ctx)
+	if err != nil {
+		return st, err
 	}
 	var verified map[string]cloud.CloudResource
 	if v, ok := p.(InventoryVerifier); ok {
@@ -313,6 +325,7 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		if m, ok := p.(CacheMerger); ok {
 			m.MergeCached(cached.Data, r.Data)
 		}
+		cloud.MergeServerAddons(before[r.ExternalID], cached.Data, r.Data)
 		// isNeededToUpdate: skip the write when the cloud object is unchanged (unless healing Info). A
 		// KeyedComparer provider uses the per-key compareMaps (number-width + list-order tolerant);
 		// others fall back to the whole-data JSON compare.
