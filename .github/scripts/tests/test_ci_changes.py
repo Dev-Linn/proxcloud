@@ -343,8 +343,8 @@ class ClassifyTests(unittest.TestCase):
             for path in (ROOT / folder).glob("*.py"):
                 if path.name != "test_ci_changes.py" and re.search(r'ROOT / "(docs|CHANGELOG\.md)', path.read_text(encoding="utf-8")):
                     readers.add(path.name)
-        # test_assemble_changelog.py runs in rebrand-gate, which always runs.
-        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py"},
+        # test_assemble_changelog.py and test_brand_assets.py run in rebrand-gate, which always runs.
+        self.assertEqual(readers, {"test_release_notes.py", "test_assemble_changelog.py", "test_brand_assets.py"},
                          "a script test reads docs/ or CHANGELOG.md: add its files to RULES")
 
 

@@ -29,7 +29,8 @@ function BrandShell({ children }: { children: ReactNode }) {
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
       <div className="flex w-full max-w-md flex-col gap-8">
         <div className="flex items-center justify-center gap-2.5">
-          <img src="/brand/logo.svg" alt="ProxCloud" className="h-6 w-auto" />
+          <img src="/brand/logo.svg" alt="ProxCloud" className="h-7 w-auto dark:hidden" />
+          <img src="/brand/logo-dark.svg" alt="ProxCloud" className="hidden h-7 w-auto dark:block" />
           <span className="text-eyebrow border px-1.5 py-0.5">console</span>
         </div>
         {children}

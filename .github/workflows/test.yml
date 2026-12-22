@@ -464,6 +464,7 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           python3 -m unittest discover -s .github/scripts/tests -p test_assemble_changelog.py
+          python3 -m unittest discover -s .github/scripts/tests -p test_brand_assets.py
           python3 .github/scripts/assemble_changelog.py check
       - name: Check for old-brand strings
         run: |

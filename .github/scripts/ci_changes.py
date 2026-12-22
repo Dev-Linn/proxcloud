@@ -51,7 +51,8 @@ RULES = (
     # read by the filesystem scan) is unknown and runs everything.
     # Markdown under web/*/src/docs/content is bundled into the consoles: it is web code, not this row.
     ("docs", r"(docs/.*|[^/]+)\.md$|LICENSE$", ()),
-    # Brand images under docs/assets/brand (logos, mark, icon, social preview): no build or test reads them.
+    # Brand images under docs/assets/brand (logos, mark, icon, social preview): no build reads them, and the test that
+    # compares the consoles' copies with them (test_brand_assets.py) is in rebrand-gate, which always runs.
     # The README's tour clip and its still stay off this row, on the reviewed unknown list of test_ci_changes.py.
     ("docs", r"docs/assets/brand/[^/]+\.(svg|png)$", ()),
     # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request

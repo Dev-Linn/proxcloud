@@ -40,5 +40,5 @@ Embedded help lives under `src/docs/content/`; keep its capability statements in
 sync with server checks, especially managed sandbox saved-lifecycle holds. Do not
 turn historical or untested behavior into customer promises.
 
-> **Owner review:** `public/brand/logo.svg` and `public/brand/favicon.svg` are neutral
-> placeholders. Final brand assets remain a release decision.
+The files of `public/brand/` are copies of [`docs/assets/brand/`](../../docs/assets/brand/): change them there and copy them
+(`.github/scripts/tests/test_brand_assets.py` compares them).

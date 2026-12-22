@@ -65,5 +65,5 @@ image shows the upper connection fields of a scrollable dialog, not all options.
 Private keys, real customer data, internal endpoints and saved authentication
 state must never be introduced into this fixture or public output.
 
-> **Owner review:** `public/brand/logo.svg` and `public/brand/favicon.svg` are neutral
-> placeholders. Final brand assets remain a release decision.
+The files of `public/brand/` are copies of [`docs/assets/brand/`](../../docs/assets/brand/): change them there and copy them
+(`.github/scripts/tests/test_brand_assets.py` compares them).

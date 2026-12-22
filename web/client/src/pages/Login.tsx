@@ -101,7 +101,8 @@ export function LoginPage() {
       <div className="flex flex-1 items-center justify-center px-4 py-8">
         <div className="flex w-full max-w-md flex-col items-center gap-10 text-center">
           <div className="flex items-center gap-2.5">
-            <img src="/brand/logo.svg" alt="ProxCloud" className="h-6 w-auto" />
+            <img src="/brand/logo.svg" alt="ProxCloud" className="h-7 w-auto dark:hidden" />
+            <img src="/brand/logo-dark.svg" alt="ProxCloud" className="hidden h-7 w-auto dark:block" />
             <span className="text-eyebrow border px-1.5 py-0.5">console</span>
           </div>
 
