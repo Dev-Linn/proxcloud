@@ -88,11 +88,19 @@ sync/refresh afterward. Unrelated projects with a single owner are not blocked.
 |---|---|
 | `pc-<projectId>` | one per project, created by the portal (the prefix is the provider's `poolPrefix`) |
 | `pc-templates` | OS and k8s node templates |
-| `proxcloud-system` | management VMs, the services cluster and its storage VMs. The platform token gets `NoAccess` here. Its name must **not** start with `poolPrefix`. |
+| `proxcloud-system` | The installer's management VMs (`mgmt.placement: pve-vm`), the services cluster and its storage VMs. The portal's platform token gets `NoAccess` here; managed-services CAPMOX and CSI have separate grants. Its name must **not** start with `poolPrefix`. |
 | `proxcloud-seed` | [managed services](#managed-services) from the console only: the seed VM (k3s with Cluster API, CAPMOX and ArgoCD). Only `capmox@pve!capi` holds a role there; the portal token and every `csi@pve` token get `NoAccess`. That fences the seed VM, not its disks on the boot store ([what the seed pool does not fence](#what-the-seed-pool-does-not-fence)). Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sbx` | [managed services](#managed-services) with `spec.sandbox` only: the sandbox machines of the managed platform, a node group of the platform cluster or the workers of its own cluster `pc-sandbox`. Created and deleted by the portal token; no script names it ([sandboxes on the managed platform](#sandboxes-on-the-managed-platform)). Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sandbox` | `sandbox.enabled` only: the sandbox cluster's workers ([managed-sandbox.md](managed-sandbox.md)). No project owns it, so nothing in it is synced or billed to a tenant. Its name must **not** start with `poolPrefix`. |
 | `proxcloud-sandbox-entry` | `sandbox.entry.public.bridge` set: the sandbox entry appliance (HAProxy, stage 56). The platform token holds only `ProxCloudSandboxEntry` there. Its name must **not** start with `poolPrefix`. |
+
+Keep a Compose portal VM on this Proxmox cluster out of the platform, template and tenant pools.
+Leave it unpooled or put it in a dedicated operator-only pool. Verify effective privileges at
+the VM for the portal, CAPMOX and CSI identities, including inherited grants and their user-level
+grants. A dedicated pool does not cancel inherited `/pool` rights: fence service identities with
+`NoAccess` where needed, keeping the managed workload grants in place. If disk isolation is
+required, use storage outside those identities' grants; moving the VM to another pool alone
+does not isolate its disk.
 
 ## ProxCloudPlatform
 

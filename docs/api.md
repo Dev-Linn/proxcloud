@@ -868,16 +868,18 @@ Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (g
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
 /functions/{fn}/token` (mints the caller token of a public endpoint, `{token, tokenSetAt}`, shown once); reads need
-`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. **No sandbox provider can have
-functions switched on in this release** (the gate below cannot hold), so a read answers an empty list and every
-other route but `DELETE` answers `403 functions are not offered here` (`503 functions are not configured` in a
-portal without a function service; `503` for whatever starts usage while the job scheduler is off). The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
+`project:cloud_resource:read`, everything else `project:cloud_resource:manage`. Functions are off by default.
+Operators can [switch them on](managed-functions.md#switching-functions-on) on a managed platform with shared
+sandbox placement and a capable BOM. Where the provider does not offer functions, `GET` and `DELETE` still work
+for existing records; all other routes answer `403 functions are not offered here`. Without a function service,
+every route answers `503 functions are not configured`. Operations that start usage answer `503` if a provider
+release gate fails or the job scheduler is off. The bodies, the statuses, what is refused as not offered (`gpu`, `source`, `domains`: `400`; `exposure: public`
 and `publicRateLimit` where the provider's `config.sandbox.functions.public` block is off or does not name the
-project: `400`; public endpoints are not offered yet, and the block is off by default), the public endpoint (`exposure`,
+project: `400`; the managed sandbox chart pinned by the platform BOM does not deploy a public proxy), the public endpoint (`exposure`,
 `auth`, `publicRateLimit`, the mark on the Deployment), the outbound rules (`network {allowInternet, allowOut,
 denyOut}`: rules that keep anything out are refused with the reason where the cluster cannot take the function's
 policy, `400`, and `allowInternet: false` also unless the cluster's site-wide internet allow for functions reads as
-gone, `400` or `503` (an allow list is not offered yet: no chart lets the portal read that allow); a change of the
+gone, `400` or `503` (the managed sandbox chart pinned by the platform BOM does not grant that read); a change of the
 rules of a function that has its policy is refused, `400`, where the cluster no longer takes it; a rollback that widens them answers a `warning`), a key the route does not take and a number written
 as `0` (`400` both), the
 write-only `secrets` and `registryAuth` (`503` and nothing stored without the portal's encryption key), the quota (`429`) and the off states are in
@@ -1003,7 +1005,7 @@ and the operator's) run one at a time: a change waits up to 30 s for another cha
 controller enable and the CSI gateway switch below take the lock before their first write).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
-workers ([managed-k8s.md](managed-k8s.md#worker-firewall); not verified on a lab). `GET` (`admin:service:read`) reports
+workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
 and writes nothing; `POST` protects the workers and answers after it has watched the nodes, up to a minute, or `409`
 with the reason when it refused or took the firewall off again; `DELETE` removes the firewall and the cluster's
 security group, or answers `409` and changes nothing when a worker is on a node that is down or another server uses

@@ -340,45 +340,130 @@ Consequences:
 
 The layout is not run anywhere yet: not on a lab, not on a production site.
 
-**An existing site with the platform network on a VLAN: a leg of the node.** Give the node an
-address of its own on the platform bridge and send tenant traffic for the platform network out
+#### An existing VLAN site with a directly connected platform bridge: SNAT only
+
+If the node already has a connected IPv4 address on the platform bridge, look up the route **for forwarded tenant
+traffic** to the load balancer range. Use a tenant source and its incoming vnet; a lookup for the
+node's own traffic is not enough. If the lookup shows direct egress on the platform bridge
+(e.g. `dev platform0` with no `via`), add only a source NAT rule. Match the provider's tenant
+`cidrPool`, the load balancer range and the outgoing bridge; translate to the node's existing
+address on that bridge. Use your own values in place of these documentation examples:
+
+```sh
+ip route get 192.0.2.100 from 198.51.100.10 iif tenant0
+```
+
+**Apply.** On each relevant node, first confirm direct egress to the load balancer destinations
+and inspect existing NAT rules (`iptables -w -t nat -S POSTROUTING`). If a rule you already manage
+does the same translation, verify it rather than adding another. Otherwise, as root, insert this
+specific rule before broader NAT rules. Use a comment unique to this rule on the node.
+
+```sh
+iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 2>/dev/null || \
+iptables -w -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2
+```
+
+**Verify.** Repeat the forwarded route lookup, check that the exact rule is present and its comment
+appears once, then test a connection from a tenant machine to a service in the load balancer range.
+
+```sh
+iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 && \
+iptables-save -t nat | grep -Ec -- '--comment "?proxcloud-tenant-lb-snat"?([[:space:]]|$)'  # expect 1
+```
+
+**Persist.** The manual rule is lost at reboot; do not assume it survives an SDN Apply. Put the
+guarded apply command above on one `post-up` line in the `iface` stanza for the bridge holding the
+node's platform address (`platform0` in this example). Put the guarded delete command below on one
+`post-down` line in the same stanza: keep the `if` through `fi` on one line, with `;` before `fi`,
+and leave out the count command. Use the bridge's existing stanza in `/etc/network/interfaces`
+if it is defined there. If Proxmox SDN defines it, a file of your own under `/etc/network/interfaces.d/`
+can carry the hooks for that bridge only if ifupdown2 merges the stanzas on your node. The reload
+caveats in the persistent recipe below also apply: a reload can interrupt connectivity, and the
+hook arrangement is not lab-verified. After a reboot or SDN Apply, use the **Verify** steps above.
+The full recipe's address and policy-routing checks and cleanup do not apply to this setup.
+
+**Undo.** Remove both hooks if you installed them, then remove the exact runtime rule and check
+that its comment no longer appears. If you find a duplicate of this exact rule, run the guarded
+delete again and recheck. Do not flush the chain.
+
+```sh
+if iptables -w -t nat -C POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+    --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+    -j SNAT --to-source 192.0.2.2 2>/dev/null; then
+    iptables -w -t nat -D POSTROUTING -s 198.51.100.0/24 -o platform0 -m iprange \
+        --dst-range 192.0.2.100-192.0.2.119 -m comment --comment proxcloud-tenant-lb-snat \
+        -j SNAT --to-source 192.0.2.2
+fi
+iptables-save -t nat | grep -Ec -- '--comment "?proxcloud-tenant-lb-snat"?([[:space:]]|$)'  # expect 0
+```
+
+This rule covers only the platform's load balancer range. With `separate` sandbox placement, the
+sandbox proxy has its own address outside that range. If tenant traffic to that address needs
+the same correction, verify its route separately and use a separate matching rule for that address,
+or use the full recipe below.
+
+One QA site observed that this single rule was enough; do not add a duplicate address or policy
+route when the direct route already exists. The database sees the translated bridge address:
+customers add it to their database's allowed networks as a `/32` (for example `192.0.2.2/32`),
+using each applicable address supplied by the operator. See [Managed databases](managed-dbaas.md).
+
+#### An existing VLAN site without direct egress: add a dedicated leg
+
+If either prerequisite above is missing, use the full recipe below. Give the node an address of its own on the platform
+bridge and send tenant traffic for the platform network out
 through it, so that the packet no longer passes the router and never enters the node a second
 time. The address must be on the bridge device itself: by the source a veth pair plugged into the
 bridge fails in the same way (not tested). The
 commands below were run by hand, as root, on the one production site, at runtime, and the path
 opened (a tenant server got an HTTP answer from the API address, `insert_failed` stopped growing,
 the node's own route was unchanged). They are **not lab-verified**. Replace the four values: the
-platform bridge (`plat140`), the platform network (`192.168.140.0/24`), a free address in it for
-the node (`192.168.140.2`) and the provider's tenant pool, `cidrPool` (`10.100.0.0/16`). `140` is
-a free routing table number, `1400` and `1401` free rule priorities.
+platform bridge (`plat140`), the platform network (`192.0.2.0/24`), a free address in it for
+the node (`192.0.2.2`) and the provider's tenant pool, `cidrPool` (`198.51.100.0/24`). Also
+substitute an actual tenant address and vnet and the tenant cluster's API address in the checks.
+Use an unused routing table number (`140`) and unused rule priorities (`1400`, `1401`).
 
 ```sh
 # read first
 ip -br addr show plat140; ip rule; ip route show table 140; sysctl net.ipv4.conf.all.rp_filter
-arping -c 2 -I plat140 192.168.140.2        # expect no answer: the address is free
+arping -c 2 -I plat140 192.0.2.2            # expect no answer: the address is free
+```
+
+```sh
 # apply
-ip addr add 192.168.140.2/24 dev plat140 noprefixroute
-ip route add 192.168.140.0/24 dev plat140 src 192.168.140.2 table 140
-ip rule add pref 1400 from 10.100.0.0/16 to 192.168.140.0/24 lookup 140
-ip rule add pref 1401 from 192.168.140.2 to 192.168.140.0/24 lookup 140
-iptables -t nat -I POSTROUTING 1 -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+ip addr add 192.0.2.2/24 dev plat140 noprefixroute
+ip route add 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
+ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
+ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
+iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
+```
+
+```sh
 # verify
-ip route get <a platform address>                  # unchanged: still through the router, the node's own path
-ip route get <a platform address> from <a tenant server's address> iif <its vnet>    # "dev plat140 table 140"
-conntrack -S | head -3                             # insert_failed no longer grows during the next line
-# from a tenant server: curl -k -m 5 https://<the cluster's API address>:6443/healthz   -> an HTTP answer
+ip route get 192.0.2.100                           # unchanged: still through the router, the node's own path
+ip route get 192.0.2.100 from 198.51.100.10 iif tenant0    # "dev plat140 table 140"
+conntrack -S | head -3                             # compare insert_failed before and after the tenant request
+# from a tenant server: curl -k -m 5 https://192.0.2.100:6443/healthz   -> an HTTP answer
+```
+
+```sh
 # undo
-iptables -t nat -D POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+iptables -t nat -D POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
 ip rule del pref 1401; ip rule del pref 1400
 ip route flush table 140
-ip addr del 192.168.140.2/24 dev plat140
+ip addr del 192.0.2.2/24 dev plat140
 ```
 
 - The rules select tenant sources only and the main routing table gets no route, so the node's
   own traffic, the LAN and your other VMs keep their paths. If a line is lost, the path is closed
   for tenants again and nothing else changes.
 - The platform now sees the leg's address as the source of every tenant: a database's
-  `allowedCidrs` must hold it (`192.168.140.2/32`), where they held the node's address before.
+  `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address before.
 - **It does not last.** The lines are lost at a reboot of the node, and whether they survive an
   SDN Apply is not known: run the verify lines after each. The persistent form is below, and is
   not verified.
@@ -395,16 +480,22 @@ directory; check that yours has the line `source /etc/network/interfaces.d/*`). 
 ```sh
 cat > /etc/network/interfaces.d/pc-tenant-leg <<'LEG'
 iface plat140
-    post-up ip addr replace 192.168.140.2/24 dev plat140 noprefixroute
-    post-up ip route replace 192.168.140.0/24 dev plat140 src 192.168.140.2 table 140
-    post-up ip rule del pref 1400 2>/dev/null; ip rule add pref 1400 from 10.100.0.0/16 to 192.168.140.0/24 lookup 140
-    post-up ip rule del pref 1401 2>/dev/null; ip rule add pref 1401 from 192.168.140.2 to 192.168.140.0/24 lookup 140
-    post-up iptables -t nat -C POSTROUTING -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2 2>/dev/null || iptables -t nat -I POSTROUTING 1 -s 10.100.0.0/16 -d 192.168.140.0/24 -o plat140 -j SNAT --to-source 192.168.140.2
+    post-up ip addr replace 192.0.2.2/24 dev plat140 noprefixroute
+    post-up ip route replace 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
+    post-up ip rule del pref 1400 2>/dev/null; ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
+    post-up ip rule del pref 1401 2>/dev/null; ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
+    post-up iptables -t nat -C POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2 2>/dev/null || iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
 LEG
 ifreload -a
+```
+
+```sh
 # verify, now and after every SDN Apply and reboot
 ip -br addr show plat140; ip rule | grep -c 'lookup 140'      # the address; exactly 2 rules
-iptables -t nat -S POSTROUTING | grep -c -- '--to-source 192.168.140.2'    # exactly 1
+iptables -t nat -S POSTROUTING | grep -c -- '--to-source 192.0.2.2'    # exactly 1
+```
+
+```sh
 # undo: delete the file, then the undo block of the runtime commands above
 rm /etc/network/interfaces.d/pc-tenant-leg
 ```
@@ -967,10 +1058,8 @@ first run.
 5. **Install or Apply.** The run builds the machines, syncs the sandbox chart and registers the
    provider "\<name> Sandboxes", **disabled**. No other machine of the platform cluster is
    replaced: the run's rollout check lets through the new group's templates and nothing else.
-6. **Wait for the fence.** About 20 minutes after a sandbox machine joined, a provider sync has
-   written its VM firewall and taken its `unsecured` taint off. **Check the release gates** on
-   the Ready card reads the four gates without changing anything
-   ([The sandbox provider](#the-sandbox-provider)).
+6. **Wait for the fence.** See [the sandbox provider](#the-sandbox-provider) for expected timing.
+   **Check the release gates** on the Ready card reads the four gates without changing anything.
 7. **Go live.** Add a price rule for sandbox minutes to the price plan (**System**, **Price
    plans**, resource type `sandbox`; the Platform setup defaults add none, see below). Then, on
    the provider's page under **Cloud providers**, choose a status other than Disabled and save:
@@ -1094,8 +1183,8 @@ table of what runs where). MetalLB's controller is held to the system group by t
 its own webhook's configuration, and from a sandbox machine that would bring every Secret that
 is written. Everything else waits for the fence, as it should: CoreDNS, MetalLB,
 konnectivity's agent, sandbox-proxy and the agent-sandbox controller are scheduled once stage
-`register` has stored the kubeconfig and a provider sync has taken the `unsecured` taint off,
-about 20 minutes after the machines joined. Until then `kubectl logs` and `exec` on `pc-sandbox`
+`register` has stored the kubeconfig and a provider sync has taken the `unsecured` taint off
+([fence timing](#the-sandbox-provider)). Until then `kubectl logs` and `exec` on `pc-sandbox`
 answer "No agent available". A platform whose BOM names a tenant cluster chart before 0.1.20
 (v0.12.0-rc.1 and v0.12.0-rc.2 name 0.1.19) is refused `placement: separate` at the save: under
 that chart the cluster never comes up.
@@ -1345,9 +1434,14 @@ gates**).
 | `fence` | every Node that may take a sandbox is a VM of the sandbox pool whose firewall reads back as written, pinned to the Node's address; and no `FORWARD` rule of the cluster firewall, read top down, drops what the VM firewall opens toward the machines' own cluster before an ACCEPT lets it through. The gate computes that from the rule list and names the rule; it does not probe a machine | first the RuntimeClass `gvisor` must select exactly the sandbox group (`node-restriction.kubernetes.io/proxcloud-node-group: sandbox`) and tolerate `proxcloud.io/sandbox` alone; then only that group's Nodes are asked. A class changed by hand fails the gate |
 | `network-guard` | Cilium leaves the CNI config to the network guard and its heartbeat is fresh, on every schedulable node | on the sandbox group's Nodes alone, by the label a kubelet cannot set |
 
-A new sandbox machine passes `fence` about 20 minutes after it joined (the join token on its disk
-lives 15), once a provider sync has fenced it and taken its `unsecured` taint off. The gates are
-checked again, cached for a minute, before every sandbox create.
+The age gate starts at the Kubernetes Node object's `metadata.creationTimestamp`. At 20 minutes
+the Node is eligible for the next successful provider sync, which verifies its VM firewall and
+address pinning before clearing `unsecured`. Sync runs every 15 minutes, so with healthy scheduled
+syncs expect about 20–35 minutes from Node creation. Delayed or failed syncs and a firewall or
+address mismatch can take longer; there is no hard deadline. A manual provider sync can pick up
+an eligible Node sooner; checking the release gates only reads. Time measured from VM creation
+also includes the time before the Node object exists. The gates are checked again, cached for
+a minute, before every sandbox create.
 
 **The job scheduler.** The sync that fences a sandbox machine, takes its taint off and puts it
 back on a machine that lost its fence runs on the scheduler
@@ -1758,7 +1852,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `network` | The platform network overlaps a tenant, sandbox or public network, a seed API source is a tenant network, the load balancer range is inside a blocked or management network, or a node did not report its networks | Correct the network in step 1 |
 | `isolation` | The seed, the API address or part of the node range is in no blocked or management network, or the cluster firewall's isolation rules are not the ones a sync writes | Press **Save settings** in step 1: the save adds the CIDRs the message names to the provider's blocked networks. By hand: add them to **Networks tenants must not reach** on the provider's page (`blockedCidrs`). The message lists the smallest ranges that are missing; one network that covers them does the same (`10.90.0.0/26` for a seed on `.5`, an API address on `.10` and nodes on `.20` to `.60`), as long as the load balancer range stays outside it. Then **Run a provider sync, then check again**: with the installation saved (step 1), the sync writes the provider's rules whether or not it has a project. Check that the datacenter firewall is on. Five messages name a cause no sync of a provider without a project repairs: `cidrPool … overlaps the management network …` (choose another `cidrPool`), `rules … are for another pool`, `rules … drop … to …, which this provider's cidrPool, blockedCidrs and sandboxCidrs do not`, `rules … have an ACCEPT …` or `have no ACCEPT …` and `rules … are not this provider's set …, and a project's rules for cidrPool … are in place` (another portal or provider shares the rules: give this provider its own `poolPrefix`; the provider's own older rules: delete them under Datacenter > Firewall and sync). ([More](#the-isolation-check-and-the-provider-sync)) |
 | `tenant-network` | Never. It reads the provider's default zone in Proxmox and **warns** when the zone has DHCP, when it does not exist yet and is configured as a `simple` zone without `"dhcp": false` (ProxCloud then creates it with DHCP), or when the zones could not be read: a tenant Kubernetes cluster create on a network of such a zone is refused with a `400` (not on a Kubernetes provider with shared workers, `cluster.shared`, which uses no tenant network). The row is `ok` for a zone without DHCP and absent when the provider names no zone | Nothing for the install or for databases. Before tenants create clusters: give the provider an EVPN or a VLAN zone as its default zone, or a `simple` zone without DHCP (Cloud providers, `config.network.zones` and `defaultZone`; [Prerequisites](#2-prerequisites)) |
-| `tenant-path` | Never, and absent when the provider names no zone. It reads the layout and **warns** when a node that translates tenant traffic (a `simple` default zone: the node of the tenant's VM; an EVPN default zone: its exit nodes) also hosts a platform machine and does not route the platform network itself, or when Proxmox could not be read: a tenant's TCP connection to the platform network is then dropped on that node, tenant Kubernetes workers never join and tenants cannot reach managed databases. It opens no connection: `ok` is not proof, and a leg added on a node by hand is not seen. It is `ok` for a platform network of mode `routed`. **Test the tenant path** below the rows opens the path on an installed platform. For a VLAN default zone that test is refused (`409 vlan_zone`), so the row names what to do instead: `curl -k -m 5 https://<a tenant cluster's API address>:6443/healthz` from a tenant's server | Nothing for the install. Before tenants create clusters or databases: one of the two layouts of [The path from tenants to the platform](#the-path-from-tenants-to-the-platform) |
+| `tenant-path` | Never, and absent when the provider names no zone. It reads the layout and **warns** when a node that translates tenant traffic (a `simple` default zone: the node of the tenant's VM; an EVPN default zone: its exit nodes) also hosts a platform machine and does not route the platform network itself, or when Proxmox could not be read: a tenant's TCP connection to the platform network is then dropped on that node, tenant Kubernetes workers never join and tenants cannot reach managed databases. It opens no connection: `ok` is not proof, and a leg added on a node by hand is not seen. It is `ok` for a platform network of mode `routed`. **Test the tenant path** below the rows opens the path on an installed platform. For a VLAN default zone that test is refused (`409 vlan_zone`), so the row names what to do instead: `curl -k -m 5 https://<a tenant cluster's API address>:6443/healthz` from a tenant's server | Nothing for the install. Before tenants create clusters or databases, choose a layout in [The path from tenants to the platform](#the-path-from-tenants-to-the-platform), including the [one-rule option](#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only) where it applies. |
 | `csi-vmid` | Never. It **warns** when a guest of the cluster has VM id 9999, the id proxmox-csi names its volumes after, or when that could not be read | Nothing for the install. Never destroy VM 9999 with "Destroy unreferenced disks owned by guest" ([VM id 9999 and the CSI volumes](#vm-id-9999-and-the-csi-volumes)) |
 | `sandbox` | Present while the settings ask for sandboxes. The portal token lacks, on `/pool/proxcloud-sbx`, `Pool.Allocate` or a privilege of `ProxCloudCAPI` (it holds them through its platform role on `/pool`), or with `separate` the mint role on the platform's boot or ISO store, `/nodes` or the platform network's zone or vnet; the provider's `poolPrefix` is the start of the pool's name; or the pool holds a VM without this installation's tag. The datacenter firewall is off (Proxmox then enforces no VM firewall, so no sandbox machine is ever opened to sandboxes); a LoadBalancer Service of the platform cluster other than `sandbox-system/sandbox-proxy` holds `proxyAddress`. A warning when the ACL row of a built `shared` group is gone. A sandbox pool or sandbox network of another owner on the provider fails the `network` row, and the `capacity` row warns for small `kamaji` machines while a `separate` cluster is not built (its control plane takes about 0.6 GiB there) | Run the managed-services script again as root on a node (it names no sandbox pool: it restores the rows of the portal token that these rights come from); move the foreign VM to another pool; an apply writes a lost row again; switch the datacenter firewall on (Datacenter, Firewall, Options), after reading what else it puts in force; choose a free address |
 | `functions-portal` | Present while `spec.sandbox.functions` is enabled. The certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as `sandbox-proxy` would verify it: a compose portal in TLS mode `internal` fails here until it serves the certificate of its site CA and `portalCA` is that CA. A **warning** when the API got no certificate from there | Give the portal a certificate that names the host (compose TLS mode `acme-http` or `acme-dns-cloudflare`, or `internal` with its site CA `portal-ca.crt`), and set `portalCA` to the certificate that signed it when no public authority did ([The portal's certificate](#functions-on-the-sandbox-machines)) |

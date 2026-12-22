@@ -30,6 +30,10 @@ ProxCloud checks this at provider setup and on sync. A failure is an alert, not 
 on tenant operations; a passing check does not test packet delivery. Verify the site's routes, allowed
 endpoints and firewall behavior before opening access or after changing those controls.
 
+Tenant Kubernetes workers are an exception to per-VM protection: they have no Proxmox VM
+firewall or address filter unless the operator protects the cluster or turns on the provider's
+worker firewall. See [Worker firewall](managed-k8s.md#worker-firewall).
+
 ## Sandbox placement
 
 This is separate from the provider's SDN isolation mode. The portal's managed platform starts with
@@ -62,6 +66,10 @@ but shared hosts still share storage, network and other capacity. Quotas do not 
 isolation or replace capacity planning.
 
 ## Before accepting outside tenants
+
+Use [Protect](managed-k8s.md#worker-firewall) on tenant Kubernetes clusters and verify that the
+worker firewall and address filters are in place before accepting outside tenants. Repeat this
+for each new tenant cluster while the provider's worker firewall switch is off.
 
 Check operator credentials and roles, the live network rules, per-project quotas and capacity,
 and the chosen sandbox placement. Review the release's test limits, and verify metering, your

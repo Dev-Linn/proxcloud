@@ -175,6 +175,7 @@ test("ready: the sandbox provider, its release gates, the certificate, and what 
   await expect(gates.getByRole("listitem")).toHaveCount(4)
   await expect(gates.getByRole("listitem").filter({ hasText: "VM firewall of the sandbox machines" })).toContainText("no worker is open to sandboxes yet")
   await expect(item.getByRole("status")).toContainText("1 of 4 gates do not hold")
+  await expect(item.getByRole("status")).toContainText("about 20–35 minutes from creation of the Kubernetes Node object")
   await item.getByRole("button", { name: "Check the release gates" }).click()
   await expect(item.getByRole("status")).toContainText("Every gate holds. Set the provider live on its page")
   expect(await calls(page, "POST", "/admin/service/svc-sandbox-01/sandbox/release-check")).toHaveLength(2)

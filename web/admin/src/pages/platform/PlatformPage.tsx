@@ -389,7 +389,7 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
       {gates.data ? (
         <span role="status">
           {failed.length
-            ? `${failed.length} of ${liveGates.length} gates do not hold. A new sandbox machine passes the VM firewall gate about 20 minutes after it joined, once a provider sync has fenced it.`
+            ? `${failed.length} of ${liveGates.length} gates do not hold. With healthy scheduled syncs, the VM firewall gate normally takes about 20–35 minutes from creation of the Kubernetes Node object. There is no hard deadline.`
             : <>Every gate holds. Set the provider live on <Link to={to} className="underline underline-offset-4">its page</Link>: choose a status other than Disabled and save.</>}
         </span>
       ) : null}

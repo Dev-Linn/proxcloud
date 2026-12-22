@@ -49,7 +49,9 @@ The provider's ClusterRole on the management cluster lacks this access. On an in
 
 ## Worker firewall
 
-**Not verified on a lab yet.** Protect one cluster at a time and check a workload after each.
+**Protect passed on a one-worker cluster in the v0.9.0 lab rounds.** Two workers, new or replaced workers and the
+provider-wide switch were not verified in those rounds. Protect one cluster at a time and check a workload after
+each. Repeat for newly created clusters while the provider switch is off.
 
 A worker VM is cloned by the Proxmox provider of Cluster API, which cannot switch the Proxmox firewall on for it. Without the firewall every port of a worker, the kubelet included, is open to the project's own networks, and a worker can send with any address of its network. Other tenants are kept out by the isolation rules either way.
 

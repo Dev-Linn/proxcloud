@@ -28,6 +28,7 @@ it on the way:
 | SNAT on, EVPN zone (the default zone kind) | the address of the zone's exit node, whatever node the VM runs on (not measured; it follows from where EVPN does its SNAT) | only exit node addresses. The tenant subnet never matches |
 | SNAT off, or a VLAN zone, and the site routes the tenant subnet to the pool without NAT | the VM's address | the tenant's subnet, or single addresses of it |
 | a site router that itself NATs tenants | that router's address | only that address, shared by every tenant behind it |
+| the node translates tenant traffic on the [platform bridge](managed-services.md#the-path-from-tenants-to-the-platform) | the node's translated platform-bridge address | the translated address (a `/32`), for example `192.0.2.2/32`. Ask the operator for each address your traffic can use |
 
 With SNAT, allowing a node's address is not isolation: **every tenant behind the same NAT address
 arrives with it and passes the filter**. In a `simple` zone that is every tenant whose VM runs on

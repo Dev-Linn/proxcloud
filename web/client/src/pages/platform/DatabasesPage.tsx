@@ -101,6 +101,13 @@ const SIZE_PRESETS = [
   { key: "L", label: "Large", cpu: 4, memoryGiB: 16 },
 ] as const
 
+const ALLOWED_CIDRS_HELP =
+  "Restricts which source addresses may reach the endpoint. Empty = no restriction. With Outbound internet " +
+  "access (SNAT) enabled on your network, the connection may be translated. Your operator may also " +
+  "translate it elsewhere. When that happens, the database sees the translated address, not your server's " +
+  "own. Ask your operator which addresses reach the database and allow each translated IPv4 address as a " +
+  "/32. Other customers may share those addresses, so keep the database password secret."
+
 function database(r: CloudResource): Db {
   return (r.data?.database as Db) ?? {}
 }
@@ -1090,9 +1097,7 @@ function DatabaseFormDialog({
               placeholder="192.0.2.0/24, 198.51.100.7/32"
             />
             <p className="text-xs text-muted-foreground">
-              Restricts which source addresses may reach the endpoint. Empty = no restriction. A server on a network
-              with outbound internet access (SNAT) arrives with an address of the operator's hosts, not its own: ask your operator
-              which addresses to allow. Such an address is shared with other customers, so keep the password secret.
+              {ALLOWED_CIDRS_HELP}
             </p>
           </div>
         </fieldset>
@@ -2020,7 +2025,7 @@ function CidrsDialog({
         <DialogHeader>
           <DialogTitle>Allowed CIDRs</DialogTitle>
           <DialogDescription>
-            Source ranges allowed to reach the endpoint, comma-separated. Empty = no restriction.
+            Enter comma-separated CIDRs. {ALLOWED_CIDRS_HELP}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 py-2">

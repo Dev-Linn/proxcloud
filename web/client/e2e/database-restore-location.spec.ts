@@ -185,8 +185,19 @@ test("a late history source selects its own location, engine and version, never 
   await expect(location).toBeEnabled()
 })
 
+test("editing allowed CIDRs explains translated source addresses", async ({ page }) => {
+  await page.goto(`${base}/res-database-cluster-001`)
+  await page.getByRole("tab", { name: "Connection" }).click()
+  await page.getByRole("button", { name: "Allowed CIDRs", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Allowed CIDRs" })
+  await expect(dialog).toContainText("the database sees the translated address, not your server's own")
+})
+
 test("manual restore only lists matching sources and requires an explicit Start empty to change location", async ({ page }) => {
   const { dialog, location, source, version, submit } = await open(page, "normal", "")
+  await expect(dialog).toContainText("Outbound internet access (SNAT)")
+  await expect(dialog).toContainText("the database sees the translated address, not your server's own")
+  await expect(dialog).toContainText("Ask your operator which addresses reach the database")
   await source.click()
   await expect(page.getByRole("option")).toHaveText(["Start empty", "orders-west"])
   await page.getByRole("option", { name: "orders-west" }).click()

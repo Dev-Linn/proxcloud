@@ -21,7 +21,7 @@ addresses of our site appear where they help to follow the video.
 | 2:05 | [First sign-in](#first-sign-in) | 30 s |
 | 2:34 | [Provider setup](#provider-setup) | about 20 min, 5 of them OS image imports |
 | 8:52 | [Managed services](#managed-services) | 17 min 33 s for the install |
-| 11:59 | [Sandboxes](#sandboxes) | 5 min 28 s, then about 21 min until the fence holds |
+| 11:59 | [Sandboxes](#sandboxes) | Apply took 5 min 28 s; the fence held about 21 min after VM creation at the original site |
 | 12:45 | [Switch on functions](#switch-on-functions) | 20 s for the apply |
 | 14:17 | [Customer workloads](#customer-workloads) | a few minutes each |
 | 19:02 | [Sandbox through the E2B SDK](#sandbox-through-the-e2b-sdk) | 2.2 to 3.1 s per sandbox |
@@ -41,6 +41,8 @@ What our site had before the first command:
   was `iso,vztmpl,backup,import` before the first command, so the times below have no step for it. A fresh node's
   `local` holds `iso,vztmpl,backup`: then add `import` as in [Provider setup](#provider-setup), step 1.
 - A Linux VM for the portal with Docker Engine and the Compose plugin, ports 80 and 443 free.
+  If it runs on the same Proxmox cluster, keep it outside the platform, template and tenant pools.
+  Leave it unpooled or in a dedicated operator-only pool and [verify effective privileges](proxmox-permissions.md#pools).
 - Four DNS names for the portal (customer console, operator console, API, sign-in). Our site used TLS mode
   `acme-dns-cloudflare` with a zone on Cloudflare; `internal` works on a LAN without any zone
   ([DNS and TLS modes](../deploy/compose/README.md#dns-and-tls-modes)).
@@ -139,7 +141,8 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
 1. **Prepare Proxmox.** Fill the import store (ours: `local`), copy the generated script, read it, and run it as root on
    one node. It creates the role `ProxCloudPlatform`, the pools `pc-templates` and `proxcloud-system`, the user
    `proxcloud@pve` with the token `platform`, and the ACLs; it changes no traffic and no VM
-   ([what it does](proxmox-permissions.md#portal-token-script)). It prints the token secret once: keep it in a file
+   ([what it does](proxmox-permissions.md#portal-token-script)). Keep the Compose portal VM out of these and the tenant
+   pools. It prints the token secret once: keep it in a file
    (mode 600), not in a chat or a note. Check that both firewalls are on: the datacenter firewall with
    `pvesh get /cluster/firewall/options` (`enable: 1`), and the node's nftables firewall with
    `pvesh get /nodes/<node>/firewall/options` (`nftables: 1`) on every node. With either one off, the connection test
@@ -270,9 +273,9 @@ platform network), the proxy address, DNS servers and a domain whose wildcard re
 `sslip.io` name of that address). Our first Save said "Sandbox machines: choose 1 to 16 nodes": the node box must be
 ticked. **Check**, then **Apply this release** (3 plan rows). On our site **5 min 28 s, 0 retries**.
 
-Then wait for the fence: a provider sync writes the sandbox machine's VM firewall and takes its `unsecured` taint off.
-**Check the release gates** on the Ready card reads the four gates and changes nothing. On our site they held
-**about 21 min** after the sandbox machine was made. Then **Cloud providers**, "homelab Sandboxes": status Public,
+Then wait for the fence (see [the timing and what can delay it](managed-services.md#the-sandbox-provider)).
+**Check the release gates** on the Ready card only reads the four gates. At the original
+site they held **about 21 min after the sandbox VM was created**. Then **Cloud providers**, "homelab Sandboxes": status Public,
 save (refused while a gate, the scheduler or a `sandbox` price rule is missing), and attach it to the projects
 (ours: 1 project, a minute later). The Ready card offers the sandbox domain's certificate: it is self-signed, and
 clients that call a sandbox or a function trust it ([Sandboxes on the platform](managed-services.md#sandboxes-on-the-platform)).
@@ -311,9 +314,10 @@ The customer console (`https://app.cloud.example.org`):
    step 3). On our site that key was still empty at the first server, so the product picked a NAS store, the shared
    store coming first, and our operator set `local` afterwards.
 3. **Kubernetes.** On a one-node site whose tenant zone is `simple` and whose platform network is a VLAN behind the
-   router, tenant workers cannot reach the platform until the node has a "leg" on the platform bridge
-   ([The path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform)). Our site ran
-   the five runtime commands of that section as root; they are lost at a node reboot. Then: create a cluster, version
+   router, check [the path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform).
+   If the node is already addressed on the platform bridge and forwarded tenant traffic routes directly out that
+   bridge, only the SNAT rule is needed. Our original site used the full dedicated-leg recipe; its runtime settings
+   are lost at a node reboot. Then: create a cluster, version
    1.36.6, one worker of 2 vCPU and 2 GiB. Ready **about 2 min 40 s** after Create. Download the kubeconfig and run
    `kubectl get nodes`: the worker is Ready, v1.36.6.
 4. **Database.** PostgreSQL 18, small (1 vCPU, 2 GiB, 20 GiB): Ready **about 1 min 30 s** after Create.
@@ -395,7 +399,7 @@ function minute at 0.25 vCPU and 0.25 GiB is 0.0004.
 | Scheduler switch | 19.2 s |
 | Managed services install, one click | 17 min 33 s |
 | Sandboxes apply | 5 min 28 s |
-| Sandbox fence | about 21 min |
+| Sandbox fence (original site, from VM creation) | about 21 min |
 | Functions apply | 19.9 s |
 | First command to sandboxes live | about 1 h 28 min |
 

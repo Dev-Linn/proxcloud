@@ -364,7 +364,9 @@ go live 1.5 s, the scheduler switch 19.2 s after a 2.5 s backup.
    **5 min 28 s**, 0 retries.
 3. The sandbox provider's id is `status.providers.sandbox` of the installation: use that id, never guess the provider
    by name or type. Poll `POST $API/admin/service/<sandbox id>/sandbox/release-check` every few minutes until the four
-   gates hold. Ours held about **21 min** after the sandbox machine was made.
+   gates hold. This check only reads; see [the sandbox fence timing](managed-services.md#the-sandbox-provider)
+   for the expected wait and what can delay it. At the original site the gates held about
+   **21 min** after the sandbox VM was created.
 4. `PUT $API/admin/service/<sandbox id>/update` `{"status": "PUBLIC"}` (refused while a gate, the scheduler or a
    `sandbox` price rule is missing), then the bulk attach of 5.8 on that provider.
 5. Save `status.sandbox.certificate` of the installation to `sandbox-ca.pem`: the sandbox domain's certificate is
@@ -419,10 +421,10 @@ the end. **The agent**, through MCP:
 | Sandbox | `create_sandbox` (`base`), `exec_in_sandbox` (`echo hello from a sandbox; id -un; uname -r`), `delete_sandbox` | exit 0, kernel `4.19.0-gvisor` |
 | Function | `create_function` (`name`, `image`, `port`, `idleSeconds`) | `get_function` until READY. Ours: 8.1 s with the pull |
 
-On a one-node site whose platform network is a VLAN behind the router, tenant Kubernetes workers need the node's leg
-on the platform bridge first: five commands, **you** run them as root
-([The path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform)); they are lost
-at a reboot.
+On a one-node site whose platform network is a VLAN behind the router, check
+[the path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform) first.
+If the node already has a connected address on the platform bridge and the forwarded route lookup confirms
+direct egress, **you** add only the SNAT rule as root. Otherwise, run the full dedicated-leg recipe.
 
 Then from the workstation:
 
@@ -471,8 +473,9 @@ The agent never:
 
 Our wall times, from [onboarding.md](onboarding.md#wrap-up): first command to sandboxes live about 1 h 28 min, of
 which the managed-services install was 17 min 33 s, the OS image imports about 5 min and the sandbox fence about
-21 min. The agent waits through those. You are needed for the first sign-in, the two root runs, the `import` content
-of the import store when it lacks it (and the leg on a one-node VLAN site), the fingerprint, the prices, the invoice
+21 min from VM creation at that site. The agent waits through those. You are needed for the first sign-in, the two
+root runs, the `import` content of the import store when it lacks it, any root changes after the
+[VLAN tenant path check](managed-services.md#the-path-from-tenants-to-the-platform), the fingerprint, the prices, the invoice
 details, and the customer's sign-up, billing details, network, keys and kubeconfig.
 
 ## 8. A prompt to start from
