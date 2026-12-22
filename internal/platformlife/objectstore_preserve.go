@@ -40,7 +40,7 @@ func (s *ObjectStoreSpec) adminSources(seedSources []string) []string {
 
 func (s *ObjectStoreSpec) enabled() bool { return s != nil && s.Enabled }
 
-var ErrObjectStorePreserved = errors.New("this build cannot enable, manage or remove managed object storage; existing stores must be preserved")
+var ErrObjectStorePreserved = errors.New("managed object storage was left as it is: existing stores must be preserved")
 
 // DeleteDataApproval is the phrase the operator types to confirm that a stateful service's data may be deleted: setting
 // the feature off, an apply or a Remove that would drop it. The operator gives it after a backup of their own

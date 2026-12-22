@@ -260,6 +260,8 @@ none.
 - **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
   An enabled block on a BOM without the components is refused, and so is any diff of an enabled block's settings.
+  `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
+  `workload-platform`); a later release does not. Upgrade the portal, then apply again.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
   keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A

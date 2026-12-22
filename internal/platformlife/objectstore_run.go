@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -543,8 +544,8 @@ func (x *acq) registerObjectStore(ctx context.Context, wl *kamajik8s.Client, ids
 
 // storeClaimsStep creates the pair's data claims on a fresh store install, once per run: the journal records each
 // send before the POST and each reply after it; a second look finds both confirmed and returns. The namespaces are
-// created first, then the std StorageClass is checked against the boot storage and the volume inventory is read: any
-// claim or PV already there without a journal blocks the install (object_store_preserved).
+// created first, then the std StorageClass is checked against the boot storage and the volume inventory is read: a
+// claim or volume of the store namespaces that is there without a journal blocks the install (object_store_preserved).
 func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	s := x.in.Spec.ObjectStore
 	if !s.enabled() || x.bom.Feature(FeatureObjectStore) == nil {
@@ -579,7 +580,13 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 	if !storeClass(inv, x.in.Spec.Storage.Boot) {
 		return permanent(CodeComponentUnhealthy, "The workload's std StorageClass does not match the boot storage %s (ext4, WaitForFirstConsumer, Delete, expansion): object storage needs it before the claims.", x.in.Spec.Storage.Boot)
 	}
-	if len(inv.Claims) > 0 || len(inv.PVs) > 0 {
+	// The volumes are the whole cluster's: Kamaji's etcd and every managed database have one on a platform that runs.
+	// Only a volume of a store namespace (bound or released), or one of the class std without an owner that a fresh
+	// claim could bind, is in the way.
+	if len(inv.Claims) > 0 || slices.ContainsFunc(inv.PVs, func(pv map[string]any) bool {
+		ns := str(pv, "spec", "claimRef", "namespace")
+		return ns == route.Tenant || ns == route.Internal || (ns == "" && str(pv, "spec", "storageClassName") == "std")
+	}) {
 		return permanent(CodeObjectStorePreserved, "%s The workload already holds claims or volumes under the store namespaces without a claim journal.", ErrObjectStorePreserved.Error())
 	}
 	op, err := uuid.NewRandom()
