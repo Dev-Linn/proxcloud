@@ -273,7 +273,8 @@ func TestValidate(t *testing.T) {
 		{"a comparison", func(t *testing.T, b *BOM) { b.Kubernetes.Version = ">=1.35.10" }, []string{"kubernetes.version", "not an exact version"}},
 		{"a release keeps no pending digest and no 0.0.0+ version", func(t *testing.T, b *BOM) {
 			b.Release = "0.7.0"
-			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest"               // as before the chart mirror
+			comp(t, b, "workload", "kamaji").Chart.Version = "0.0.0+latest" // as before the chart mirror
+			comp(t, b, "workload", "kamaji-crds").Chart.Version = "0.0.0+latest"
 			b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@pending" // as before its first publication
 			b.TenantCharts.Kubernetes.Digest = "pending"
 		},
@@ -282,7 +283,7 @@ func TestValidate(t *testing.T) {
 		{"a release with everything pinned", func(t *testing.T, b *BOM) {
 			b.Release = "0.7.0"
 			// A pre-release version and a v-prefixed one are exact versions, in a release too.
-			if k, c := comp(t, b, "workload", "kamaji").Chart.Version, comp(t, b, "workload", "cert-manager").Chart.Version; k != "26.11.2-edge" || c != "v1.21.3" {
+			if k, c := comp(t, b, "workload", "kamaji").Chart.Version, comp(t, b, "workload", "cert-manager").Chart.Version; k != "26.12.4-edge" || c != "v1.21.4" {
 				t.Fatalf("kamaji %s, cert-manager %s", k, c)
 			}
 			b.Images.Clusterctl = strings.Replace(b.Images.Clusterctl, "@pending", "@"+sha, 1)
@@ -318,9 +319,23 @@ func TestValidate(t *testing.T) {
 			c.Chart.Repo, c.Chart.Digest = mirrorRepo+"-own", "pending"
 		}, nil},
 		{"a 0.0.0+ version with a pending digest in a -dev release", func(t *testing.T, b *BOM) {
-			c := comp(t, b, "workload", "kamaji")
-			c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			for _, name := range []string{"kamaji-crds", "kamaji"} {
+				c := comp(t, b, "workload", name)
+				c.Chart.Repo, c.Chart.Version, c.Chart.Digest = "https://clastix.github.io/charts", "0.0.0+latest", "pending"
+			}
 		}, nil},
+		// kamaji and its CRDs: one version, together, the CRDs first.
+		{"a kamaji controller ahead of its CRDs", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji").Chart.Version = "99.1.1-edge" },
+			[]string{"workload/kamaji is version 99.1.1-edge and workload/kamaji-crds "}},
+		{"kamaji CRDs ahead of the controller", func(t *testing.T, b *BOM) { comp(t, b, "workload", "kamaji-crds").Chart.Version = "99.1.1-edge" },
+			[]string{"and workload/kamaji-crds 99.1.1-edge"}},
+		{"kamaji and its CRDs in one wave", func(t *testing.T, b *BOM) {
+			comp(t, b, "workload", "kamaji").Wave = comp(t, b, "workload", "kamaji-crds").Wave
+		},
+			[]string{"must follow workload/kamaji-crds in a later wave"}},
+		{"kamaji without its CRDs", func(_ *testing.T, b *BOM) {
+			b.Components = slices.DeleteFunc(b.Components, func(c Component) bool { return c.Name == "kamaji-crds" })
+		}, []string{"kamaji and kamaji-crds come together"}},
 		{"pending on a third-party image", func(_ *testing.T, b *BOM) {
 			b.Images.KubeVip = strings.Split(b.Images.KubeVip, "@")[0] + "@pending"
 		}, []string{"images.kubeVip: digest pending is allowed only for our own packages"}},
@@ -424,7 +439,7 @@ func readYAML(t *testing.T, path string, out any) {
 // API roll the services and sandbox clusters, with none of the upgrade's gates, so the installer path takes a minor
 // step in a release of its own. The kubectl in the clusterctl image follows pc_defaults.services.k8s_version
 // (deploy/tests/test_clusterctl_image.py) and is supported one minor from the API server, which is the bound here.
-// barman_plugin is not compared: backups are not in the BOM until M2.
+// barman_plugin is not compared: it is the plugin's release (v0.16.0), and the BOM names the chart that packs it (0.9.0).
 func TestBOMMatchesInstallerVersions(t *testing.T) {
 	b := embedded(t)
 	var vf struct {
@@ -479,6 +494,40 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 	} {
 		if got := fmt.Sprint(vf.V[p.key]); got != p.bom {
 			t.Errorf("versions.yml %s = %s, BOM %s = %q", p.key, got, p.field, p.bom)
+		}
+	}
+	// The installer gives the two Kamaji charts the BOM's values, every leaf a --set of services-platform.sh, and an
+	// etcd image in them carries its digest: the chart has no field for one, and bom_verify.py compares what it finds.
+	raw, err := os.ReadFile("../../installer/playbooks/files/services-platform.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer("'", "", `"`, "", "$KAMAJI_ETCD_IMAGE_TAG", fmt.Sprint(vf.V["kamaji_etcd_image_tag"]),
+		"$ETCD_DEFRAG_IMAGE", fmt.Sprint(vf.V["etcd_defrag_image"])).Replace(string(raw))
+	for _, name := range []string{"kamaji-etcd", "kamaji"} {
+		_, flags, ok := strings.Cut(script, "\nup "+name+" "+name+" ")
+		flags, _, _ = strings.Cut(flags, "\nup ")
+		flags, _, _ = strings.Cut(flags, "\nlog ")
+		flags = strings.ReplaceAll(flags, "\n", " ") + " "
+		var walk func(path string, v any)
+		walk = func(path string, v any) {
+			if m, isMap := v.(map[string]any); isMap {
+				for k, v := range m {
+					walk(path+"."+k, v)
+				}
+				return
+			}
+			set := fmt.Sprintf("%s=%v", strings.TrimPrefix(path, "."), v)
+			if !ok || !strings.Contains(flags, " "+set+" ") {
+				t.Errorf("services-platform.sh does not give the chart %s the BOM's value %s", name, set)
+			}
+		}
+		walk("", comp(t, b, ClusterWorkload, name).Values)
+	}
+	etcd := comp(t, b, ClusterWorkload, "kamaji-etcd").Values
+	for _, image := range []any{dig(etcd, "image", "tag"), dig(etcd, "datastore", "defragmentation", "image")} {
+		if !regexp.MustCompile(`^[^@]+@sha256:[0-9a-f]{64}$`).MatchString(fmt.Sprint(image)) {
+			t.Errorf("kamaji-etcd runs image %v, which no digest pins", image)
 		}
 	}
 	if why := installerBehind(fmt.Sprint(vf.V["k3s"]), b.Seed.K3s.Version); why != "" {

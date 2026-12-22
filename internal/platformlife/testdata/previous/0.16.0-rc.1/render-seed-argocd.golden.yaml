@@ -794,7 +794,7 @@ applications:
         targetRevision: 26.11.2-edge
       syncPolicy:
         automated:
-          prune: true
+          prune: false
           selfHeal: true
         managedNamespaceMetadata:
           annotations:

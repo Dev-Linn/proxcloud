@@ -8,6 +8,7 @@ package platformlife
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -420,8 +421,68 @@ func (x *acq) resync(ctx context.Context, seed *kamajik8s.Client, a appOf, live 
 	return "its sync ended " + phase + "; the run started it again", nil
 }
 
+// compareLook is the time between two looks for the answer to compareAgain; tests shorten it.
+var compareLook = 500 * time.Millisecond
+
+// compareAgain has ArgoCD compare an Application anew that it calls Synced and Healthy although it never synced the
+// source the Application has now, and returns the Application after that (nil: no answer yet, ask at the next look).
+//
+// There are two reasons for such a status. A chart that renders every object as before leaves nothing to sync: that is
+// a move that has landed. But also: when ArgoCD (v3.6.1, controller/state.go) fails to compare one object with a new
+// source, for example a custom resource with a field its CRD does not know yet, it stores the source as compared and
+// "not modified" for every object. Its next look by itself, minutes later, reads that and says Synced, with the old
+// version running and no sync started. A refresh reads no stored result: a source that differs is then OutOfSync and
+// ArgoCD syncs it, and one that is still Synced has nothing to sync. The receipt keeps the second (the stage looks at
+// every wave again each time). Only an answer seen here counts: ArgoCD takes the annotation off after it stored the
+// comparison, and one more look later the status may be the stored one again.
+func (x *acq) compareAgain(ctx context.Context, seed *kamajik8s.Client, a appOf, live map[string]any) (map[string]any, error) {
+	source, err := jsonText(dig(live, "spec", "source"))
+	if err != nil {
+		return nil, permanent(CodeComponentUnhealthy, "The source of %s could not be read: %s", a.name(), clip(err.Error()))
+	}
+	key := fmt.Sprintf("%s@%x", a.name(), sha256.Sum256([]byte(source)))
+	if slices.Contains(x.receipt().Compared, key) {
+		return live, nil
+	}
+	if err := x.check(ctx); err != nil {
+		return nil, err
+	}
+	before := str(live, "status", "reconciledAt")
+	patch := map[string]any{"metadata": map[string]any{"annotations": map[string]any{refreshAnnotation: "normal"}}}
+	if _, err := seed.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, a.name(), patch); err != nil {
+		return nil, classify(CodeComponentUnhealthy, err)
+	}
+	for range 30 { // a comparison takes a second or two
+		if live, err = seed.GetApplication(ctx, argoNamespace, a.name()); err != nil {
+			return nil, classify(CodeComponentUnhealthy, err)
+		}
+		if str(live, "metadata", "annotations", refreshAnnotation) == "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, classify(CodeComponentUnhealthy, ctx.Err())
+		case <-time.After(compareLook):
+		}
+	}
+	// The same time: ArgoCD took the annotation off and could not store the comparison.
+	if str(live, "metadata", "annotations", refreshAnnotation) != "" || str(live, "status", "reconciledAt") == before {
+		return nil, nil
+	}
+	if _, _, ok := appState(live); !ok {
+		return live, nil
+	}
+	return live, x.recordReceipt(ctx, func(r *StageReceipt, _ *Installation, _ *Secrets) { r.Compared = append(r.Compared, key) })
+}
+
 // waves applies apps wave by wave on the seed's ArgoCD, each wave only once the one before is Synced and Healthy
-// (and, for a clusterctl component, its inventory on target equals the BOM); after runs when a wave is. With stall, the stage's deadline starts again when the run reaches a wave for the first time: every
+// (and, for a clusterctl component, its inventory on target equals the BOM); after runs when a wave is. An Application
+// that is Synced while its last sync was of another source counts only after a new comparison (compareAgain).
+//
+// A component named *-crds comes first in its wave: the ones after it in the BOM are applied once it is in, so their
+// objects never meet the old CRDs (kamaji-etcd's DataStore and kamaji-crds).
+//
+// With stall, the stage's deadline starts again when the run reaches a wave for the first time: every
 // acquisition walks the waves from the first, and the ones the stored progress already names leave the deadline alone.
 func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []appOf, stall time.Duration, after func(wave int) error) error {
 	var order []int
@@ -452,6 +513,16 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				return classify(CodeComponentUnhealthy, err)
 			}
 			state, detail, ok := appState(live)
+			if ok && !lastSyncIsCurrent(live) {
+				if live, err = x.compareAgain(ctx, seed, a, live); err != nil {
+					return err
+				}
+				if live == nil {
+					ok, detail = false, "ArgoCD reports it Synced, but its last sync was of another version or of other values: it is asked to compare again and has not answered yet"
+				} else {
+					state, detail, ok = appState(live)
+				}
+			}
 			hook, appCode := false, CodeComponentUnhealthy
 			if want, has := clusterctlProviders(x.bom, a.c); has {
 				msg, err := inventory(ctx, target, want)
@@ -490,6 +561,9 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				}
 			}
 			items = append(items, StageItem{ID: a.name(), State: state, Message: clip(detail)})
+			if !ok && strings.HasSuffix(a.c.Name, "-crds") {
+				break
+			}
 		}
 		// The step counts the waves present; the wave is the BOM's number, the one the plan and the guide name.
 		progress := fmt.Sprintf("step %d of %d, wave %d", i+1, len(order), w)

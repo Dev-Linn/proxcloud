@@ -4,7 +4,8 @@
 Anonymous and read-only: no credentials, no secrets. One line per item, exit 1 on any failure.
 
 What is checked, per kind of pin:
-  oci    a chart in a bare OCI repo ({repo, name, version, digest}), an image (<repo>:<tag>@<digest>) or a VM image
+  oci    a chart in a bare OCI repo ({repo, name, version, digest}), an image (<repo>:<tag>@<digest>, or the Helm
+         values {repository, tag: <tag>@<digest>} of a chart without a digest field) or a VM image
          ({package, tag, digest}, under ghcr.io/mutex-solutions/): an anonymous pull token, then HEAD of the tag's
          manifest; its Docker-Content-Digest header must equal the pin. The manifest and its layers are not downloaded.
   index  a chart in an https:// repo: <repo>/index.yaml is fetched and the `digest` of the entry with that exact name
@@ -44,6 +45,7 @@ _CHART = re.compile(r"\{repo: %s, name: %s, version: %s, digest: %s\}" % (_V, _V
 _VM = re.compile(r"\{package: %s, tag: %s, digest: %s\}" % (_V, _V, _V))
 _URL = re.compile(r"\{url: %s, sha256: %s\}" % (_V, _V))
 _IMAGE = re.compile(r'^\s+\w+:\s+"?([^"@\s]+):([^"@\s:/]+)@([^"\s]+)"?\s*$')
+_IMAGE_VALUES = re.compile(r'\{repository: %s, tag: "?([^"@,{}\s]+)@([^",{}\s]+)"?\}' % _V)
 _PIN = re.compile(r"digest:|\bsha256:\s|@(?:sha256:|pending)")  # every way a line can hold a pin
 _RELEASE = re.compile(r"^release:(.*)$", re.M)
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?")
@@ -82,6 +84,8 @@ def parse_bom(text):
             found.append({"kind": "oci", "ref": "%s/%s:%s" % (VM_IMAGE_REPO, package, tag), "version": tag, "digest": digest})
         for url, sha in _URL.findall(line):
             found.append({"kind": "url", "ref": url, "version": "", "digest": sha})
+        for repo, tag, digest in _IMAGE_VALUES.findall(line):
+            found.append({"kind": "oci", "ref": "%s:%s" % (repo, tag), "version": tag, "digest": digest})
         m_image = _IMAGE.match(line)
         if m_image and not found:
             repo, tag, digest = m_image.groups()

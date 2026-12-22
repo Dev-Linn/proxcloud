@@ -1921,7 +1921,7 @@ What object storage offers an operator and a tenant is in [managed-object-storag
 
 The run path for an enabled store block is in `internal/platformlife/objectstore_run.go`: the two RustFS stores and
 the services gateway render as BOM components (`objectstore`, `objectstore-internal`, `services-gateway`) only with
-`spec.objectStore` enabled; the backup plugin (`barman-cloud`, plugin-barman-cloud 0.8.1 in `cnpg-system`) is a
+`spec.objectStore` enabled; the backup plugin (`barman-cloud`, plugin-barman-cloud 0.9.0 in `cnpg-system`) is a
 component of every installation, in the same wave as cnpg, and an upgrade adds it to an installed platform (class
 added, no database restarts); the ingress fence is applied once Cilium's wave has synced (its CRD exists), and the
 pair's data claims (through the claim receipts and the journal, after the `std` StorageClass is checked against the
@@ -2388,7 +2388,7 @@ One run per installation at a time. The page reads the run every 3 seconds.
 | 4 | Reach the seed (`seed-api`) | Waits until `https://<seed address>:6443/readyz` answers with a certificate of the CA made in stage 3. While it does not, the stage says whether the guest agent answers (`seed_not_booted`) or only the API does not (`seed_api_unreachable`). | 20 min |
 | 5 | Secure the seed (`seed-identity`) | Reads the token of the service account `proxcloud-system/proxcloud-portal` with a bootstrap token, checks that it is cluster-admin, stores it encrypted, deletes the bootstrap token and its RBAC, then ejects the CD (the drive stays, empty: Proxmox removes no drive from a protected VM) and deletes it. The seed counts as ready from the moment its credential is stored; the stage is done only when the running seed's config no longer names the CD (an eject Proxmox took but left pending does not count, and the CD's file is kept until then) and no store lists it. | 10 min |
 | 5a | Upgrade the seed's k3s (`seed-k3s`) | Reads the seed's node and records the k3s it runs (`status.seed.k3sVersion`). Skipped on every run but an upgrade whose BOM names a newer k3s: then a privileged Job on the seed replaces the k3s binary and restarts k3s ([Upgrade between BOMs](#the-seeds-k3s)). It is 5a so that stages 6 to 11 keep the numbers this guide, the codes and the messages use. | 20 min |
-| 6 | Install the seed's components (`seed-platform`) | ArgoCD as a k3s HelmChart, the AppProject `proxcloud-platform` (BOM chart repositories only; the `default` project locked), then `cert-manager` and `capi` wave by wave. An Application counts when it is Synced and Healthy, compared against the chart version and values it has now, and its last sync operation ended `Succeeded`: ArgoCD shows Synced and Healthy from the resources alone while a hook of the sync still runs or fails. `capi` is done when, besides, the clusterctl inventory equals the BOM. The item of an Application names the resources and hooks its sync failed on, with their messages, and the stage's message repeats the first. Once an Application counts, its item has its state and no text: what ArgoCD still shows of an earlier attempt is left out. | 30 min |
+| 6 | Install the seed's components (`seed-platform`) | ArgoCD as a k3s HelmChart, the AppProject `proxcloud-platform` (BOM chart repositories only; the `default` project locked), then `cert-manager` and `capi` wave by wave. An Application counts when it is Synced and Healthy, compared against the chart version and values it has now, and its last sync operation ended `Succeeded`; when that sync was of another version or of other values, ArgoCD first compares again. ArgoCD shows Synced and Healthy from the resources alone while a hook of the sync still runs or fails. `capi` is done when, besides, the clusterctl inventory equals the BOM. The item of an Application names the resources and hooks its sync failed on, with their messages, and the stage's message repeats the first. Once an Application counts, its item has its state and no text: what ArgoCD still shows of an earlier attempt is left out. | 30 min |
 | 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret and the Application `pc-platform` on the seed; MachineDeployments of nodes no longer in a group are deleted; then waits for the control plane, the admin kubeconfig and every Machine Running. Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min |
 | 8 | Reach the platform cluster (`workload-access`) | Creates the seed ArgoCD's service account on the cluster and a token for it (one year, renewed by any later apply when under 90 days are left), kept only in the seed's cluster Secret; writes the CSI token's Secret for proxmox-csi. | 10 min |
 | 9 | Install the platform components (`workload-platform`) | The cluster's components wave by wave, each wave only when the one before is Synced and Healthy with its sync `Succeeded` (as in stage 6). After the first wave (Cilium) every node must be Ready with its group label. The platform's own volumes are recorded for Remove at every look of the stage, so also when it fails inside `kamaji-etcd`'s wave. | 20 min per wave |
@@ -3103,8 +3103,8 @@ its documentation as remembered, and was not checked in its code or on a node.
   ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
   nothing else widens. The barman-cloud plugin is a BOM component (`barman-cloud`, plugin-barman-cloud in
   `cnpg-system`) and the BOM pins database chart 0.5.3, whose path-style base restore needs the plugin at v0.15.1
-  or later. A provider row's `config.database.backup.platformManaged` is honored only when the row also carries
-  `config.platformInstallationId`; raw JSON on an operator row cannot opt in. Adopting a row follows the body: new
+  or later (plugin chart 0.9.0 brings v0.16.0). A provider row's `config.database.backup.platformManaged` is honored
+  only when the row also carries `config.platformInstallationId`; raw JSON on an operator row cannot opt in. Adopting a row follows the body: new
   admin keys are sealed, and a body without `config.database.backup` (object storage off, or before the credential
   exists) clears the stored block and its secret keys. The Check for an egress fence beside an operator-configured
   store is the note `configNotes` on the provider row (`Validate` still refuses the combination when the provider
@@ -3240,7 +3240,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is one of the components a move may add: a chart marked `feature` of our own or with feature `objectstore`, the `services-gateway`, `barman-cloud`, or a third-party operator chart marked `feature` and on the move allow-list ([Third-party chart moves](#third-party-chart-moves)); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
-| platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`), and the installed version must be in the target entry's `upgradeFrom`. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
+| platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`), and the installed version must be in the target entry's `upgradeFrom`. A move of `cnpg` or `barman-cloud` restarts tenant databases, and one of `kamaji-etcd` stops the API of every tenant cluster until etcd is back. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
 | `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. No pod of a tenant restarts, no machine is replaced and no VM is touched. The row is in the plan from every BOM before 0.16.0-rc.1, none of which names one, next to whatever else the move has |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
@@ -3278,7 +3278,24 @@ an unfinished replacement of the machines: an installation that stands in one to
 candidate of it goes on to that BOM with a Retry, and the move to this one is refused until the
 replacement is finished.
 
-The BOM of `0.16.0`, whose pins this build keeps, moves Kubernetes: `kubernetes.version` 1.36.6 to
+The BOM on `main` moves eight third-party charts of the 0.16.0 BOM and nothing else of it: cert-manager v1.21.3 to
+v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12, `proxmox-csi` 0.5.15 to 0.5.17, `cnpg`
+0.29.1 to 0.29.2, `barman-cloud` 0.8.1 to 0.9.0, `kamaji-crds` and `kamaji` 26.11.2-edge to 26.12.4-edge, and
+`kamaji-etcd` 0.18.1 to 0.19.0 ([A Cilium move](#a-cilium-move), [A proxmox-csi move](#a-proxmox-csi-move),
+[A cert-manager move](#a-cert-manager-move), [A Kamaji and etcd move](#a-kamaji-and-etcd-move),
+[A database operator move](#a-database-operator-move)). **It stops the API of every tenant cluster for a while and
+restarts every PostgreSQL and FerretDB database: tell the tenants first.**
+From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, nine `chart` rows
+(`seed/cert-manager` in stage 6; in stage 9 `cilium` in wave 0, `cert-manager`, `cnpg`, `barman-cloud` and `proxmox-csi`
+in wave 1, `kamaji-crds` and `kamaji-etcd` in wave 2, `kamaji` in wave 3)
+and `workload/mariadb-operator` as `added`, with no seed part, no machine replaced and no Proxmox write.
+**Every older platform upgrades to 0.16.0 first**, with the `v0.16.0` build: its move here would also change k3s,
+Kubernetes and the node image, so every third-party chart row is refused and an apply answers `409 upgrade_refused`. The 12
+kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) go to 0.15.3 before that
+([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) has the steps). `TestPreviousBOMsMoveWithTheKubernetesBump`
+and `TestRefusedPreviousBOMsReachThisBOMThrough0160` hold the rows and the route. **No such move has run on a lab.**
+
+The BOM of 0.16.0 moves Kubernetes: `kubernetes.version` 1.36.6 to
 1.36.8, `kubernetes.nodeImage` to the image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`),
 `seed.k3s` `v1.36.6+k3s1` to `v1.36.8+k3s1`, and `images.kubeVip` to v1.3.2, which moves only
 together with the node image. Every kept BOM before `0.16.0-rc.1` names 1.36.6 or 1.35.10, so a move to it from the 32
@@ -3291,10 +3308,8 @@ or `seed.k3s` row.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
-first to a released BOM that pins v1.21.3 and then to this one;
-[Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) gives the steps. A newly kept BOM needs
-its line; `TestPreviousBOMsMoveWithTheKubernetesBump` (named `TestPreviousBOMsMoveCertManager` before
-this BOM) holds them.
+first to a released BOM that pins v1.21.3 and then to that one;
+[Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368) gives the steps.
 
 The BOM of the candidate `v0.11.0-rc.1` (`0.11.0-rc.1`) has the pins of 0.10.2 but
 `tenantCharts.kubernetes`: cluster chart `proxmox-kamaji-cluster` 0.1.17, which brings the load
@@ -3692,6 +3707,15 @@ the new version while its last sync and its history still name the old one; that
 having landed, not a failure. Seen on the lab on 2026-11-19 (0.8.0 to 0.9.0-rc.1): of the four
 chart moves only `platform` was synced, and no clusterctl hook ran.
 
+The same status can also be wrong. When ArgoCD fails to compare one object with the new source (a custom resource with a
+field that its CRD does not know yet, for example), it keeps "no differences" as the result, and its next look by itself
+reports Synced although nothing was synced. So in stages 6 and 9 the run does not count an Application that is Synced
+while its last sync was of another version or of other values: it asks ArgoCD for a new comparison first (the annotation
+`argocd.argoproj.io/refresh`), once per run and source. A difference then shows as OutOfSync and ArgoCD syncs it; none
+means that there is nothing to sync, and the component is recorded. Stage 7 has its own check of the cluster chart and
+does not ask. Seen and tried on 2026-12-22 on a local Kubernetes cluster with ArgoCD v3.6.1 and the two Kamaji charts
+above, not on a lab.
+
 A chart of the product and an allow-listed third-party chart moves only to a version whose BOM entry
 lists the installed version in `upgradeFrom`: the release checked that pair
 ([ci-release.md](ci-release.md#what-a-release-checks-about-its-bom-pairs); for a third-party chart
@@ -3703,12 +3727,12 @@ the release read upstream's upgrade notes for that pair and compared the render,
 An upgrade moves a third-party chart of the platform cluster (`ghcr.io/mutex-solutions/charts-mirror`)
 only when the chart is on the move allow-list (`thirdPartyMoves` in `internal/platformlife/plan.go`):
 cert-manager on the seed and on the platform cluster, and on the platform cluster `cilium`,
-`cnpg` (chart `cloudnative-pg`), `kamaji`, `kamaji-etcd`, `proxmox-csi` (chart
-`proxmox-csi-plugin`) and `mariadb-operator`. The tenant charts (`tenantCharts.kubernetes`, `tenantCharts.database`) are not
+`cnpg` (chart `cloudnative-pg`), `barman-cloud` (chart `plugin-barman-cloud`), `kamaji-crds`, `kamaji`,
+`kamaji-etcd`, `proxmox-csi` (chart `proxmox-csi-plugin`) and `mariadb-operator`. The tenant charts (`tenantCharts.kubernetes`, `tenantCharts.database`) are not
 components: they always move as record only (new tenants get them; an existing tenant keeps its chart
-until its own chart upgrade). Every other third-party chart (`argocd`, `metallb`, `kamaji-crds`,
-`barman-cloud`, `rustfs`) is refused as a move, even when its entry has `upgradeFrom` (`barman-cloud`
-and the `rustfs` stores are still addable, as components the target BOM adds: below).
+until its own chart upgrade). Every other third-party chart (`argocd`, `metallb`, `rustfs`) is refused
+as a move, even when its entry has `upgradeFrom` (the `rustfs` stores are still addable, as components the
+target BOM adds: below).
 
 A third-party chart moves under the rules of a chart of the product: the installed version is in its
 `upgradeFrom`, the same version with another digest does not change, and every other field of the
@@ -3717,9 +3741,10 @@ only by the pair's sanctioned delta (`thirdPartyDeltas`): the target BOM entry m
 the chart reads for that move alone (a compatibility version the chart checks while it upgrades),
 named by one row per pair: the chart, the installed and the target version, and the value. The
 delta is laid over the installed entry: a leaf replaces an installed value (so the value a move
-wrote stays in the installed entry and the next hop's row replaces it: Cilium writes
-`upgradeCompatibility` `"1.18"` for 1.18 to 1.19, then `"1.19"` for 1.19 to 1.20), a `nil` removes
-an installed key, and a map merges key by key. A move with no row changes no values; any value the
+wrote stays in the installed entry, and the next hop's row may replace it), a `nil` removes
+an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
+Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
+[A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
 row does not name, in the installed entry or in the target, is refused. The
 release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
@@ -3735,10 +3760,37 @@ apply of that build offers), then with this one.
 
 Every move listed is read and compared as a render only (`TestThirdPartyMoveRenders`,
 `thirdPartyReads` in `upgrade_chart_test.go`): the release names the pair's upstream upgrade notes and
-the objects the new chart stops and starts rendering. What each move restarts, and what stops
-meanwhile, is in the release notes of the release that pins it. No machine is replaced and nothing is
+the objects the new chart stops and starts rendering, and no immutable field may differ. What each move
+restarts, and what stops meanwhile, is in the row's text in the plan and in the release notes of the
+release that pins it (for `mariadb-operator` in the release notes alone). The moves of
+`cilium`, `proxmox-csi` and `cert-manager` have their own sections below, and so have the details of the others; for
+`cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji-etcd` and `kamaji`:
+
+| Component | What restarts |
+|---|---|
+| `cnpg` | The operator, and then **every PostgreSQL and FerretDB database** of the tenants when the chart brings a new operator version, all at about the same time. Each database pod carries the operator's instance manager and is created again with the new one. A database with one instance does not answer until its pod is back. One with more replaces its replicas first, one at a time; then the primary's pod is deleted and created again in place, **with no switchover to a replica**, and the database takes no writes until that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Applications must reconnect |
+| `barman-cloud` | The plugin's pod (stopped before the new one starts), and then **every PostgreSQL and FerretDB database with backups turned on**, when the chart brings a new plugin version: the plugin is a sidecar in their pods. Each restarts as in the `cnpg` row, with the same stop of writes. When `cnpg` moves in the same upgrade, such a database restarts once or twice |
+| `kamaji-crds` | Nothing. The CRDs are updated in place in wave 2; the installed controller runs with them until wave 3 |
+| `kamaji-etcd` | etcd, and with it **the API server of every tenant cluster fails** until etcd answers again and the API server has reconnected or restarted. Pods that run in the tenant clusters keep running. The run waits for the tenants' control planes before the next wave |
+| `kamaji` | The Kamaji controller. The API servers of the tenant clusters keep serving. A control plane that the new controller renders differently gets new pods, Ready before the old ones stop: 26.12.4-edge renders them as 26.11.2-edge did. In every tenant cluster the konnectivity agent's pods are replaced, one node at a time |
+
+This is read from upstream's documents and source (CloudNativePG 1.30
+["Upgrades"](https://cloudnative-pg.io/documentation/current/installation_upgrade/#upgrades), the plugin 0.16,
+Kamaji 26.12.4-edge), not measured on a lab. The database chart sets no `primaryUpdateMethod`, so CloudNativePG's
+default `restart` replaces the primary in place; the switchover that upstream's page mentions is the other method. ArgoCD reports `cnpg` and `barman-cloud` Healthy when the operator
+and the plugin run, and the database restarts follow: the run waits after a wave for each database that has
+fewer Ready instances than it asks for (`tenants_unhealthy`), but it can pass that check before a restart has
+begun. So look at the databases, not only at the run, before you tell the tenants that it is over.
+
+`kamaji` and `kamaji-crds` have one version in a BOM, and the CRDs are in an earlier wave than the controller:
+a BOM that breaks either rule is refused when it is loaded. A wave starts only when the one before it is Synced
+with its sync Succeeded, so the new controller never starts on the old CRDs. ArgoCD prune is off for
+`kamaji-crds`: a CRD its new chart no longer renders stays, because deleting the `TenantControlPlane` CRD would
+delete the control plane of every tenant cluster.
+
+No machine is replaced and nothing is
 written on Proxmox, so no seed backup is asked for. There is no way back: a platform does not go back
-to a BOM it left, and a third-party chart documents no downgrade.
+to a BOM it left.
 
 A component an upgrade may add to an installed platform (class `added`) is a chart marked with a
 feature that is rendered only for settings that ask for it (`BOM.For`), or the `barman-cloud`
@@ -3750,7 +3802,182 @@ declared), and `barman-cloud` (plugin-barman-cloud) when it joins `cnpg`'s names
 other installation the move changes nothing of a feature component. A third-party chart added in
 any other way (without a feature, not on the allow-list and not `barman-cloud`, or `rustfs`
 without the `objectstore` feature) is refused as any other addition. As a move (chart version),
-`barman-cloud` and `rustfs` stay off the allow-list and are refused.
+`rustfs` stays off the allow-list and is refused.
+
+#### A Cilium move
+
+The BOM on `main` moves the platform cluster's Cilium from 1.18.16 to 1.19.12, one minor, which is the only step
+upstream tests. **Read and rendered, not run on a lab.**
+
+**What the chart changes** with the platform's values (`operator.replicas: 1`, `hubble.enabled: false`,
+`ipam.mode: kubernetes`):
+
+- Added: a Role and a RoleBinding `cilium-operator-ztunnel` in `kube-system`. Removed: nothing. No immutable field differs.
+- Changed: the DaemonSets `cilium` and `cilium-envoy` and the Deployment `cilium-operator` (new images, so new pods),
+  the ConfigMaps `cilium-config` and `cilium-envoy-config`, the operator's ClusterRole and the Service `cilium-envoy`.
+- New defaults in `cilium-config`: `policy-default-local-cluster` true, `mesh-auth-enabled` false,
+  `packetization-layer-pmtud-mode` `blackhole` (new pods probe the path MTU). Gone: `enable-node-port`,
+  `enable-internal-traffic-policy` and `enable-svc-source-range-check`, flags 1.19 no longer has.
+- kube-proxy replacement stays off, the tunnel stays VXLAN, and Cilium announces no address: MetalLB does, in layer 2.
+  The BGP version 1 API that 1.19 removes was never used. Its CRD `ciliumbgppeeringpolicies.cilium.io` stays on the
+  cluster, unused.
+- No value was renamed or removed, and `upgradeCompatibility: "1.18"` changes no byte of the render, so the move has no
+  values delta.
+
+**CRDs.** The chart renders none: Cilium's operator writes them when the new one starts. The versions the product uses
+(`cilium.io/v2`) stay served and stored.
+
+**Network policies keep their meaning.** Of upstream's changes, none meets a policy the product writes: `**.` in a DNS
+pattern (a sandbox rule takes one leading `*.` alone), `fromRequires` and `toRequires`, `toServices` with `toPorts`, and
+mutual authentication. The policies of the sandbox chart, of a sandbox and a function, of the database fence and of the
+object store fence were read by both versions' parsers with the same result, and pass the schemas of the 1.19.12 CRDs.
+A policy somebody added by hand is for its owner to check: the pre-flight check below does.
+
+**What stops.** The agent and Envoy are each replaced on up to two nodes at a time.
+
+| While a node's agent is down | |
+|---|---|
+| Open connections, and new ones between running pods | Keep going, by upstream's statement for traffic that meets no policy or an L3/L4 policy |
+| DNS of a sandbox, or of a function with network rules of its own | Fails on that node: it goes through Cilium's DNS proxy, in the agent |
+| A new pod on that node | Waits: Cilium's operator taints the node until the agent is Ready |
+| A new or changed network policy on that node | Applies when the agent is back |
+| Services, load balancer addresses, the platform API address | Not touched: kube-proxy, MetalLB and kube-vip do not restart |
+
+Kubernetes stops the old pod before it pulls the new image, so the pull is part of the gap. Upstream therefore asks for a
+**pre-flight check**, which pulls the images on every node and validates the policies on the cluster. The run does not
+make it. By hand, on the platform cluster, before the upgrade:
+
+```sh
+helm template cilium-preflight oci://ghcr.io/mutex-solutions/charts-mirror/cilium --version 1.19.12 \
+  -n kube-system --set preflight.enabled=true --set agent=false --set operator.enabled=false > cilium-preflight.yaml
+kubectl create -f cilium-preflight.yaml
+kubectl -n kube-system rollout status ds/cilium-pre-flight-check
+kubectl -n kube-system rollout status deploy/cilium-pre-flight-check   # not Ready: a policy is not valid, read its log
+kubectl delete -f cilium-preflight.yaml
+```
+
+Its objects are all named `cilium-pre-flight`, so ArgoCD leaves them alone. Cilium 1.19 lists Kubernetes 1.32 to 1.35;
+the platform runs 1.36, as it did with 1.18 ([Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)).
+
+A tenant cluster and the separate sandbox cluster keep their Cilium: it comes from their own cluster chart.
+
+#### A proxmox-csi move
+
+The BOM on `main` moves `proxmox-csi` from chart 0.5.15 (driver v0.22.0) to 0.5.17 (v0.23.0). **Read and rendered, not
+run on a lab.** The chart's templates are the same: two images and the version labels differ, nothing is added or
+removed, and the four sidecars and the StorageClass `std` stay as they are.
+
+- **Why:** the node plugin of v0.22.0 could format a disk that holds data. A disk that had just been attached and did
+  not answer yet was taken for an empty one. The new one waits up to 10 seconds until the disk can be read, and refuses
+  to go on when it cannot; Kubernetes then tries again.
+- **The controller asks Proxmox another question:** it reads a store from `GET /storage` and no longer from
+  `GET /storage/<store>`. That lists the stores on which the token has `Datastore.Audit` or `Datastore.AllocateSpace`;
+  `ProxCloudCSI` holds both, so no right changes. A token without them now gets "not found or not visible".
+- **What stops:** a mounted volume stays mounted, and its reads and writes do not pass the driver. The one controller
+  pod is replaced with a gap: until the new one leads, no volume is created, attached, detached, resized or deleted. The
+  node plugin is replaced one node at a time: none is mounted or unmounted there meanwhile. A pod that needs it waits.
+
+A tenant cluster keeps its driver: it comes from the tenant's cluster chart.
+
+#### A Kamaji and etcd move
+
+The BOM on `main` moves `kamaji-crds` and `kamaji` from 26.11.2-edge to 26.12.4-edge and `kamaji-etcd` from chart 0.18.1
+to 0.19.0, with the etcd server v3.6.18 (was v3.6.12). **Read and rendered, not run on a lab.** Both charts get values
+they did not have, through a row each in `thirdPartyDeltas`.
+
+**Why.** etcd's own users and roles separate the tenants in the one etcd they share. Two faults in its permission check
+could let a user read past the keys it may read (whether a tenant can reach either one was not tested):
+[GHSA-xg4h-6gfc-h4m8](https://github.com/etcd-io/etcd/security/advisories/GHSA-xg4h-6gfc-h4m8)
+(CVE-2026-73499, fixed in 3.6.14) and [etcd #22867](https://github.com/etcd-io/etcd/pull/22867) (3.6.18). The Kamaji
+chart's default limits restart its controller in a loop once a tenant cluster exists (#1094).
+
+**What the charts change.**
+
+- `kamaji-etcd`: the StatefulSet's image, and `spec.defragmentation` of the DataStore. No object is added or removed; the
+  selector, the service name and the volume claim template are the same, so the StatefulSet is updated in place.
+- `kamaji-crds`: `DataStore.spec.defragmentation`, `.migration` and `.exclusive` and `TenantControlPlane.status.conditions`
+  are new. No field goes. The DataStore of `kamaji-etcd` uses the first, and both are in wave 2: the run therefore
+  applies `kamaji-etcd` only when `kamaji-crds` is in. Applied together, ArgoCD v3.6.1 cannot compare the new DataStore
+  with the old CRD, starts no sync, and minutes later reports `kamaji-etcd` Synced at 0.19.0 with etcd v3.6.12 still
+  running. The run no longer takes that for done either
+  ([What this release moves](#what-this-release-moves-and-what-it-refuses), at its end).
+- `kamaji`: the image, a Role and a RoleBinding `kamaji-manager-role(binding)` in `kamaji-system` (for the
+  defragmentation), the resources and `--disable-telemetry`.
+
+**The etcd gap.** There is one etcd server, so its restart is a gap for the API of every tenant cluster. The old pod stops
+before the node pulls the new image. While etcd is away `kubectl` and every controller in the tenant clusters fail,
+nothing in them is scheduled or scaled, and no tenant cluster is created, changed or deleted; pods keep running and
+keep their network. Kubernetes restarts a tenant API server after three failed probes (about 30 seconds), with a growing
+back-off, so some answer only minutes after etcd does. The run does not pull the image first. By hand, on the platform
+cluster, before the upgrade:
+
+```sh
+node=$(kubectl -n kamaji-system get pod kamaji-etcd-0 -o jsonpath='{.spec.nodeName}')
+kubectl -n kamaji-system run etcd-pull --restart=Never --overrides="{\"spec\":{\"nodeName\":\"$node\"}}" \
+  --image=quay.io/coreos/etcd:v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f \
+  --command -- etcd --version
+kubectl -n kamaji-system wait pod/etcd-pull --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m
+kubectl -n kamaji-system delete pod etcd-pull
+```
+
+**The data stays.** The volume stays bound to the pod's name, and the Secrets with the certificates are kept: the chart's
+setup Jobs run at every sync and leave an existing Secret and an existing `root` user as they are. The step is a patch on
+the same storage version (3.6). The two released binaries were run one after the other on one data directory, with the
+chart's flags and etcd's users on (a workstation, 2026-12-22): keys, revision, users and roles were there, and a user
+still got `permission denied` outside its prefix.
+
+**What is pinned.** The chart writes the server's image as `<repository>:<tag>` and has no field for a digest, so the
+BOM's `image.tag` is `v3.6.18@sha256:…` and the pod runs that digest. `bom_verify.py` compares it, and the
+defragmentation image, with the registry. The chart's label `app.kubernetes.io/version` still says 3.6.12: read the image,
+not the label. The images of the chart's setup Jobs (`clastix/kubectl`, `cfssl/cfssl:latest`, `etcd:v3.5.6`) stay
+unpinned, as before.
+
+**Defragmentation.** etcd never gives space back by itself, and at its quota of 8 GiB it refuses writes from every tenant.
+Kamaji now makes a CronJob in `kamaji-system` that runs `etcd-defrag` on Sundays at 03:00 UTC. While etcd
+defragments it answers nobody, and here no second member takes over, so the rule lets it work only when
+
+- at least 200 MiB can be won back, and
+- the file and its live part together are under 90 % of the quota, because etcd writes a copy next to the file and the
+  volume is as large as the quota.
+
+On a workstation 500 MB of live data took 4.5 seconds, and 565 MB of dead data 0.14 seconds: the live part counts. Above
+about 30 seconds tenant API servers restart, and above about 45 the kubelet restarts etcd, which then starts again from the
+old file. A file past the 90 % is left alone and needs an operator. `kubectl get datastore default -o wide` shows the last
+result. For the CronJob Kamaji keeps a second Secret with etcd's root certificate in `kamaji-system`, next to the chart's.
+etcd 3.6.18 is also the first 3.6 that makes the end of a defragmentation safe against a power loss.
+
+**The controller's resources.** The BOM sets limits of 1 CPU and 512 MiB, and requests of 100m and 128 MiB. The controller
+starts a manager with caches for every tenant cluster, so both grow with their number: upstream measured about 6 MiB and
+12m CPU per cluster, with peaks of 1.2 CPU while 100 were being created
+([benchmark](https://kamaji.clastix.io/reference/benchmark/), an older version). By that figure 512 MiB hold about 80
+clusters. 26.12.4-edge needs less than 26.11.2-edge: it caches `kube-system` and `kube-public` of a tenant cluster
+and no longer all its namespaces, it no longer leaves a directory in its memory-backed `/tmp` at every reconciliation, and
+it no longer reads every Secret of the platform cluster each time.
+**There is no setting for more:** the values are the BOM's. With many clusters watch the pod
+(`kubectl -n kamaji-system top pod`, and restarts with the reason `OOMKilled`) before it reaches the limit. A value patched
+by hand into the Application `pc-platform-kamaji` on the seed holds until the next run, which applies the BOM's value over
+it. That is also what happens to a limit somebody set there as a workaround for #1094: after this move the
+memory limit is 512 MiB, whoever wrote the field before.
+
+**No report to the vendor.** `telemetry.disabled` starts the controller with `--disable-telemetry`. That turns off all
+reports of Kamaji: the counts of tenant control planes and data stores with an id of the cluster, every five minutes,
+and one at every create, change and delete of a control plane, each with the Kamaji and Kubernetes versions, to `telemetry.clastix.io`. A platform on
+a BOM up to 0.16.0 sends them when it can reach that address.
+
+#### A database operator move
+
+The BOM on `main` moves `cnpg` from chart 0.29.1 (operator 1.30.1) to 0.29.2 (1.30.2) and `barman-cloud` from 0.8.1
+(plugin v0.15.1) to 0.9.0 (v0.16.0). **Read and rendered, not run on a lab.** They move in one release because both
+restart tenant databases: one notice to the tenants, not two. What restarts, and how, is in the table above.
+
+- **What the charts change:** the images, new optional fields in the CRDs, and one verb of the operator's ClusterRole
+  (`delete` on leases). Nothing is added or removed, no immutable field differs.
+- **Why:** a restore over a change of timeline (after a failover) finds the right WAL, and a failed backup is no longer
+  taken for a good one when the catalog is read.
+- **No PostgreSQL version changes:** the database chart names the image of every database. CloudNativePG no longer
+  supports PostgreSQL 14, which upstream stopped fixing on 2026-11-12. The operator does not refuse one that runs;
+  plan its move to a newer major version.
+- A backup or a restore that runs during the move can fail and must be started again.
 
 #### A cert-manager move
 
@@ -3817,6 +4044,11 @@ images its API answered every call slowly for about 30 seconds, cert-manager's a
 (up to 3.1 seconds, one client timeout of 4 seconds); nothing was refused. The platform cluster's
 answers stayed under 1.1 seconds.
 
+**v1.21.3 to v1.21.4** (the BOM on `main`) is a patch: the images, the version labels and one description in the
+Certificate CRD differ, and no object is added or removed. It has not run on a lab. One of its fixes can issue a
+certificate again: a Certificate made from an Ingress or a Gateway that names the same DNS name twice loses the repeat.
+The platform makes none that way.
+
 **Not drilled.** The installer path (stage 40 at `make upgrade`, stage 50 at the next `make
 install`, and the two Certificates and the Issuer of plugin-barman-cloud on the services cluster);
 the moves from 0.10.1-rc.1 and 0.10.1-rc.2; the refusal on a real platform on a BOM from 0.8.0 to
@@ -3861,8 +4093,8 @@ Every other difference refuses the whole upgrade, each with its own line in the 
 | `images.kubeVip` without a new node image | It is in the control plane's machine spec: the control plane machine would be replaced. kube-vip moves only together with a new node image, when the control plane is replaced anyway |
 | `capi.seed.*`, `capi.workload.*` | The Cluster API providers are upgraded (`clusterctl upgrade`) only by a later release. The image of the Proxmox provider moves at its version (`images.capmox`, above) |
 | `images.capmox` from a BOM that names one to a BOM that names none | A platform that runs this release's build of the Proxmox provider does not go back to a BOM without one |
-| A third-party chart not on the move allow-list: `argocd`, `metallb`, `kamaji-crds`, `barman-cloud`, `rustfs`, even when its entry has `upgradeFrom` | Not in this release, as a move (`barman-cloud` and the `rustfs` stores are still addable as class `added`, above). The allow-list is `thirdPartyMoves`: cert-manager on both clusters, and `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster. A chart joins it in the release that reads its move ([Third-party chart moves](#third-party-chart-moves)) |
-| An allow-listed third-party chart (`cert-manager`, `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`) in an upgrade that also has a `seed.k3s` or `machines` row | "a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image" ([Third-party chart moves](#third-party-chart-moves)) |
+| A third-party chart not on the move allow-list: `argocd`, `metallb`, `rustfs`, even when its entry has `upgradeFrom` | Not in this release, as a move (the `rustfs` stores are still addable as class `added`, above). The allow-list is `thirdPartyMoves`: cert-manager on both clusters, and `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster. A chart joins it in the release that reads its move ([Third-party chart moves](#third-party-chart-moves)) |
+| An allow-listed third-party chart (`cert-manager`, `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`) in an upgrade that also has a `seed.k3s` or `machines` row | "a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image" ([Third-party chart moves](#third-party-chart-moves)) |
 | An allow-listed third-party chart at a version that does not list the installed one in `upgradeFrom`, the same version with another digest, or values changed other than by the pair's sanctioned delta (`thirdPartyDeltas`) | As for a chart of the product; the values delta is one row per move |
 | A chart of the product at a version that does not list the installed one in `upgradeFrom`, or the same version with another digest | The release did not check that move |
 | A component added or removed, or changed in its wave, install mode, namespace, node group, chart source or values | A run moves only a chart version |
@@ -3875,7 +4107,7 @@ to it. The release notes of such a release must say so.
 
 ### Upgrade to Kubernetes 1.36.8
 
-**Drilled on a three-node lab (2026-12-18).** The BOM of this release names Kubernetes 1.36.8, k3s
+**Drilled on a three-node lab (2026-12-18).** The BOM of 0.16.0 names Kubernetes 1.36.8, k3s
 `v1.36.8+k3s1`, the node image built for it (`ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094`, exported,
 published and attested by run
 [49682933500](https://github.com/mutex-solutions/proxcloud/actions/runs/49682933500), see
@@ -3912,11 +4144,12 @@ explicitly (the lease 60/40/5 seconds through `vipLease`, `vip_interface` empty 
 so kube-vip's own changed defaults do not apply to the render. The lab drill measured the API gap while the
 VIP holder was replaced (the table above).
 
-**The plan, from every kept BOM.** Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
-(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1, 0.16.0 and 0.16.1 are on 1.36.8 with this build's pins, so from
-them the plan has the release row, record only, and the added `workload/mariadb-operator`, rendered only when
-`spec.databases.engines` names `mariadb`, and replaces no machine. From the 32 kept BOMs on
-1.36.6 that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
+**The plan, from every kept BOM.** This is the move to the BOM of 0.16.0, made with the `v0.16.0` build. The BOM on
+`main` has the same Kubernetes pins and also moves third-party charts, so it takes a platform from 0.16.0 or 0.16.1 only
+([What this release moves](#what-this-release-moves-and-what-it-refuses)). Every kept BOM before 0.16.0-rc.1 names 1.36.6 (0.10.1-rc.1 to 0.15.3) or 1.35.10
+(0.8.0 to 0.10.0 and their candidates); 0.16.0-rc.1 (and 0.16.1) is on 1.36.8 with the pins of 0.16.0, so between them the plan has the
+release row alone, record only, and replaces no machine. From the 32 kept BOMs on 1.36.6 that pin cert-manager v1.21.3
+(0.10.2-rc.1 to 0.15.3) the move is allowed and has the `roll` row, the two `machines` rows, the
 `seed.k3s` row with its four `site` rows and `images.kubeVip` among the machines rows, the
 `images.capmox` row (kind `provider image`), and the
 chart and tenant rows of the starting BOM ([What this release moves](#what-this-release-moves-and-what-it-refuses)
@@ -3927,16 +4160,16 @@ chart move with a move that replaces machines. From the 12 kept BOMs that pin ce
 `workload/cert-manager` carry the pair gate's sentence (v1.20.2 to v1.21.3 next to
 `kubernetes.version`, `kubernetes.nodeImage`, `seed.k3s` and `images.kubeVip`), `allowed` is false,
 and an apply answers `409 upgrade_refused`, for the seed part and the platform part alike. Such a
-platform first upgrades to a released BOM that pins v1.21.3, then to this one:
+platform first upgrades to a released BOM that pins v1.21.3, then to 0.16.0:
 
 - From 0.10.1-rc.1, 0.10.1-rc.2 or 0.10.1 (Kubernetes 1.36.6): to `0.15.3` (or `0.10.2`) directly,
-  then to this BOM.
+  then to 0.16.0.
 - From 0.8.0 to 0.10.0 and their candidates (Kubernetes 1.35.10): to `0.10.1` with the `v0.10.1`
   build first (both parts; the move the 0.10.2 paragraph above describes), then to `0.15.3` (or
-  `0.10.2`), then to this one. A move straight from them to 0.15.3 is refused like the one to this
-  BOM: it also changes Kubernetes and k3s next to cert-manager.
+  `0.10.2`), then to 0.16.0. A move straight from them to 0.15.3 is refused like the one to
+  0.16.0: it also changes Kubernetes and k3s next to cert-manager.
 
-`Classify` and `PlanFor` give these answers for every pair (`TestPreviousBOMsMoveWithTheKubernetesBump`).
+`Classify` and `PlanFor` give these answers for every pair (`TestRefusedPreviousBOMsReachThisBOMThrough0160`).
 The plan refuses a BOM whose k3s or Kubernetes is ahead of this one (installer pins stay one minor
 behind, as ever).
 
@@ -4131,7 +4364,7 @@ image of it is published on ...") and a tenant's create at 1.36.6 is refused wit
 test of the new image on each node and publish it (the Ready card's button does all nodes; it needs
 the provider's smoke network, and took 4.5 to 5.7 minutes per node on the lab), then **Apply this
 release** once more, or wait for the provider's next sync: [What a tenant can use after the
-install](#what-a-tenant-can-use-after-the-install) has the steps. Kamaji 26.11.2-edge takes tenant
+install](#what-a-tenant-can-use-after-the-install) has the steps. Kamaji 26.11.2-edge and 26.12.4-edge take tenant
 versions up to 1.37.0 by its code; its document lists tenants up to 1.35 only. On the lab a tenant
 cluster at 1.36.6 was created after the publish and was READY in 7 minutes 20 seconds.
 
@@ -4146,6 +4379,7 @@ moves no third-party chart, so both stay at their pin:
 - **Cilium 1.18.16** (the platform cluster's CNI): its compatibility page lists 1.30 to 1.33, and
   says that other versions depend on Kubernetes' own compatibility. It was outside the list on
   1.35.10 already; 1.36 is one minor further. The first Cilium that lists 1.36 is 1.20.
+  The BOM on `main` moves it to 1.19.12, which lists 1.32 to 1.35: closer, still outside.
 
 No source says either breaks on 1.36. cert-manager v1.21.3 issued a new certificate and renewed
 one on 1.36, on the seed and on the platform cluster, on the lab after its move (2026-11-21); v1.20.2
@@ -4540,7 +4774,7 @@ The stages of an apply, rendered from the target BOM:
   `status.tenantsDownBefore`; a Retry keeps the note; a run that replaces machines takes it in
   stage 7, before its first step), then applies the waves. After
   each wave it waits until every component of the wave is Synced and Healthy against the new
-  version, and until everything the tenants run on that was there at the start is there again
+  version (by a new comparison when ArgoCD started no sync for it), and until everything the tenants run on that was there at the start is there again
   (`tenants_unhealthy` while not): every tenant control plane's Deployment with its replicas
   available, every database with its instance pods Ready, the Deployments of the Kamaji and
   CloudNativePG operators available, the tenant Applications on the platform cluster's ArgoCD
@@ -4646,6 +4880,7 @@ drill build must carry the BOM of the build before it
 | U14 A machine size edited together with the upgrade; a chart-only upgrade | `unexpected_rollout` at the step, nothing of it synced; the chart-only upgrade still replaces nothing |
 | U15 Three control plane machines | No API gap; that the kube-vip hand-over needs no change of the lease values |
 | U16 A minor step: the BOM with k3s `v1.36.6+k3s1` and Kubernetes 1.36.6 is the first that carries one, so the drill of its candidate from the BOM of 0.10.0 is U7, U10 and U16 in one ([Upgrade to Kubernetes 1.36.6](#upgrade-to-kubernetes-1366)) | Whether the seed's k3s and the roll hold across a minor; every gap of that section's table, to replace "not measured"; the seed's pods across the containerd step; cert-manager v1.20.2 and Cilium 1.18.16 on 1.36; the Proxmox, IPAM, addon and Kamaji providers reconciling on 1.36; a new tenant cluster at 1.35.10 and one at 1.36.6, and a new database, on the 1.36 platform; a CIDR with host bits in `allowedCidrs` refused by the API server; the version skew during a pause; the way back of stage 5a with the snapshot restore, tried once on purpose with the command of the message (on a clone of the seed, or after the round): that the seed answers again on 1.35.10, what the upgrade Job's object does after the restore, and that **Retry** then moves the seed again |
+| U17 The third-party charts of the BOM on `main`: a platform on 0.16.0 with one tenant cluster, one database under a write loop, running sandboxes and functions, probed every second through the whole run | The gap of a node's DNS proxy while its Cilium agent is replaced, with and without the pre-flight check; that pod to pod, ClusterIP, every load balancer address and one long database connection lose nothing; that the fences still deny (sandbox to a private address, database to the internet, store port 9000 from a third namespace); that the network guard's chain in the CNI config stays on the sandbox nodes; a volume created, attached, resized and deleted on the new driver, and the mounted ones untouched; no Certificate issued again; the gap of each tenant API at the etcd restart, with the image pulled before and without, the same revision, volume and Secrets after it, and no new tenant control plane pod; one konnectivity agent roll per tenant cluster; the DataStore's sync when it comes before its CRD; one defragmentation started by hand from the CronJob, with the file's size before and after, and its pod on the `kamaji` group; the controller without a restart and its memory with one and several clusters; restarts per database (one, or two with backups) and the stop of writes with one and with three instances; a backup made before the move restored after it, and a restore to a time after a failover |
 | U9 The seed backup: start U7 without ticking the box, then with it; a backup on the import store or on the platform's ISO store | The `409 seed_backup_missing`, its sentence and the box in step 4; the `seed-backup` row saying "cannot see" for an archive on the site's own backup store (a directory store, a Proxmox Backup Server) and turning `ok` for one on the import or the ISO store; an old archive of an earlier VM with the seed's VMID not counting |
 
 ## Known issue: old machines are not deleted on pve-manager 9.2.30 and later
@@ -4747,7 +4982,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **The third-party charts come from our mirror, and ArgoCD pulls them by version.** Every chart of the
   BOM has an exact version and a digest; the nine third-party ones are served by
   `ghcr.io/mutex-solutions/charts-mirror` ([ci-release.md](ci-release.md), "Chart mirror"), `kamaji`
-  and `kamaji-crds` as version `26.11.2-edge`, packaged from the upstream tag of that name. CI
+  and `kamaji-crds` as version `26.12.4-edge`, packaged from the upstream tag of that name. CI
   compares the digests; ArgoCD does not, so a version replaced in the mirror between two checks
   would be installed.
 - **An upgrade between BOMs moves the product's own charts and the allow-listed third-party charts**
@@ -4765,7 +5000,8 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   the product's own charts, the tenant chart record (new tenants get the new chart; an existing
   one keeps its chart), and the allow-listed third-party charts (`thirdPartyMoves` in
   `internal/platformlife/plan.go`: cert-manager on the seed and on the platform cluster, and on
-  the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd`, `proxmox-csi` and `mariadb-operator`) when the
+  the platform cluster `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi` and
+  `mariadb-operator`) when the
   target lists the installed version in `upgradeFrom` and the pair has no `seed.k3s` or `machines`
   row. The seed's k3s moves by a patch, a k3s build or one minor up, and the Kubernetes version
   with its node image by a patch or one minor up (replacing every platform machine). A BOM that

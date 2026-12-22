@@ -813,7 +813,7 @@ const stale = (in_: Doc) => !!in_.status.targetBom && in_.status.targetBom.sha25
 function upgradePlan(in_: Doc, replace = false) {
   const release = { name: "release", from: previous.release, to: bom.release, class: "record only", impact: "Nothing is synced for it: the platform's record and the labels of its objects name the new release." }
   const chart = { cluster: "workload", name: "platform", from: "0.1.2", to: "0.1.3", class: "chart", stage: "workload-platform", wave: 3, impact: "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts." }
-  const refusedChart = { cluster: "workload", name: "metallb", from: "0.15.2", to: "0.15.3", class: "refused", blocking: "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, kamaji, kamaji-etcd, proxmox-csi-plugin)" }
+  const refusedChart = { cluster: "workload", name: "metallb", from: "0.15.2", to: "0.15.3", class: "refused", blocking: "not supported by this release: a third-party chart is upgraded only by a later release (this one moves the product's own charts and cert-manager, cilium, cloudnative-pg, plugin-barman-cloud, kamaji-crds, kamaji, kamaji-etcd, mariadb-operator, proxmox-csi-plugin)" }
   const refused = preset !== "upgrade" && preset !== "upgradek3s" && preset !== "upgradek8s" && preset !== "replace"
   // What platformlife.Classify lists for a newer seed.k3s, and the route's seed-backup row with its blocking line.
   const k3s = preset !== "upgradek3s" ? [] : [

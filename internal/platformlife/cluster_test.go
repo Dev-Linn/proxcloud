@@ -816,7 +816,8 @@ func TestGateNeedsTheSyncSucceeded(t *testing.T) {
 		t.Fatalf("a running sync passed the gate: %s %+v", end, p.stage(stageSeedPlatform))
 	}
 	p.seed.mu.Lock()
-	app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Succeeded"}
+	app = p.seed.objs[appsPath+"capi"]
+	app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": dig(app, "spec", "source")}}
 	p.seed.mu.Unlock()
 	if end := p.once(); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageSeedPlatform))

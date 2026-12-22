@@ -1817,9 +1817,9 @@ are several, `errors.details.problems`.
     own charts (`proxcloud-platform` as `capi`, `capi-tenant` and `platform`;
     `proxmox-kamaji-cluster` as `pc-platform`) and an allow-listed third-party
     chart (`thirdPartyMoves`: cert-manager on the seed and the platform cluster;
-    on the platform cluster `cilium`, `cnpg`, `kamaji`, `kamaji-etcd` and
-    `proxmox-csi`), each new version listing the old
-    one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
+    on the platform cluster `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`,
+    `kamaji`, `kamaji-etcd`, `proxmox-csi` and `mariadb-operator`), each new
+    version listing the old one in `upgradeFrom`, its values changed only by the pair's sanctioned delta
     (`thirdPartyDeltas`), and in `seed.k3s` when the target's version is newer by
     a patch, by a k3s build (`+k3sN`) or by exactly one minor. An allow-listed
     third-party chart moves only in a pair with no `seed.k3s` or machines row;

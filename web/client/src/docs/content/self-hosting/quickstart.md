@@ -109,7 +109,7 @@ The default PostgreSQL mode needs CloudNativePG; install its operator first (the
 
 ```sh
 microk8s helm repo add cnpg https://cloudnative-pg.github.io/charts
-microk8s helm upgrade --install cnpg cnpg/cloudnative-pg --version 0.29.1 \
+microk8s helm upgrade --install cnpg cnpg/cloudnative-pg --version 0.29.2 \
   --namespace cnpg-system --create-namespace --wait
 ```
 

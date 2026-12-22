@@ -13,7 +13,13 @@ import (
 // upgrade started as StartRun starts it. The applies of the installing run are forgotten: applied lists the upgrade's.
 func upgrading(t *testing.T) (p *platform, from, to BOMRef) {
 	t.Helper()
-	old := nextRelease(t, ownCharts)
+	return upgradingTo(t, ownCharts)
+}
+
+// upgradingTo is upgrading to a 0.9.0 whose BOM is 0.8.1's with edit applied.
+func upgradingTo(t *testing.T, edit func(*BOM)) (p *platform, from, to BOMRef) {
+	t.Helper()
+	old := nextRelease(t, edit)
 	cur, _ := Current()
 	from, to = refOf(old), refOf(cur)
 	p = newPlatform(t, RunApply)
@@ -176,6 +182,30 @@ func TestUpgradeMovesThePlatform(t *testing.T) {
 	}
 	if app := p.seed.obj(appsPath + "pc-platform-cilium"); str(app, "metadata", "labels", "proxcloud.io/bom-release") != "0.9.0" {
 		t.Errorf("an unchanged component keeps the old release label: %v", app["metadata"])
+	}
+}
+
+// The new Kamaji CRDs are in before the new controller starts: while ArgoCD has not synced kamaji-crds at the new
+// version, the Application of kamaji keeps the version the platform left.
+func TestUpgradeAppliesTheKamajiCRDsBeforeTheController(t *testing.T) {
+	p, _, _ := upgradingTo(t, newerThirdParty)
+	installed := p.seed.obj(appsPath + "pc-platform-kamaji")
+	p.seed.unsynced["pc-platform-kamaji-crds"] = true
+	if end := p.until(30); end != "defer:waiting_workload_platform" {
+		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	revision := func(name string) string {
+		return str(p.seed.obj(appsPath+name), "spec", "source", "targetRevision")
+	}
+	if crds, kamaji := revision("pc-platform-kamaji-crds"), revision("pc-platform-kamaji"); crds != "26.12.3-edge" || kamaji != str(installed, "spec", "source", "targetRevision") || kamaji == crds {
+		t.Fatalf("while the CRDs are not synced: kamaji-crds %s, kamaji %s", crds, kamaji)
+	}
+	delete(p.seed.unsynced, "pc-platform-kamaji-crds")
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	if kamaji := revision("pc-platform-kamaji"); kamaji != "26.12.3-edge" {
+		t.Fatalf("after the CRDs: kamaji %s", kamaji)
 	}
 }
 
@@ -430,5 +460,116 @@ func TestUpgradeWaitsForTenants(t *testing.T) {
 	}
 	if _, in, _ := p.state.snapshot(); in.Status.TargetBOM != nil || in.Status.TenantsDownBefore != nil {
 		t.Fatalf("the finished upgrade keeps its note: %+v", in.Status)
+	}
+}
+
+// ArgoCD calls a source Synced that it never synced in two cases: its first comparison of that source failed (its next
+// look reads a stored result without differences), or the new chart renders every object as before. The wave passes
+// only on a new comparison: it finds the difference and ArgoCD syncs, or it finds none and there is nothing to sync.
+func TestUpgradeDoesNotTakeAnUnsyncedSourceForSynced(t *testing.T) {
+	const name, app = "platform", "pc-platform-platform"
+	look := compareLook
+	compareLook = time.Millisecond
+	t.Cleanup(func() { compareLook = look })
+	start := func(t *testing.T) (p *platform, asked *int, status func(app map[string]any, sync string, synced any), waits func(what, why string), moved func() bool) {
+		p, _, _ = upgrading(t)
+		_, in, _ := p.state.snapshot()
+		old := version(in, ClusterWorkload, name)
+		was := dig(p.seed.obj(appsPath+app), "spec", "source")
+		asked = new(int)
+		status = func(app map[string]any, sync string, synced any) {
+			app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "reconciledAt": time.Now().Format(time.RFC3339Nano),
+				"sync":           map[string]any{"status": sync, "comparedTo": map[string]any{"source": dig(app, "spec", "source")}},
+				"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": synced}}}
+		}
+		moved = func() bool {
+			_, in, _ := p.state.snapshot()
+			return version(in, ClusterWorkload, name) != old
+		}
+		waits = func(what, why string) {
+			t.Helper()
+			if end := p.once(); end != "defer:waiting_workload_platform" || !strings.Contains(p.stage(stageWorkloadPlatform).Message, why) || moved() {
+				t.Fatalf("%s: end %s, recorded %t: %+v", what, end, moved(), p.stage(stageWorkloadPlatform))
+			}
+		}
+		p.seed.unsynced[app] = true
+		if end := p.until(30); end != "defer:waiting_workload_platform" {
+			t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+		}
+		p.seed.mu.Lock()
+		status(p.seed.objs[appsPath+app], "Synced", was) // the stored result
+		p.seed.mu.Unlock()
+		return p, asked, status, waits, moved
+	}
+	annotated := func(app map[string]any) map[string]any { return dig(app, "metadata", "annotations").(map[string]any) }
+
+	t.Run("a difference", func(t *testing.T) {
+		p, asked, status, waits, moved := start(t)
+		answer := ""
+		p.seed.onRefresh = func(_ string, app map[string]any) {
+			was := dig(app, "status", "operationState", "syncResult", "source")
+			switch *asked++; answer {
+			case "not stored":
+				delete(annotated(app), refreshAnnotation)
+			case "OutOfSync":
+				delete(annotated(app), refreshAnnotation)
+				status(app, "OutOfSync", was)
+			}
+		}
+		waits("no answer", "has not answered yet")
+		answer = "not stored"
+		waits("the comparison was not stored", "has not answered yet")
+		answer = "OutOfSync"
+		waits("the comparison finds the difference", app+" (OutOfSync/Healthy)")
+		waits("the sync has not started", app+" (OutOfSync/Healthy)")
+		if *asked != 3 || len(p.receipt(stageWorkloadPlatform).Compared) != 0 {
+			t.Fatalf("asked %d times, receipt %+v", *asked, p.receipt(stageWorkloadPlatform))
+		}
+		p.seed.mu.Lock()
+		live := p.seed.objs[appsPath+app]
+		status(live, "Synced", dig(live, "spec", "source"))
+		p.seed.mu.Unlock()
+		if end := p.until(30); end != "complete" || !moved() || *asked != 3 {
+			t.Fatalf("after the sync: end %s, recorded %t, asked %d times: %+v", end, moved(), *asked, p.stage(stageWorkloadPlatform))
+		}
+	})
+	t.Run("nothing to sync", func(t *testing.T) {
+		p, asked, status, _, moved := start(t)
+		p.seed.onRefresh = func(_ string, app map[string]any) {
+			*asked++
+			delete(annotated(app), refreshAnnotation)
+			status(app, "Synced", dig(app, "status", "operationState", "syncResult", "source"))
+		}
+		before := len(p.seed.syncs)
+		p.seed.unsynced["pc-platform-kamaji"] = true // another of the same wave: the stage looks at the wave twice
+		p.seed.objs[appsPath+"pc-platform-kamaji"]["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
+		for range 2 {
+			if end := p.once(); end != "defer:waiting_workload_platform" {
+				t.Fatalf("end %s", end)
+			}
+		}
+		delete(p.seed.unsynced, "pc-platform-kamaji")
+		if end := p.until(30); end != "complete" || !moved() || *asked != 1 || len(p.seed.syncs) != before {
+			t.Fatalf("end %s, recorded %t, asked %d times, syncs %v: %+v", end, moved(), *asked, p.seed.syncs[before:], p.stage(stageWorkloadPlatform))
+		}
+	})
+}
+
+// kamaji-etcd renders a DataStore of kamaji-crds' schema and both are in one wave: its Application is applied only once
+// the CRDs are in.
+func TestCRDsComeFirstInTheirWave(t *testing.T) {
+	const crds, etcd = "pc-platform-kamaji-crds", "pc-platform-kamaji-etcd"
+	p, _, _ := upgrading(t)
+	p.seed.unsynced[crds] = true
+	p.seed.objs[appsPath+crds]["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
+	applied := func(name string) bool {
+		return slices.ContainsFunc(p.appliedRevisions(), func(s string) bool { return strings.HasPrefix(s, name+"@") })
+	}
+	if end := p.until(30); end != "defer:waiting_workload_platform" || !applied(crds) || applied(etcd) {
+		t.Fatalf("end %s, applied %v", end, p.appliedRevisions())
+	}
+	delete(p.seed.unsynced, crds)
+	if end := p.until(30); end != "complete" || !applied(etcd) {
+		t.Fatalf("end %s, applied %v", end, p.appliedRevisions())
 	}
 }

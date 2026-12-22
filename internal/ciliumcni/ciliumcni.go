@@ -26,8 +26,8 @@ type Selector struct {
 	} `json:"matchExpressions"`
 }
 
-// Effective is the agent config of a node with these labels, as Cilium 1.18's build-config makes
-// it (pkg/option/resolver): the ConfigMap, then every CiliumNodeConfig whose selector matches and
+// Effective is the agent config of a node with these labels, as the build-config of Cilium 1.18 and
+// 1.19 makes it (pkg/option/resolver): the ConfigMap, then every CiliumNodeConfig whose selector matches and
 // whose defaults are not empty, in name order, a later name winning. A nil selector matches
 // nothing, an empty one every node.
 func Effective(configMap map[string]string, nodeConfigs []NodeConfig, nodeLabels map[string]string) map[string]string {

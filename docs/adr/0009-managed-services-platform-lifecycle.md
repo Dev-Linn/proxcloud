@@ -558,7 +558,8 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
   group. An unselected feature's components count nothing.
 - **Prune off.** A component with `stateful: true` is applied with ArgoCD prune off
   ([Delivery](#delivery-helm-through-argocd) says the same; `render.go` renders
-  `automated.prune` from `!c.Stateful`). `stateful: true` is set today on `pc-platform`,
+  `automated.prune` from `!c.Stateful`, and off for `kamaji-crds` too, which holds no data
+  but the CRDs of every tenant control plane). `stateful: true` is set today on `pc-platform`,
   `proxmox-csi` and `kamaji-etcd`, and required on both stores. An upgrade never removes
   a component, stateful or not: `Classify` refuses every component removal. A Remove
   deletes the platform cluster's Application and Cluster API objects on the seed, the

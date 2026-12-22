@@ -242,7 +242,8 @@ func ownPackage(ref string) bool {
 //   - every chart and image has a digest;
 //   - only a "-dev" release may hold a 0.0.0+ version or a "pending" digest, and "pending" only for our own packages
 //     (ghcr.io/mutex-solutions/, without the chart mirror) or a chart at a 0.0.0+ version, which has no stable digest;
-//   - component names are unique per cluster and waves ascend in the order components are listed.
+//   - component names are unique per cluster and waves ascend in the order components are listed;
+//   - kamaji and kamaji-crds come together at one version, the CRDs in an earlier wave than the controller.
 func (b *BOM) Validate() error {
 	dev := strings.HasSuffix(b.Release, "-dev")
 	var errs []error
@@ -356,7 +357,7 @@ func (b *BOM) Validate() error {
 
 	seen := map[string]bool{}
 	lastWave := map[string]int{}
-	var tenantStore, internalStore, gateway *Component
+	var tenantStore, internalStore, gateway, kamajiCRDs, kamajiController *Component
 	for i, c := range b.Components {
 		field := fmt.Sprintf("components[%d] %s/%s", i, c.Cluster, c.Name)
 		if c.Cluster != ClusterSeed && c.Cluster != ClusterWorkload {
@@ -384,6 +385,11 @@ func (b *BOM) Validate() error {
 		}
 		// Check names as well as feature keys: omitting the key must not make a store unconditional.
 		workloadApp := c.Cluster == ClusterWorkload && c.Install == InstallApplication
+		if c.Cluster == ClusterWorkload && c.Name == "kamaji-crds" {
+			kamajiCRDs = &b.Components[i]
+		} else if c.Cluster == ClusterWorkload && c.Name == "kamaji" {
+			kamajiController = &b.Components[i]
+		}
 		switch {
 		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
 			gateway = &b.Components[i]
@@ -428,6 +434,17 @@ func (b *BOM) Validate() error {
 		for _, v := range c.UpgradeFrom {
 			version(field+".upgradeFrom", v)
 		}
+	}
+	// The kamaji Application skips the CRDs its chart ships (componentPart), so only kamaji-crds brings them, and a wave
+	// starts when the one before it is Synced: the new CRDs are in before the new controller starts.
+	switch {
+	case (kamajiCRDs == nil) != (kamajiController == nil):
+		bad("workload components kamaji and kamaji-crds come together: the controller's CRDs are the other component")
+	case kamajiCRDs == nil:
+	case kamajiCRDs.Chart.Version != kamajiController.Chart.Version:
+		bad("workload/kamaji is version %s and workload/kamaji-crds %s: the controller and its CRDs move together", kamajiController.Chart.Version, kamajiCRDs.Chart.Version)
+	case kamajiCRDs.Wave >= kamajiController.Wave:
+		bad("workload/kamaji: wave %d must follow workload/kamaji-crds in a later wave (it is in %d)", kamajiController.Wave, kamajiCRDs.Wave)
 	}
 	if gateway != nil {
 		if tenantStore == nil || internalStore == nil {

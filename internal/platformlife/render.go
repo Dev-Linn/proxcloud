@@ -416,7 +416,7 @@ var nonLabel = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Applications are the seed ArgoCD's Applications, one per BOM component installed as one, in BOM order. Each carries
 // the BOM's values with the run's on top; a key both set differently is an error. Syncs are automated and self-heal;
-// a stateful component is never pruned, and no Application has the resources finalizer, so deleting one deletes
+// a stateful component and the Kamaji CRDs are never pruned, and no Application has the resources finalizer, so deleting one deletes
 // nothing it made. Every Application retries a failed sync: the clusterctl Sync hooks of capi and capi-tenant can fail
 // on a young API server, and a hook's outcome shows in neither sync nor health (the run reads the inventory).
 func Applications(b *BOM, in RenderInput) ([]map[string]any, error) {
@@ -454,7 +454,7 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	}
 	server := destination(c.Cluster, in)
 	sync := map[string]any{
-		"automated": map[string]any{"prune": !c.Stateful, "selfHeal": true},
+		"automated": map[string]any{"prune": !c.Stateful && !p.noPrune, "selfHeal": true},
 		// CreateNamespace: capi-tenant syncs into proxcloud-system before the platform component creates it.
 		"syncOptions": []any{"CreateNamespace=true", "ServerSideApply=true"},
 		"retry":       map[string]any{"limit": 10, "backoff": map[string]any{"duration": "30s", "factor": 2, "maxDuration": "5m"}},
@@ -510,13 +510,15 @@ func labels(b *BOM, in RenderInput, component string) map[string]any {
 
 // part is what the run adds to a component: values on top of the BOM's, the group a namespace-wide placement pins
 // ("" = none: the namespace exists already, another chart owns it, or a DaemonSet in it runs on every group),
-// ignoreDifferences, and skipCRDs for a chart whose crds/ directory another component renders (ArgoCD renders crds/
-// unless told not to, and two Applications that own one CRD take it from each other at every self-heal).
+// ignoreDifferences, skipCRDs for a chart whose crds/ directory another component renders (ArgoCD renders crds/
+// unless told not to, and two Applications that own one CRD take it from each other at every self-heal), and noPrune
+// for a chart that holds nothing but CRDs (deleting a CRD deletes every object of its kind).
 type part struct {
 	values   map[string]any
 	pin      string
 	ignore   []any
 	skipCRDs bool
+	noPrune  bool
 }
 
 // componentPart holds what each chart needs from a site, after services-platform.sh (installer stage 50). A component
@@ -612,12 +614,19 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/capi-tenant":
 		return part{values: clusterctlValues(b, b.CAPI.Workload, onGroup)}, nil
 	case "workload/kamaji-crds":
-		return part{pin: group}, nil
+		// A pruned TenantControlPlane CRD would delete every tenant's control plane. noPrune and not the BOM's stateful:
+		// an upgrade refuses a component whose stateful changed, and every kept BOM has it false.
+		return part{pin: group, noPrune: true}, nil
 	case "workload/kamaji-etcd":
 		// The StatefulSet and the setup and teardown hook Jobs: kamaji-crds, which owns the namespace's metadata, syncs in
 		// the same wave and may create kamaji-system after them.
 		v := placementValues(group)
-		v["replicas"], v["datastore"], v["jobs"] = 1, map[string]any{"enabled": true, "name": defaultDatastore}, placementValues(group)
+		datastore := map[string]any{"enabled": true, "name": defaultDatastore}
+		if dig(c.Values, "datastore", "defragmentation") != nil {
+			// Kamaji's CronJob makes these pods, and the chart's jobs values do not place them.
+			datastore["defragmentation"] = placementValues(group)
+		}
+		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
 		return part{values: v, pin: group}, nil
 	case "workload/kamaji":
 		v := placementValues(group)

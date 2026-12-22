@@ -43,7 +43,7 @@ func functionsBOM(t *testing.T) Embedded {
 }
 
 // syncOldWithCurrentKubernetes returns an own copy of old that takes this build's Kubernetes pins, k3s, kube-vip and
-// cert-manager pin, keeping the sandbox chart's own pin and moving it alone: a chart-move test renders old's chart
+// third-party charts (takeThirdParty), keeping the sandbox chart's own pin and moving it alone: a chart-move test renders old's chart
 // with the same values (kubernetesVersion among them) as this build's, and the pair gate refuses a move that replaces
 // machines beside a third-party chart. When old is an embedded previous BOM the copy is what Previous() and Lookup()
 // answer for the rest of the test (overridePrevious).
@@ -51,21 +51,27 @@ func syncOldWithCurrentKubernetes(t *testing.T, old, cur Embedded) Embedded {
 	t.Helper()
 	own := Embedded{SHA256: old.SHA256, BOM: copyBOM(old.BOM)}
 	own.Kubernetes, own.Seed.K3s, own.Images.KubeVip = cur.Kubernetes, cur.Seed.K3s, cur.Images.KubeVip
-	for i := range own.Components {
-		if c := &own.Components[i]; c.Name == "cert-manager" {
-			now := comp(t, cur.BOM, c.Cluster, "cert-manager")
-			c.Chart.Version, c.Chart.Digest, c.UpgradeFrom = now.Chart.Version, now.Chart.Digest, nil
-		}
-	}
+	takeThirdParty(own.BOM, cur.BOM)
 	if prev, err := Previous(); err == nil && slices.ContainsFunc(prev, func(b Embedded) bool { return b.Release == old.Release && b.SHA256 == old.SHA256 }) {
 		overridePrevious(t, old.Release, own)
 	}
 	return own
 }
 
+// takeThirdParty gives b every allow-listed third-party chart (thirdPartyMoves) of cur that b has, with its values: a
+// pair of the two then moves none.
+func takeThirdParty(b, cur *BOM) {
+	for i := range b.Components {
+		if c := &b.Components[i]; thirdPartyMove(c) {
+			now := compBOM(cur, c.Cluster, c.Name)
+			c.Chart, c.Values = now.Chart, now.Values
+		}
+	}
+}
+
 // bom0120 is the BOM of 0.12.0, the release a site runs before this one: it pins sandbox chart 0.1.0, the last without
 // functions. It is an own copy (syncOldWithCurrentKubernetes, bom0120's reason): the 0.12.0 of the rounds below takes
-// this build's Kubernetes pins, k3s, kube-vip and cert-manager pin, and keeps its sandbox chart's 0.1.0, which moves
+// this build's Kubernetes pins, k3s, kube-vip and third-party charts, and keeps its sandbox chart's 0.1.0, which moves
 // alone.
 func bom0120(t *testing.T) Embedded {
 	t.Helper()
@@ -74,9 +80,9 @@ func bom0120(t *testing.T) Embedded {
 		t.Fatal("this build does not embed the 0.12.0 BOM with sandbox chart 0.1.0")
 	}
 	// The pair gate: a move that replaces machines plans no third-party chart, and kube-vip moves only with a node
-	// image. This build's BOM moves Kubernetes, kube-vip and cert-manager at once, so the only plan these tests can
-	// make of 0.12.0 moves nothing else: 0.12.0 toward this build's BOM with this build's Kubernetes pins, k3s and
-	// kube-vip, and its cert-manager pin (v1.21.3, already the same). The chart moves alone beside that.
+	// image. This build's BOM names another Kubernetes, kube-vip and third-party charts than 0.12.0, so the only plan
+	// these tests can make of 0.12.0 moves none of them: 0.12.0 with this build's Kubernetes pins, k3s, kube-vip and
+	// third-party charts. The sandbox chart moves alone beside that.
 	return syncOldWithCurrentKubernetes(t, old, functionsBOM(t))
 }
 

@@ -845,9 +845,10 @@ type fakeSeed struct {
 	syncs     []string       // Applications a sync operation was started on
 	lastOp    map[string]any // the operation of the last one
 	onSync    func(name string)
-	onRead    func(path string) // observes object GETs under mu
-	writes    []string          // every request of the service account that is not a GET or an access review
-	tokens    []string          // TokenRequest tokens, with ttls the seconds each was asked for
+	onRefresh func(name string, app map[string]any) // a refresh was asked for on an Application, under mu
+	onRead    func(path string)                     // observes object GETs under mu
+	writes    []string                              // every request of the service account that is not a GET or an access review
+	tokens    []string                              // TokenRequest tokens, with ttls the seconds each was asked for
 	ttls      []float64
 	grant     time.Duration // when set, the life every TokenRequest token gets instead of the one asked for
 	uids      int
@@ -1289,6 +1290,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			}
 			maps.Copy(m["annotations"].(map[string]any), add)
 		}
+		if name := path[strings.LastIndex(path, "/")+1:]; f.onRefresh != nil && str(body, "metadata", "annotations", refreshAnnotation) != "" {
+			f.onRefresh(name, cur)
+		}
 		if body["operation"] != nil { // ArgoCD takes the operation off the Application as it starts it
 			name := path[strings.LastIndex(path, "/")+1:]
 			f.syncs = append(f.syncs, name)
@@ -1351,7 +1355,7 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		if body["kind"] == "Application" && !f.unsynced[name] {
 			source := dig(body, "spec", "source")
-			status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded"},
+			status := map[string]any{"health": map[string]any{"status": "Healthy"}, "operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}},
 				"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}}}
 			if res, ok := f.resources[name]; ok {
 				status["resources"] = res

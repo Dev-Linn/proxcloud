@@ -259,6 +259,16 @@ class BomVerifyTest(unittest.TestCase):
         self.assertEqual(failures, 1, lines)
         self.assertIn("digest pending is not allowed in a release", "\n".join(lines))
 
+    def test_an_image_in_helm_values_is_compared(self):
+        # The chart writes <repository>:<tag>: the tag carries the digest.
+        line = '    values:\n      image: {repository: reg.test/kube-vip/kube-vip, tag: "v0.8.9@%s"}\n'
+        self.assertEqual(run(BOM + line % B)[0], 0)
+        failures, lines = run(BOM + line % C)
+        self.assertEqual(failures, 1, lines)
+        self.assertIn("the registry serves " + B, "\n".join(lines))
+        with self.assertRaises(bv.VerifyError):
+            bv.parse_bom(BOM + '      image: {tag: "v0.8.9@%s"}\n' % B)
+
     def test_the_repository_bom_parses(self):
         release, items = bv.parse_bom((ROOT / bv.BOM).read_text(encoding="utf-8"))
         self.assertRegex(release, r"^\d+\.\d+\.\d+")

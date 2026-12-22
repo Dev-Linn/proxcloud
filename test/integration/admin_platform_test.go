@@ -704,10 +704,11 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 	}
 
 	// The rest is the move that replaces nothing, which main's BOM was until it named Kubernetes 1.36: this build with
-	// the k3s, the Kubernetes, the kube-vip and the (absent) provider image of 0.8.0. 0.8.0 and it differ in the release line, the product's own
-	// charts and cert-manager (v1.20.2 to v1.21.3), each of which lists the installed version in upgradeFrom, so the
+	// the k3s, the Kubernetes, the kube-vip, the (absent) provider image and the mirrored third-party charts of 0.8.0
+	// (their moves start from the 0.16.0 BOM). 0.8.0 and it differ in the release line and the product's own charts,
+	// each of which lists the installed version in upgradeFrom, so the
 	// move is allowed: the release, both tenantCharts, the charts of capi, pc-platform, capi-tenant and platform, and
-	// both cert-manager entries, and the sandbox chart, the one component a move adds (class added: nothing of it is
+	// the sandbox chart, the one component a move adds (class added: nothing of it is
 	// synced until the settings ask for sandboxes). It wants the typed confirmation, records the target on the
 	// installation and where it comes from on the run.
 	old := bom080(t)
@@ -715,9 +716,16 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		b.Release = "0.9.0"
 		b.Kubernetes, b.Seed.K3s, b.Images.KubeVip = old.Kubernetes, old.Seed.K3s, old.Images.KubeVip
 		b.Images.CAPMOX, b.Images.Clusterctl = old.Images.CAPMOX, old.Images.Clusterctl // and 0.8.0's provider images: no provider image row
+		for i := range b.Components {
+			for _, o := range old.Components {
+				if c := &b.Components[i]; c.Cluster == o.Cluster && c.Name == o.Name && strings.HasSuffix(o.Chart.Repo, "/charts-mirror") {
+					c.Chart, c.Values = o.Chart, o.Values
+				}
+			}
+		}
 	})
 	upgrade, _ = call(http.MethodGet, up+"/plan?target="+cur.SHA256, "", http.StatusOK)["data"].(map[string]any)["upgrade"].(map[string]any)
-	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 15 || len(upgrade["blocking"].([]any)) != 0 {
+	if upgrade["allowed"] != true || upgrade["confirm"] != "upgrade lab to 0.9.0" || len(upgrade["changes"].([]any)) != 13 || len(upgrade["blocking"].([]any)) != 0 {
 		t.Fatalf("the plan of the move: %v", upgrade)
 	}
 	// The components a move adds: the sandbox chart, the object store components (the pair and its gateway) and the
@@ -738,7 +746,7 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 			t.Fatalf("the object store component %s in the plan of the move: %v", name, c)
 		}
 	}
-	if last, _ := upgrade["changes"].([]any)[14].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
+	if last, _ := upgrade["changes"].([]any)[12].(map[string]any); last["name"] != "sandbox" || last["class"] != platformlife.ClassAdded || last["blocking"] != nil && last["blocking"] != "" {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)

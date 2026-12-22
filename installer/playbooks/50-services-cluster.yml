@@ -144,6 +144,8 @@
         CAAPH_VERSION: "{{ pc_ver.caaph }}"
         KAMAJI_IMAGE_TAG: "{{ pc_ver.kamaji_image }}"
         KAMAJI_ETCD_VERSION: "{{ pc_ver.kamaji_etcd_chart }}"
+        KAMAJI_ETCD_IMAGE_TAG: "{{ pc_ver.kamaji_etcd_image_tag }}"
+        ETCD_DEFRAG_IMAGE: "{{ pc_ver.etcd_defrag_image }}"
         BARMAN_PLUGIN_VERSION: "{{ pc_ver.barman_plugin }}"
       changed_when: false
       no_log: true

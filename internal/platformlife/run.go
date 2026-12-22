@@ -214,6 +214,9 @@ type StageReceipt struct {
 	MachineDeploymentsDeleted []string       `json:"machineDeploymentsDeleted,omitempty"`
 	// Resynced are the Applications whose failed sync this run started again (once each).
 	Resynced []string `json:"resynced,omitempty"`
+	// Compared are the Applications, each with the sum of its source, that ArgoCD compared anew for this run and found
+	// Synced with nothing to sync (compareAgain).
+	Compared []string `json:"compared,omitempty"`
 	// CAPMOXWokenAt is when this run made CAPMOX look at a ProxmoxCluster an earlier run had left without a condition.
 	CAPMOXWokenAt *time.Time `json:"capmoxWokenAt,omitempty"`
 	// SandboxMachinesAt is when this run first found machines of the separate sandbox cluster that were not Running yet:

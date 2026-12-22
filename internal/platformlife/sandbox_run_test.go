@@ -257,7 +257,8 @@ func TestSandboxRunRefusedOnABOMWithoutTheChart(t *testing.T) {
 
 // The upgrade the offer arrives with, on the real pair: a platform that release 0.11.1, the last before the offer,
 // installed moves to this build's BOM with no sandbox block. The plan has the cluster chart's row, the sandbox chart as added, the tenant cluster
-// chart's record (0.1.19 to 0.1.21; separate needs 0.1.20 or newer) and the three rows of the platform chart (0.1.3 to 0.1.4), and no machines row;
+// chart's record (0.1.19 to 0.1.21; separate needs 0.1.20 or newer), the three rows of the platform chart (0.1.3 to 0.1.4) and the eight of the
+// third-party charts this BOM moves (0.11.1 pins what the 0.16.0 BOM does), and no machines row;
 // the run passes the rollout check, moves the cluster's Application to the new chart and writes nothing of sandboxes:
 // no pool, no ACL row, no token, no Application, no record, no third provider. The record lists every component but
 // the sandbox chart. Only then is the block taken at the save, and its plan names the machines an apply would build.
@@ -296,7 +297,9 @@ func TestUpgradeFromTheLastReleaseBuildsNoSandbox(t *testing.T) {
 		classes["/tenantCharts.kubernetes"] != ClassRecordOnly || classes["seed/capi"] != ClassChart || classes["workload/capi-tenant"] != ClassChart ||
 		classes["workload/platform"] != ClassChart || classes["/images.capmox"] != ClassProviderImage || classes["/images.clusterctl"] != ClassProviderImage ||
 		classes["/tenantCharts.database"] != ClassRecordOnly || classes["workload/barman-cloud"] != ClassAdded ||
-		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || classes["workload/mariadb-operator"] != ClassAdded || len(classes) != 15 {
+		classes["workload/objectstore"] != ClassAdded || classes["workload/objectstore-internal"] != ClassAdded || classes["workload/services-gateway"] != ClassAdded || classes["workload/mariadb-operator"] != ClassAdded ||
+		classes["seed/cert-manager"] != ClassChart || classes["workload/cert-manager"] != ClassChart || classes["workload/cilium"] != ClassChart || classes["workload/proxmox-csi"] != ClassChart ||
+		classes["workload/cnpg"] != ClassChart || classes["workload/kamaji-crds"] != ClassChart || classes["workload/kamaji-etcd"] != ClassChart || classes["workload/kamaji"] != ClassChart || len(classes) != 23 {
 		t.Fatalf("the rows of the move: %v", classes)
 	}
 

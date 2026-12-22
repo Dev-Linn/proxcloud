@@ -91,7 +91,7 @@ class PostgreSQLCatalogTests(unittest.TestCase):
         computed = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/computed.yml").read_text(encoding="utf-8"))
         self.assertEqual(computed["pc_ver"], "{{ pc_versions }}")
         versions = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.yml").read_text(encoding="utf-8"))
-        self.assertEqual(versions["pc_versions"]["barman_plugin"], "v0.15.1")
+        self.assertEqual(versions["pc_versions"]["barman_plugin"], "v0.16.0")
 
     def test_new_provider_chart_pin_still_comes_from_checkout_metadata(self):
         chart = yaml.safe_load((ROOT / "deploy/charts/database-cluster/Chart.yaml").read_text(encoding="utf-8"))

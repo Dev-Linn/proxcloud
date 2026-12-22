@@ -7,7 +7,7 @@ set -euo pipefail
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
 : "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
-: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${BARMAN_PLUGIN_VERSION:?}"
+: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${BARMAN_PLUGIN_VERSION:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
 
@@ -92,10 +92,17 @@ esac
 
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace
+# kamaji-etcd and kamaji get the values of the platform BOM (deploy/platform/platform-bom.yaml says why; bom_test.go).
 up kamaji-etcd kamaji-etcd --repo https://clastix.github.io/charts --version "$KAMAJI_ETCD_VERSION" \
-  -n kamaji-system --set replicas=1 --set datastore.enabled=true --set datastore.name=default
+  -n kamaji-system --set replicas=1 --set datastore.enabled=true --set datastore.name=default \
+  --set image.repository=quay.io/coreos/etcd --set image.tag="$KAMAJI_ETCD_IMAGE_TAG" \
+  --set 'datastore.defragmentation.schedule=0 3 * * 0' --set datastore.defragmentation.timeZone=Etc/UTC \
+  --set 'datastore.defragmentation.rule=dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9' \
+  --set datastore.defragmentation.image="$ETCD_DEFRAG_IMAGE"
 up kamaji kamaji --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system \
-  --set image.tag="$KAMAJI_IMAGE_TAG" --set kamaji-etcd.deploy=false --set defaultDatastoreName=default
+  --set image.tag="$KAMAJI_IMAGE_TAG" --set kamaji-etcd.deploy=false --set defaultDatastoreName=default \
+  --set-string resources.limits.cpu=1 --set resources.limits.memory=512Mi \
+  --set resources.requests.cpu=100m --set resources.requests.memory=128Mi --set telemetry.disabled=true
 
 log argocd
 up argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version "$ARGOCD_VERSION" -n argocd --create-namespace \

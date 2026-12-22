@@ -443,19 +443,22 @@ type thirdPartyChart struct {
 
 // thirdPartyMoves are the third-party charts an upgrade may move (docs/managed-services.md, "Third-party chart
 // moves"): cert-manager on the seed and on the platform cluster, and the platform cluster's cilium, CloudNativePG
-// (component cnpg, chart cloudnative-pg), kamaji, kamaji-etcd, proxmox-csi (chart proxmox-csi-plugin) and the database
-// engines' operators (mariadb-operator), which a release also adds through this list (Classify). Each moves
+// (component cnpg, chart cloudnative-pg), barman-cloud (chart plugin-barman-cloud), kamaji-crds, kamaji, kamaji-etcd,
+// proxmox-csi (chart proxmox-csi-plugin) and the database engines' operators (mariadb-operator), which a release also
+// adds through this list (Classify). kamaji and kamaji-crds move together (BOM.Validate). Each moves
 // under the rules of the product's own charts: to a version whose entry lists the installed one in upgradeFrom (the
 // release read that pair's upgrade notes and compared the render, thirdPartyReads and TestThirdPartyMoveRenders in
 // upgrade_chart_test.go), with every other field of the component unchanged and values changed only by the pair's
 // sanctioned delta (thirdPartyDeltas); and only in a pair that changes no k3s, Kubernetes version or node image (the
 // pair gate in Classify). The tenant charts (tenantCharts) are not components and already move as record only. The
-// other third-party charts (argocd, metallb, kamaji-crds, barman-cloud, rustfs) are refused.
+// other third-party charts (argocd, metallb, rustfs) are refused.
 var thirdPartyMoves = []thirdPartyChart{
 	{ClusterSeed, "cert-manager", "cert-manager"},
 	{ClusterWorkload, "cert-manager", "cert-manager"},
 	{ClusterWorkload, "cilium", "cilium"},
 	{ClusterWorkload, "cnpg", "cloudnative-pg"},
+	{ClusterWorkload, barmanCloud, "plugin-barman-cloud"},
+	{ClusterWorkload, "kamaji-crds", "kamaji-crds"},
 	{ClusterWorkload, "kamaji", "kamaji"},
 	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"},
 	{ClusterWorkload, "mariadb-operator", "mariadb-operator"},
@@ -493,12 +496,28 @@ type thirdPartyDelta struct {
 
 // thirdPartyDeltas are the sanctioned values deltas, one row per move that needs one: a third-party chart sometimes
 // reads a value for the move alone (a compatibility version the chart checks while it upgrades, as Cilium's
-// upgradeCompatibility reads the minor it comes from), and the release that moves it then writes that value into the
-// target BOM entry. The value stays in the installed entry after the move, so the next hop's row carries the next
-// value the same way (1.18 -> 1.19 writes "1.18", then 1.19 -> 1.20 writes "1.19" over it). A move the table has no
-// row for changes no values: any other values change, and a delta row for another pair of versions, is refused as
-// before. No move of this release needs one yet: the pin release that does adds its row.
-var thirdPartyDeltas = []thirdPartyDelta{}
+// upgradeCompatibility names the minor the cluster was installed with), and the release that moves it then writes that
+// value into the target BOM entry. The value stays in the installed entry after the move, and the next hop's row may
+// replace it. A move the table has no row for changes no values: any other values change, and a delta row for another
+// pair of versions, is refused as before. Cilium 1.18.16 to 1.19.12 needs none: it renders the same bytes with
+// upgradeCompatibility "1.18" and without it (the chart's newest default that reads it is of 1.18).
+//   - kamaji: resources, because the chart's default limits (200m CPU, 100Mi) restart the controller in a loop once a
+//     tenant cluster exists (#1094), and telemetry off (the chart reports to its vendor unless told not to).
+//   - kamaji-etcd: the etcd server's image, newer than the chart's (etcd's RBAC separates the tenants), and the
+//     defragmentation the new chart and the new Kamaji can schedule. etcd 3.6.18 is also the first 3.6 that makes the
+//     rename at the end of a defragmentation durable, so the schedule comes with the image and not before it.
+var thirdPartyDeltas = []thirdPartyDelta{
+	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.4-edge", map[string]any{
+		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "512Mi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
+		"telemetry": map[string]any{"disabled": true},
+	}},
+	{thirdPartyChart{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"}, "0.18.1", "0.19.0", map[string]any{
+		"image": map[string]any{"repository": "quay.io/coreos/etcd", "tag": "v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"},
+		"datastore": map[string]any{"defragmentation": map[string]any{"schedule": "0 3 * * 0", "timeZone": "Etc/UTC",
+			"rule":  "dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9",
+			"image": "ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5"}},
+	}},
+}
 
 // thirdPartyDeltaFor is the values delta sanctioned for the move of chart from version from to version to: nil when
 // the pair has none. A row never matches the same version twice: a values-only change is no move.
@@ -561,26 +580,90 @@ func thirdPartyValuesOK(f, t *Component) bool {
 const certManagerImpact = "cert-manager moves to the new chart version. ArgoCD applies its CRDs in place (v1 stays the only version) and removes what " +
 	"the new chart no longer renders. Each of the controller, cainjector and webhook Deployments starts its new pod and removes the old one only " +
 	"when the new one is Ready; the three roll together. The wave waits until ArgoCD reports the three Deployments rolled (Healthy against the " +
-	"new chart) and the sync, the chart's startupapicheck Job included, Succeeded. Certificates and their Secrets stay. On a lab (one sample) " +
-	"the run took 3 minutes 8 seconds, about a minute and a half per cluster, no Certificate was issued again and no webhook refused a request; " +
+	"new chart) and the sync, the chart's startupapicheck Job included, Succeeded. Certificates and their Secrets stay. On a lab (one sample, " +
+	"v1.20.2 to v1.21.3) the run took 3 minutes 8 seconds, about a minute and a half per cluster, no Certificate was issued again and no webhook refused a request; " +
 	"a one-node seed's API was slow for about half a minute while it pulled the new images. The webhooks of Cluster API and Kamaji keep their " +
 	"certificates. No pod of a tenant restarts, no machine is replaced and nothing " +
 	"is written on Proxmox, so no seed backup is needed. There is no way back: a platform does not go back to a BOM, and cert-manager documents no " +
 	"downgrade; its upgrade guide advises a backup of the cert-manager resources first (kubectl get certificates,issuers,clusterissuers -A -o yaml " +
 	"on the seed and on the platform cluster)."
 
+// cnpgPrimaryRestart is how CloudNativePG replaces the pods of one database, for the two rows that make it do so.
+const cnpgPrimaryRestart = "A database with one instance does not answer until its pod is back. One with more instances replaces its replicas first, " +
+	"one at a time; then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until " +
+	"that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Open connections are cut and " +
+	"applications must reconnect. "
+
+// thirdPartyRestarts is, by chart, what a move restarts and what stops meanwhile, as the release that pins it read it
+// (cert-manager's is in certManagerImpact). A chart without an entry names the release notes. Read in upstream's
+// documents and source, not on a lab:
+//   - cloudnative-pg: docs/src/installation_upgrade.md ("Upgrades") and rolling_update.md of v1.30: an operator update rolls
+//     every cluster at once, unless ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES is on, which the product does not set. The
+//     prose mentions a switchover, but the database chart sets no primaryUpdateMethod, so the default "restart" holds:
+//     updatePrimaryPod (internal/controller/cluster_upgrade.go, the same in v1.30.1 and v1.30.2) deletes the primary's pod and handleSwitchover
+//     elects no other primary until every instance is Ready. The plugin's sidecar takes the same path.
+//   - plugin-barman-cloud: the plugin's Deployment is Recreate (web/docs/installation.mdx). The operator compares each
+//     pod with what the plugin would inject now (checkPodSpecIsOutdated), and the sidecar's image is the plugin's version.
+//   - kamaji: a changed control plane Deployment is rolled out blue/green (docs/content/guides/upgrade.md). 26.12.4-edge
+//     builds the one of 26.11.2-edge for a shared etcd (internal/builders/controlplane/deployment.go) and adds
+//     --keepalive-time to the konnectivity agent (internal/resources/konnectivity/agent.go), a DaemonSet in the tenant's
+//     cluster.
+//   - kamaji-etcd: one member (render.go), so a restart is a gap; the tenant API server's probes are Kamaji's
+//     defaultProbe (/livez every 10 seconds, three failures). etcd 3.6.12 to 3.6.18 on one data directory, with the
+//     chart's flags and etcd's users on, was run with the two released binaries on a workstation: data, revision, users
+//     and roles stay.
+//   - cilium and proxmox-csi-plugin: thirdPartyReads (upgrade_chart_test.go) names what was read.
+var thirdPartyRestarts = map[string]string{
+	"cilium": "The Cilium agent and its Envoy proxy are each replaced on up to two nodes at a time, and the one operator pod once. While a node's agent is down, " +
+		"its loaded programs keep forwarding and keep the policies: upstream expects little or no effect on connections that meet no policy or an " +
+		"L3/L4 policy. Until that agent is Ready the node starts no new pod and applies no new or changed policy, and DNS lookups through Cilium's " +
+		"DNS proxy fail there: those of every sandbox on the platform cluster, and of every function with network rules of its own. kube-proxy and MetalLB are not restarted. " +
+		"Not tried on a lab. Upstream asks for a pre-flight check before the move; the run makes none (docs/managed-services.md, \"A Cilium move\").",
+	"proxmox-csi-plugin": "The node plugin is replaced one node at a time and the one controller pod once. A mounted volume stays mounted: the driver is not in " +
+		"the path of its reads and writes. While the controller is replaced no volume is created, attached, detached, resized or deleted, and while a " +
+		"node's plugin is replaced none is mounted or unmounted there: a pod that needs it waits, and Kubernetes tries again. The StorageClass std does " +
+		"not change. Not tried on a lab.",
+	"cloudnative-pg": "The CloudNativePG operator restarts. A new operator version then RESTARTS EVERY PostgreSQL and FerretDB database of the " +
+		"tenants, all at about the same time: each database pod carries the operator's instance manager and is created again with the new one. " + cnpgPrimaryRestart +
+		"The data volumes stay. Tell the tenants before you start. " +
+		"The databases of other engines do not restart.",
+	"plugin-barman-cloud": "The backup plugin's pod is stopped before the new one starts, so no backup starts for a moment. A new plugin version " +
+		"then RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on: the plugin runs as a sidecar in each of their pods, and a pod with another " +
+		"sidecar image is created again. " + cnpgPrimaryRestart + "The data volumes and the stored backups stay. A database without " +
+		"backups does not restart for this row. When cnpg moves in the same upgrade, a database with backups restarts once or twice.",
+	"kamaji-crds": "The Kamaji CRDs (DataStore, KubeconfigGenerator, TenantControlPlane) are updated in place, before the kamaji controller of the same " +
+		"version starts in a later wave; until then the installed controller runs with the new CRDs. The chart has no pod, so nothing restarts for this " +
+		"row. ArgoCD never prunes this component: a CRD the new chart no longer renders stays, with every object of its kind.",
+	"kamaji-etcd": "etcd restarts, and meanwhile the API server of EVERY tenant cluster fails: one etcd server holds the state of all of them. The old pod " +
+		"stops first and the node then pulls the new image, so the pull is part of the gap. In that time kubectl and every controller in the tenant clusters fail, and " +
+		"no tenant cluster is created, changed, scaled or deleted; pods that run there keep running. A tenant API server that does not reach etcd for about half " +
+		"a minute is restarted, with a growing back-off, so some answer again only minutes after etcd does: the run waits for them before the next wave. " +
+		"The data stays: the StatefulSet is updated in place and keeps its volume, its certificates and etcd's users, and etcd 3.6.18 opens what 3.6.12 wrote. " +
+		"The move also schedules a defragmentation, Sundays at 03:00 UTC: it does nothing unless at least 200 MiB can be won back, and while it does, the " +
+		"tenant API servers wait, for seconds on a small database. Not tried on a lab. Tell the tenants before you start.",
+	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in, with more CPU and memory than the chart gives " +
+		"it and with its reports to the vendor turned off. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
+		"keep serving. The new controller then reads every tenant control plane. It renders the API servers as before, so none restarts. It gives the konnectivity " +
+		"agent a new flag, so in every tenant cluster the agent's pods are replaced, one node at a time: kubectl logs and exec, and calls of the API server to a " +
+		"webhook in the cluster, can fail for a moment. Not tried on a lab.",
+}
+
 // thirdPartyImpact is the impact of an allow-listed third-party chart row. cert-manager's is what its release measured
-// and read (certManagerImpact); the others say what the chart's Application move does and name the release notes of
-// the move for what restarts.
+// and read (certManagerImpact); the others say what the chart's Application move does and what it restarts
+// (thirdPartyRestarts, from upstream's documents and source, not from a lab), or name the release notes of the move for that.
 func thirdPartyImpact(c *Component) string {
 	if c.Chart.Name == "cert-manager" {
 		return certManagerImpact
 	}
+	restarts := thirdPartyRestarts[c.Chart.Name]
+	if restarts == "" {
+		restarts = "What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
+			"\"Third-party chart moves\")."
+	}
 	return c.Name + " moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and the chart's own rollout " +
-		"replaces the pods it changed. What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
-		"\"Third-party chart moves\"); the release read the pair's upgrade notes and compared the render before it listed the installed version in upgradeFrom. " +
-		"No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. " +
-		"There is no way back: a platform does not go back to a BOM, and a third-party chart documents no downgrade."
+		"replaces the pods it changed. " + restarts + " The release read the pair's upgrade notes and compared the render before it listed the installed " +
+		"version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. " +
+		"There is no way back: a platform does not go back to a BOM."
 }
 
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.
@@ -797,7 +880,12 @@ func Classify(from, to *BOM) []PlanChange {
 		case f.Chart.Version == t.Chart.Version:
 			refuse(t, f.Chart.Digest, t.Chart.Digest, "the same chart version with another digest: a published chart version does not change")
 		case !slices.Contains(t.UpgradeFrom, f.Chart.Version):
-			refuse(t, f.Chart.Version, t.Chart.Version, fmt.Sprintf("version %s is not in upgradeFrom of %s: the release did not check this move", f.Chart.Version, t.Chart.Version))
+			why := fmt.Sprintf("version %s is not in upgradeFrom of %s: the release did not check this move", f.Chart.Version, t.Chart.Version)
+			if len(t.UpgradeFrom) > 0 {
+				why += ". It checked the move from " + strings.Join(t.UpgradeFrom, ", ") + ": first finish an upgrade to a release that pins " +
+					"such a version, with that release's build, then start this one"
+			}
+			refuse(t, f.Chart.Version, t.Chart.Version, why)
 		default:
 			wave := t.Wave
 			c := PlanChange{Cluster: t.Cluster, Name: t.Name, From: f.Chart.Version, To: t.Chart.Version, Class: ClassChart, Stage: stageSeedPlatform, Wave: &wave,

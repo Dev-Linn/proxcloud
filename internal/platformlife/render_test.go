@@ -265,7 +265,8 @@ func TestApplicationsFollowTheContract(t *testing.T) {
 		if src["targetRevision"] != c.Chart.Version || dst["namespace"] != c.Namespace {
 			t.Errorf("%s: %v in %v, want the BOM's %s in %s", name, src["targetRevision"], dst["namespace"], c.Chart.Version, c.Namespace)
 		}
-		if p := sync["automated"].(map[string]any)["prune"]; p != !c.Stateful {
+		// kamaji-crds is stateless and still never pruned: a pruned TenantControlPlane CRD deletes every tenant's control plane.
+		if p := sync["automated"].(map[string]any)["prune"]; p != (!c.Stateful && c.Name != "kamaji-crds") {
 			t.Errorf("%s: prune %v on a component with stateful %v", name, p, c.Stateful)
 		}
 		if !slices.Contains(sync["syncOptions"].([]any), any("CreateNamespace=true")) || sync["retry"] == nil {

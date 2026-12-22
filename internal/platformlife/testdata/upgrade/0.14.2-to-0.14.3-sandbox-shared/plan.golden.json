@@ -48,11 +48,11 @@
     {
       "cluster": "workload",
       "name": "barman-cloud",
-      "to": "0.8.1",
+      "to": "0.9.0",
       "class": "added",
       "stage": "workload-platform",
       "wave": 1,
-      "impact": "New in this release: the CloudNativePG barman-cloud backup plugin (plugin-barman-cloud 0.8.1) is applied in cnpg-system in its wave, with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."
+      "impact": "New in this release: the CloudNativePG barman-cloud backup plugin (plugin-barman-cloud 0.9.0) is applied in cnpg-system in its wave, with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."
     },
     {
       "cluster": "workload",

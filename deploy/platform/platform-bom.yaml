@@ -8,8 +8,8 @@
 #   the `digest` of that version in the repo's index.yaml (the sha256 of the .tgz).
 # - Third-party charts come from our chart mirror, ghcr.io/mutex-solutions/charts-mirror (docs/ci-release.md, "Chart
 #   mirror"; deploy/platform/charts-mirror.yaml names each chart's upstream source). The digest is the manifest digest
-#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.11.2-edge there (upstream publishes them
-#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.11.2-edge without a
+#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.12.4-edge there (upstream publishes them
+#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.12.4-edge without a
 #   value.
 # - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
 #   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither, and
@@ -53,8 +53,9 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
 # for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
 # of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
-# platform cluster cilium, cnpg, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may move, and only to a version
-# whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go, TestThirdPartyMoveRenders); a
+# platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may
+# move, and only to a version whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go,
+# TestThirdPartyMoveRenders); kamaji and kamaji-crds have one version, the CRDs in the earlier wave (Validate); a
 # values change in such a move needs a row in thirdPartyDeltas (plan.go); another third-party chart is refused
 # whatever it lists);
 # feature: the component is rendered only for an installation whose settings ask for it. A component marked
@@ -92,8 +93,8 @@ components:
     cluster: seed
     wave: 1
     namespace: cert-manager
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
-    upgradeFrom: ["v1.20.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
     values: {crds: {enabled: true}}  # = stage 40's Application (installer/playbooks/templates/apps-operators.yml.j2)
   - name: capi
     cluster: seed
@@ -112,14 +113,15 @@ components:
     cluster: workload
     wave: 0
     namespace: kube-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.18.16, digest: "sha256:d588295d0f5c6475f140a05da585a5749f992a63493b008ed89535c7f33e2533"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.19.12, digest: "sha256:f0abb789720fe77924a993e60b1cd2e1784c078019c6a8d984f582dd28652f15"}
+    upgradeFrom: ["1.18.16"]
     group: all
   - name: cert-manager
     cluster: workload
     wave: 1
     namespace: cert-manager
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.3, digest: "sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600"}
-    upgradeFrom: ["v1.20.2"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
     group: system
   - name: metallb
     cluster: workload
@@ -137,19 +139,22 @@ components:
     cluster: workload
     wave: 1
     namespace: cnpg-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cloudnative-pg, version: 0.29.1, digest: "sha256:c277b3a44b013c292eb655de9a8d814c47d8fe181fb8077c353d0b830d098c60"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cloudnative-pg, version: 0.29.2, digest: "sha256:142d21201f4de6e7daded11bcd8688589480a2d803a176dd1fd6449760ce1935"}
+    upgradeFrom: ["0.29.1"]
     group: system
-  - name: barman-cloud            # mirrored by charts-mirror-v3 (run 50485732454)
+  - name: barman-cloud
     cluster: workload
     wave: 1
     namespace: cnpg-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.8.1, digest: "sha256:7421977ecd9984f2e7a6fb000f27012a776504b328ead1709a9aebc0138c0080"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.9.0, digest: "sha256:d091528cff3da604709c15f7dadfcfc664427777ecb0db2359a1687a11e2bab8"}
+    upgradeFrom: ["0.8.1"]
     group: system
   - name: proxmox-csi
     cluster: workload
     wave: 1
     namespace: csi-proxmox
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.15, digest: "sha256:a9d68723c59ce27b950c9e6d893cdd5eb9ee29660c5c5a0d81617cc65ba7fb4b"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.17, digest: "sha256:a9618044f1fea015f72d1ff82935be45a54ed23dd39cd291e3dd411a367d4239"}
+    upgradeFrom: ["0.5.15"]
     group: system                  # the node DaemonSet tolerates every group
     stateful: true
   - name: capi-tenant
@@ -163,15 +168,28 @@ components:
     cluster: workload
     wave: 2
     namespace: kamaji-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.11.2-edge, digest: "sha256:531a9658a00432f9c8f679e66dcdbeb07145b6ae9ac217ff469b3eb3714182f8"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.12.4-edge, digest: "sha256:5547af2ef4f2f1bfddb9ba20f7a12ada792c4b62b698a4a61078ff6a72de8c7d"}
+    upgradeFrom: ["26.11.2-edge"]
     group: kamaji
   - name: kamaji-etcd
     cluster: workload
     wave: 2
     namespace: kamaji-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-etcd, version: 0.18.1, digest: "sha256:0c39f8c902a757e12bbd91284950a4405677690ed9a246e0a62323eb6cf7cb30"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-etcd, version: 0.19.0, digest: "sha256:6fbb2fba37f3b99e26418995cc7b68f54c292f6072f629255c92d2b4dbe5cae2"}
+    upgradeFrom: ["0.18.1"]
     group: kamaji
     stateful: true
+    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go); image.tag = kamaji_etcd_image of versions.yml
+      # The etcd server: the chart ships 3.6.12, and etcd's RBAC is what separates the tenants. The chart has no digest
+      # field; it writes <repository>:<tag>, so the tag carries the digest. The chart's version label still says 3.6.12.
+      image: {repository: quay.io/coreos/etcd, tag: "v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"}
+      datastore:
+        defragmentation:           # Kamaji's CronJob; the one member answers nobody while it runs, so only when it pays
+          schedule: "0 3 * * 0"
+          timeZone: Etc/UTC
+          # At least 200 MiB to win, and room on the volume (its size is the quota) for the copy etcd writes.
+          rule: "dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9"
+          image: "ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5"
   - name: objectstore              # tenant RustFS store, only with spec.objectStore (feature objectstore); chart from upstream until the chart mirror serves rustfs, then pin by mirror digest
     cluster: workload
     wave: 2
@@ -192,8 +210,13 @@ components:
     cluster: workload
     wave: 3
     namespace: kamaji-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.11.2-edge, digest: "sha256:540660d51e0f343a2d570c4f8e542915a8a31a2e0f24f08dfc5acc7d6455c8f7"}
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.4-edge, digest: "sha256:6663c158cedfe6ee46677db63ba29845d1ebe70c6397eb1e3b37f83e265faecf"}
+    upgradeFrom: ["26.11.2-edge"]
     group: kamaji
+    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go)
+      # The chart's own limits (200m, 100Mi) restart the controller in a loop once a tenant cluster exists (#1094).
+      resources: {limits: {cpu: "1", memory: 512Mi}, requests: {cpu: 100m, memory: 128Mi}}
+      telemetry: {disabled: true}  # the chart reports to telemetry.clastix.io unless told not to
   - name: platform                 # provider RBAC, tenant AppProjects, locked default project, MetalLB pool, repo entry
     cluster: workload
     wave: 3

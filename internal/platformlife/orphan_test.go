@@ -311,8 +311,8 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 
 // The carry branch of TestRollTowardAKeptCandidateGoesOn, which no kept BOM exercises while none has this build's
 // Kubernetes pins (the last kept one on 1.36.6 is 0.15.3): a kept later BOM (0.16.0-rc.1, this build's pins kept in
-// place of 0.15.3-rc.1) and a release of this BOM (0.16.0) whose move from 0.10.0 moves no cert-manager row (0.10.0
-// here pins v1.21.3 already). An installation of 0.10.0 in a roll toward the kept later BOM is carried to this build.
+// place of 0.15.3-rc.1) and a release of this BOM (0.16.0) whose move from 0.10.0 moves no third-party chart (0.10.0
+// here pins this build's already). An installation of 0.10.0 in a roll toward the kept later BOM is carried to this build.
 func TestRollTowardALaterKeptBOMCarriesToThisBuild(t *testing.T) {
 	cur, err := Current()
 	if err != nil {
@@ -327,13 +327,7 @@ func TestRollTowardALaterKeptBOMCarriesToThisBuild(t *testing.T) {
 		t.Fatal("no previous BOM 0.10.0")
 	}
 	fromB := copyBOM(prev[i].BOM)
-	curCM := comp(t, cur.BOM, ClusterSeed, "cert-manager").Chart
-	for k := range fromB.Components {
-		if fromB.Components[k].Name == "cert-manager" {
-			fromB.Components[k].Chart = curCM
-			fromB.Components[k].UpgradeFrom = []string{"v1.20.2"}
-		}
-	}
+	takeThirdParty(fromB, cur.BOM)
 	from := Embedded{SHA256: prev[i].SHA256, BOM: fromB}
 	overridePrevious(t, "0.10.0", from)
 	midB := copyBOM(cur.BOM)
