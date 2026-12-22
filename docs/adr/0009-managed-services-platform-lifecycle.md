@@ -2,18 +2,21 @@
 
 ## Status
 
-Accepted, as amended on 2026-11-15 (owner decisions of 2026-11-14 and 2026-11-15) and
+Accepted, as amended on 2026-11-15 (owner decisions of 2026-11-14 and 2026-11-15),
 2026-12-18 (the owner decision of 2026-12-04 behind
-[A11](#a11-optional-stateful-platform-components)).
+[A11](#a11-optional-stateful-platform-components)) and 2026-12-22 (the owner decisions of
+2026-12-21 behind [A12](#a12-database-engines-as-optional-platform-components)).
 The review that merges the amendments is the owner's sign-off. The platform ships since
 v0.8.0 (`docs/managed-services.md`); not every rule in the Decision is implemented yet,
-and [A11](#a11-optional-stateful-platform-components) states which of its rules are
-enforced in this build.
+and [A11](#a11-optional-stateful-platform-components) and
+[A12](#a12-database-engines-as-optional-platform-components) state which of their rules
+are enforced in this build.
 
 The Decision below is the proposal of 2026-11-14, kept as written. Where an amendment
 changes a section, the section ends with a note, and
 [Amendments (2026-11-15)](#amendments-2026-11-15) holds the decision in force, with the
-later [Amendments (2026-12-18)](#amendments-2026-12-18) on top of it.
+later [Amendments (2026-12-18)](#amendments-2026-12-18) and
+[Amendments (2026-12-22)](#amendments-2026-12-22) on top of it.
 
 ## Context
 
@@ -109,9 +112,11 @@ end on a lab before its tag is pushed.
 
 *Amended: digests of charts in HTTP repositories, verification by CI, development BOMs
 ([A6](#a6-chart-digests-verified-by-ci-until-a-mirror-exists)); a `feature` names one of a
-closed list (`sandbox`, `objectstore`), and `BOM.Validate` checks the placement, chart source
-and `stateful` flag of each feature's components
-([A11](#a11-optional-stateful-platform-components)).*
+closed list (`sandbox`, `objectstore`, and since 2026-12-22 `db-mariadb`, `db-mysql`,
+`db-valkey`), and `BOM.Validate` checks the placement, chart source and `stateful` flag of
+each feature's components
+([A11](#a11-optional-stateful-platform-components),
+[A12](#a12-database-engines-as-optional-platform-components)).*
 
 ### Delivery: Helm through ArgoCD
 
@@ -510,7 +515,9 @@ records a new component of our own chart marked with a feature as an added row,
 rendered only when the settings ask, while refusing any other added component. The
 closed feature list is `sandbox` and
 `objectstore`, and `Validate` refuses any component with a feature outside it. A later
-feature extends the list only through a release, never through a BOM.
+feature extends the list only through a release, never through a BOM. (Extended on
+2026-12-22 by [A12](#a12-database-engines-as-optional-platform-components) with
+`db-mariadb`, `db-mysql` and `db-valkey`.)
 
 What `Validate` enforces, per feature rather than per `stateful` flag:
 
@@ -611,6 +618,180 @@ capacity (#953), pending and bound store claims (#955, #956) and the claim-journ
 `sandbox`. No installation can select `objectstore` from the shipped BOM, and the store's
 provisioning run path, its admin settings and its Check rows ship with the release that
 offers object storage.
+
+## Amendments (2026-12-22)
+
+The owner decided A12 on 2026-12-21 as the lifecycle rule for the database engines
+beyond PostgreSQL. As for A11, what the amendment states is what the release that
+implements it enforces; a part that ships later says so. Everything else above stands.
+
+### A12. Database engines as optional platform components
+
+**Change.** Database engines beyond PostgreSQL — FerretDB, MariaDB, MySQL (Percona
+Server) and Valkey (beta) — are offered as optional components of the platform, not as
+part of the database chart's assumptions. The closed feature list of
+[A11](#a11-optional-stateful-platform-components) gains three names: `db-mariadb`,
+`db-mysql` and `db-valkey`. Each is the engine's operator component, installed by Argo
+CD on the workload cluster from the BOM like every other component:
+
+- **One feature per operator.** `db-mariadb` (chart `mariadb-operator`), `db-mysql`
+  (chart `ps-operator`, the Percona Operator for MySQL) and `db-valkey` (chart
+  `valkey-operator`). FerretDB has no operator component and no feature: its frontend is
+  a plain Deployment the `database-cluster` chart renders over a CloudNativePG backend,
+  which the BOM already carries, so offering FerretDB is a catalog setting only.
+- **Placement.** Operator components run on the `dbaas` node group, in the namespaces
+  the `database-cluster` chart's per-database NetworkPolicy allowlists
+  (`mariadb-operator`, `ps-operator`, `valkey-operator-system`; an operator installed
+  elsewhere is silently cut off from the database pods it manages). They are not
+  `stateful: true`: they hold no data of their own, so Argo CD prune stays on; the
+  databases they manage are tenant resources with their own state.
+- **Charts.** All three are third-party charts taken through the chart mirror
+  (`ghcr.io/mutex-solutions/charts-mirror`), pinned like every mirror chart:
+  `mariadb-operator`, `ps-operator` (the Percona chart repository) and
+  `valkey-operator` (chart repository `https://valkey.io/valkey-helm/`, repository
+  `valkey-io/valkey-helm`, whose `valkey-operator` chart is what
+  `deploy/charts/database-cluster/templates/valkey/valkey.yaml` already targets; the
+  operator repository `valkey-io/valkey-operator` ships no chart). The `valkey-helm`
+  repository is licensed BSD-3-Clause at its root, and the mirror refuses a manifest
+  entry whose `licence` is not Apache-2.0 or MIT (`LICENCES` in
+  `.github/scripts/charts_mirror.py`, `docs/ci-release.md` "Licences of the mirrored
+  charts", the manifest header). So the decision includes extending the mirror's
+  licence rule to BSD-3-Clause (a permissive licence that allows redistribution of the
+  unchanged chart) in the same pull request that adds the `valkey-operator` manifest
+  row: `LICENCES`, the manifest header and the licence table of `docs/ci-release.md`
+  change together, and the row carries `licence: BSD-3-Clause`. The Valkey engine stays
+  behind the catalog's beta gate (`EngineOffer.Beta` with `BetaAck` on create).
+- **Selection.** The installation's database engine setting (`Spec.Databases`) selects
+  which engines an installation offers; `BOM.For` keeps an engine's operator component
+  only when its feature is selected, and `ProviderBodies` writes the databases
+  provider's engine catalog from the same setting. PostgreSQL is always offered.
+- **Upgrade class.** In an upgrade, an operator component a release adds is recorded
+  with class `added`, rendered only on an installation whose settings ask for its engine
+  (the `Classify` feature-add path extended to third-party operator charts); for every
+  other installation it changes nothing. Later versions of an operator chart move only
+  through the allow-listed third-party chart move of a release that lists the old
+  version in `upgradeFrom` — never through a values or BOM edit on a site. A component is
+  never dropped by an upgrade.
+
+**Mirror rule.** The chart mirror's manifest (`deploy/platform/charts-mirror.yaml`) and
+`test_charts_mirror.py` keep the mirror in step with the BOM in both directions: every
+third-party chart the BOM uses needs a manifest entry, whether the BOM pins it from the
+mirror or from its upstream repository (`https://`, as `rustfs` does today), and no
+manifest entry may name a chart the BOM does not use. A new database operator chart
+therefore follows the documented three-step procedure of `docs/ci-release.md`, "A new
+chart in the mirror":
+
+1. **Manifest pull request.** The PR that first uses the operator carries the chart's
+   manifest row (upstream `repo` and index `digest`) and, in the same change, pins the
+   BOM's operator component to the chart's upstream repository and index digest. No
+   manifest row is added ahead of the BOM that uses it: a row the BOM does not use fails
+   the mirror test. A mirror chart is never `pending`; the BOM holds the real upstream
+   pin until the mirror serves the chart.
+2. **Tag.** After the PR merges, an owner tags the merge commit on `main`
+   `charts-mirror-v<n>`; the run publishes the chart once to `ghcr.io/mutex-solutions/charts-mirror`
+   and records its manifest digest.
+3. **Pin pull request.** A follow-up PR moves the BOM's operator component to the mirror
+   repository with that manifest digest. The upgrade planner refuses a component whose
+   chart repository changes (`Classify` in `internal/platformlife/plan.go`: "the
+   component's ... chart source ... changed") and a same-version change of digest ("the
+   same chart version with another digest"). So the pin PR does not by itself reach a
+   site that installed the operator from the upstream pin: it reaches only installations
+   built after it unless the planner learns that move. The decision is that it does: the
+   release that carries the pin PR also adds an allow-listed upstream-to-mirror move to
+   `Classify` (an operator chart named in the allow-list, same chart name and version,
+   repository changed from its upstream to `ghcr.io/mutex-solutions/charts-mirror`, digest
+   changed to the mirror's manifest digest of that version — the same chart content,
+   checked by the release's chart comparison), and names it in the release notes like the
+   chart-version move. A site on the upstream pin then takes the operator from the mirror
+   on that upgrade; a site upgraded after the pin already has it.
+
+The same three steps apply to every database operator chart (the `valkey-operator` row
+only after the licence rule of the Charts bullet is extended), and the operator's version
+moves afterwards only as a new version of a mirrored chart (the allow-listed third-party
+chart move above).
+
+**Platform backups and the policy marker.** Every offered engine that can write to an
+S3-compatible store backs up to the platform's internal object store (the
+`objectstore-internal` component of [A11](#a11-optional-stateful-platform-components))
+when `spec.objectStore` is enabled, with the same per-project isolation PostgreSQL has:
+one versioned bucket per project (`<base>-<projectId>`), and a project backup user
+whose policy reaches only that project's bucket. The backup policy marker on a
+platform-managed database's Application becomes one generic marker
+`platform-db-v1` instead of the PostgreSQL-only `platform-postgresql-v1`. The platform
+accepts **both** markers as platform-managed: databases stamped with the old
+`platform-postgresql-v1` stay managed on restore-source checks, retention and schedule
+writes, and the console projection, exactly as before; the old marker is not rewritten
+on existing rows. The databases provider's backup gate (a platform-managed store on a
+PostgreSQL-only catalog) is lifted, and each engine's restore checks what its operator
+demands (a FerretDB source and target on the same FerretDB version — the same matched
+frontend/backend image pair, `engineVersion`; MariaDB point-in-time recovery only with
+more than one instance). Valkey has no object-store backup in this
+release and is offered without platform-managed backups.
+
+**Limits of the first offering.** MySQL (Percona Server) is offered with one instance
+under the operator's `unsafeFlags.mysqlSize` override (group replication wants three
+nodes), has no `MANAGE_ACCESS` (ps-operator serves no user/database CRDs), and restores
+in two phases (the chart creates the cluster, then applies a `PerconaServerMySQLRestore`
+against it). MariaDB restores point-in-time only with more than one instance. FerretDB
+restores from the same FerretDB version (its matched image pair). Valkey supports
+users-only `MANAGE_ACCESS` and no backup/restore. The price rules for every engine
+already exist in the seed.
+
+**Removing or disabling.** Unlike the object store, an engine is no stateful feature the
+platform itself holds data for: a save that turns an engine off is allowed when no
+database of that engine exists, and refused while one does. The refusal is checked at
+the installation save in the admin handlers against the databases known to the
+installation; a save that would switch off an engine with live databases is refused and
+the check row says which engine and how many databases keep it on. The save is not the
+only gate: the database engine catalog still offers the engine on the site until the
+apply renders the new provider body, so a database of that engine can be created after
+the save and before the operator is removed. The upgrade run therefore re-checks the same
+rule at apply start, in the plan, in preflight and in the run checkpoints, and fails
+with a blocking check row (engine and count) while any database of that engine exists,
+like the objectstore refusals of [A11](#a11-optional-stateful-platform-components);
+deleting an operator's Application or CRDs while a database of that engine exists would
+delete tenant data. Removing a database is the customer's action first. Once no database
+of the engine is left:
+
+- the run removes the operator's Application the way the sandbox and objectstore off
+  runs do (`sandbox_off.go`, `objectstore_off.go`): it patches the Argo CD resources
+  finalizer onto the Application, deletes it, and waits until Argo CD has deleted what
+  the Application deployed — an Application dropped from the render is not deleted by
+  itself, and without this step the operator would stay installed and self-healing on the
+  seed (with no resources finalizer, deleting an Application deletes nothing it made);
+  the run goes on to the remaining waves only when the Application is gone. The operator's
+  CRDs are removed with its release only when they namespace no live database, and never
+  while one exists; the run reports what it left behind.
+
+This off step, with its refusals, lands with the code that ships the engines.
+
+**Installer path.** The console-managed path is the only path on which the new engines
+ship. The installer (`60-register.yml`, `services-platform.sh`) keeps installing
+CloudNativePG and barman-cloud and registering the PostgreSQL-only engine catalog,
+unchanged; it installs no database operator beyond CloudNativePG and registers no catalog
+entry for another engine. The operator documentation says so, and an installer site
+that wants another engine is expected to be operated through the console path.
+
+**Why.** Every engine already has chart templates and price rules, but only
+CloudNativePG was in the BOM, so a console site could neither install, upgrade nor
+observe the other operators: hand-installed operators were outside the upgrade plan and
+outside the preflight. Making each operator an optional BOM component brings them under
+the same selection, upgrade, health and backup rules as the rest of the platform, and
+keeps a site without a particular engine from running its operator. One generic backup
+marker serves every platform-backed engine; accepting the old marker keeps
+already-stamped PostgreSQL databases managed across the release. The refusal to switch
+off an engine with live databases is the data-loss rule of A11 applied to engine
+operators, without the "delete the data" approval: engine data is tenant data removed
+one database at a time.
+
+**What ships.** The decision and the three feature names are recorded here; the BOM
+components, the `Spec.Databases` setting, the provider catalog, the generic backup marker,
+the save-time and run-time refusals and the operator off step ship with the release that
+offers the engines, as the BOM rows and code that pin each operator, the mirror licence
+rule extension and manifest row, the pin PRs that publish the third-party charts, the
+planner's upstream-to-mirror move for the pin PR, the backup changes and the admin
+settings land. Until that release the shipped BOM declares none of `db-mariadb`,
+`db-mysql`, `db-valkey` and the installer path is as above.
 
 ## Open points for the implementation
 
