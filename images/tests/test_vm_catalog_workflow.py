@@ -19,7 +19,7 @@ HEAD, BODY = TEXT.split("\njobs:\n", 1)
 # The file without its comments, which name what it must never hold.
 CODE = "".join(line for line in TEXT.splitlines(True) if not line.lstrip().startswith("#"))
 CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2"
-ORAS = "oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4"
+ORAS = "oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5"
 ATTESTATION = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
 GUARD = "github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'"
 PUBLISH = "steps.build.outputs.publish == 'true'"

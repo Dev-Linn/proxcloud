@@ -23,7 +23,7 @@ JOBS = dict(zip(re.findall(r"^  ([a-z-]+):$", BODY, flags=re.M), re.split(r"^  [
 EXPORT, PUBLISH, ATTEST, VERIFY, REFRESH = (JOBS[name] for name in ("export", "publish", "attest", "verify", "catalog-refresh"))
 CHECKOUT = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2"
 UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
-ORAS = "oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4"
+ORAS = "oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5"
 # The whole step. setup-oras v2.0.4 sends the job token with the download of the ORAS CLI unless the input is empty.
 ORAS_STEP = ("uses: " + ORAS + "\n        with:\n          version: 1.3.0\n"
              "          # Since v2.0.4 the action sends the job token with the download of the ORAS CLI unless told not to.\n"
