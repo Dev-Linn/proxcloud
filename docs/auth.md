@@ -485,6 +485,7 @@ vary by auth), but no credential is required.
 | Path | Why |
 |------|-----|
 | `/error` | Error rendering |
+| `/livez` | Liveness target of the API port (`cmd/api/main.go`); static `ok` |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
 | `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
@@ -495,7 +496,7 @@ vary by auth), but no credential is required.
 
 | Prefix | Why |
 |--------|-----|
-| `/openapi.json` | OpenAPI stub (no paths); liveness target |
+| `/openapi.json` | OpenAPI 3.1 document of the customer API |
 | `/mcp` | MCP endpoint (the MCP handler runs its own dual-scheme gate) |
 | `/api/v1/auth/` | Login / auth callbacks (owned by the IdP flow, not bearer-protected) |
 | `/api/v1/download/` | Signed download links (the token in the URL is the auth) |

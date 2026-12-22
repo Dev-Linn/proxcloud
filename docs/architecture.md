@@ -162,7 +162,7 @@ flowchart LR
     MUX --> API["/api/v1/*"]
     MUX --> ADM["/admin-api/v1/*"]
     MUX --> MCP["/mcp"]
-    MUX --> DOCS["/openapi.json"]
+    MUX --> DOCS["/openapi.json, /livez"]
 ```
 
 - **RequestID / Recoverer** — chi built-ins: correlation id + panic-to-500.
@@ -196,7 +196,7 @@ flowchart LR
 
 **Public-path whitelist** (`pkg/auth`, `IsPublic`): exact paths (`/error`,
 `/api/v1/platform-configuration/default`, the billing config country/currency
-lists, the RFC 9728 resource-metadata doc) and prefixes (`/openapi.json`, `/mcp`,
+lists, the RFC 9728 resource-metadata doc, `/livez`) and prefixes (`/openapi.json`, `/mcp`,
 `/api/v1/auth/`, `/api/v1/download/`, `/api/v1/nocloud/`, `/api/v1/console/`,
 `/api/v1/callbacks/`, `/api/v1/admin/onboarding/`, `/api/v1/internal/sandboxes/`,
 `/api/v1/internal/functions/`, `/e2b/`). These authenticate by their own scheme rather than a bearer the gate
@@ -230,7 +230,7 @@ A second signal ends the wait at once. Before this order the process gave everyt
 ### Management router (`:8081`)
 
 A plain `net/http.ServeMux`: `GET /actuator/health` (liveness: 503 `DOWN` when the API port does not answer a
-request for `/openapi.json` from inside the pod on a new connection; `UP` while the pod drains, when that port is
+request for `/livez` from inside the pod on a new connection; `UP` while the pod drains, when that port is
 closed on purpose),
 `GET /actuator/health/readiness` (PostgreSQL; no broker health dependency),
 `GET /actuator/info`, a build probe, the billing-service callbacks (when a shared

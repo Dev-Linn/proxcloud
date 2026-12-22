@@ -1596,7 +1596,7 @@ func run() error {
 		health.Checker{Name: "durableJobsPrimary", Check: func(ctx context.Context) error { return pgdoc.RequirePrimary(ctx, pg.Pool) }})
 	// The probes reach the management port; liveness asks the API port too, so an API that stopped answering is
 	// restarted. A static route: no database, no authentication.
-	h.Live(health.Checker{Name: "api", Check: health.Answers(fmt.Sprintf("http://127.0.0.1:%d/openapi.json", cfg.Server.Port))})
+	h.Live(health.Checker{Name: "api", Check: health.Answers(fmt.Sprintf("http://127.0.0.1:%d/livez", cfg.Server.Port))})
 
 	// CORS allowed origins for the browser FE → api cross-origin calls (the UI + admin SPAs run
 	// on different subdomains). Derived from the self UI/admin URLs (origin only — strip path) +

@@ -166,11 +166,10 @@ func AppRouter(log *slog.Logger, corsOrigins []string, authn *auth.Authenticator
 	// E2B-compatible sandbox API (X-API-Key = a project sandbox API key; public in pkg/auth).
 	r.Route("/e2b", projectH.E2BRoutes)
 
-	// OpenAPI stub (public) so the /openapi.json ingress path resolves.
-	r.Get("/openapi.json", func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"openapi":"3.0.1","info":{"title":"proxcloud-api (go)","version":"1.0"},"paths":{}}`))
-	})
+	// OpenAPI 3.1 document of the customer API (public).
+	r.Get("/openapi.json", serveOpenAPI)
+	// Liveness target for the management probe (public, static).
+	r.Get("/livez", livez)
 
 	// MCP endpoint (/mcp) + RFC 9728 resource metadata. The mcp handler does its
 	// own dual-scheme gate (both paths are public-listed for Enforce); tool calls

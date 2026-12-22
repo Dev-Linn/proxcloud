@@ -294,7 +294,7 @@ flowchart LR
 
 | Component | Path | Responsibility | Status |
 |---|---|---|---|
-| Routers | `internal/server/server.go` | App router (`:8080`) and management router (`:8081`). | Implemented |
+| Routers | `internal/server/server.go` | App router (`:8080`) and management router (`:8081`); `openapi.go` + `openapi.json` serve the customer API's OpenAPI document at `/openapi.json` (`TestOpenAPIParity` holds it to the router) and the liveness target `/livez`. | Implemented |
 | Admin | `internal/platform/admin/` | All operator routes: users, organizations, projects, providers, price plans, billing config, transactions, integrations, admin roles, HMAC keys, audit. | Implemented |
 | External services | `internal/platform/externalservice/` (`externalservice.go`, `proxmox.go`, `kamaji.go`, `dbaas.go`, `sandbox.go`, `service.go`, `repo.go`) | Provider records (Proxmox, Ceph S3, Kamaji, DBaaS, sandbox) with encrypted secrets. A `sandbox` row may be stored DISABLED at any time; create or update leaving it live answers 409 unless its release gates hold (`admin/sandboxprovider.go`, `POST /admin/service/{id}/sandbox/release-check`). | Implemented |
 | Platform config | `internal/platform/platformconfig/` | Branding, regions, login and provisioning settings; `hiddenServices` hides managed services from every tenant menu. | Implemented |

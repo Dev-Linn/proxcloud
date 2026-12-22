@@ -4,8 +4,15 @@ This is an orientation and conventions doc for contributors — not an exhaustiv
 endpoint reference. The admin console's docs (`/docs/reference/overview`, and the MCP
 tool reference at `/docs/reference/mcp-server`) are hand-written markdown pages
 (`web/admin/src/docs/content`); the route source (`internal/server/server.go` and each
-package's `Routes`) is the authority. `/openapi.json` is a stub with no paths; the E2B
-API publishes its own document at `/e2b/openapi.json`.
+package's `Routes`) is the authority. `/openapi.json` serves the embedded OpenAPI 3.1
+document of the customer API (`internal/server/openapi.json`, `internal/server/openapi.go`):
+every route registered under `/api/v1` except the operator `/api/v1/admin/**` routes and
+the provider callbacks under `/api/v1/internal/**`. Each operation currently carries its
+method, path, path parameters and envelope-level answers; request and response shapes are
+added per area. `TestOpenAPIParity` fails when a registered customer route is missing from
+the document or the document names a route the router does not have (`go test
+./internal/server -run TestOpenAPIParity -update` adds or drops operations). The E2B API
+publishes its own document at `/e2b/openapi.json`.
 
 ProxCloud exposes three HTTP surfaces, all mounted on the same router
 (`internal/server/server.go`):
