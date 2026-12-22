@@ -250,7 +250,7 @@ E2B's shape: `{"code": <http status>, "message": "…"}`.
 | 401 | missing, bad or revoked key |
 | 403 | the key's creator can no longer manage sandboxes in the project; billing profile suspended; sandboxes not enabled for the project; managed saved-lifecycle/AutoPause/AutoResume capability hold |
 | 404 | unknown sandbox or template, a sandbox of another project, an endpoint that is not served |
-| 409 | the project is DISABLED or being deleted |
+| 409 | the project is DISABLED or being deleted; a create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now (the message names the shortfall; see [managed-sandbox.md](managed-sandbox.md#31-the-native-api)) |
 | 429 | the project's sandbox quota |
 | 503 | the provider is DISABLED, a release gate does not hold, the location does not run envd, the cluster is unreachable, or the sandbox did not start in time |
 

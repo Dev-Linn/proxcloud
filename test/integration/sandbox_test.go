@@ -49,6 +49,8 @@ type sbxCluster struct {
 	// noBuildNamespace makes a list of pods in the build namespace answer as a managed platform's cluster does: its
 	// sandbox chart makes no such namespace, and the portal's identity holds no right outside the namespaces it bound.
 	noBuildNamespace bool
+	// nodes replaces the one roomy node ListNodes answers (nil = the default), for the capacity tests.
+	nodes []map[string]any
 }
 
 func newSbxCluster() *sbxCluster {
@@ -92,6 +94,25 @@ func (c *sbxCluster) ListPods(_ context.Context, ns, _ string) ([]map[string]any
 		return nil, &kamajik8s.APIError{Status: http.StatusForbidden, Message: `pods is forbidden: User "system:serviceaccount:sandbox-system:proxcloud-sandbox" cannot list resource "pods" in API group "" in the namespace "sbx-build"`}
 	}
 	return nil, nil
+}
+
+// ListPodsAllNamespaces answers no pods: the in-memory cluster keeps none, so the create-time fit
+// check counts only the nodes' allocatable CPU and memory.
+func (c *sbxCluster) ListPodsAllNamespaces(context.Context, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+// ListNodes answers one Ready node with room for the tests' sandboxes (the default limits allow 8 CPU
+// and 32 GiB), so the create-time capacity check lets every create through; a test may set nodes instead.
+func (c *sbxCluster) ListNodes(context.Context) ([]map[string]any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.nodes != nil {
+		return c.nodes, nil
+	}
+	return []map[string]any{{"metadata": map[string]any{"name": "sbx-node-1"}, "status": map[string]any{
+		"allocatable": map[string]any{"cpu": "8", "memory": "32Gi"},
+		"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}}}}}, nil
 }
 func (c *sbxCluster) ApplyCR(_ context.Context, _, _, plural string, obj map[string]any) error {
 	if plural != sandbox.CRPlural {

@@ -32,7 +32,23 @@ type fakeAPI struct {
 }
 
 func newFake() *fakeAPI {
-	return &fakeAPI{namespaces: map[string]map[string]string{}, quotas: map[string]map[string]any{}, crs: map[string]map[string]any{}, core: map[string]map[string]any{}, secrets: map[string]map[string][]byte{}}
+	f := &fakeAPI{namespaces: map[string]map[string]string{}, quotas: map[string]map[string]any{}, crs: map[string]map[string]any{}, core: map[string]map[string]any{}, secrets: map[string]map[string][]byte{}}
+	// One ready sandbox node with room for an ordinary sandbox, so a create passes the fit check.
+	f.nodes = []map[string]any{cpuNode("n1", 8, 16, true)}
+	return f
+}
+
+// cpuNode is a ready (or not) sandbox node with the given allocatable CPU cores and memory GiB.
+func cpuNode(name string, cpu, memGiB int, ready bool) map[string]any {
+	status := "False"
+	if ready {
+		status = "True"
+	}
+	return map[string]any{
+		"metadata": map[string]any{"name": name},
+		"status": map[string]any{"allocatable": map[string]any{"cpu": strconv.Itoa(cpu), "memory": strconv.Itoa(memGiB) + "Gi"},
+			"conditions": []any{map[string]any{"type": "Ready", "status": status}}},
+	}
 }
 
 func (f *fakeAPI) ApplyCore(_ context.Context, plural string, obj map[string]any) error {
@@ -320,7 +336,7 @@ func gpuNode(name, model string, gpus int, ready bool) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "labels": map[string]any{LabelGPU: model}},
 		"spec":     map[string]any{"taints": []any{map[string]any{"key": ResourceGPU, "effect": "NoSchedule"}}},
-		"status": map[string]any{"allocatable": map[string]any{ResourceGPU: strconv.Itoa(gpus)},
+		"status": map[string]any{"allocatable": map[string]any{ResourceGPU: strconv.Itoa(gpus), "cpu": "8", "memory": "32Gi"},
 			"conditions": []any{map[string]any{"type": "Ready", "status": status}}},
 	}
 }

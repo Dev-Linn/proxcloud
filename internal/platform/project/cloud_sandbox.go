@@ -216,7 +216,7 @@ func sandboxHTTPError(err error) (status int, msg string, ok bool) {
 		return http.StatusServiceUnavailable, "sandbox operation did not finish before its deadline", true
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
 		return http.StatusTooManyRequests, err.Error(), true
-	case errors.Is(err, sandbox.ErrNoGPUCapacity):
+	case errors.Is(err, sandbox.ErrNoGPUCapacity), errors.Is(err, sandbox.ErrNoCapacity):
 		return http.StatusConflict, err.Error(), true
 	case errors.Is(err, sandbox.ErrNotFound):
 		return http.StatusNotFound, "sandbox not found", true
@@ -333,6 +333,11 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 	caller := spec
 	frozen := sandbox.CloneCreateSpec(*spec)
 	spec = &frozen
+	// The advisory capacity check runs before any runtime pin is committed: a request that cannot
+	// fit refuses with 409 and leaves no owner, pin or hold behind. The scheduler stays the authority.
+	if err := ss.CheckCapacity(ctx, spec); err != nil {
+		return nil, err
+	}
 	owner, pinStore, err := h.prepareRuntimeCreate(ctx, proj, es, ss, spec)
 	caller.ID = spec.ID
 	if err != nil {

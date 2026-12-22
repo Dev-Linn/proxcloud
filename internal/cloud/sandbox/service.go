@@ -364,9 +364,6 @@ func (s *Service) CreateSandbox(ctx context.Context, spec *Spec) (map[string]any
 		if held+spec.GPUs() > l.MaxConcurrentGPUs {
 			return nil, fmt.Errorf("%w: at most %d GPUs may be held at once (%d in use)", ErrQuotaExceeded, l.MaxConcurrentGPUs, held)
 		}
-		if err := s.checkGPUCapacity(ctx, spec.GPU); err != nil {
-			return nil, err
-		}
 	}
 	shutdown, err := ShutdownTimeFor(s.cfg, s.now(), spec.TimeoutSeconds)
 	if err != nil {

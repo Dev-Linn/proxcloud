@@ -119,6 +119,17 @@ tenant `userData` with its own `users` list wins, as for every other login user.
 exposed to brute force: prefer a normal user (it gets `sudo`). The console shows a warning when the username is
 `root`.
 
+### A sandbox create that does not fit answers `409`
+
+`POST /api/v1/project/{id}/cloud` with `"type": "SANDBOX"` checks the free capacity of the sandbox cluster before it
+writes anything: a GPU, CPU or memory request that no eligible sandbox node can take right now is refused at once
+with `409` and a message naming the shortfall, for example `not enough free capacity: 8 CPU and 16 GiB requested; the
+most free on one sandbox node is 4 CPU and 8 GiB`, or `not enough free GPUs: …`. The check is advisory (concurrent
+creates may all pass; the scheduler stays the authority) and is skipped when the cluster's Nodes or Pods cannot be
+read, in which case the sandbox waits as `Pending` and the create answers `503` if it does not start in time. The
+E2B-compatible create (`POST /e2b/sandboxes`) answers the same `409`; the node eligibility rules and details are in
+[managed-sandbox.md](managed-sandbox.md#31-the-native-api).
+
 ### Pagination
 
 Two paging shapes coexist under the `paging` field:

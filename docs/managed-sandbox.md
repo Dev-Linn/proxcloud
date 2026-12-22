@@ -293,7 +293,8 @@ Not tested here: Zot reloading `accessControl`, nvproxy on Pascal.
 
 - A sandbox that does not fit stays `Ready=False` with reason `DependenciesNotReady` and a `Pending` pod (`Insufficient
   cpu`), indefinitely. EE's create waits 50 s and answers 503; the capacity check before create (EE `capacity.go`) is
-  what turns that into a clear answer, so it ports with SB1.
+  what turns that into a clear answer, so it ports with SB1. SB1 ported the GPU pool check alone; the CPU and memory
+  fit check was added later (#1042, section 3.1).
 - System pods take 1.3 vCPU of requests on a 2 vCPU worker (Cilium, CoreDNS ×2, konnectivity, MetalLB, agent-sandbox,
   node-setup), so one 1 vCPU sandbox filled it. Size sandbox workers well above 2 vCPU, or keep system pods on the
   `sandbox-system` group.
@@ -700,7 +701,7 @@ On the project cloud routes (`/api/v1/project/{id}/...`), for a project attached
 
 | Call | What |
 |---|---|
-| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
+| `POST /cloud` `{type: SANDBOX, data: {template, name?, cpu?, memoryGiB?, timeoutSeconds?, gpu?, env?, metadata?, network?, allowPublicTraffic?}}` | Create. A create that names no service goes to the project's first enabled sandbox provider. The call waits until the sandbox is Ready and answers 200 with the row (`RUNNING`); one that does not become ready in time is a 503 (below). A create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now is refused at once with 409, naming the shortfall, and writes nothing (below). `cpu`, `memoryGiB` and `timeoutSeconds` left out take the template's size and the provider's default timeout; an explicit 0 is refused (400). `allowPublicTraffic` defaults to true: whoever knows the host name `<port>-<id>.<domain>` reaches the sandbox's ports (the id is 64 random bits); with `false` every application port asks for the traffic token of `GET_ACCESS` (section 4.1) |
 | `POST /resource?type=SANDBOX` | List, read through the cluster (a sandbox goes `RUNNING` in seconds and ends at its time limit) |
 | `DELETE /cloud/{id}` | Delete the Sandbox CR (its pod goes with it); the row ends now (`DELETED` with its end) and the next read archives it |
 | `POST /cloud/{id}/action` `EXEC {cmd \| command[], stdin?, timeoutSeconds?}` | Run one command and wait: `{stdout, stderr, exitCode, truncated}`. At the timeout (default 60 s, at most 600) the call answers 504; on a sandbox runtime that has `sandbox-init -exec` the command and its process group are killed first; a process that left the group (`setsid`, `setpgid`, for example a command under `timeout` in a shell line) is not. `errors.details` holds what the command wrote until then (below), except when a process that left the group holds the command's output: that call answers 504 5 s past the timeout with no `errors.details` |
@@ -744,10 +745,27 @@ not do:
 
 A DISABLED or deleting project cannot change rules (409): `SET_NETWORK` is not a read and lowers no usage.
 
-Errors: 409 for a DISABLED or deleting project, 403 for a SUSPENDED billing profile, 503 while the provider is
+Errors: 409 for a DISABLED or deleting project or a create the free capacity cannot fit (below), 403 for a SUSPENDED billing profile, 503 while the provider is
 `DISABLED` (what runs may finish: logs, delete), while a release gate does not hold or the cluster is unreachable, 429 over the project quota or the cluster ResourceQuota, 400 for a bad request,
 404 for a sandbox of another project (every action and delete needs a row the project owns, and the service checks
 the sandbox's project labels again).
+
+**Capacity before create (409).** Before any runtime pin is committed or the Sandbox CR is written, the create
+reads the cluster's Nodes and Pods and refuses with 409 what cannot be placed right now (a managed template create
+that cannot fit leaves no pin, owner or operator hold behind): a GPU request that fits no single node of its model
+(`not enough free GPUs: …`), and a CPU or memory request that fits no eligible sandbox node
+(`not enough free capacity: 8 CPU and 16 GiB requested; the most free on one sandbox node is 4 CPU and 8 GiB`, or
+`no sandbox nodes are available`). An eligible node is Ready, not cordoned, and tainted only with what a sandbox pod
+tolerates (`proxcloud.io/sandbox` through the RuntimeClass in shared mode, `nvidia.com/gpu` for a GPU sandbox); in
+shared mode it must also carry `node-restriction.kubernetes.io/proxcloud-node-group: sandbox`, and a GPU sandbox
+needs a node of its model (`node-restriction.kubernetes.io/proxcloud-gpu`). A node's free CPU and memory is its
+allocatable less the requests of the pods on it that are neither finished, terminating nor unschedulable. A node
+whose status reports no allocatable CPU or memory cannot be judged and is left out of the fit; when no eligible
+sandbox node can be judged (or the Nodes or Pods cannot be read), the check is skipped and the create goes on as
+before and waits as `Pending`. The check is advisory: concurrent creates may all pass and their pods then wait
+`Pending`, and the scheduler stays the authority. On a shared cluster the portal lists the pods of the tenant
+namespaces alone, so the DaemonSets outside them are not counted. The same 409 is answered by the E2B-compatible
+create.
 
 A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
 node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped

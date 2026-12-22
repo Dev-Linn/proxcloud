@@ -1,20 +1,31 @@
 package sandbox
 
-// capacity.go — what the GPU pool can give a sandbox right now. A pod cannot span nodes, so the
-// most GPUs one sandbox can get is the largest number of free GPUs on a single node that is
-// Ready, schedulable and labelled for the model. Only nodes that exist count: a model with no
-// such node offers 0 (the console greys it out; creates are refused with 409).
+// capacity.go — what the sandbox cluster can give a sandbox right now. A pod cannot span nodes:
+//   - GPUs: the most one sandbox can get is the largest number of free GPUs on a single node that
+//     is Ready, schedulable and labelled for the model (poolGPUCapacity). Only nodes that exist
+//     count: a model with no such node offers 0 (the console greys it out; creates are refused
+//     with 409).
+//   - CPU and memory: a create is refused with 409 when no eligible sandbox node has the
+//     requested requests free. The check is advisory (concurrent creates may all pass; the
+//     scheduler stays the authority) and falls back to the old Pending path when the cluster
+//     cannot be read.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 // ErrNoGPUCapacity: the pool cannot fit the requested GPUs on one node right now.
 var ErrNoGPUCapacity = errors.New("not enough free GPUs")
+
+// ErrNoCapacity: no eligible sandbox node has the requested CPU and memory free right now.
+var ErrNoCapacity = errors.New("not enough free capacity")
 
 // GPUPool is one model's capacity. MaxPerSandbox is what a single sandbox can get now.
 type GPUPool struct {
@@ -24,21 +35,32 @@ type GPUPool struct {
 	Total         int    `json:"total"`
 }
 
-// gpuTolerated are the taints a sandbox GPU pod tolerates (spec.go).
-var gpuTolerated = map[string]bool{ResourceGPU: true}
+// gpuTolerated is the taint a sandbox GPU pod tolerates (spec.go: nvidia.com/gpu:NoSchedule).
+var gpuTolerated = map[string]string{ResourceGPU: "NoSchedule"}
+
+// taintsTolerated reports whether a pod with tolerated (taint key → tolerated effect, the shape
+// every sandbox toleration has: Exists, NoSchedule) may land on n: every taint that blocks
+// scheduling (NoSchedule or NoExecute; PreferNoSchedule never does) must match its key and effect.
+func taintsTolerated(n map[string]any, tolerated map[string]string) bool {
+	taints, _ := dig(n, "spec", "taints").([]any)
+	for _, t := range taints {
+		m, _ := t.(map[string]any)
+		effect := str(m["effect"])
+		if effect == "PreferNoSchedule" {
+			continue
+		}
+		if effect == "" || tolerated[str(m["key"])] != effect {
+			return false
+		}
+	}
+	return true
+}
 
 func nodeEligible(n map[string]any) bool {
 	if dig(n, "spec", "unschedulable") == true || !conditionTrue(n, "Ready") {
 		return false
 	}
-	taints, _ := dig(n, "spec", "taints").([]any)
-	for _, t := range taints {
-		m, _ := t.(map[string]any)
-		if str(m["effect"]) != "PreferNoSchedule" && !gpuTolerated[str(m["key"])] {
-			return false
-		}
-	}
-	return true
+	return taintsTolerated(n, gpuTolerated)
 }
 
 // podGPUs is the GPUs a pod holds: its containers' requests, or its largest init container's
@@ -138,15 +160,21 @@ func (s *Service) PoolGPUCapacity(ctx context.Context) ([]GPUPool, error) {
 }
 
 func (s *Service) poolFor(ctx context.Context, models []string) ([]GPUPool, error) {
-	nodes, err := s.api.ListNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	pods, err := s.listPodsAll(ctx, "")
+	nodes, pods, err := s.nodesAndPods(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return poolGPUCapacity(models, nodes, pods), nil
+}
+
+func (s *Service) nodesAndPods(ctx context.Context) (nodes, pods []map[string]any, err error) {
+	if nodes, err = s.api.ListNodes(ctx); err != nil {
+		return nil, nil, err
+	}
+	if pods, err = s.listPodsAll(ctx, ""); err != nil {
+		return nil, nil, err
+	}
+	return nodes, pods, nil
 }
 
 const gpuCapacityTTL = 5 * time.Second
@@ -203,13 +231,253 @@ func (s *Service) checkGPUCapacity(ctx context.Context, g *GPURequest) error {
 	if err != nil {
 		return nil
 	}
+	return gpuFitErr(g, pools)
+}
+
+// CheckCapacity is the advisory pre-create capacity read: the GPU pool fit (when the sandbox
+// asks for GPUs) and the CPU/memory fit (always), from the same nodes and pods listing. The
+// create path calls it before a runtime pin is committed, so a 409 leaves nothing behind. Both
+// checks are advisory: concurrent creates (several forks at once, two users at the same moment)
+// may all pass and their pods then wait Pending; the scheduler stays the authority. A cluster
+// read error lets the create go on: the pod then waits as Pending. The spec is validated on a
+// copy, so its template defaults (size, GPU count) are what is judged.
+func (s *Service) CheckCapacity(ctx context.Context, spec *Spec) error {
+	frozen := CloneCreateSpec(*spec)
+	if err := frozen.Validate(s.cfg); err != nil {
+		return err
+	}
+	spec = &frozen
+	// The requested model, configured or not: a paused sandbox may use a model since dropped
+	// from the offer.
+	nodes, pods, err := s.nodesAndPods(ctx)
+	if err != nil {
+		return nil
+	}
+	if spec.GPUs() > 0 {
+		if err := gpuFitErr(spec.GPU, poolGPUCapacity([]string{spec.GPU.Model}, nodes, pods)); err != nil {
+			return err
+		}
+	}
+	return cpuFitErr(spec, nodes, pods, s.cfg.Shared)
+}
+
+// cpuFitErr refuses a create whose CPU or memory requests fit no eligible sandbox node right now.
+// The tolerated taints are the ones the pod actually gets (spec.go, chart RuntimeClass): the
+// sandbox RuntimeClass tolerates TaintSandbox:NoSchedule in shared mode, and a GPU sandbox adds
+// the device-plugin toleration ResourceGPU:NoSchedule; a CPU sandbox tolerates neither. A GPU
+// sandbox is also placed by its model label; a pod's requests equal its limits (spec.go). Pods
+// that already hold a node's resources count against it (finished, terminating and unschedulable
+// pods count nothing). Nodes whose allocatable CPU or memory cannot be parsed are skipped; when
+// no eligible node can be judged, the check lets the create go on. A shared cluster's identity
+// reads the pods of the tenant namespaces alone, so DaemonSet pods outside them are not counted:
+// the answer errs on the free side, never on a false refusal.
+func cpuFitErr(spec *Spec, nodes, pods []map[string]any, shared bool) error {
+	tolerated := map[string]string{}
+	if shared {
+		tolerated[TaintSandbox] = "NoSchedule"
+	}
+	if spec.GPUs() > 0 {
+		tolerated[ResourceGPU] = "NoSchedule"
+	}
+	gpuModel := ""
+	if spec.GPUs() > 0 {
+		gpuModel = spec.GPU.Model
+	}
+	type nodeCap struct {
+		name               string
+		cpuAlloc, memAlloc int64
+		cpuUsed, memUsed   int64
+	}
+	byNode := map[string]*nodeCap{}
+	placeable := 0
+	for _, n := range nodes {
+		if dig(n, "spec", "unschedulable") == true || !conditionTrue(n, "Ready") {
+			continue
+		}
+		if shared && digStr(n, "metadata", "labels", LabelNodeGroup) != NodeGroupSandbox {
+			continue
+		}
+		if gpuModel != "" && digStr(n, "metadata", "labels", LabelGPU) != gpuModel {
+			continue
+		}
+		if !taintsTolerated(n, tolerated) {
+			continue
+		}
+		placeable++
+		cpuAlloc, cpuOK := parseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		memAlloc, memOK := parseMemBytes(dig(n, "status", "allocatable", "memory"))
+		if !cpuOK || !memOK {
+			continue
+		}
+		byNode[digStr(n, "metadata", "name")] = &nodeCap{name: digStr(n, "metadata", "name"), cpuAlloc: cpuAlloc, memAlloc: memAlloc}
+	}
+	if len(byNode) == 0 {
+		if placeable > 0 {
+			return nil // eligible nodes exist, but none reported allocatable CPU and memory: cannot judge
+		}
+		return fmt.Errorf("%w: no sandbox nodes are available", ErrNoCapacity)
+	}
+	for _, p := range pods {
+		switch digStr(p, "status", "phase") {
+		case "Succeeded", "Failed":
+			continue
+		}
+		if dig(p, "metadata", "deletionTimestamp") != nil {
+			continue // going away: its resources are about to be free
+		}
+		nc := byNode[digStr(p, "spec", "nodeName")]
+		if nc == nil || unschedulable(p) {
+			continue
+		}
+		cpu, mem := podRequests(p)
+		nc.cpuUsed += cpu
+		nc.memUsed += mem
+	}
+	needCPU, needMem := int64(spec.CPU)*1000, int64(spec.MemoryGiB)<<30
+	var bestCPU, bestMem int64 // one node's actual free pair: a pooled per-dimension max could name a size no node offers
+	fits := false
+	for _, nc := range byNode {
+		freeCPU, freeMem := max(nc.cpuAlloc-nc.cpuUsed, 0), max(nc.memAlloc-nc.memUsed, 0)
+		if freeCPU >= needCPU && freeMem >= needMem {
+			fits = true
+			break
+		}
+		if freeCPU > bestCPU || (freeCPU == bestCPU && freeMem > bestMem) {
+			bestCPU, bestMem = freeCPU, freeMem
+		}
+	}
+	if fits {
+		return nil
+	}
+	return fmt.Errorf("%w: %d CPU and %d GiB requested; the most free on one sandbox node is %s CPU and %s",
+		ErrNoCapacity, spec.CPU, spec.MemoryGiB, formatCPU(bestCPU), formatMem(bestMem))
+}
+
+// podRequests is the CPU (milli) and memory (bytes) a pod holds: its containers' requests, or
+// its largest init container's if that is more (init containers run one at a time). A container
+// that sets only a limit requests the limit, as Kubernetes defaults it.
+func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
+	req := func(c map[string]any) (int64, int64) {
+		cpu, mem := dig(c, "resources", "requests", "cpu"), dig(c, "resources", "requests", "memory")
+		if cpu == nil {
+			cpu = dig(c, "resources", "limits", "cpu")
+		}
+		if mem == nil {
+			mem = dig(c, "resources", "limits", "memory")
+		}
+		reqCPU, _ := parseCPUMilli(cpu)
+		reqMem, _ := parseMemBytes(mem)
+		return reqCPU, reqMem
+	}
+	var sumCPU, sumMem, initCPU, initMem int64
+	cs, _ := dig(p, "spec", "containers").([]any)
+	for _, c := range cs {
+		m, _ := c.(map[string]any)
+		cpu, mem := req(m)
+		sumCPU, sumMem = sumCPU+cpu, sumMem+mem
+	}
+	ics, _ := dig(p, "spec", "initContainers").([]any)
+	for _, c := range ics {
+		m, _ := c.(map[string]any)
+		cpu, mem := req(m)
+		initCPU, initMem = max(initCPU, cpu), max(initMem, mem)
+	}
+	return max(sumCPU, initCPU), max(sumMem, initMem)
+}
+
+// parseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
+// "0.5" → 500). Any suffix it does not know is refused, not guessed.
+func parseCPUMilli(v any) (int64, bool) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case float64:
+		return int64(math.Round(x * 1000)), x >= 0
+	case int:
+		return int64(x) * 1000, x >= 0
+	case int64:
+		return x * 1000, x >= 0
+	default:
+		return 0, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	if milli, ok := strings.CutSuffix(s, "m"); ok {
+		f, err := strconv.ParseFloat(milli, 64)
+		return int64(math.Round(f)), err == nil && f >= 0
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return int64(math.Round(f * 1000)), err == nil && f >= 0
+}
+
+// parseMemBytes parses a Kubernetes memory quantity into bytes ("16Gi", "8192Mi", "16384M",
+// "17179869184"). The binary suffixes Ki/Mi/Gi/Ti and the decimal k/M/G/T are read; an unknown
+// suffix is refused, not guessed.
+func parseMemBytes(v any) (int64, bool) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case float64:
+		return int64(x), x >= 0
+	case int:
+		return int64(x), x >= 0
+	case int64:
+		return x, x >= 0
+	default:
+		return 0, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	mult := 1.0
+	for _, suf := range []struct {
+		suffix string
+		m      float64
+	}{{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12}} {
+		if rest, ok := strings.CutSuffix(s, suf.suffix); ok {
+			s, mult = rest, suf.m
+			break
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f < 0 {
+		return 0, false
+	}
+	return int64(math.Round(f * mult)), true
+}
+
+// formatCPU renders milli-CPU as cores: "2", "1.5".
+func formatCPU(milli int64) string {
+	if milli%1000 == 0 {
+		return strconv.FormatInt(milli/1000, 10)
+	}
+	return strconv.FormatFloat(float64(milli)/1000, 'f', -1, 64)
+}
+
+// formatMem renders bytes as GiB when whole, else MiB: "16 GiB", "1536 MiB".
+func formatMem(bytes int64) string {
+	const gi = int64(1) << 30
+	if bytes >= gi && bytes%gi == 0 {
+		return strconv.FormatInt(bytes/gi, 10) + " GiB"
+	}
+	return strconv.FormatInt(bytes>>20, 10) + " MiB"
+}
+
+// gpuFitErr is the GPU pool refusal for the pools read (checkGPUCapacity and CheckCapacity).
+func gpuFitErr(g *GPURequest, pools []GPUPool) error {
 	for _, p := range pools {
-		if p.Model == g.Model && p.MaxPerSandbox >= g.Count {
+		if p.Model != g.Model {
+			continue
+		}
+		if p.MaxPerSandbox >= g.Count {
 			return nil
 		}
-		if p.Model == g.Model {
-			return fmt.Errorf("%w: %d× %s requested, %d available on one node right now", ErrNoGPUCapacity, g.Count, g.Model, p.MaxPerSandbox)
-		}
+		return fmt.Errorf("%w: %d× %s requested, %d available on one node right now", ErrNoGPUCapacity, g.Count, g.Model, p.MaxPerSandbox)
 	}
 	return fmt.Errorf("%w: no %s nodes are available", ErrNoGPUCapacity, g.Model)
 }

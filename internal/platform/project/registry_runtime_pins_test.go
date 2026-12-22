@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -80,7 +81,8 @@ type runtimeCreateAPI struct {
 	db, independent *pgdoc.DB
 	applies, calls  int
 	failApply       bool
-	badNonce        bool // the pod answers a wrong runtime nonce: the pin check after Ready fails
+	badNonce        bool             // the pod answers a wrong runtime nonce: the pin check after Ready fails
+	nodes           []map[string]any // nil = one ready 8 CPU / 32 GiB node (room for the tests' sandboxes)
 	before          func(context.Context, map[string]any) error
 	podReads        chan<- struct{}
 	allowPodRead    <-chan struct{}
@@ -114,6 +116,20 @@ func (a *runtimeCreateAPI) EnsureNamespace(ctx context.Context, _ string, _, _ m
 	return nil
 }
 func (a *runtimeCreateAPI) ApplyResourceQuota(context.Context, map[string]any) error { return nil }
+func (a *runtimeCreateAPI) ListNodes(context.Context) ([]map[string]any, error) {
+	a.mu.Lock()
+	nodes := a.nodes
+	a.mu.Unlock()
+	if nodes != nil {
+		return nodes, nil
+	}
+	return []map[string]any{{"metadata": map[string]any{"name": "n1"}, "status": map[string]any{
+		"allocatable": map[string]any{"cpu": "8", "memory": "32Gi"},
+		"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}}}}}, nil
+}
+func (a *runtimeCreateAPI) ListPodsAllNamespaces(context.Context, string) ([]map[string]any, error) {
+	return nil, nil
+}
 func (a *runtimeCreateAPI) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
@@ -240,7 +256,7 @@ func newRuntimePGFixture(t *testing.T) *runtimePGFixture {
 	}
 	image := runtimePGHost + "/t/project1/" + runtimePGTemplate + "@sha256:" + strings.Repeat("a", 64)
 	es := &externalservice.ExternalService{ID: "sandbox", Type: "CLOUD", Status: "PUBLIC", Config: map[string]any{"provider": "sandbox", "region": "local", "sandbox": map[string]any{
-		"templateRegistry": runtimePGHost + "/t", "envd": true, "domain": "sandbox.test", "templates": map[string]any{"base": map[string]any{"image": runtimePGHost + "/library/base:latest", "cpu": 1, "memoryGiB": 1}, "managed-builtin": map[string]any{"image": image, "cpu": 1, "memoryGiB": 1}},
+		"templateRegistry": runtimePGHost + "/t", "envd": true, "domain": "sandbox.test", "gpuModels": []any{"nvidia-3090"}, "templates": map[string]any{"base": map[string]any{"image": runtimePGHost + "/library/base:latest", "cpu": 1, "memoryGiB": 1}, "managed-builtin": map[string]any{"image": image, "cpu": 1, "memoryGiB": 1}},
 	}}, Secret: enc.EncryptObject(map[string]any{"kubeconfig": "fixture-only", "proxyWakeToken": "old-wake"})}
 	if err := a.C("externalService").Upsert(ctx, es.ID, es); err != nil {
 		t.Fatal(err)
@@ -794,5 +810,81 @@ func TestRuntimeCreatePostgresFreshEvidenceAdversarialAndUnknownObservationFence
 	}
 	if err = f.h.observeRuntimeCreate(ctx, f.c, &s); !errors.Is(err, errRuntimePinState) {
 		t.Fatal("missing protected owner silently skipped", err)
+	}
+}
+
+// A managed create (a project custom template, or a builtin whose image lives under the template
+// registry) that cannot fit the free capacity refuses with ErrNoCapacity before any runtime pin is
+// committed: nothing is applied, no owner or pin exists, and the refusal carries no operator hold.
+// A GPU request that fits no node is refused the same way; a fit still pins.
+func TestRuntimeCreatePostgresNoCapacityRefusalBeforePins(t *testing.T) {
+	ctx := context.Background()
+	small := []map[string]any{{"metadata": map[string]any{"name": "n1"}, "status": map[string]any{
+		"allocatable": map[string]any{"cpu": "2", "memory": "2Gi"},
+		"conditions":  []any{map[string]any{"type": "Ready", "status": "True"}}}}}
+	for _, c := range []struct {
+		name string
+		size [2]int
+		gpu  *sandbox.GPURequest
+		want string
+		e2b  bool
+	}{
+		{"native cpu/memory", [2]int{8, 2}, nil, "not enough free capacity: 8 CPU and 2 GiB requested", false},
+		{"e2b cpu/memory", [2]int{8, 2}, nil, "not enough free capacity: 8 CPU and 2 GiB requested", true},
+		{"gpu", [2]int{1, 1}, &sandbox.GPURequest{Model: "nvidia-3090", Count: 1}, "not enough free GPUs", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRuntimePGFixture(t)
+			f.api.nodes = small
+			s := f.spec(t, "requested:stable")
+			if c.e2b {
+				r := httptest.NewRequest("POST", "/sandboxes", strings.NewReader(`{"templateID":"requested:stable","cpuCount":8,"memoryMB":2048}`))
+				w := httptest.NewRecorder()
+				f.h.e2bCreate(w, r.WithContext(context.WithValue(ctx, e2bCtxKey{}, f.c)))
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), c.want) {
+					t.Fatalf("e2b create: %d %s, want 409 %q", w.Code, w.Body, c.want)
+				}
+			} else {
+				s.CPU, s.MemoryGiB = c.size[0], c.size[1]
+				s.GPU = c.gpu
+				_, err := f.h.createSandboxResource(ctx, f.c.proj, f.c.es, f.c.ss, &s)
+				wantErr := sandbox.ErrNoCapacity
+				if c.gpu != nil {
+					wantErr = sandbox.ErrNoGPUCapacity
+				}
+				if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("createSandboxResource: %v, want %v %q", err, wantErr, c.want)
+				}
+				status, msg, ok := sandboxHTTPError(err)
+				if !ok || status != http.StatusConflict || !strings.Contains(msg, c.want) || strings.Contains(msg, "operation") {
+					t.Fatalf("sandboxHTTPError: %d %q %v", status, msg, ok)
+				}
+			}
+			f.api.mu.Lock()
+			applies, calls := f.api.applies, f.api.calls
+			f.api.mu.Unlock()
+			if applies != 0 || calls != 0 {
+				t.Fatalf("a refused create touched the cluster: applies=%d namespace calls=%d", applies, calls)
+			}
+			var owners, pins int
+			if err := f.a.Pool.QueryRow(ctx, `SELECT count(*) FROM sandbox_runtime_start`).Scan(&owners); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.a.Pool.QueryRow(ctx, `SELECT count(*) FROM registry_pin`).Scan(&pins); err != nil {
+				t.Fatal(err)
+			}
+			if owners != 0 || pins != 0 {
+				t.Fatalf("a refused create left runtime rows: owners=%d pins=%d", owners, pins)
+			}
+		})
+	}
+	// Fit: one node with room lets the managed create through and it pins and applies.
+	f := newRuntimePGFixture(t)
+	s := f.spec(t, "requested:stable")
+	if _, err := f.h.createSandboxResource(ctx, f.c.proj, f.c.es, f.c.ss, &s); err != nil {
+		t.Fatalf("fit create: %v", err)
+	}
+	if o := f.owner(t, s.ID); o.State != buildDispatching || f.api.applies != 1 {
+		t.Fatalf("fit create did not dispatch: owner %s applies %d", o.State, f.api.applies)
 	}
 }
