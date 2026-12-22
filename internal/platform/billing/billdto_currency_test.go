@@ -77,3 +77,20 @@ func TestToBillDto_CreditsInProfileCurrency(t *testing.T) {
 		t.Fatalf("the stored credit changed: %s", bill.AppliedAccountCredits[0].Amount)
 	}
 }
+
+// What is left to pay in another currency is what the card is charged: the net is converted, then taxed, then rounded.
+// 0.04 at 151.37 is 6.0548, with 9 % tax 6.60, charged 7; taxed and rounded before the conversion it would be 6.
+func TestPayableAmount_ConvertsAsTheCharge(t *testing.T) {
+	bill := goldenBill(pricing.BillStatusSent, "0.04")
+	rates := []pricing.TaxRate{{RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 9}}}}
+	x := pricing.NewExchanger(fixedRate(decimal.RequireFromString("151.37")))
+	profile, now := &BillingProfile{Currency: "JPY"}, time.Now().UTC()
+	dto, err := ToBillDto(profile, bill, rates, "USD", x, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payable, currency, err := PayableAmount(profile, []pricing.Bill{*bill, *bill}, rates, "USD", x, now)
+	if err != nil || currency != "JPY" || payable.String() != "14" || dto.UnpaidGrossAmount != "7" {
+		t.Fatalf("payable = %s %s (%v), the bill shows %s; want 14 JPY for two bills of 7", payable, currency, err, dto.UnpaidGrossAmount)
+	}
+}

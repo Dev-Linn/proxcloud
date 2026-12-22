@@ -3,7 +3,7 @@ import { Link } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Cell, Pie, PieChart } from "recharts"
 import {
-  ArrowUpRight, BookOpen, CalendarClock, Receipt, Server, UserPlus, Wallet,
+  ArrowUpRight, BookOpen, CalendarClock, CircleDollarSign, Receipt, Server, UserPlus, Wallet,
   type LucideIcon,
 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -136,8 +136,13 @@ export function DashboardPage() {
   const { data: cost, isLoading: costLoading } = useCostInfo(pid)
   const { data: summary } = useBillingSummary(pid)
 
-  const currency = (summary?.currency as string) ?? "USD"
+  // The API gives every amount but the payable one in the base currency, whatever the profile is invoiced in.
+  const currency = cost?.currency ?? summary?.currency ?? "USD"
+  const payableCurrency = cost?.payableCurrency ?? currency
+  const noExchangeRate = cost?.payableAmount === undefined && !!cost?.currency && payableCurrency !== cost.currency
   const projectCost = cost?.projects?.[pid] ?? cost
+  // A figure the API leaves out is one nobody could read: never shown as zero or as "nothing yet".
+  const costUnknown = !costLoading && projectCost?.currentMonthCosts === undefined
 
   const topResourceColumns = useMemo<ColumnDef<TopResourcePrice>[]>(
     () => [
@@ -246,24 +251,26 @@ export function DashboardPage() {
       <S3Endpoints pid={pid} locations={locations ?? []} />
 
       {costLoading ? (
-        <div className="grid gap-4 md:grid-cols-3">
-          {[0, 1, 2].map((i) => (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
       ) : (
-        <section aria-label="Project cost totals" className="grid gap-4 @3xl:grid-cols-3 @container md:grid-cols-3">
+        <section aria-label="Project cost totals" className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="Balance"
-            numericValue={summary?.balance ?? 0}
+            value="—"
+            // Not from the billing summary, which sends 0 for a figure it could not read.
+            numericValue={cost?.balance}
             format={{ style: "currency", currency }}
-            hint={`Account credit ${fmtMoney(summary?.accountCredit, currency)} · Promo ${fmtMoney(summary?.promotionalCredit, currency)}`}
+            hint={`Account credit ${fmtMoney(cost?.accountCredit, currency)} · Promo ${fmtMoney(cost?.promotionalCredits, currency)}`}
             icon={Wallet}
           />
           <StatCard
             label="This month"
             value="—"
-            numericValue={projectCost && (projectCost.currentMonthCosts ?? 0)}
+            numericValue={projectCost?.currentMonthCosts}
             format={{ style: "currency", currency }}
             hint={forecastLabel(projectCost, currency)}
             hintTitle={forecastExplanation(projectCost)}
@@ -297,7 +304,17 @@ export function DashboardPage() {
             hint="Billing profile · open and issued bills, before tax"
             icon={Receipt}
           />
-          {projectCost && <div className="col-span-full"><InvoiceRoundingNote /></div>}
+          <StatCard
+            label="Amount due"
+            value="—"
+            numericValue={cost?.payableAmount}
+            format={{ style: "currency", currency: payableCurrency }}
+            hint={noExchangeRate
+              ? `No exchange rate from ${currency} to ${payableCurrency}`
+              : "Billing profile · issued bills, with tax"}
+            icon={CircleDollarSign}
+          />
+          {projectCost?.currentMonthCosts !== undefined && <div className="col-span-full"><InvoiceRoundingNote /></div>}
         </section>
       )}
 
@@ -374,7 +391,9 @@ export function DashboardPage() {
                 </div>
               </div>
             ) : (
-              <p className="w-full py-6 text-center text-sm text-muted-foreground">No usage recorded yet this month.</p>
+              <p className="w-full py-6 text-center text-sm text-muted-foreground">
+                {costUnknown ? "Costs are not available." : "No usage recorded yet this month."}
+              </p>
             )}
           </CardContent>
         </Card>
@@ -389,7 +408,7 @@ export function DashboardPage() {
               columns={topResourceColumns}
               data={projectCost?.topResourcePrices}
               isLoading={costLoading}
-              empty="Nothing billed yet."
+              empty={costUnknown ? "Costs are not available." : "Nothing billed yet."}
               pageSize={5}
               skeletonRows={5}
               getRowId={(row) =>

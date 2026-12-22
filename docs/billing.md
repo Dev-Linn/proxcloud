@@ -761,11 +761,19 @@ Applied credits are embedded on the bill as `AppliedAccountCredit` /
 - **`DueBills`** = the `dueAt` instants of `SENT` bills whose `dueAt` has passed
   (the dunning trigger inputs).
 
-The project dashboard's **Outstanding** card shows `CurrentDue` for the whole
-billing profile: unpaid amounts before tax on open and issued bills. An issued
-bill's payable amount includes applicable tax. The card shows a dash when the
-request fails, the caller lacks billing-profile read permission, or the API
-cannot look up the paying profile or read the outstanding amount.
+**`billing.PayableAmount`** is what is left to pay with tax on `SENT` bills only, in
+the profile's currency: the sum of the `unpaidGrossAmount` of those bills
+(`ToBillDto`). Each bill is converted, taxed and rounded as a card is charged for
+it. It is for display: nothing is settled or suspended by it.
+
+The project dashboard shows both for the whole billing profile. **Outstanding** is
+`CurrentDue`, before tax, on open and issued bills; **Amount due** is
+`PayableAmount`. A bill of 512.00 with 10% tax beside an open bill of 42.50 shows
+554.50 outstanding and 563.20 due. A figure that the caller may not read, or that
+could not be read, is a dash, and so are this month's costs. Every amount but the
+amount due is in the base currency. When the profile is invoiced in another
+currency and there is no exchange rate, the amount due is a dash and the card says
+so. The fields are in [api.md](api.md#project-cost-overview).
 
 Per bill, the **unpaid amount** (`GetUnpaidAmountBillProductCurrency`) is
 `scaleHalfUp( (Σ item nets + Σ adjustments) − Σ applied account/promo/collected

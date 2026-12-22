@@ -253,7 +253,13 @@ export type ProjectCostResponse = CostInfo & {
   projects?: Record<string, CostInfo>
   billingProfileCostInfo?: CostInfo
   proratedMonthEndCosts?: number
+  /** The base currency: the one of every amount here but payableAmount. */
+  currency?: string
+  /** Unpaid net of open and issued bills, before tax. A field left out is unknown, not zero. */
   dueAmount?: number
+  /** Left to pay on issued bills, with tax, in payableCurrency. */
+  payableAmount?: number
+  payableCurrency?: string
   balance?: number
   accountCredit?: number
   promotionalCredits?: number

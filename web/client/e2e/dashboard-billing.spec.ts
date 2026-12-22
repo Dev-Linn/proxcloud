@@ -37,3 +37,11 @@ test("dashboard shows dashes for both amounts if the cost request fails", async 
   await expect(card(page, "Outstanding").getByText("—", { exact: true })).toBeVisible({ timeout: 15_000 })
   await expect(card(page, "This month").getByText("—", { exact: true })).toBeVisible()
 })
+
+test("dashboard shows the unpaid amount of the issued bills with tax, as the bill page does", async ({ page }) => {
+  await page.goto(dashboard)
+  await expect(displayedAmount(page, "Amount due", "$563.20")).toBeVisible()
+
+  await page.goto(`/p/${projectId}/billing/history/bills/bill-2026-05`)
+  await expect(displayedAmount(page, "Amount due", "$563.20").first()).toBeVisible()
+})

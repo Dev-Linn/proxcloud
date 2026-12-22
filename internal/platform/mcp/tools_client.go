@@ -103,7 +103,7 @@ var clientCoreTools = []toolDef{
 	},
 	{
 		name:   "get_project_cost",
-		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance, due amount and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). dueAmount is omitted when the caller lacks billing_profile:read or the amount cannot be read; a missing amount is unknown, not zero. A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
+		desc:   "Get the project's cost overview: current/last month costs, cost by resource type, top cost generators, balance and credits, plus an estimated month-end cost (forecastedMonthEndCosts; forecastApproximate says when part of it is held at its current cost). payableAmount is what is left to pay with tax on issued bills, in payableCurrency; dueAmount is the unpaid net of issued and open bills, before tax, in currency like every other amount. A field is left out when the caller lacks billing_profile:read or it could not be read (payableAmount also when no exchange rate from currency to payableCurrency is available): a missing field is unknown, not zero. A negative balance does not by itself refuse a create: the operator's suspension policy does, by suspending the billing profile.",
 		method: "GET",
 		path:   "/api/v1/project/{id}/cost-info",
 		params: []param{projectID},

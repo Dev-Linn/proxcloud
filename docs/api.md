@@ -47,16 +47,34 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
-### Project cost overview: outstanding amount
+### Project cost overview
 
-`GET /api/v1/project/{id}/cost-info` returns the billing profile's
-`data.dueAmount` as a number when known: the unpaid amount before tax on open
-and issued bills. An authorized caller receives `0` when nothing is outstanding
-or the project has no paying billing profile. The field is omitted if the caller
-lacks `billing_profile:read`, the organization lookup for the paying profile
-fails, or the outstanding amount cannot be read. The rest of the cost
-overview still returns; an omitted field does not mean zero. The MCP
-`get_project_cost` tool passes through the same response.
+`GET /api/v1/project/{id}/cost-info` returns the costs of the project and the
+funds of the billing profile that pays for it. The MCP `get_project_cost` tool
+passes through the same response.
+
+**A field that is left out is unknown, not zero.** An amount that was read and is
+zero is `0`; so is every amount of a project with no paying billing profile.
+
+| Fields of `data` | Left out when |
+|---|---|
+| `balance`, `accountCredit`, `promotionalCredits`, `dueAmount` | the caller lacks `billing_profile:read`, the organization lookup for the paying profile fails, or that amount cannot be read (`balance` needs the credits and the bills) |
+| `currentMonthCosts`, `lastMonthCosts`, `forecastedMonthEndCosts`, `proratedMonthEndCosts`, `forecastApproximate`, `forecastApproximateReasons`, `forecastUnratedTypes`, and the breakdowns `projects` and `billingProfileCostInfo` | as above, or the bills cannot be read |
+| `payableAmount` | as above, or the profile or the tax rates cannot be read, or something is payable and there is no exchange rate from `currency` to `payableCurrency` |
+| `payableCurrency` | as above, or the profile cannot be read; it is sent when only the exchange rate or the tax rates are missing |
+| `currency` | the installation has no base currency, or it cannot be read; it needs no permission |
+
+Two amounts say what is owed:
+
+- `payableAmount` is what is left to pay **with tax** on issued (`SENT`) bills,
+  in `payableCurrency`, the currency of the billing profile. It is the sum of the
+  `unpaidGrossAmount` of those bills and what a card is charged for them. A bill
+  paid past its total takes nothing off the others.
+- `dueAmount` is the unpaid **net**, before tax, of issued and open bills. It is
+  the figure that `balance` (credits minus due) uses.
+
+`dueAmount` and every other amount except `payableAmount` are in `currency`, the
+base currency.
 
 ### Creating a resource once: `Idempotency-Key`
 

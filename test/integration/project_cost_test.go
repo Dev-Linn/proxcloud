@@ -30,6 +30,7 @@ func TestProjectCostOutstandingAmount(t *testing.T) {
 	if _, err := f.orgs.AddMember(ctx, orgID, "reader", "READER"); err != nil {
 		t.Fatal(err)
 	}
+	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
 	for _, profile := range []string{"clear", "owes", "unreadable"} {
 		mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": profile, "currency": "USD"})
 	}
@@ -90,6 +91,12 @@ func TestProjectCostOutstandingAmount(t *testing.T) {
 			}
 			if got := string(reply.Data["dueAmount"]); got != tc.want {
 				t.Errorf("dueAmount = %q, want %q (empty means omitted)", got, tc.want)
+			}
+			// The figures of the same reads: sent with the due amount, left out with it.
+			for _, k := range []string{"balance", "currentMonthCosts", "projects", "billingProfileCostInfo", "payableAmount"} {
+				if _, sent := reply.Data[k]; sent != (tc.want != "") {
+					t.Errorf("%s sent = %v, want %v", k, sent, tc.want != "")
+				}
 			}
 			if tc.warning != "" {
 				for _, part := range []string{"level=WARN", tc.warning, "project=" + p.ID, "cannot unmarshal"} {

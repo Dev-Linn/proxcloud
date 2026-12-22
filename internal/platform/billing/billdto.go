@@ -80,12 +80,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 
 	unpaid := decimal.Zero
 	if bill.Status == pricing.BillStatusSent {
-		unpaidGrossBase := pricing.CalculateGrossAmount(pricing.GetUnpaidAmountBillProductCurrency(bill), rates)
-		unpaid, err = x.ExchangeToBillingProfileCurrency(unpaidGrossBase, currency, baseCurrency, now)
-		if err != nil {
-			return nil, err
-		}
-		unpaid = pricing.ChargeableAmount(unpaid, currency)
+		unpaid = unpaidGross(bill, rates, rate, currency)
 	}
 
 	// Items, adjustments and applied credits are stored in the base currency; the net and gross above are in the profile's. Every amount
@@ -155,6 +150,36 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		CreatedAt:                 bill.CreatedAt,
 		UpdatedAt:                 bill.UpdatedAt,
 	}, nil
+}
+
+// unpaidGross is what is left to pay on an issued bill, tax included, as a card is charged for it (CollectService):
+// the unpaid net in the profile's currency, taxed, rounded to what a charge in that currency can carry.
+func unpaidGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decimal, currency string) decimal.Decimal {
+	net := rate.Mul(pricing.GetUnpaidAmountBillProductCurrency(bill))
+	return pricing.ChargeableAmount(pricing.CalculateGrossAmount(net, rates), currency)
+}
+
+// PayableAmount is what is left to pay, tax included, on the issued bills among a profile's `bills`: the sum of the
+// amounts ToBillDto shows for them, in the profile's currency (also returned with an error). A bill with nothing left
+// to pay is not charged and takes nothing off the others. An exchange rate is needed only when something is payable.
+func PayableAmount(profile *BillingProfile, bills []pricing.Bill, rates []pricing.TaxRate, baseCurrency string, x *pricing.Exchanger, now time.Time) (decimal.Decimal, string, error) {
+	currency := profile.Currency
+	if currency == "" {
+		currency = baseCurrency
+	}
+	total := decimal.Zero
+	for i := range bills {
+		b := &bills[i]
+		if b.Status != pricing.BillStatusSent || !pricing.GetUnpaidAmountBillProductCurrency(b).IsPositive() {
+			continue
+		}
+		rate, err := x.GetExchangeRate(baseCurrency, currency, now)
+		if err != nil {
+			return decimal.Zero, currency, err
+		}
+		total = total.Add(unpaidGross(b, rates, rate, currency))
+	}
+	return total, currency, nil
 }
 
 // issuedDates returns the stored issue and due instants of an issued bill, nil for any other. An
