@@ -15,6 +15,7 @@ When your operator runs scheduled billing, the platform turns accumulated usage 
 3. The resulting bill is charged against your account.
 
 Finished bills and the payments that settled them are kept under **Billing → History**.
+For differences between running totals and issued bills, see [Invoice rounding](/docs/concepts/billing-and-metering/invoice-rounding).
 
 ## Balance, credits, and how charges are covered
 

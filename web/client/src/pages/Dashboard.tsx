@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, MoneyCell } from "@/components/data-table"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { QuotaOverview } from "@/components/quota-overview"
 import { StatCard } from "@/components/stat-card"
 import { Badge } from "@/components/ui/badge"
@@ -251,7 +252,7 @@ export function DashboardPage() {
           ))}
         </div>
       ) : (
-        <div className="grid gap-4 @3xl:grid-cols-3 @container md:grid-cols-3">
+        <section aria-label="Project cost totals" className="grid gap-4 @3xl:grid-cols-3 @container md:grid-cols-3">
           <StatCard
             label="Balance"
             numericValue={summary?.balance ?? 0}
@@ -296,7 +297,8 @@ export function DashboardPage() {
             hint="Billing profile · open and issued bills, before tax"
             icon={Receipt}
           />
-        </div>
+          {projectCost && <div className="col-span-full"><InvoiceRoundingNote /></div>}
+        </section>
       )}
 
       <div className="mt-6">

@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 import { BarChart3, Plus } from "lucide-react"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { fmtMoney, forecastExplanation } from "@/lib/format"
-import { useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
+import { useBillingBills, useBillingSummary, useOrgCostInfo, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CostInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -27,6 +28,10 @@ export default function BillingLayout() {
   const base = `/p/${pid}/billing`
   const { pathname } = useLocation()
   const onFunds = pathname.startsWith(`${base}/funds`)
+  const { data: summary, isLoading } = useBillingSummary(pid)
+  // Observe History's loaded pages without requesting bills on other tabs.
+  const { rows: bills } = useBillingBills(summary?.id, false)
+  const noteAboveHistory = pathname === `${base}/history` && bills.some((bill) => bill.status === "OPEN")
 
   return (
     <>
@@ -52,7 +57,7 @@ export default function BillingLayout() {
         }
       />
 
-      <SummaryStrip pid={pid} />
+      <SummaryStrip summary={summary} isLoading={isLoading} showRoundingNote={!noteAboveHistory} />
 
       <nav
         aria-label="Billing sections"
@@ -74,6 +79,7 @@ export default function BillingLayout() {
         ))}
       </nav>
 
+      {noteAboveHistory && <div className="mb-3"><InvoiceRoundingNote /></div>}
       <Outlet />
     </>
   )
@@ -114,8 +120,9 @@ function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number
   return undefined
 }
 
-function SummaryStrip({ pid }: { pid: string }) {
-  const { data: summary, isLoading } = useBillingSummary(pid)
+function SummaryStrip({ summary, isLoading, showRoundingNote }: {
+  summary?: BillingSummary; isLoading: boolean; showRoundingNote: boolean
+}) {
   // The balance pays for every project on the profile, so the spend beside it is the profile's too.
   const { data: orgCost, isLoading: costLoading } = useOrgCostInfo(summary?.id)
   const cost = orgCost?.billingProfileCostInfo
@@ -134,31 +141,34 @@ function SummaryStrip({ pid }: { pid: string }) {
   const burn = dailyBurn(cost, soFar, now)
 
   return (
-    <dl className="grid grid-cols-2 border border-border-strong bg-card lg:grid-cols-4">
-      <Cell
-        label="Balance"
-        value={fmtMoney(summary.balance, currency)}
-        hint={`${fmtMoney(summary.accountCredit ?? 0, currency)} account credit · ${fmtMoney(summary.promotionalCredit ?? 0, currency)} promotional`}
-        tone={balance < 0 ? "warn" : undefined}
-      />
-      <Cell
-        label={`${month} so far`}
-        value={fmtMoney(soFar, currency)}
-        hint={cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
-      />
-      <Cell
-        label="Month-end estimate"
-        loading={costLoading}
-        value={hasForecast ? fmtMoney(cost?.forecastedMonthEndCosts, currency) : "—"}
-        hint={!hasForecast ? "No estimate available" : cost?.forecastApproximate ? "Approximate" : "If nothing changes"}
-        hintTitle={hasForecast ? forecastExplanation(cost) : undefined}
-      />
-      <Cell
-        label="Days of credit left"
-        loading={costLoading}
-        {...creditLeft(summary, balance, burn, currency)}
-      />
-    </dl>
+    <section aria-label="Billing profile totals">
+      <dl className="grid grid-cols-2 border border-border-strong bg-card lg:grid-cols-4">
+        <Cell
+          label="Balance"
+          value={fmtMoney(summary.balance, currency)}
+          hint={`${fmtMoney(summary.accountCredit ?? 0, currency)} account credit · ${fmtMoney(summary.promotionalCredit ?? 0, currency)} promotional`}
+          tone={balance < 0 ? "warn" : undefined}
+        />
+        <Cell
+          label={`${month} so far`}
+          value={fmtMoney(soFar, currency)}
+          hint={cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
+        />
+        <Cell
+          label="Month-end estimate"
+          loading={costLoading}
+          value={hasForecast ? fmtMoney(cost?.forecastedMonthEndCosts, currency) : "—"}
+          hint={!hasForecast ? "No estimate available" : cost?.forecastApproximate ? "Approximate" : "If nothing changes"}
+          hintTitle={hasForecast ? forecastExplanation(cost) : undefined}
+        />
+        <Cell
+          label="Days of credit left"
+          loading={costLoading}
+          {...creditLeft(summary, balance, burn, currency)}
+        />
+      </dl>
+      {showRoundingNote && <InvoiceRoundingNote />}
+    </section>
   )
 }
 

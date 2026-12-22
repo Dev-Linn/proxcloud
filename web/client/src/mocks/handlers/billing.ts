@@ -13,6 +13,7 @@ const hooks = globalThis as {
   __mockBillingSummary?: Partial<BillingSummary>
   __mockCostInfo?: Partial<CostInfo>
   __mockOmitDueAmount?: boolean
+  __mockOmitOpenBills?: boolean
 }
 
 on("GET /project/:pid/billing", () => ({ data: { ...billingSummary, ...hooks.__mockBillingSummary } }))
@@ -25,7 +26,7 @@ on("GET /bill/:bp/cost-info", () => ({
   data: { ...orgCostInfo, billingProfileCostInfo: { ...costInfo, ...hooks.__mockCostInfo } },
 }))
 
-on("GET /bill/:bp", () => ({ data: bills }))
+on("GET /bill/:bp", () => ({ data: hooks.__mockOmitOpenBills ? bills.filter((b) => b.status !== "OPEN") : bills }))
 on("GET /bill/:bp/:billId", ({ params }) => ({ data: bills.find((b) => b.id === params.billId) }))
 on("GET /bill/:bp/download/:billId/statement", () => ({ data: new Response(new Blob(["%PDF-1.4 mock"], { type: "application/pdf" })) }))
 

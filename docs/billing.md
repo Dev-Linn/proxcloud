@@ -197,6 +197,12 @@ The rating engine itself does **no rounding** except those two DECIMAL128
 division sites; the running accrual keeps scale 16 and is only re-rounded to
 scale 2 at bill-send time (`ScaleUpItems`).
 
+Running totals and forecasts are before invoice rounding, so the total can differ
+when we issue your invoice and round each item to two decimal places.
+
+For example, 10,000 sandbox runs at 0.0051 each accrue 51.00. Each item rounds to
+0.01 on its own, so the invoice totals 100.00 before tax.
+
 ---
 
 ## 4. Usage → cost accrual

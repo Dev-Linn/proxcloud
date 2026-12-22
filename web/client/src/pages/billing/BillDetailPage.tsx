@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, Download, Landmark, Wallet } from "lucide-react"
+import { InvoiceRoundingNote } from "@/components/invoice-rounding-note"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { StatusBadge } from "@/components/status-badge"
 import {
@@ -489,6 +490,7 @@ export default function BillDetailPage() {
                   This bill is still open: charges add up until it is issued at the end of the billing cycle, and
                   nothing is due on it before then. Your balance already counts them.
                 </p>
+                <InvoiceRoundingNote />
               </div>
             ) : (
               <div className="flex items-baseline justify-between gap-4">
