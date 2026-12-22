@@ -837,7 +837,16 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 		}
 		return vms, h.pveQueuedServers(ctx, ps, "svc", vms)
 	}
-	configured := false
+	// otherMember places the other member of its strict spread group now: it belongs on the other node.
+	otherMember := func(when string) {
+		vms, standins := queued()
+		nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 8, MaxMem: 8 << 30}, {Node: "pve2", Status: "online", MaxCPU: 8, MaxMem: 4 << 30}}
+		member := pve.SchedReq{VCPUs: 1, RAMMb: 512, SpreadPool: "pc-p1", SpreadGroup: "db", SpreadStrict: true}
+		if node, err := pve.PickNode(nodes, append(vms, standins...), member); err != nil || node != "pve2" {
+			t.Errorf("%s: the group's other member was placed on %q (%v), next to this create", when, node, err)
+		}
+	}
+	configured, named := false, false
 	var between []any // the row's status each time a vmid is asked for
 	fake.gate = func(r *http.Request) bool {
 		if r.URL.Path == "/api2/json/cluster/nextid" {
@@ -847,20 +856,20 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 				return true
 			}
 			between = append(between, got.Data["server"].(map[string]any)["status"])
-			// The other member of its strict spread group, placed now, goes to the other node: the VM listed under the
-			// lost number is not this create's.
+			// The VM listed under the lost number is not this create's.
 			if len(between) == 2 {
-				vms, standins := queued()
-				nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 8, MaxMem: 8 << 30}, {Node: "pve2", Status: "online", MaxCPU: 8, MaxMem: 4 << 30}}
-				member := pve.SchedReq{VCPUs: 1, RAMMb: 512, SpreadPool: "pc-p1", SpreadGroup: "db", SpreadStrict: true}
-				if node, err := pve.PickNode(nodes, append(vms, standins...), member); err != nil || node != "pve2" {
-					t.Errorf("the group's other member was placed on %q (%v), next to a create that asks for a fresh vmid", node, err)
-				}
+				otherMember("while it asks for a fresh vmid")
 			}
 		}
-		// Its own clone, once done, counts for itself.
+		// Its clone is done and still has the template's size and no group: the write that gives it both comes now.
 		if r.Method == http.MethodPost && r.PostForm.Get("cores") != "" {
 			configured = true
+			otherMember("before its VM is configured")
+		}
+		// From then on its VM counts for itself.
+		if r.Method == http.MethodPost && r.PostForm.Get("name") == "web-1" {
+			named = true
+			otherMember("once its VM is configured")
 			if _, standins := queued(); len(standins) != 0 {
 				t.Errorf("the create is counted next to its own VM: %+v", standins)
 			}
@@ -881,8 +890,8 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 	if len(asked) != 2 || asked[0] != 500 || asked[1] != 501 || len(between) != 2 || between[1] != "BUILD" {
 		t.Fatalf("clones asked for %v with the row in %v, want 500, then 501 with the row still in BUILD", asked, between)
 	}
-	if !configured {
-		t.Fatal("the server was not configured")
+	if !configured || !named {
+		t.Fatalf("configured %v, named %v", configured, named)
 	}
 	if vm := fake.pool("pc-p2")[500]; vm != theirs {
 		t.Fatalf("the other create's VM is %+v, was %+v", vm, theirs)

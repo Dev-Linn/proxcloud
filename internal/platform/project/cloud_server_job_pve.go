@@ -172,7 +172,7 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 	return saved, err
 }
 
-// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet: a 202 answers
+// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet, or not configured: a 202 answers
 // before the clone, so creates sent one after the other would all take the node the first one found the emptiest, and
 // several members of a strict spread group one node. Each counts on the node it was placed on, as PlaceReplicas counts
 // its picks. A read that fails counts none (the creates sent together before the jobs existed never counted either).
@@ -186,14 +186,15 @@ func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, service
 		slog.Warn("pve create: read the queued creates for placement", "serviceId", serviceID, "err", err)
 		return nil
 	}
-	listed := map[int]bool{}
+	// A clone has the template's size and no spread group until the write that also gives it its created stamp.
+	configured := map[int]bool{}
 	for _, vm := range vms {
-		listed[vm.VMID] = true
+		configured[vm.VMID] = pve.CreatedStamp(vm.Tags) != ""
 	}
 	var out []pve.ClusterResource
 	for _, b := range builds {
-		if _, known := b.vmKnown(); known && listed[b.VMID] {
-			continue // its clone is counted already
+		if _, known := b.vmKnown(); known && configured[b.VMID] {
+			continue // its VM is counted already
 		}
 		req := b.Plan.Req
 		vm := pve.ClusterResource{Type: "qemu", Node: req.TargetNode, Status: "running", Pool: ps.PoolFor(req.ProjectID),
