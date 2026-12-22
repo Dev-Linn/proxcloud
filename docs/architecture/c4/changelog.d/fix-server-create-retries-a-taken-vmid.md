@@ -1,4 +1,4 @@
-## 2026-12-22: a clone whose task lost its vmid is made again (#NNNN, closes #1135, no new element)
+## 2026-12-22: a clone whose task lost its vmid is made again (#1152, closes #1135, no new element)
 
 **What changed:** no container or relation; one behaviour change in a component.
 
