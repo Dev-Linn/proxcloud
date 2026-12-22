@@ -876,6 +876,15 @@ func (p Preflight) sandboxCheck(ctx context.Context) *Check {
 		"the datacenter firewall is on, and no Service of the platform cluster holds the proxy address."}
 }
 
+// serviceHolds reports that Service s has the load balancer address addr, or asks MetalLB for it.
+func serviceHolds(s map[string]any, addr string) bool {
+	if str(s, "spec", "loadBalancerIP") == addr || slices.Contains(strings.Split(str(s, "metadata", "annotations", "metallb.io/loadBalancerIPs"), ","), addr) {
+		return true
+	}
+	ingress, _ := dig(s, "status", "loadBalancer", "ingress").([]any)
+	return slices.ContainsFunc(ingress, func(i any) bool { m, _ := i.(map[string]any); return m["ip"] == addr })
+}
+
 // proxyAddressTaken names a LoadBalancer Service of the platform cluster that holds spec.sandbox.proxyAddress and is
 // not sandbox-proxy: MetalLB gives an address once, so sandbox-proxy would stay without one. Read only on a platform
 // that runs (the Workload client); before the install nothing can hold an address of its MetalLB range. With placement
@@ -896,14 +905,7 @@ func (p Preflight) proxyAddressTaken(ctx context.Context) []string {
 		if ns == sandboxNamespace && name == "sandbox-proxy" {
 			continue
 		}
-		holds := str(s, "spec", "loadBalancerIP") == addr || slices.Contains(strings.Split(str(s, "metadata", "annotations", "metallb.io/loadBalancerIPs"), ","), addr)
-		ingress, _ := dig(s, "status", "loadBalancer", "ingress").([]any)
-		for _, i := range ingress {
-			if m, _ := i.(map[string]any); m["ip"] == addr {
-				holds = true
-			}
-		}
-		if holds {
+		if serviceHolds(s, addr) {
 			out = append(out, fmt.Sprintf("spec.sandbox.proxyAddress %s is taken: Service %s/%s of the platform cluster holds it, so sandbox-proxy would get no address. Choose a free address of the MetalLB range", addr, ns, name))
 		}
 	}

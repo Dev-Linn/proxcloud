@@ -38,8 +38,8 @@ var (
 )
 
 // ReadVolumeInventory reads std, the claims in both dedicated namespaces and
-// every PV (including possible competing claimants). Even a non-CSI PV outside
-// those namespaces makes the inventory unsupported. No cluster-wide PVC list,
+// every PV (including possible competing claimants). A PV with one non-CSI source
+// is listed with its class and claim and an empty csi. No cluster-wide PVC list,
 // Secrets, writes, fallback credentials or restart from an expired cursor.
 func (c *Client) ReadVolumeInventory(ctx context.Context, namespaces [2]string) (*VolumeInventory, error) {
 	if err := ctx.Err(); err != nil {
@@ -296,26 +296,40 @@ func (r *volumeReader) list(ctx context.Context, path, kind, ns string) ([]map[s
 	}
 }
 
-// This check is deliberately limited to identifiable CSI sources. A PV with
-// only metadata, an unsupported source or a damaged claimRef cannot be treated
-// as evidence that no conflicting volume exists. An unbound PV may lack a ref.
+// A PV needs exactly one source. A PV with only metadata, two sources or a
+// damaged claimRef cannot be treated as evidence that no conflicting volume
+// exists. An unbound PV may lack a ref.
 func inventoryPVSource(pv map[string]any) bool {
 	spec, _ := pv["spec"].(map[string]any)
-	// PersistentVolumeSource is inlined in spec. A CSI entry alone is not
-	// proof of a single source: projection would silently discard a second
-	// one. Accept only CSI and the non-source fields of PersistentVolumeSpec;
-	// review any new fields before using the inventory for accounting.
-	for field := range spec {
+	// PersistentVolumeSource is inlined in spec: any field that is not one of
+	// PersistentVolumeSpec's own is a source. Projection would silently discard
+	// a second one. Review any new fields before using the inventory for
+	// accounting.
+	sources := 0
+	for field, v := range spec {
 		switch field {
-		case "csi", "capacity", "accessModes", "claimRef", "persistentVolumeReclaimPolicy",
+		case "capacity", "accessModes", "claimRef", "persistentVolumeReclaimPolicy",
 			"storageClassName", "mountOptions", "volumeMode", "nodeAffinity", "volumeAttributesClassName":
 		default:
+			if source, _ := v.(map[string]any); len(source) == 0 {
+				return false
+			}
+			sources++
+		}
+	}
+	if sources != 1 {
+		return false
+	}
+	if class, exists := spec["storageClassName"]; exists {
+		if _, ok := class.(string); !ok {
 			return false
 		}
 	}
-	csi, _ := spec["csi"].(map[string]any)
-	if !volumeName(strValue(csi["driver"])) || !volumeIdentifier(csi["volumeHandle"]) {
-		return false
+	if raw, exists := spec["csi"]; exists { // NFS, hostPath and the like have no identity to check
+		csi, _ := raw.(map[string]any)
+		if !volumeName(strValue(csi["driver"])) || !volumeIdentifier(csi["volumeHandle"]) {
+			return false
+		}
 	}
 	status, _ := pv["status"].(map[string]any)
 	phase := strValue(status["phase"])
@@ -378,6 +392,10 @@ func volumeFields(obj map[string]any) map[string]any {
 	result["metadata"] = metadata
 	spec, _ := obj["spec"].(map[string]any)
 	s := fields(spec, "accessModes", "storageClassName", "volumeMode", "volumeName", "nodeAffinity")
+	// Kubernetes still reads a volume's class from this annotation first.
+	if class, exists := rawAnnotations["volume.beta.kubernetes.io/storage-class"]; exists && ns == "" {
+		s["storageClassName"] = class
+	}
 	for _, key := range []string{"selector", "dataSource", "dataSourceRef", "volumeAttributesClassName", "mountOptions"} {
 		if _, exists := spec[key]; exists {
 			s[key] = true

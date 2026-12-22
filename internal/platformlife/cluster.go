@@ -2040,25 +2040,34 @@ func (x *acq) register(ctx context.Context) error {
 		}
 		items = append(items, it)
 	}
+	attach := func(id string) bool {
+		done, note, err := x.r.Attach(ctx, x.in.ID, id, choice, actor)
+		if err != nil { // the providers are registered: an attach problem is a warning, never a failed install
+			done, note = false, "The attach choice was not applied: "+clip(err.Error())+" The next apply tries again."
+		}
+		it := StageItem{ID: "attach:" + id, State: "done", Message: note}
+		if !done { // the next apply tries again
+			it.State = "warn"
+		}
+		items = append(items, it)
+		return done
+	}
 	if x.r.Attach != nil && choice != (Tenants{Attach: applied}).AttachChoice() {
-		all := true
-		attachIDs := []string{ids.Kubernetes, ids.Database}
-		if ids.ObjectStorage != "" {
-			attachIDs = append(attachIDs, ids.ObjectStorage)
-		}
-		for _, id := range attachIDs {
-			done, note, err := x.r.Attach(ctx, x.in.ID, id, choice, actor)
-			if err != nil { // the providers are registered: an attach problem is a warning, never a failed install
-				done, note = false, "The attach choice was not applied: "+clip(err.Error())+" The next apply tries again."
-			}
-			it := StageItem{ID: "attach:" + id, State: "done", Message: note}
-			if !done { // the next apply tries again
-				it.State, all = "warn", false
-			}
-			items = append(items, it)
-		}
-		if all {
+		k8s := attach(ids.Kubernetes)
+		if db := attach(ids.Database); k8s && db {
 			applied = choice
+		}
+	}
+	// The object storage provider apart (Status.ObjectStoreAttach): the apply that registers it on a platform that
+	// runs applies the choice to it, and must not attach the two others again.
+	storeApplied := x.in.Status.ObjectStoreAttach
+	if p := x.in.Status.Providers; storeApplied == "" && p != nil && p.ObjectStorage != "" {
+		storeApplied = (Tenants{Attach: x.in.Status.TenantsAttach}).AttachChoice()
+	}
+	if ids.ObjectStorage != "" {
+		storeApplied = (Tenants{Attach: storeApplied}).AttachChoice()
+		if x.r.Attach != nil && choice != storeApplied && attach(ids.ObjectStorage) {
+			storeApplied = choice
 		}
 	}
 	if err := x.saveStage(ctx, func(s *Stage) { s.Items = items }); err != nil {
@@ -2066,6 +2075,7 @@ func (x *acq) register(ctx context.Context) error {
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		in.Status.Providers, in.Status.TenantsAttach, in.Status.SandboxAttach = &ids, applied, sandboxApplied
+		in.Status.ObjectStoreAttach = storeApplied
 		if v := x.bom.Kubernetes.Version; offered && !slices.Contains(in.Status.KubernetesOffered, v) {
 			in.Status.KubernetesOffered = append(in.Status.KubernetesOffered, v)
 		}

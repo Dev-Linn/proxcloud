@@ -1799,8 +1799,8 @@ Three pieces are in this build:
   each system node's planned memory, `statefulComponentMiB` (`512` MiB) for each component, on every node of the
   group (they may share a node). An unselected component adds nothing; the shipped BOM counts the pair only with
   `spec.objectStore` enabled.
-- **The "delete the data" approval.** A save, an apply or a Remove that would drop a store block the operator's
-  records is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
+- **The "delete the data" approval.** A save or an apply that would drop a recorded store block, and a Remove while
+  anything is recorded of a store (an enabled pair a run completed included), is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
   data"` (`DeleteDataApproval`, any other value `400 invalid_delete_data`), after a backup of their own. On a save of
   an installation whose stored block is enabled, `deleteData` turns it off to a bare `{"enabled":false}` block and
   nothing else: an approval never enables, resizes or otherwise changes a pair. On a run start (`POST …/runs`,
@@ -1811,10 +1811,10 @@ Three pieces are in this build:
     `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
     the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
     claim journal) at stage `cluster`, before the rest of the reconcile;
-  - an apply whose settings keep the store pair enabled is still refused whatever `deleteData` says; a Remove
-    with the approval deletes the data. `part: "seed"` does not take the approval.
-  This build provisions no store and deletes no store volume at a save: the approval only disposes of records a
-  build with the store provisioned left. Neither the admin page nor the settings form sends `deleteData`; it is
+  - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
+    none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
+  The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
+  stops. A save deletes no store volume. Neither the admin page nor the settings form sends `deleteData`; it is
   the API field.
 
 What object storage offers an operator and a tenant is in [managed-object-storage.md](managed-object-storage.md).
@@ -2086,7 +2086,9 @@ last (`status.tenantsAttach`). So an apply never attaches again a project you de
 turns back on a policy you turned off; to have a run act again, change the setting. The choice is
 recorded only when **both** providers took it. When one did and the other could not (a warning, see
 below), the next apply applies it to both again: with `all`, a project you detached from the first
-provider in between is attached again by that apply.
+provider in between is attached again by that apply. The object storage provider has a record of its
+own (`status.objectStoreAttach`): enabling object storage on a platform that runs attaches that
+provider alone, by the same choice.
 
 Saving `all` needs the permission `admin:project:update` besides `admin:service:manage`, as the bulk
 attach on the provider's **Projects** tab does (`403` otherwise); the built-in roles ADMIN and
@@ -2410,8 +2412,8 @@ removed installation or during a run. The typed text is the page's own safeguard
 `{"kind":"remove"}` to `POST …/installations/{id}/runs`, and that is the whole body of a plain
 Remove for an API caller too. The API field `confirm` is not a confirmation of every Remove: it
 is the option described below, and a body that carries it asks for that option.
-An installation that holds a store block (an enabled `spec.objectStore`, or a recorded store
-component, volume or claim journal) is refused `409 object_store_preserved` unless the operator
+An installation of which anything is recorded about a store (claim journal, component, volume, the
+admin check or the gateway's certificate state) is refused `409 object_store_preserved` unless the operator
 also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
 features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 The run:

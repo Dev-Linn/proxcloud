@@ -565,9 +565,11 @@ What `Validate` enforces, per feature rather than per `stateful` flag:
 **Removing or disabling.** The decision for when object storage ships: removing or
 disabling a stateful feature is refused while its service holds data — a Remove, an apply
 and a save that turns the feature off — unless the operator approves the loss explicitly,
-confirming "delete the data" after a backup of their own. In this build the refusal
-applies to any installation with a store block (`spec.objectStore` enabled, or a recorded
-store component, volume or claim journal): a save or a run start answers
+confirming "delete the data" after a backup of their own. A Remove is refused while
+anything is recorded of a store, also of an enabled pair a run completed
+(`storeRefusal`; `v0.16.0` let that Remove through). Otherwise the refusal
+applies to an installation with store records and no enabled pair, or with an incomplete
+claim journal: a save or a run start answers
 `409 object_store_preserved`, the plan blocks with that code, the preflight returns a
 failing row with it, and a run checkpoint or a running step stops with it. A typed
 Remove confirmation (`remove <name>`) does not override it. The approval is the explicit

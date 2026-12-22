@@ -25,7 +25,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `tenantSizeGiB` | Size of the tenant store's data claim, 1 to 65536 GiB. Holds the customers' buckets and objects; not a place for backups. |
 | `internalCapacityGiB` | Size of the internal store's data claim, 1 to 65536 GiB, explicit (no default). Holds the platform's own buckets. |
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
-| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool; not ArgoCD's or sandbox-proxy's. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
+| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool, held by nothing else: it cannot be changed on an enabled block. A save refuses ArgoCD's and sandbox-proxy's address. The Check row `object-store-address` fails while another LoadBalancer Service of the platform cluster has it, and a run stops before it creates the stores. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
 | `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`, both for tenants and for the portal: the portal calls the admin ports by this name (`https://s3.<site>:9443` and `:9444`), so the resolver of the host that runs the ProxCloud API must answer it too. |
 | `pathStyle` | Must be `true` in this release. |
@@ -40,7 +40,7 @@ when editing TLS on such a block. New applies stop at validation ([Upgrade](#upg
 
 An enabled block keeps its settings: a save may change only `tls`, and every other diff answers `409
 object_store_preserved`. Sizes cannot be changed or shrunk on an enabled pair. Switching the block off is a
-separate, approved step: the API takes `deleteData: "delete the data"` after the operator's own backup
+separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
 ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 
 ## The gateway certificate
@@ -75,7 +75,8 @@ reason) ([managed-services.md](managed-services.md#optional-stateful-components-
 
 The run registers a `rustfs` object-store provider named `<installation> Object Storage`, with `s3Endpoint`
 `https://s3.<site>` and `adminApiUrl` `https://s3.<site>:9443`, and attaches it to projects per
-`spec.tenants.attach`. On the provider its services are `object-store`, region `us-east-1`.
+`spec.tenants.attach`, also when object storage is enabled on a platform that already runs. The choice is applied to
+this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. On the provider its services are `object-store`, region `us-east-1`.
 
 - **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
   `https://s3.<site>/<bucket>/<key>`. Virtual-host style (`<bucket>.s3.<site>`) is not offered: it needs a
@@ -261,7 +262,10 @@ none.
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
   An enabled block on a BOM without the components is refused, and so is any diff of an enabled block's settings.
   `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
-  `workload-platform`); a later release does not. Upgrade the portal, then apply again.
+  `workload-platform`); a later release does not. Upgrade the portal, then apply again. The plan shows the first
+  enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
+  released by a store namespace, or that has no owner and the class `std`; other volumes, NFS and hostPath ones
+  included, do not matter.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
   keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
@@ -275,9 +279,11 @@ none.
   passed validation does not repeat that stage. The settings cannot be corrected on an enabled pair.
   Before upgrading the portal, read `spec.objectStore` (`GET /api/v1/admin/platform/installations/{id}`); if it
   holds such settings, contact the maintainers before you upgrade.
-- **Removing or switching off**: refused while the pair is enabled; the API takes `deleteData: "delete the data"`
-  (an operator's own backup first). An apply with the approval deletes the store Applications and the recorded
-  volumes; a Remove with it deletes the volumes with the CSI token.
+- **Removing or switching off**: refused without `deleteData: "delete the data"` on the API request (an operator's own
+  backup first). An apply with the approval deletes the store Applications and the recorded volumes; a Remove with it
+  deletes the volumes with the CSI token. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
+  stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
+  started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 
