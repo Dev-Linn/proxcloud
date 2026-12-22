@@ -114,8 +114,8 @@ func TestPreviousBOMsMoveAsTheirPinsDiffer(t *testing.T) {
 // The answer for each previous BOM by name, while this build's BOM names Kubernetes 1.36.8, k3s v1.36.8+k3s1, the
 // 1.36.8 node image and kube-vip v1.3.2 and moves cert-manager v1.20.2 -> v1.21.3: every kept BOM before
 // 0.16.0-rc.1 sits on Kubernetes 1.36.6 or 1.35.10, so the pair gate refuses every pair that also plans cert-manager, and the
-// allowed plans below hold the rows that move no third-party chart. 0.16.0-rc.1 and 0.16.0 have every pin of this
-// build's BOM: the release alone. Every plan of another kept BOM carries the release line, the two rows of the machines roll
+// allowed plans below hold the rows that move no third-party chart. 0.16.0-rc.1, 0.16.0 and 0.16.1 have every pin of
+// this build's BOM: the release alone. Every plan of another kept BOM carries the release line, the two rows of the machines roll
 // (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's k3s (seed.k3s, seed-k3s-job,
 // seed-etcd-snapshot, seed-k3s-config, seed-k3s-binary) with images.kubeVip, which moves only together with a node
 // image. Beyond those the rows differ per BOM: the tenant chart to 0.1.21 record only from every BOM below 0.14.1
@@ -151,7 +151,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0",
+		"0.16.0-rc.1", "0.16.0", "0.16.1",
 	} {
 		switch {
 		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
@@ -166,7 +166,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			// 0.15.0-rc.1 pins tenant chart 0.1.21 already: the database chart record, the plugin and the sandbox chart.
 			allowed[release] = slices.Concat(pins, []string{barman}, stores, []string{gateway, sandbox})
 		case strings.HasPrefix(release, "0.16."):
-			// 0.16.0-rc.1 and 0.16.0 keep this build's pins: the release line alone.
+			// 0.16.0-rc.1, 0.16.0 and 0.16.1 keep this build's pins: the release line alone.
 			allowed[release] = []string{"/release"}
 		default:
 			// From 0.15.0-rc.2 the pins are this build's but the Kubernetes ones and the sandbox chart: the pinned rows,
