@@ -430,7 +430,7 @@ gone.
 to 2 min 21 s after a node group had settled (ready = count, no `progress`), three times out of three. The portal
 adds no delay of its own there: `cluster.status` is the health ArgoCD keeps on the Application, read at every list
 of the page and passed on as it is (the one exception is the ClusterResourceSet case of
-[troubleshooting](#7-troubleshooting), within 30 minutes of the create), and Cluster API sets a MachineDeployment's
+[troubleshooting](#5-troubleshooting), within 30 minutes of the create), and Cluster API sets a MachineDeployment's
 phase to Running as soon as it has its replicas (read in Cluster API v1.14.4,
 `core/reconcilers/machinedeployment/machinedeployment_status.go`). **The cause is not determined.** Not read:
 which part of the Application ArgoCD still called Progressing in that window, and whether ArgoCD's health was only

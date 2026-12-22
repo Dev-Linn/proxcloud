@@ -813,7 +813,7 @@ native cleanup (`cleanupFailedStartup`: up to three delete tries within 30 s); `
 without reading the sandbox again, so only a Ready the start itself stored is billed. No lifetime extension, quota
 change or minute-minimum billing-policy change is introduced. SDK HTTP timeout
 is separate: cold custom clients should explicitly allow 150 s, disable retries and request a useful lifecycle such
-as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits](../../e2b-compat.md#differences-from-e2b).
+as 300 s; stock defaults do not guarantee the longer wait. [Compatibility limits](../../e2b-compat.md#behaviour-that-differs).
 
 ### Usage and release gates
 
