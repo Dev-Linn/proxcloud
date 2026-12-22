@@ -146,6 +146,11 @@ of the scheduler tears its cloud resources down and removes it. While the schedu
 is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answers
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
 
+A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
+answer `sentAt`, the instant the bill was issued (RFC 3339), on a `SENT` or `PAID` bill. An `OPEN` bill has no `sentAt`.
+A bill that an operator set to `SENT` or `PAID` by hand may have none either: only the send job stores it.
+`createdAt` is when the bill was opened, not its issue date.
+
 Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
 that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is
 the number of bills in status `OPEN` on which the rule's applied amounts (its `appliedPricePlanRules` entries on the

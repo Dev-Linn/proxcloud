@@ -263,6 +263,8 @@ export type Bill = {
   unpaidGrossAmount?: number
   invoiceCurrency?: string
   createdAt?: string
+  /** When the bill was issued; absent while it is open. */
+  sentAt?: string
   dueAt?: string
   items?: Array<Record<string, any>>
   [k: string]: unknown

@@ -57,6 +57,7 @@ export const bills: Bill[] = [
     unpaidGrossAmount: 0,
     invoiceCurrency: "USD",
     createdAt: "2026-07-01T00:00:00Z",
+    sentAt: "2026-07-02T00:30:00Z",
     dueAt: "2026-07-15T00:00:00Z",
     items: [
       { name: "web-01", resourceId: "res-server-001", projectId: PID, resourceType: "SERVER", netAmount: 180.5, currency: "USD" },
@@ -76,9 +77,25 @@ export const bills: Bill[] = [
     unpaidGrossAmount: 563.2,
     invoiceCurrency: "USD",
     createdAt: "2026-06-01T00:00:00Z",
+    sentAt: "2026-06-02T00:30:00Z",
     dueAt: "2026-06-15T00:00:00Z",
     items: [
       { name: "web-01", resourceId: "res-server-001", projectId: PID, resourceType: "SERVER", netAmount: 512.0, currency: "USD" },
+    ],
+    adjustments: [],
+    appliedPromotionalCredits: [],
+    appliedAccountCredits: [],
+  },
+  {
+    id: "bill-2026-07",
+    status: "OPEN",
+    netAmount: 42.5,
+    grossAmount: 46.75,
+    unpaidGrossAmount: 0,
+    invoiceCurrency: "USD",
+    createdAt: "2026-07-01T01:00:00Z",
+    items: [
+      { name: "web-01", resourceId: "res-server-001", projectId: PID, resourceType: "SERVER", netAmount: 42.5, currency: "USD" },
     ],
     adjustments: [],
     appliedPromotionalCredits: [],

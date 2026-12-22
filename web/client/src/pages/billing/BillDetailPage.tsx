@@ -377,9 +377,12 @@ export default function BillDetailPage() {
           <Meta label="Status">
             <StatusBadge status={bill.status} />
           </Meta>
-          <Meta label="Issued">
-            <span className="text-sm tabular-nums">{fmtDate(bill.createdAt)}</span>
-          </Meta>
+          {/* In UTC, as the PDF prints it. */}
+          {bill.sentAt ? (
+            <Meta label="Issued">
+              <span className="text-sm tabular-nums">{fmtDate(bill.sentAt, "UTC")}</span>
+            </Meta>
+          ) : null}
           <Meta label="Due">
             <span className="text-sm tabular-nums">{fmtDate(bill.dueAt)}</span>
           </Meta>

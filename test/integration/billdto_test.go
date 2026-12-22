@@ -4,12 +4,21 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // TestBillListTypedEndToEnd verifies the bill-DTO wiring against real Postgres: a seeded bill
@@ -59,4 +68,88 @@ func TestBillListTypedEndToEnd(t *testing.T) {
 		t.Fatalf("BillDto passthrough wrong: %+v", dto)
 	}
 	t.Logf("bill-list typed e2e: net=%s gross=%s", dto.NetAmount, dto.GrossAmount)
+}
+
+// TestBillSentAtOverHTTP: the customer's bill list and detail carry the instant a bill was sent, and
+// no sentAt while the bill is open. A bill is created at the start of its cycle and sent after its
+// end, so the creation date is never the issue date.
+func TestBillSentAtOverHTTP(t *testing.T) {
+	f := newAuthzFixture(t)
+	const bpID = "bp-sent-at"
+	payer := f.org("payer", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true})
+	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bpID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
+
+	type billCase struct {
+		status pricing.BillStatus
+		stored string // the bill's stored sentAt
+		want   string // the answered one; "" is no sentAt
+	}
+	cases := map[string]billCase{
+		"bill-open": {status: pricing.BillStatusOpen},
+		"bill-sent": {pricing.BillStatusSent, "2026-06-01T00:30:00Z", "2026-06-01T00:30:00Z"},
+		"bill-paid": {pricing.BillStatusPaid, "2026-05-01T00:30:00Z", "2026-05-01T00:30:00Z"},
+		// An operator set a sent bill back to OPEN: the update keeps the stored instant.
+		"bill-reopened": {pricing.BillStatusOpen, "2026-06-01T00:30:00Z", ""},
+	}
+	for id, c := range cases {
+		doc := pgdoc.M{
+			"_id": id, "billingProfileId": bpID, "status": string(c.status), "invoiceCurrency": "USD", "items": []any{},
+			"createdAt": time.Date(2026, 4, 1, 1, 0, 0, 0, time.UTC),
+		}
+		if c.stored != "" {
+			sentAt, err := time.Parse(time.RFC3339, c.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc["sentAt"] = sentAt
+		}
+		mustInsert(t, f.db, "bill", doc)
+	}
+
+	r := chi.NewRouter()
+	org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, nil, nil, nil, nil, nil, "", user.NewRepo(f.db), nil).Routes(r)
+	get := func(path string, data any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner"}))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &struct {
+			Data any `json:"data"`
+		}{data}); err != nil {
+			t.Fatalf("GET %s: %v in %s", path, err, w.Body)
+		}
+	}
+
+	var list []map[string]any
+	get("/bill/"+bpID, &list)
+	listed := map[string]map[string]any{}
+	for _, bill := range list {
+		id, _ := bill["id"].(string)
+		listed[id] = bill
+	}
+	if len(list) != len(cases) || len(listed) != len(cases) {
+		t.Fatalf("list has %d bills with %d ids, want %d", len(list), len(listed), len(cases))
+	}
+	for id, c := range cases {
+		var detail map[string]any
+		get("/bill/"+bpID+"/"+id, &detail)
+		for where, bill := range map[string]map[string]any{"list": listed[id], "detail": detail} {
+			if bill["id"] != id {
+				t.Errorf("%s: no bill %s, got id %v", where, id, bill["id"])
+				continue
+			}
+			got, present := bill["sentAt"]
+			if c.want == "" && present {
+				t.Errorf("%s: %s has sentAt %v, want none on an open bill", where, id, got)
+			}
+			if c.want != "" && got != c.want {
+				t.Errorf("%s: %s has sentAt %v (createdAt %v), want %s", where, id, got, bill["createdAt"], c.want)
+			}
+		}
+	}
 }

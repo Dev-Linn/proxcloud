@@ -77,3 +77,25 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
     )
   })
 }
+
+// The issue date is the UTC day the bill was sent, as on its PDF: the fixtures send at 00:30 UTC, still the day
+// before in Los Angeles, and create the bill on another day.
+test.describe("the issue date of a bill, west of UTC", () => {
+  test.use({ timezoneId: "America/Los_Angeles" })
+
+  for (const [id, status, issued] of [
+    ["bill-2026-05", "SENT", "02 Jun 2026"],
+    ["bill-2026-06", "PAID", "02 Jul 2026"],
+  ]) {
+    test(`a ${status} bill shows the day it was sent`, async ({ page }) => {
+      await page.goto(`${base}/history/bills/${id}`)
+      await expect(page.getByText("Issued", { exact: true }).locator("..")).toHaveText(`Issued${issued}`)
+    })
+  }
+
+  test("an OPEN bill shows no issue date", async ({ page }) => {
+    await page.goto(`${base}/history/bills/bill-2026-07`)
+    await expect(page.getByText("Accrued so far")).toBeVisible()
+    await expect(page.getByText("Issued", { exact: true })).toHaveCount(0)
+  })
+})
