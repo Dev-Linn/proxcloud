@@ -18,18 +18,79 @@ Within a bucket you upload, download, and delete objects, and organise them into
 
 The project dashboard lists the S3 endpoint and signing region for each available object store when you have API access. It does not request your access keys. If several stores are listed, the S3 access keys page shows credentials for the default store only. Use the endpoint and region shown next to those keys.
 
-Under **Storage → S3 access keys** you'll find your project's **S3 credentials** — an access key, a secret key, an endpoint, and a region. Point the AWS CLI or any S3 client at them:
-
-```bash
-aws --endpoint-url https://your-s3-endpoint s3 ls
-aws --endpoint-url https://your-s3-endpoint s3 cp ./file.txt s3://my-bucket/
-```
+Under **Storage → S3 access keys** you'll find your project's **S3 credentials** — an access key, a secret key, an endpoint, and a region. Use them with any S3 client: [Connect a client](#connect-a-client) has working settings for the AWS CLI, boto3 and rclone.
 
 The project credentials have full access to every bucket in the project. Treat the secret key like a password. You can **rotate** it at any time — a new key is issued and the previous one stops working immediately, so update anything that used it.
 
 ### Additional keys for apps and teammates
 
 You can also create **additional access keys** scoped to specific buckets — hand one to a backup job, a CDN, or a teammate without sharing the project credentials. A new key has **no access until you grant it a bucket**: open a bucket's **Settings → Access** and grant the key **Read**, **Read & write**, or **Full control**. Revoke it there too. Additional keys can be rotated and deleted independently, and deleting one removes its access from every bucket.
+
+## Connect a client
+
+Replace the endpoint, region, keys and bucket name with your own. Create the bucket in the console first.
+
+### AWS CLI
+
+```bash
+export AWS_ACCESS_KEY_ID=your-access-key
+export AWS_SECRET_ACCESS_KEY=your-secret-key
+export AWS_DEFAULT_REGION=your-region
+export AWS_ENDPOINT_URL_S3=https://your-s3-endpoint
+
+aws s3 cp ./file.txt s3://my-bucket/
+aws s3 ls s3://my-bucket/
+tar cz ./folder | aws s3 cp - s3://my-bucket/folder.tar.gz
+```
+
+### Python (boto3)
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="https://your-s3-endpoint",
+    aws_access_key_id="your-access-key",
+    aws_secret_access_key="your-secret-key",
+    region_name="your-region",
+    config=Config(s3={"addressing_style": "path"}),
+)
+s3.upload_file("file.txt", "my-bucket", "file.txt")
+s3.download_file("my-bucket", "file.txt", "copy.txt")
+```
+
+### rclone
+
+Put this in `rclone.conf` (`rclone config file` prints where it is):
+
+```ini
+[mystore]
+type = s3
+provider = Other
+endpoint = https://your-s3-endpoint
+access_key_id = your-access-key
+secret_access_key = your-secret-key
+region = your-region
+upload_cutoff = 50M
+no_check_bucket = true
+```
+
+```bash
+rclone copy ./folder mystore:my-bucket/folder
+rclone check ./folder mystore:my-bucket/folder
+```
+
+`upload_cutoff` makes rclone send files above 50 MiB in parts. `no_check_bucket` stops it from trying to create the bucket.
+
+### If something fails
+
+- **An upload fails with `An error occurred ()` or a plain 400.** Your operator's S3 gateway is older than your client. Set `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` in the environment, or `request_checksum_calculation = when_required` in `~/.aws/config`, and try again. Newer gateways do not need it, and it does no harm there.
+- **`EntityTooLarge`.** The operator limits the size of one request, often to 64 MiB. Larger objects must be sent in parts below that size. The AWS CLI and boto3's `upload_file` do this on their own; `put-object` does not.
+- **`SlowDown`.** Too many requests at once from your address. Wait and retry, or lower the client's concurrency.
+- **A certificate error.** Your operator may use a private certificate authority. Ask for its CA file, then set `AWS_CA_BUNDLE=/path/to/ca.pem` for the AWS CLI and boto3, or pass `--ca-cert /path/to/ca.pem` to rclone.
+- **The host name `my-bucket.your-s3-endpoint` is not found.** The client puts the bucket in the host name. Switch it to path-style addressing.
 
 ## Bucket settings
 

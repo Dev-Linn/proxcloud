@@ -1,8 +1,8 @@
 # Managed-services gateway: S3
 
-Chart 0.3.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v0.1.0`
-publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts; no platform BOM entry,
-run or installer selects it yet. This is an offline chart contract, not an instruction to expose a store.
+Chart 0.3.2 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
+published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
 ## Inputs and integration boundary
 
@@ -79,13 +79,45 @@ checks its listener, not S3 availability.
   separators, encoded percent signs, NUL, backslashes and raw fragments are refused rather than normalized. Other
   escapes and repeated slashes inside keys are kept. Some otherwise valid S3 keys are therefore not supported.
 - `s3.maxBodyBytes` (1–1,073,741,824; default 64 MiB) bounds **each request**, including multipart parts. Use multipart
-  for larger objects. PUT and POST need a Content-Length, even for zero bytes. HTTP transfer coding, including chunked
-  requests, and upgrades are refused. Use a client that knows part lengths. Timeouts are 10 s for headers and keep-alive,
-  5 s for connection and queue, 60 s for client/server inactivity (not total upload duration).
+  for larger objects. Upgrades are refused. Timeouts are 10 s for headers and keep-alive, 5 s for connection and queue,
+  60 s for client/server inactivity (not total upload duration).
+- An upload states its size in one of two ways ([Chunked uploads](#chunked-uploads)): one Content-Length, even for
+  zero bytes, or, for a PUT, `Transfer-Encoding: chunked` with a `STREAMING-*` payload and one
+  `x-amz-decoded-content-length`. The second is what current AWS CLIs and SDKs send by default; chart 0.3.1 and older
+  refuse it.
+- What the gateway refuses is an S3 error (`application/xml`, `Code` and `Message`): 400 `InvalidRequest`, 403
+  `AccessDenied`, 413 `EntityTooLarge`, 429 `SlowDown`, and 502, 503 and 504 `ServiceUnavailable`. HAProxy's parser
+  refuses a malformed message before any rule, with its built-in HTML 400 or 422: `http-error` does not reach it.
+- A PUT or POST that ends with an error closes its connection. A client that waited for `100 Continue` never sends the
+  refused body, and HAProxy would take the next request on the connection for that body.
 - `s3.requestsPerSecond` (1–10,000; default 100) applies to all requests, not just signed ones. The source-IP table is
   per replica, not a global or per-tenant quota. Each pod allows 1,024 connections. Downloads are limited to 10 MiB/s
   per stream. JSON access logs to stdout record the validated host, bucket, method, status and bytes sent, never the
   object key, query or authorization headers. These are not billing records.
+
+## Chunked uploads
+
+A chunked body has no length in its header, and HAProxy has no setting that counts one. So the limit has two halves:
+
+- **HAProxy checks what is declared.** A chunked request must be a PUT with exactly one `x-amz-decoded-content-length`
+  of at most `maxBodyBytes` and an `x-amz-content-sha256` that starts with `STREAMING-`. Everything else is refused.
+- **RustFS checks that it is true.** For a `STREAMING-*` payload, RustFS 1.0.7 reads the declared size and compares. A
+  body that is longer or shorter, or that never ends, gets 400 `IncompleteBody` (`EntityTooLarge` for an endless chunk
+  header) as soon as it passes the declared size, and no object is stored. It also checks the checksum trailer: a
+  wrong or missing one gets 400 `BadDigest`.
+
+A client that lies can still send after the answer: HAProxy and RustFS read and drop it, at no more than 10 MiB/s
+(`bwlim-in`), until it stops, closes, or is silent for one to two minutes. The memory of both stays flat and nothing
+is written. What was written of a refused upload, at most its declared
+size, stays in RustFS's trash for about a minute, as it does for a refused upload with a Content-Length.
+
+The framing itself stays strict, in the parser or in the rules: any coding but `chunked`, a repeated
+`Transfer-Encoding`, different Content-Lengths, HTTP/1.0 and malformed chunks are refused, and HTTP/2 cannot be
+entered by its preface. One case is answered and not refused: a valid chunked upload that also has a Content-Length.
+HAProxy removes the length before the rules run, so they cannot see it. As RFC 9112 (6.1) asks, the store gets
+`chunked` alone and the connection closes after the answer, so bytes that follow are never read as a request.
+
+The admin ports still refuse every transfer coding: the portal sends lengths.
 
 ## Local checks
 
@@ -95,13 +127,21 @@ From the repository root, with Helm 3, Python 3 and PyYAML:
 helm lint --strict deploy/charts/proxcloud-services-gateway
 helm template review deploy/charts/proxcloud-services-gateway  # no manifests
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_render.py -v
-go test ./internal/platformlife -run '^TestServicesGatewayNamespaces$'
+go test ./internal/platformlife -run '^TestServicesGateway'
+# With Docker and boto3: the rendered config on the pinned images, about 80 s.
+python3 -B deploy/charts/proxcloud-services-gateway/tests/test_runtime.py -v
 ```
 
-The tests lint and render the enabled chart with a synthetic digest and reserved `.invalid` name, check rejected
-values and inspect the resulting manifests and ACLs, including a render from exactly the overrides the platform's
-preview (`platformlife.storeGatewayValues`) sends, the cert-manager objects per `tls.mode`, and the reload sidecar. They do not pull an image, start HAProxy, send requests or
-verify runtime interoperability, including multipart transfers or signatures.
+`test_render.py` and the Go tests lint and render the enabled chart with a synthetic digest and reserved `.invalid`
+name, check rejected values and inspect the resulting manifests and ACLs, including a render from exactly the
+overrides the platform's preview (`platformlife.storeGatewayValues`) sends, the cert-manager objects per `tls.mode`,
+and the reload sidecar. They pull no image and send no request.
+
+`test_runtime.py` starts the rendered config on the chart's HAProxy image in front of the RustFS image of the platform
+BOM. It uploads with boto3 on its default settings (single, multipart, a pipe, zero bytes, the largest request), and
+sends over raw sockets what no client does: ambiguous framing, wrong sizes, endless bodies and checksums that do not
+match. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
+same checks.
 
 ## Image pin
 
@@ -112,8 +152,9 @@ product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch ind
   unmodified, as the product's balancer appliances do.
 - **Advisories**: the two HAProxy CVEs of December 2026 (CVE-2026-155439, QUIC `mux-quic`; CVE-2026-155440, HTTP/2
   `mux-h2`) affect 3.2 before 3.2.29 and 3.4/3.5 before 3.4.10/3.5.1 respectively; 3.2.29 carries the fix. The
-  chart enables neither QUIC (TLS over TCP only) nor HTTP/2 (`alpn http/1.1`), so neither path is reachable from
-  the gateway. `haproxy -c` accepts the rendered config with that build.
+  chart enables neither QUIC (TLS over TCP only) nor HTTP/2 (`alpn http/1.1`, and from 0.3.2 `option
+  disable-h2-upgrade`: up to 0.3.1 a client could still enter HTTP/2 by sending its preface), so neither path is
+  reachable from the gateway. `haproxy -c` accepts the rendered config with that build.
 - **Non-root**: the image's own user is `haproxy` (UID 99); the chart's `securityContext` runs the container as
   UID 10001 with `readOnlyRootFilesystem`, no capabilities, and no filesystem writes (the config sets no chroot,
   stats socket or chroot directory).

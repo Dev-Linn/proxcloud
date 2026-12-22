@@ -582,7 +582,8 @@ func (in *Installation) functionsStop() string {
 // featureRows makes the rows Classify gave for the components of a feature say what the move does to this
 // installation. Classify compares the two BOMs as they are, and a feature's component is rendered for some
 // installations only (BOM.For): the sandbox chart is an Application of the platform cluster with placement shared, an
-// add-on of pc-sandbox with separate, and nothing without sandboxes.
+// add-on of pc-sandbox with separate, and nothing without sandboxes; the services gateway is nothing without object
+// storage.
 func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange {
 	c := to.Feature(FeatureSandbox)
 	mode := "" // what a run built and the settings keep: only that is moved (a chart installed by this apply is the sandbox row's)
@@ -591,6 +592,15 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 	}
 	out := changes[:0:0]
 	for _, row := range changes {
+		if row.Cluster == ClusterWorkload && row.Name == servicesGateway && row.Class == ClassChart {
+			if in.Spec.ObjectStore.enabled() {
+				row.Impact = "The object storage gateway moves to the new chart version. Its two pods are replaced one after the other: new requests go to the pod " +
+					"that serves, and a transfer still open when its pod stops after 30 seconds is cut and must be repeated by the client. The address, the certificate " +
+					"and the stores do not change unless the release notes say so."
+				out = append(out, row)
+			}
+			continue // without object storage nothing of the chart runs (BOM.For)
+		}
 		if c == nil || row.Cluster != c.Cluster || row.Name != c.Name || row.Class != ClassChart {
 			out = append(out, row)
 			continue

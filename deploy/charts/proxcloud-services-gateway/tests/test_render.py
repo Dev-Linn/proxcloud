@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import unittest
+from xml.etree import ElementTree
 
 import yaml
 
@@ -358,8 +359,16 @@ class GatewayTest(unittest.TestCase):
     def test_limits_and_rollout(self):
         self.assertIn("track-sc0 src", self.cfg)
         self.assertIn("429 if { sc_http_req_rate(0) gt 100 }", self.cfg)
-        self.assertIn("400 if { method PUT POST } !has_length", self.cfg)
-        self.assertIn("req.fhdr(transfer-encoding) -m found", self.cfg)
+        self.assertIn("400 if { method PUT POST } !has_length !chunked", self.cfg)
+        tenant, admin = self.cfg.split("backend tenant_s3\n")
+        # A chunked upload declares its size, on the tenant frontend alone (test_runtime.py sends the requests).
+        self.assertIn("acl chunked req.fhdr(transfer-encoding) -m found", tenant)
+        self.assertIn("400 unless !chunked or { method PUT } { req.fhdr(x-amz-content-sha256) -m beg STREAMING- } "
+                      "{ req.fhdr_cnt(x-amz-decoded-content-length) -m int eq 1 }\n", tenant)
+        self.assertIn("413 if chunked !{ req.fhdr(x-amz-decoded-content-length) -m reg ^[0-9]{1,10}$ }", tenant)
+        self.assertIn("413 if chunked { req.hdr_val(x-amz-decoded-content-length) gt 67108864 }", tenant)
+        self.assertEqual(admin.count("400 if { req.fhdr(upgrade) -m found } or { req.fhdr(transfer-encoding) -m found }"), 2)
+        self.assertIn("option disable-h2-upgrade", self.cfg)
         self.assertIn("req.fhdr_cnt(content-length) -m int gt 1", self.cfg)
         self.assertIn("req.fhdr(content-length) -m reg ^[0-9]{1,10}$", self.cfg)
         self.assertIn("413 if { req.hdr_val(content-length) gt 67108864 }", self.cfg)
@@ -370,10 +379,26 @@ class GatewayTest(unittest.TestCase):
         updated = {doc["kind"]: doc for doc in docs}
         cfg = updated["ConfigMap"]["data"]["haproxy.cfg"]
         self.assertIn("req.hdr_val(content-length) gt 8388608", cfg)
+        self.assertIn("req.hdr_val(x-amz-decoded-content-length) gt 8388608", cfg)
+        self.assertIn("at most 8388608 bytes", cfg)
         self.assertIn("sc_http_req_rate(0) gt 5", cfg)
         def checksum(objects):
             return objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
         self.assertNotEqual(checksum(self.objects), checksum(updated))
+
+    def test_refusals_are_s3_errors(self):
+        errors = {}
+        for line in self.cfg.split("\nfrontend ")[0].splitlines():
+            if line.strip().startswith("http-error "):
+                _, _, status, _, content_type, _, body = shlex.split(line)
+                self.assertEqual(content_type, "application/xml")
+                document = ElementTree.fromstring(body)
+                self.assertEqual([child.tag for child in document], ["Code", "Message"])
+                errors[int(status)] = document.findtext("Code")
+        self.assertEqual(errors, {400: "InvalidRequest", 403: "AccessDenied", 413: "EntityTooLarge", 429: "SlowDown",
+                                  502: "ServiceUnavailable", 503: "ServiceUnavailable", 504: "ServiceUnavailable"})
+        # Every status a rule denies with has one (403 is the default).
+        self.assertLessEqual({int(s) for s in re.findall(r"deny_status (\d+)", self.cfg)}, set(errors))
 
 
 if __name__ == "__main__":

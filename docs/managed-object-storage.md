@@ -88,8 +88,9 @@ The run registers a `rustfs` object-store provider named `<installation> Object 
 this provider once and recorded apart (`status.objectStoreAttach`), so the other providers are not attached again. On the provider its services are `object-store`, region `us-east-1`.
 
 - **Endpoint**: `https://s3.<site>` (or `<gatewayIP>` where DNS is local). **Path-style only** in this release:
-  `https://s3.<site>/<bucket>/<key>`. Virtual-host style (`<bucket>.s3.<site>`) is not offered: it needs a
-  wildcard DNS record and certificate for `*.s3.<site>`, which research left for later.
+  `https://s3.<site>/<bucket>/<key>`. Working settings for the AWS CLI, boto3 and rclone are in the customer guide
+  (`web/client/src/docs/content/guides/object-storage.md`); [Clients](#clients) says what was tested. Virtual-host
+  style (`<bucket>.s3.<site>`) is not offered: it needs a wildcard DNS record and certificate for `*.s3.<site>`, which research left for later.
 - **Buckets**: created and deleted on the console's page or through the API and MCP
   (`list_buckets`, `create_bucket`, `delete_bucket`); each belongs to one project's policy. The project policy
   denies `s3:CreateBucket` and `s3:DeleteBucket`.
@@ -101,6 +102,34 @@ this provider once and recorded apart (`status.objectStoreAttach`), so the other
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.
 - **Usage and billing**: the store's usage scanner is delayed; an unknown usage keeps the last value. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
+
+### Clients
+
+From gateway chart 0.3.2 the current AWS CLIs and SDKs upload with their default settings. They send a PUT chunked, with
+a checksum after the data and no `Content-Length`. **Up to chart 0.3.1 (ProxCloud `v0.16.0` and `v0.16.1`) the gateway
+refuses these uploads with an HTML 400**, which the AWS CLI prints as `An error occurred () when calling the PutObject
+operation`. Until the platform has the new chart, customers switch the extra checksum off, which brings the
+length back:
+
+- AWS CLI and SDKs: the environment variable `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`, or
+  `request_checksum_calculation = when_required` in the profile of `~/.aws/config`;
+- boto3 also: `Config(request_checksum_calculation="when_required")`.
+
+The setting does no harm on the new chart, so nobody has to remove it. The chart reaches a site with the platform's BOM:
+upgrading the portal alone changes nothing ([Upgrade](#upgrade)).
+
+Tried by hand on 2026-12-22 against chart 0.3.2 and RustFS 1.0.7, with files of 0 bytes, 6 bytes, 20 MiB and 150 MiB:
+
+| Client | Result |
+|---|---|
+| AWS CLI 2.36.26 and 2.44.6 | Works with default settings: `s3 cp` of files and of a pipe, `s3 sync`, `s3api put-object`, `upload-part`. On chart 0.3.1 `s3api put-object` fails in both, `upload-part` and `s3 cp -` in 2.44.6 (not tried in 2.36.26), and `s3 cp` of a file in 2.36.26 |
+| boto3 1.45.6 | Works with default settings; CI runs it |
+| rclone 1.76.1 | Works with `provider = Other` and `upload_cutoff = 50M`. Without the second, a file between 64 and 200 MiB goes in one request and gets 413; `provider = AWS` uses virtual-host names, which do not resolve |
+| s3cmd 2.4.0 | Works with `host_bucket` set to the plain host name |
+| MinIO client (`mc`, built from source) | `cp` and `put` work; `mc pipe` needs `--part-size 16MiB`, its default part is larger than a request may be |
+
+The store checks each upload: RustFS 1.0.7 compares the checksum a client sends with the data and answers 400
+`BadDigest` when they differ, and `IncompleteBody` when the size is not the declared one. Neither stores an object.
 
 **`aws:SourceIp`.** RustFS reads the client address from the rightmost `X-Forwarded-For` entry, which the gateway
 sets to the TCP peer it saw: the tenant's address when nothing translates it, the Proxmox node's or the site
@@ -255,9 +284,11 @@ host storage.
 - **No console, no FTP/FTPS/SFTP/WebDAV.** The console is off; the 1.0.7 build compiles FTPS and WebDAV in, and
   the run switches them off by environment, with the ingress fence denying every port but 9000.
 - **Gateway limits.** One request body of at most 64 MiB (each multipart part included), 100 requests per second
-  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade` or chunked
-  transfer; the admin paths and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys
-  with repeated or leading slashes are normalised by the store.
+  per source IPv4 per gateway replica, 60 s client and server timeouts, HTTP/1.1 only, no `Upgrade`; the admin paths
+  and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys with repeated or leading
+  slashes are normalised by the store. A chunked upload is taken only with a declared size, which the store
+  enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
+  0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
 - **Settings cannot change on a built pair** except the certificate source; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
@@ -291,7 +322,9 @@ none.
   and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
+  keep`). A new gateway chart replaces the two gateway pods one after the other, with the address, the
+  certificate and the stores unchanged; a transfer that runs longer than the pod's 30 s to stop is cut, and the client
+  repeats it. An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
 - **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or

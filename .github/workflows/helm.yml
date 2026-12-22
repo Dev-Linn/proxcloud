@@ -1,7 +1,8 @@
 name: helm
 
 # Chart releases — six charts, six independent tag flows:
-#   - PR touching deploy/charts/**:        lint + template all charts, publish nothing.
+#   - PR touching deploy/charts/** or the platform BOM: lint + template all charts, run the services
+#                                          gateway in front of the object store, publish nothing.
 #   - tag v*:                              the proxcloud APP chart, versioned by the tag
 #                                          (v0.1.2 -> 0.1.2, shared with the image tags),
 #                                          pushed to oci://ghcr.io/<owner>/charts.
@@ -38,6 +39,7 @@ on:
       - "release/**"
     paths:
       - 'deploy/charts/**'
+      - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
 
 # Two runs never publish the same tag side by side: a version is checked, then pushed.
 concurrency:
@@ -139,8 +141,13 @@ jobs:
       - name: Test the proxcloud-services-gateway chart
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml
+          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml boto3==1.45.6
           /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_render.py" -v
+
+      # The rendered config on the chart's HAProxy image in front of the BOM's RustFS image, both pulled by digest
+      # without a login: uploads with boto3 on its default settings, and raw sockets for request framing.
+      - name: Test the services gateway in front of the object store
+        run: /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_runtime.py" -v
 
   # ---- tag v*: the proxcloud app chart at the tag version ----------------------
   publish:

@@ -3,6 +3,7 @@ package platformlife
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,5 +109,81 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.33.0/24}").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), values.Image) {
 		t.Fatalf("pinned default image not rendered: %v\n%s", err, out)
+	}
+}
+
+// The check behind upgradeFrom of services-gateway (docs/ci-release.md, "What a release checks about its BOM pairs").
+// From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
+// the Deployment changes in the annotation that rolls its pods, and nothing else: the Services with the site's address,
+// the certificates and the issuers stay as they are.
+func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
+	helm := helmBin(t)
+	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	c := *comp(t, b, ClusterWorkload, servicesGateway)
+	values, err := gatewayChartValues(b, c, ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	is := byKindName(t, helm, "../../deploy/charts/proxcloud-services-gateway", c.Name, c.Namespace, values)
+	prev, err := Previous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, old := range prev {
+		for _, o := range old.Components {
+			if o.Name != servicesGateway || seen[o.Chart.Version] {
+				continue
+			}
+			seen[o.Chart.Version] = true
+			was := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values)
+			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
+			if diff := differing(was, is); !slices.Equal(diff, []string{config, deployment}) || len(is) != len(was) {
+				t.Fatalf("chart %s to the tree changes %v, want the config and the pods' annotation alone (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
+			}
+			for _, objs := range []map[string]map[string]any{was, is} {
+				a := dig(objs[deployment], "spec", "template", "metadata", "annotations").(map[string]any)
+				if len(a) != 1 || a["checksum/config"] == nil {
+					t.Fatalf("pod annotations %v", a)
+				}
+			}
+			dig(was[deployment], "spec", "template", "metadata").(map[string]any)["annotations"] = dig(is[deployment], "spec", "template", "metadata", "annotations")
+			if !sameJSON(was[deployment], is[deployment]) {
+				t.Errorf("chart %s to the tree changes the Deployment in more than checksum/config", o.Chart.Version)
+			}
+		}
+	}
+	if !seen["0.3.1"] {
+		t.Fatal("no previous BOM pins gateway chart 0.3.1")
+	}
+}
+
+// A gateway move is a row of the plan only where object storage runs, and the row says what the move cuts.
+func TestServicesGatewayMoveInThePlan(t *testing.T) {
+	old, ok := Lookup(previousSHA256["0.16.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.16.1 BOM")
+	}
+	cur := copyBOM(embedded(t))
+	c := comp(t, cur, ClusterWorkload, servicesGateway)
+	c.Chart.Version, c.UpgradeFrom = "9.9.9", []string{comp(t, old.BOM, ClusterWorkload, servicesGateway).Chart.Version}
+	row := func(in *Installation) *PlanChange {
+		for _, r := range in.featureRows(Classify(old.BOM, cur), cur) {
+			if r.Name == servicesGateway {
+				return &r
+			}
+		}
+		return nil
+	}
+	if r := row(validInstallation(t)); r != nil {
+		t.Errorf("a row for a gateway that does not run: %+v", r)
+	}
+	if r := row(storeRunInstallation(t)); r == nil || r.Class != ClassChart || r.Blocking != "" || !strings.Contains(r.Impact, "30 seconds") {
+		t.Errorf("the move with object storage: %+v", r)
+	}
+	c.UpgradeFrom = nil
+	if r := row(validInstallation(t)); r == nil || r.Blocking == "" {
+		t.Errorf("a move the release did not check is not refused: %+v", r)
 	}
 }

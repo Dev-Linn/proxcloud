@@ -1,8 +1,8 @@
 # deploy/charts — every Helm chart this repo ships
 
 Six charts live here, each published from its own tag. The sixth,
-[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default and not
-in the platform BOM yet.
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default,
+and pinned by the platform BOM for the managed platform's object storage.
 
 Published charts:
 
@@ -90,8 +90,8 @@ Published charts:
   its tag; the platform BOM pins it for new tenant clusters (`tenantCharts.kubernetes`), while the platform
   cluster (`pc-platform`) stays on 0.1.16.
 
-- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, 0.1.0, off by default and not
-  in the platform BOM yet. See [its README](proxcloud-services-gateway/README.md).
+- **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
+  platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -237,7 +237,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.6.0`, Kubernetes `0.1.21`, platform
-`0.1.4`, sandbox `0.2.6` and services gateway `0.3.1`. Database `0.6.0` runs a
+`0.1.4`, sandbox `0.2.6` and services gateway `0.3.2`. Services gateway `0.3.2` takes the chunked
+uploads of current AWS clients. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.6` gives
 the warming deny-all policy a rule Cilium accepts.
