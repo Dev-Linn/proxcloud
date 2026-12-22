@@ -48,12 +48,12 @@ func TestPlatformRetentionProviderScope(t *testing.T) {
 	}
 	cfg = platformRetentionFixture()
 	cfg.Engines[EngineMariaDB] = testConfig().Engines[EngineMariaDB]
-	if cfg.Validate() == nil {
-		t.Fatal("mixed provider accepted")
+	if err := cfg.Validate(); err != nil || cfg.BackupPolicy() != platformBackupPolicy {
+		t.Fatal("a second engine disabled the provider or its PostgreSQL backups", err)
 	}
 	delete(cfg.Engines, EnginePostgreSQL)
-	if cfg.Validate() == nil {
-		t.Fatal("non-PostgreSQL provider accepted")
+	if err := cfg.Validate(); err != nil || cfg.BackupPolicy() != backupUnavailable {
+		t.Fatal("a provider without PostgreSQL was disabled, or offers platform backups", err)
 	}
 	cfg.Backup.PlatformManaged = false
 	if err := cfg.Validate(); err != nil {

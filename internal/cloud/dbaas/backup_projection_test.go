@@ -157,7 +157,7 @@ func TestDatabaseBackupPolicySourceIdentity(t *testing.T) {
 }
 
 func TestDatabaseBackupPolicySyncDrift(t *testing.T) {
-	for _, fault := range []string{"marker only", "unknown external", "null external", "missing marker", "unknown marker", "mixed", "fenced", "no store", "no uid", "no revision", "zero revision", "wrong namespace", "other resource", "other project", "other chart", "other engine", "other version", "no block", "no enabled", "disabled", "store drift", "invalid stamp", "bad schedule", "null schedule", "no days", "fraction", "string", "unlimited", "over limit"} {
+	for _, fault := range []string{"marker only", "unknown external", "null external", "missing marker", "unknown marker", "no postgresql", "fenced", "no store", "no uid", "no revision", "zero revision", "wrong namespace", "other resource", "other project", "other chart", "other engine", "other version", "no block", "no enabled", "disabled", "store drift", "invalid stamp", "bad schedule", "null schedule", "no days", "fraction", "string", "unlimited", "over limit"} {
 		t.Run(fault, func(t *testing.T) {
 			cfg, api := platformRetentionFixture(), newFakeAPI()
 			spec := testSpec(EnginePostgreSQL, "17")
@@ -180,8 +180,8 @@ func TestDatabaseBackupPolicySyncDrift(t *testing.T) {
 				delete(annotations, backupPolicyAnnotation)
 			case "unknown marker":
 				annotations[backupPolicyAnnotation] = "fixture-private"
-			case "mixed":
-				cfg.Engines[EngineMySQL] = EngineOffer{Versions: []string{"8.4"}}
+			case "no postgresql":
+				cfg.Engines = map[string]EngineOffer{EngineMySQL: {Versions: []string{"8.4"}}}
 			case "fenced":
 				// The fence admits a platform-managed store only: an operator-configured store behind it drifts.
 				cfg.EgressFence, cfg.Backup.PlatformManaged = true, false

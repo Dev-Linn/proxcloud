@@ -294,6 +294,10 @@ func (src *databaseSource) backupData(app, values map[string]any) map[string]any
 			return block
 		}
 	}
+	if s.platformBackupOff(app, src.projectID, src.dbID) {
+		block["policy"] = platformBackupPolicy // available, and off until the owner turns it on
+		return block
+	}
 	if _, err := s.platformBackupBlock(app, src.projectID, src.dbID); err != nil {
 		return block
 	}

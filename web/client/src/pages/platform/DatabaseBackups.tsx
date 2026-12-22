@@ -121,6 +121,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
     save.mutate(edit)
   }
   const blocked = !policy || !scope || pending
+  const turnOn = !!policy?.managed && !policy.enabled
   // Retention may be read-only during a rollout. A completed backup can
   // still open the existing restore form if the source remains enabled.
   const canRestore = !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
@@ -139,7 +140,8 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
           <p className="text-sm" role="alert">Backup settings unavailable. Refresh the database before making changes.</p>
         ) : (
           <p className="text-xs text-muted-foreground">
-            {policy.enabled ? "The schedule controls automatic backups. Check the history for completed runs." : "Backups are not configured for this database."}
+            {policy.enabled ? "The schedule controls automatic backups. Check the history for completed runs." : turnOn ? "Backups are available but not turned on for this database."
+                : "Backups are not configured for this database."}
           </p>
         )}
         <div className="flex flex-wrap gap-2">
@@ -147,7 +149,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
           <Button size="sm" variant="outline" onClick={() => void history.refetch()} disabled={!scope || history.isFetching}>
             {history.isFetching ? "Loading…" : "Refresh"}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setEditing(true)} disabled={blocked}>Schedule</Button>
+          <Button size="sm" variant="outline" onClick={() => setEditing(true)} disabled={blocked}>{turnOn ? "Turn on backups" : "Schedule"}</Button>
         </div>
         <div className="grid gap-1">
           <div className="text-xs text-muted-foreground">Backup history</div>
@@ -174,17 +176,17 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         </div>
         <p className="text-xs text-muted-foreground">Restore creates a new database and leaves this one running.</p>
         {editing && policy && (
-          <BackupDialog policy={policy} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
+          <BackupDialog policy={policy} turnOn={turnOn} instances={Number(resource.data?.database?.replicas ?? 1)} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
         )}
       </CardContent>
     </Card>
   )
 }
 
-function BackupDialog({ policy, pending, onClose, onSubmit }: {
-  policy: BackupPolicy; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
+function BackupDialog({ policy, turnOn, instances, pending, onClose, onSubmit }: {
+  policy: BackupPolicy; turnOn: boolean; instances: number; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
 }) {
-  const [scheduled, setScheduled] = useState(!!policy.schedule)
+  const [scheduled, setScheduled] = useState(turnOn || !!policy.schedule)
   const [schedule, setSchedule] = useState(policy.schedule || schedules[0].value)
   const [retention, setRetention] = useState(String(policy.days))
   const edit = backupEdit(policy, scheduled, schedule, retention)
@@ -194,9 +196,20 @@ function BackupDialog({ policy, pending, onClose, onSubmit }: {
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Backup schedule</DialogTitle>
+          <DialogTitle>{turnOn ? "Turn on backups" : "Backup schedule"}</DialogTitle>
           <DialogDescription>Set when automatic backups run and how long to keep them.</DialogDescription>
         </DialogHeader>
+        {turnOn && (
+          <div role="note" className="grid gap-2 border p-3 text-sm">
+            <p>{instances > 1
+              ? "The replicas restart first, then the primary restarts in place. The database accepts no writes while the primary restarts, and open connections are dropped."
+              : "The database restarts once. It is unavailable while it restarts, and open connections are dropped."}</p>
+            <p>Recovery reaches back to the first completed backup, not to the time before it.
+              {scheduled
+                ? " The first backup may fail while the database restarts. After the restart, check the backup history for a completed backup, and use Back up now if there is none."
+                : " Without a schedule, take that backup yourself: after the restart use Back up now, then check the backup history for its completion."}</p>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-4 border p-3">
           <Label htmlFor="bk-enabled">Scheduled backups</Label>
           <Switch id="bk-enabled" checked={scheduled} onCheckedChange={setScheduled} disabled={pending} />
@@ -230,7 +243,7 @@ function BackupDialog({ policy, pending, onClose, onSubmit }: {
         {pending && <p role="status" className="text-xs text-muted-foreground">Closing stops a pending check, not an update already sent.</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{pending ? "Close" : "Cancel"}</Button>
-          <Button disabled={!edit || pending} onClick={() => { if (edit) onSubmit(edit) }}>{pending ? "Applying…" : "Apply"}</Button>
+          <Button disabled={!edit || pending} onClick={() => { if (edit) onSubmit(edit) }}>{pending ? "Applying…" : turnOn ? "Turn on" : "Apply"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

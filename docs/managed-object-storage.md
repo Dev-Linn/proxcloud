@@ -207,7 +207,10 @@ prefix) and denies bucket create/delete and bucket-configuration writes. Backups
 `<databaseId>/` in the project's bucket, and the portal writes that pair (never the root key) into the database's
 backup Secret in the project's namespace. The database provider row holds the internal store's admin key, sealed,
 to create those buckets and users ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)); a shared `cnpg-backups`
-bucket created by an earlier platform candidate is left unused. An installer-registered provider (an operator store)
+bucket created by an earlier platform candidate is left unused. Enabling object storage on a running platform
+wires no existing database: new PostgreSQL databases have backups from their creation, and the owner of an older one
+turns them on, which restarts it
+([managed-dbaas.md](managed-dbaas.md#backups-and-restore)). An installer-registered provider (an operator store)
 is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
 
 ## Capacity on the system group
@@ -231,8 +234,8 @@ database and cluster controllers, MetalLB and the sandbox proxy when shared sand
 **There is no replica of either store off this platform's storage.** Both stores are kept on the platform's own
 Proxmox storage through proxmox-csi: if that storage is lost, so are they. The Check row `object-store-copy` is
 always a warning that says so. Keep a copy elsewhere (a backup to another S3 endpoint or a mirror job) if the
-data matters; off-host copy is a later decision. Database backups, when they arrive, land on the internal store,
-which is on the same host storage.
+data matters; off-host copy is a later decision. Database backups land on the internal store, which is on the same
+host storage.
 
 ## Limits
 

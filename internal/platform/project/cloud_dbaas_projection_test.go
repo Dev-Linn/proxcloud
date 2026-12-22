@@ -26,7 +26,7 @@ func TestDatabaseBackupPolicyServiceDTO(t *testing.T) {
 		{"fenced managed", func(c *dbaas.Config) { c.EgressFence = true }, "platform-postgresql-v1"},
 		{"fenced external", func(c *dbaas.Config) { c.EgressFence, c.Backup.PlatformManaged = true, false }, ""},
 		{"no versions", func(c *dbaas.Config) { c.Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{} }, "unavailable"},
-		{"mixed", func(c *dbaas.Config) { c.Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8"}} }, "unavailable"},
+		{"mixed", func(c *dbaas.Config) { c.Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8"}} }, "platform-postgresql-v1"},
 		{"not postgres", func(c *dbaas.Config) {
 			c.Engines = map[string]dbaas.EngineOffer{dbaas.EngineMySQL: {Versions: []string{"8.4"}}}
 		}, "unavailable"},

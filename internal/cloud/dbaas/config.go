@@ -191,10 +191,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("dbaas provider: %s", p)
 	}
 	if c.Backup.PlatformManaged {
-		// Only a dedicated PostgreSQL provider can opt in. Do not send the
-		// internal store to any other engine on a mixed provider.
-		if !c.Backup.Enabled() || len(c.Engines) != 1 || len(c.Engines[EnginePostgreSQL].Versions) == 0 {
-			return fmt.Errorf("dbaas provider: platform backups require a configured store and a PostgreSQL-only catalog")
+		// The engine catalog is no condition: a provider that offers other engines too stays usable when a platform
+		// run writes this block, and the store takes its PostgreSQL databases only (BacksUp).
+		if !c.Backup.Enabled() {
+			return fmt.Errorf("dbaas provider: platform backups require a configured store")
 		}
 		if c.Backup.InternalStoreNamespace == "" {
 			return fmt.Errorf("dbaas provider: platform backups require config.database.backup.storeNamespace")
@@ -288,7 +288,7 @@ func (s DatabaseSpec) Validate(c Config) error {
 		if !Capabilities[s.Engine]["RESTORE"] {
 			return fmt.Errorf("database: engine %s cannot be restored into a new database", s.Engine)
 		}
-		if !c.Backup.Enabled() {
+		if !c.BacksUp(s.Engine) {
 			return fmt.Errorf("database: this location has no backup object store configured")
 		}
 		if err := s.RestoreFrom.Validate(); err != nil {
@@ -373,6 +373,12 @@ type BackupConfig struct {
 
 // Enabled reports whether the provider can back anything up at all.
 func (b BackupConfig) Enabled() bool { return b.Bucket != "" && b.Endpoint != "" }
+
+// BacksUp reports whether this provider's store takes the backups of an engine. The platform's own store takes
+// PostgreSQL only; an operator's store every engine that has a backup mechanism.
+func (c Config) BacksUp(engine string) bool {
+	return c.Backup.Enabled() && Capabilities[engine]["BACKUP"] && (!c.Backup.PlatformManaged || engine == EnginePostgreSQL)
+}
 
 // BucketFor is the bucket one project's database backups land in. A platform-managed store gives every project its
 // own bucket, client.BackupProjectBucket(baseBucket, projectID), matching the limited IAM user's policy; an operator

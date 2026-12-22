@@ -4,6 +4,8 @@ import type { CloudScope } from "@/lib/api"
 // A policy version describes the wire contract, not whether a backup finished.
 // Both projections must agree. A seven-day operator setting is not a signal.
 const platform = "platform-postgresql-v1"
+// What the server applies when backups are turned on without a retention.
+const managedDefaultDays = 7
 export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string }
 export type BackupEdit = { enabled: true; schedule: string; retentionDays?: number }
 
@@ -29,7 +31,7 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
   const managed = service.databaseBackupPolicy !== undefined || block?.policy !== undefined
   const versions = service.databaseEngines?.postgresql?.versions
   if (managed && (service.databaseBackupPolicy !== platform || block?.policy !== platform ||
-    db.engine !== "postgresql" || block.enabled !== true || !resource.serviceId || !resource.region ||
+    db.engine !== "postgresql" || !resource.serviceId || !resource.region ||
     !Array.isArray(versions) || typeof db.version !== "string" || !db.version || !versions.includes(db.version) ||
     resource.projectId !== pid || !resource.externalId || resource.externalId !== db.id)) return null
 
@@ -38,7 +40,10 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
   if (block === undefined) return { managed: false, enabled: false, days: 30, schedule: "" }
   if (typeof block?.enabled !== "boolean" || (block.schedule !== undefined && typeof block.schedule !== "string")) return null
   if (block.schedule && !block.schedule.trim()) return null
-  const days = block.retentionDays === undefined && !managed ? (block.enabled ? 0 : 30) : block.retentionDays
+  // Managed and not enabled: made before the location had the platform store.
+  // Backups are available, and off until the customer turns them on.
+  const days = managed && !block.enabled ? managedDefaultDays
+    : block.retentionDays === undefined && !managed ? (block.enabled ? 0 : 30) : block.retentionDays
   if (!Number.isInteger(days) || days < (managed ? 1 : 0) || days > (managed ? 30 : 3650)) return null
   return { managed, enabled: block.enabled, days, schedule: block.schedule ?? "" }
 }
@@ -46,12 +51,13 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
 export function backupEdit(policy: BackupPolicy, scheduled: boolean, cron: string, input: string): BackupEdit | null {
   // Never submit a hidden edit after the schedule is switched off. On the
   // operator path the old API treats omission as zero, so send the actual
-  // window. On the managed path omit an unchanged window for a live read.
+  // window. On the managed path omit an unchanged window for a live read,
+  // except when turning backups on: there is no window on the server yet.
   const value = scheduled ? input : String(policy.days)
   const days = Number(value)
   if (!/^\d{1,4}$/.test(value) || days < (policy.managed ? 1 : 0) || days > (policy.managed ? 30 : 3650)) return null
   return {
     enabled: true, schedule: scheduled ? cron : "",
-    ...(!policy.managed || days !== policy.days ? { retentionDays: days } : {}),
+    ...(!policy.managed || !policy.enabled || days !== policy.days ? { retentionDays: days } : {}),
   }
 }

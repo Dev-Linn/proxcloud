@@ -231,7 +231,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	// fails every backup AND continuous WAL archiving with `secrets "<id>-backup-s3" not found`,
 	// silently, from the moment the database comes up. A restoring database also reads the
 	// object store during BOOTSTRAP, so this has to land before the Application does.
-	if s.cfg.Backup.Enabled() && Capabilities[spec.Engine]["BACKUP"] {
+	if s.cfg.BacksUp(spec.Engine) {
 		if err := s.applyBackupSecret(ctx, spec.ProjectID, spec.ID); err != nil {
 			return nil, err
 		}
@@ -746,8 +746,10 @@ func (s *Service) SetParameters(ctx context.Context, dbID, engine string, params
 }
 
 // SetBackup changes the schedule and retention without unwiring the store.
-// Platform-managed changes edit an existing PostgreSQL policy only. They
-// never re-apply credentials, migrate providers or enable a missing store.
+// Platform-managed changes edit an existing PostgreSQL policy, or turn backups
+// on for a PostgreSQL database made before its location had the platform store
+// (spec.Enabled). They never re-apply credentials of a wired database and
+// never migrate one from another store.
 func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec BackupSpec) error {
 	if err := spec.Validate(); err != nil {
 		return err
