@@ -477,6 +477,10 @@ elif args[0] == "pull":
     with tarfile.open(published(args[1])) as tgz:
         tgz.extractall(args[args.index("--untardir") + 1])
 elif args[0] == "push":
+    failures = os.path.join(registry, "failures")
+    if os.path.exists(failures) and (left := open(failures).read().splitlines()):
+        open(failures, "w").write("\\n".join(left[1:]))
+        sys.exit(left[0])
     open(os.path.join(registry, "pushed"), "a").write(" ".join(args[1:]) + "\\n")
 else:
     sys.exit("unexpected helm " + " ".join(args))
@@ -512,15 +516,17 @@ class ChartPublishTests(unittest.TestCase):
             tgz.add(chart, arcname=name)
         return path
 
-    def publish(self, published_template, answer=""):
+    def publish(self, published_template, answer="", failures=()):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp, "registry")
             registry.mkdir()
+            Path(registry, "failures").write_text("\n".join(failures), encoding="utf-8")
             if published_template is not None:
                 self.package(registry, "demo", published_template)
             built = self.package(Path(tmp, "built"), "demo", "kind: A\n")
             result = run_with_fakes((ROOT / ".github/scripts/publish_chart.sh").read_text(encoding="utf-8"),
-                                    {"helm": FAKE_HELM}, {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer},
+                                    {"helm": FAKE_HELM, "sleep": "import sys; print('slept', sys.argv[1])\n"},
+                                    {"FAKE_REGISTRY": str(registry), "FAKE_ANSWER": answer},
                                     "oci://ghcr.io/o/charts", str(built))
             pushed = Path(registry, "pushed")
             return result, (pushed.read_text().split() if pushed.exists() else [])
@@ -533,6 +539,20 @@ class ChartPublishTests(unittest.TestCase):
         result, pushed = self.publish(None, "Error: ... response status code 403: denied: requested access to the "
                                             "resource is denied")
         self.assertEqual((result.returncode, pushed[1:]), (0, ["oci://ghcr.io/o/charts"]), result.stderr)
+
+    def test_a_push_ghcr_does_not_tag_yet_is_tried_again(self):
+        lag = 'Error: failed to perform "Tag" on destination: sha256:' + "0a" * 32 + ": not found"
+        result, pushed = self.publish(None, failures=[lag, lag])
+        self.assertEqual((result.returncode, pushed[1:]), (0, ["oci://ghcr.io/o/charts"]), result.stderr)
+        self.assertEqual(re.findall(r"slept (\d+)", result.stdout), ["10", "20"])
+        result, pushed = self.publish(None, failures=[lag] * 5)  # and not for ever
+        self.assertEqual((result.returncode, pushed), (1, []))
+        self.assertEqual(re.findall(r"slept (\d+)", result.stdout), ["10", "20", "40", "80"])
+        for other in ("Error: ... response status code 403: denied", lag.replace("Tag", "Push")):
+            with self.subTest(failure=other):
+                result, pushed = self.publish(None, failures=[other])
+                self.assertEqual((result.returncode, pushed), (1, []))
+                self.assertNotIn("slept", result.stdout)
 
     def test_a_read_that_cannot_tell_pushes_nothing(self):
         # A push over a published version replaces it; so does a push after a read that failed for another reason.

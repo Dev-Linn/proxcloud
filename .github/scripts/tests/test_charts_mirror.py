@@ -11,6 +11,7 @@ import re
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -90,6 +91,7 @@ class Fake:
         self.ignored = ()       # files a .helmignore of the chart would drop
         self.drop_annotations = False
         self.calls = []
+        self.push_failures = []  # the output of each helm push that fails, first one first
         self.clock = 0
 
     def __call__(self, cmd, env, cwd):
@@ -136,6 +138,8 @@ class Fake:
         return 0, "Successfully packaged chart"
 
     def helm_push(self, args, env, cwd):
+        if self.push_failures:
+            return 1, self.push_failures.pop(0)
         data = Path(args[0]).read_bytes()
         name, version = re.fullmatch(r"(.+?)-(v?\d+\..*)\.tgz", os.path.basename(args[0])).groups()
         digest = "sha256:%064d" % (len(self.mirror) + 1)
@@ -437,6 +441,19 @@ class FetchTest(Base):
 
 
 class PublishTest(Base):
+    def test_a_push_ghcr_does_not_tag_yet_is_tried_again(self):
+        lag = 'Error: failed to perform "Tag" on destination: sha256:' + "0a" * 32 + ": not found\n"
+        with mock.patch.object(cm.time, "sleep") as sleep:
+            self.fake.push_failures = [lag, lag]
+            self.assertEqual([r["result"] for r in self.go(push=True)], ["pushed"] * 3)
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [10, 20])
+
+    def test_a_push_that_fails_otherwise_is_not_tried_again(self):
+        with mock.patch.object(cm.time, "sleep") as sleep:
+            self.fake.push_failures = ["Error: response status code 403: denied\n"]
+            self.fails("status code 403: denied", push=True)
+            sleep.assert_not_called()
+
     def test_push_then_skip(self):
         rows = self.go(push=True)
         self.assertEqual([r["result"] for r in rows], ["pushed"] * 3)

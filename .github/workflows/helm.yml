@@ -39,6 +39,11 @@ on:
     paths:
       - 'deploy/charts/**'
 
+# Two runs never publish the same tag side by side: a version is checked, then pushed.
+concurrency:
+  group: helm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CHART_DIR: deploy/charts/proxcloud
   CHART_NAME: proxcloud

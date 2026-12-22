@@ -704,7 +704,9 @@ published chart with the one it packaged, file by file; the same content is skip
 job run again), other content fails the job. A read of the registry that does not say
 "not found" (or GHCR's "denied" for a chart that has no package yet) fails the job too and
 pushes nothing: GHCR moves a tag on push, so a push after a misread would replace the
-version. See the
+version. A push that GHCR takes but cannot tag yet (`failed to perform "Tag" on destination
+… not found`, seen on `v0.15.3` and `v0.16.0`) is tried again up to four times, here and in the
+chart mirror's script. See the
 [chart overview](../deploy/charts/README.md).
 
 Two chart versions were published on 2026-12-10 and are pinned by the platform BOM of `v0.15.0-rc.1`:

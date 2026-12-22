@@ -45,6 +45,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 MANIFEST = "deploy/platform/charts-mirror.yaml"
 MIRROR = "ghcr.io/mutex-solutions/charts-mirror"
@@ -85,6 +86,8 @@ _GIT = re.compile(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
 _REFUSED = re.compile(r"denied|unauthori[sz]ed|forbidden|\b40[13]\b", re.I)
+# GHCR sometimes does not find the manifest it has just taken when Helm sets the tag; nothing is published then.
+_TAG_LAG = re.compile(r'^Error: failed to perform "Tag" on destination: sha256:[0-9a-f]{64}: not found\s*\Z', re.M)
 _REPORTED = re.compile(r"^Digest: (sha256:[0-9a-f]{64})\s*$", re.M)
 _ANNOTATIONS = re.compile(r"^(annotations:[ \t]*\n)([ \t]+)(?=\S)", re.M)  # the key and the indent of its first entry
 _LOCKED = re.compile(r"^- name: (\S+)\n\s+repository: (\S+)\n\s+version: (\S+)$", re.M)
@@ -367,7 +370,16 @@ class Mirror:
     def publish(self, entry, path):
         """Push one version the mirror does not serve and read it back. Returns its manifest digest."""
         name, version = entry["name"], entry["version"]
-        digests = _REPORTED.findall(self._must(["helm", "push", path, "oci://" + MIRROR], self.ambient))
+        cmd = ["helm", "push", path, "oci://" + MIRROR]
+        for pause in (10, 20, 40, 80, 0):
+            code, output = self.run(cmd, self.ambient, None)
+            if not code or not pause or not _TAG_LAG.search(output):
+                break
+            print("%s %s: GHCR does not serve the pushed manifest yet, next try in %d s" % (name, version, pause), flush=True)
+            time.sleep(pause)
+        if code:
+            raise MirrorError("helm push %s %s failed: %s" % (name, version, output.strip()[-2000:]))
+        digests = _REPORTED.findall(output)
         if len(digests) != 1:
             raise MirrorError("helm push %s %s reported no digest; the version may be published" % (name, version))
         back = self.pull_oci(MIRROR, name, digests[0], self.ambient)
