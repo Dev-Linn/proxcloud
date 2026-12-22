@@ -185,6 +185,9 @@ The installer creates the management VM on the node itself (`mgmt.placement: pve
    make install INVENTORY=inventory/lab
    ```
 
+   If the `pve` inventory group is empty, stage 60 prints the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones)
+   for the node and continues. No SSH access to the Proxmox host is required for this step.
+
 **Success** looks like the last task printing:
 
 ```text

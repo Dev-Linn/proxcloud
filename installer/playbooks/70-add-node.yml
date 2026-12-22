@@ -103,6 +103,12 @@
           - "No replication job was added. Protected VMs that can take a replica here are the operator's call."
           - "A 2-node cluster: pvecm qdevice setup <host>, on a machine outside the cluster."
 
+- import_playbook: gateway-arp.yml
+  vars:
+    pc_arp_hosts: "{{ pc_node }}"
+    pc_arp_nodes: "{{ [pc_node] }}"
+    pc_arp_zones: "{{ hostvars.localhost.pc_c.results[2].json.data }}"
+
 - name: Give the new node its template copies
   import_playbook: 20-templates.yml
 

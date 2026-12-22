@@ -6,6 +6,7 @@ Run with the existing installer venv: python installer/tests/test_registration.p
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,8 @@ import proxcloud as f  # noqa: E402
 init_plugin_loader()
 filter_loader.add_directory(str(INSTALLER / "filter_plugins"))
 DEFAULTS = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/defaults.yml").read_text())["pc_defaults"]
-PLAY = yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())[1]
+STAGE = yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())
+PLAY = next(play for play in STAGE if play.get("name") == "Register with the portal")
 TASKS = {task["name"]: task for task in PLAY["tasks"]}
 CA = (HERE / "fixtures/pve-ca.pem").read_text()  # public, disposable self-signed fixture; private key discarded
 PIN = ":".join(["AB"] * 32)
@@ -97,7 +99,140 @@ class ConnectionTests(unittest.TestCase):
                          ["http://pve.test:8006"])  # no global TLS-policy migration in this bounded fix
 
 
+class GatewayMACPlayTests(unittest.TestCase):
+    def test_stage_60_applies_on_healthy_nodes_and_warns_about_unverified_ones(self):
+        imports = [play for play in STAGE if play.get("import_playbook") == "gateway-arp.yml"]
+        self.assertEqual(len(imports), 1, "stage 60 has no shared, best-effort gateway announcement play")
+        self.assertLess(STAGE.index(imports[0]), STAGE.index(PLAY))
+        zone_read = next(task for task in STAGE[0]["tasks"] if task.get("register") == "pc_zones")
+        self.assertIs(zone_read.get("ignore_errors"), True, "a failed zone read must not stop stage 60")
+        self.assertGatewayPlay(imports[0])
+
+    def test_add_node_applies_the_same_workaround_even_on_retry(self):
+        stage = yaml.safe_load((INSTALLER / "playbooks/70-add-node.yml").read_text())
+        imports = [play for play in stage if play.get("import_playbook") == "gateway-arp.yml"]
+        self.assertEqual(len(imports), 1, "add-node does not apply the gateway announcement workaround")
+        self.assertNotIn("when", imports[0], "a retry must run the workaround even if it skips the join")
+        self.assertGatewayPlay(imports[0], adding=True)
+
+    def assertGatewayPlay(self, entry, adding=False):
+        path = "/etc/sysctl.d/90-proxcloud-arp-notify.conf"
+        key = "net.ipv4.conf.all.arp_notify"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stub = root / "node-command"
+            stub.write_text('''#!/bin/sh
+case "$1" in
+  -s) printf '%s\\n' "$NODE_NAME";;
+  -u) printf '%s\\n' "$NODE_UID";;
+  -n) cat "$NODE_DIR/running";;
+  -p) [ "$(cat "$2")" = 'net.ipv4.conf.all.arp_notify = 1' ] || exit 1
+      if [ "$NODE_NAME" != stuck ] || [ "$REFUSE_STUCK" != yes ]; then echo 1 > "$NODE_DIR/running"; fi
+      cat "$2";;
+  *) exit 1;;
+esac
+''')
+            stub.chmod(0o755)
+            for command in ("hostname", "id", "sysctl"):
+                (root / command).symlink_to(stub)
+            # SSH already logged in as root; a Proxmox node need not have sudo installed.
+            ssh = root / "ssh"
+            ssh.write_text('#!/bin/sh\nfor command do :; done\nexec /bin/sh -c "$command"\n')
+            ssh.chmod(0o755)
+            sudo = root / "sudo"
+            escalated = root / "sudo-attempted"
+            sudo.write_text(f'#!/bin/sh\ntouch "{escalated}"\nexit 127\n')
+            sudo.chmod(0o755)
+            hosts = {"offline": {"ansible_host": "127.0.0.1", "ansible_port": 1,
+                                 "ansible_connection": "ssh", "ansible_ssh_timeout": 1}}
+            for alias, name in (("inventory-alias", "healthy"), ("stuck", "stuck"), ("removed", "removed")):
+                node = root / alias
+                node.mkdir()
+                (node / "running").write_text("0\n")
+                hosts[alias] = {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
+                                "ansible_become": False, "test_node_name": name}
+            del hosts["inventory-alias"]["ansible_become"]
+            hosts["inventory-alias"].update(ansible_connection="ssh", ansible_ssh_executable=str(ssh),
+                                            ansible_ssh_transfer_method="piped", ansible_become_exe=str(sudo))
+            sudo_used = root / "sudo-used"
+            if adding:
+                # The joining node logs in without root privileges but has passwordless sudo.
+                sudo_allowed = root / "sudo-allowed"
+                sudo_allowed.write_text(f'#!/bin/sh\ntouch "{sudo_used}"\nexec "{ssh}" "$@"\n')
+                sudo_allowed.chmod(0o755)
+                del hosts["stuck"]["ansible_become"]
+                hosts["stuck"].update(ansible_connection="ssh", ansible_ssh_executable=str(ssh),
+                                      ansible_ssh_transfer_method="piped", ansible_become_exe=str(sudo_allowed),
+                                      test_node_uid="1000")
+            inventory = root / "hosts.yml"
+            inventory.write_text(yaml.safe_dump({"all": {"hosts": {"localhost": {"ansible_connection": "local"}},
+                                                        "children": {"pve": {"hosts": hosts}}}}))
+            content = (INSTALLER / "playbooks" / entry["import_playbook"]).read_text()
+            plays = yaml.safe_load(content.replace(path, str(root / "{{ inventory_hostname }}" / Path(path).name)))
+            # Only the play targeting Proxmox hosts needs a stub or elevated privileges.
+            plays[0].update(environment={"PATH": f"{root}:/usr/bin:/bin",
+                            "NODE_NAME": "{{ test_node_name | default(inventory_hostname) }}",
+                            "NODE_UID": "{{ test_node_uid | default('0') }}",
+                            "REFUSE_STUCK": "no" if adding else "yes",
+                            "NODE_DIR": str(root / "{{ inventory_hostname }}")})
+            writes = next(task["block"] for task in plays[0]["tasks"][0]["block"] if "block" in task)
+            persist = next(task["ansible.builtin.copy"] for task in writes if "ansible.builtin.copy" in task)
+            del persist["owner"], persist["group"]
+            (root / entry["import_playbook"]).write_text(yaml.safe_dump(plays))
+            playbook = root / "test.yml"
+            rows = [{"type": "node", "name": name} for name in ("healthy", "offline", "missing", "stuck")]
+            zone = {"zone": "old-zone", "type": "simple"}
+            initial = {"pc_status": {"json": {"data": rows}}, "pc_zones": {"json": {"data": [zone]}},
+                       "pc_c": {"results": [{}, {}, {"json": {"data": [zone]}}]}}
+            playbook.write_text(yaml.safe_dump([
+                {"hosts": "localhost", "gather_facts": False, "tasks": [{"set_fact": initial}]},
+                entry,
+                {"hosts": "localhost", "gather_facts": False, "tasks": [{"debug": {"msg": "Registration continues"}}]},
+            ]))
+            cli = [Path(sys.executable).with_name("ansible-playbook"), "-i", inventory, playbook, "-e",
+                   json.dumps({"pc": {"network": {"default_zone": "overlay", "kind": "evpn"}}, "pc_node": "stuck"})]
+            if not adding:
+                limited = subprocess.run([*cli, "--limit", "localhost"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(limited.returncode, 0, limited.stdout + limited.stderr)
+                self.assertIn("WARNING: gateway MAC announcements were not verified on healthy", limited.stdout)
+                fallback = subprocess.run([*cli, "--limit", "localhost", "-e", '{"pc_zones": {}}'],
+                                          capture_output=True, text=True, timeout=30)
+                self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
+                self.assertIn("WARNING: gateway MAC announcements were not verified on healthy", fallback.stdout)
+                for kind in ("simple", "evpn"):
+                    with self.subTest(kind=kind, zones=[]):
+                        empty_site = subprocess.run([*cli, "--limit", "localhost", "-e", json.dumps({
+                            "pc_zones": {"json": {"data": []}}, "pc": {"network": {"kind": kind}},
+                        })], capture_output=True, text=True, timeout=30)
+                        self.assertEqual(empty_site.returncode, 0, empty_site.stdout + empty_site.stderr)
+                        warning = "WARNING: gateway MAC announcements were not verified on healthy"
+                        if kind == "simple":
+                            self.assertIn(warning, empty_site.stdout)
+                        else:
+                            self.assertNotIn("WARNING: gateway MAC announcements were not verified", empty_site.stdout)
+            result = subprocess.run(cli, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Registration continues", result.stdout)
+            self.assertFalse(escalated.exists(), "Ansible attempted sudo on an SSH connection already running as root")
+            if adding:
+                self.assertTrue(sudo_used.exists(), "Ansible did not use sudo for the non-root SSH login")
+            self.assertEqual((root / "stuck" / "running").read_text(), "1\n" if adding else "0\n")
+            self.assertEqual((root / "stuck" / Path(path).name).read_text(), f"{key} = 1\n")
+            self.assertFalse((root / "removed" / Path(path).name).exists())
+            if adding:
+                self.assertNotIn("WARNING: gateway MAC announcements were not verified", result.stdout)
+                self.assertEqual((root / "inventory-alias" / "running").read_text(), "0\n")
+            else:
+                self.assertIn(f"sysctl -n {key}", result.stdout)
+                for name in ("offline", "missing", "stuck"):
+                    self.assertIn(f"WARNING: gateway MAC announcements were not verified on {name}", result.stdout)
+                self.assertNotIn("WARNING: gateway MAC announcements were not verified on healthy", result.stdout)
+                self.assertEqual((root / "inventory-alias" / Path(path).name).read_text(), f"{key} = 1\n")
+                self.assertEqual((root / "inventory-alias" / "running").read_text(), "1\n")
+
+
 class StageRenderTests(unittest.TestCase):
+
     def render(self, directory, site=None, row=None, pin=PIN, rows=None):
         # Only synthetic files created here; never point this renderer at a real site's generated directory.
         root = Path(directory)

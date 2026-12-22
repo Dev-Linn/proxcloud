@@ -12,6 +12,18 @@
     - name: Read the node addresses
       ansible.builtin.uri: {url: "{{ pc_api }}/cluster/status"}
       register: pc_status
+    - name: Read the SDN zones
+      ansible.builtin.uri: {url: "{{ pc_api }}/cluster/sdn/zones", timeout: 5}
+      register: pc_zones
+      ignore_errors: true
+
+- import_playbook: gateway-arp.yml
+  vars:
+    pc_arp_nodes: >-
+      {{ hostvars.localhost.pc_status.json.data | default([]) | selectattr('type', 'eq', 'node')
+         | map(attribute='name') | list }}
+    pc_arp_zones_known: "{{ hostvars.localhost.pc_zones.json.data is sequence }}"
+    pc_arp_zones: "{{ hostvars.localhost.pc_zones.json.data | default([], true) }}"
 
 - name: Register with the portal
   hosts: mgmt[0]

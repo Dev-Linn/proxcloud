@@ -30,7 +30,8 @@ init_plugin_loader()
 filter_loader.add_directory(str(INSTALLER / "filter_plugins"))
 DEFAULTS = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/defaults.yml").read_text())["pc_defaults"]
 STAGE55 = yaml.safe_load((INSTALLER / "playbooks/55-sandbox-registry.yml").read_text())
-STAGE60 = yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())
+REGISTRATION = next(play for play in yaml.safe_load((INSTALLER / "playbooks/60-register.yml").read_text())
+                    if play.get("name") == "Register with the portal")
 POLICY = yaml.safe_load((INSTALLER / "playbooks/group_vars/all/prepull-policy.yml").read_text())
 # The properties of the schemas the prepull policy must cover, as Kubernetes 1.35 (k8s.io/api v0.35.10) serves them in
 # /openapi/v3 (the json names of the Go types; the installer's sandbox cluster runs k3s 1.35).
@@ -100,9 +101,9 @@ class MirrorAccountTests(unittest.TestCase):
         self.assertIn("pc_sbx_reg_users | to_json", tpl.split("proxcloud.io/config")[1].split("\n")[0])  # restart on change
 
     def test_stage60_hands_it_over_write_only_and_idempotent(self):
-        reg = task(STAGE60[1], "Register the sandbox provider")
+        reg = task(REGISTRATION, "Register the sandbox provider")
         self.assertIn("'registryMirror': lookup('ansible.builtin.file', pc_gen ~ '/sandbox-registry-mirror') | trim", reg["proxcloud_api"]["body"]["secret"])
-        hand = task(STAGE60[1], "Hand the registry mirror account to the sandbox provider")
+        hand = task(REGISTRATION, "Hand the registry mirror account to the sandbox provider")
         put = hand["block"][0]
         self.assertIs(put["no_log"], True)
         self.assertEqual(put["proxcloud_api"]["method"], "PUT")

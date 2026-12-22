@@ -20,7 +20,8 @@ INSTALLER = Path(__file__).resolve().parent.parent
 REPO = INSTALLER.parent
 PLAYBOOKS = INSTALLER / "playbooks"
 STAGE50 = yaml.safe_load((PLAYBOOKS / "50-services-cluster.yml").read_text())[0]
-STAGE60 = yaml.safe_load((PLAYBOOKS / "60-register.yml").read_text())[1]
+STAGE60 = next(play for play in yaml.safe_load((PLAYBOOKS / "60-register.yml").read_text())
+               if play.get("name") == "Register with the portal")
 BUNDLE = next(t for t in STAGE50["tasks"] if t["name"] == "Copy the platform bundle")["loop"]
 
 

@@ -55,6 +55,9 @@ What our site had before the first command:
 
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
 
+If you use a `simple` tenant zone, set [gateway MAC announcements](cloud-integration.md#gateway-mac-changes-on-simple-zones)
+on every Proxmox node before putting workloads on it.
+
 ## Install the portal
 
 On the portal VM, as a user in the `docker` group:

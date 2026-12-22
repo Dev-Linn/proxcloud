@@ -1,0 +1,74 @@
+- name: Enable gateway MAC announcements where possible
+  hosts: "{{ pc_arp_hosts | default('pve') }}"
+  gather_facts: false
+  ignore_unreachable: true
+  ignore_errors: true
+  vars: &arp
+    pc_arp_file_path: /etc/sysctl.d/90-proxcloud-arp-notify.conf
+    pc_arp_needed: >-
+      {{ hostvars.localhost.pc.network.kind == 'simple' or not (pc_arp_zones_known | default(true) | bool)
+         or pc_arp_zones | selectattr('type', 'eq', 'simple') | list | length > 0 }}
+  tasks:
+    - when: pc_arp_needed and not ansible_check_mode
+      block:
+        # Inventory aliases need not match PVE node names. Do not write to stale inventory hosts.
+        - name: Identify the Proxmox node
+          ansible.builtin.command: hostname -s
+          register: pc_arp_node
+          changed_when: false
+
+        - name: Read the login user ID
+          when: (pc_arp_node.stdout | default('')) in pc_arp_nodes
+          become: false
+          ansible.builtin.command: id -u
+          register: pc_arp_uid
+          changed_when: false
+
+        - when: (pc_arp_uid.rc | default(1)) == 0
+          become: "{{ (pc_arp_uid.stdout | default('')) != '0' }}"
+          block:
+            - name: Persist gateway MAC announcements
+              ansible.builtin.copy:
+                dest: "{{ pc_arp_file_path }}"
+                owner: root
+                group: root
+                mode: "0644"
+                content: |
+                  net.ipv4.conf.all.arp_notify = 1
+              register: pc_arp_file
+            - name: Apply gateway MAC announcements if needed and verify the running value
+              when: pc_arp_file is succeeded and not (pc_arp_file.unreachable | default(false))
+              ansible.builtin.shell: |
+                set -e
+                current=$(sysctl -n net.ipv4.conf.all.arp_notify)
+                if [ "$current" != 1 ]; then
+                  sysctl -p {{ pc_arp_file_path | quote }}
+                fi
+                test "$(sysctl -n net.ipv4.conf.all.arp_notify)" = 1
+              register: pc_arp_apply
+              changed_when: pc_arp_apply.stdout != ''
+            - name: Record the node once the file and running value are verified
+              when: (pc_arp_apply.rc | default(1)) == 0
+              ansible.builtin.set_fact:
+                pc_arp_verified: "{{ pc_arp_node.stdout }}"
+
+- name: Report nodes that still need gateway MAC announcements
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars: *arp
+  tasks:
+    - name: Show the manual workaround on each unverified node
+      when: pc_arp_needed and not ansible_check_mode
+      loop: "{{ pc_arp_nodes | difference(verified_nodes) | sort }}"
+      vars:
+        verified_nodes: >-
+          {{ groups['pve'] | default([]) | map('extract', hostvars) | selectattr('pc_arp_verified', 'defined')
+             | map(attribute='pc_arp_verified') | list }}
+      ansible.builtin.debug:
+        msg: |
+          WARNING: gateway MAC announcements were not verified on {{ item }}.
+          Run as root on that Proxmox node:
+          printf '%s\n' 'net.ipv4.conf.all.arp_notify = 1' > {{ pc_arp_file_path }}
+          sysctl -p {{ pc_arp_file_path }}
+          sysctl -n net.ipv4.conf.all.arp_notify  # must print 1
