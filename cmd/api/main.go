@@ -1084,21 +1084,7 @@ func run() error {
 	// The signed VM catalog reader (docs/template-updates.md): read-only in v0.15.2. The mode is
 	// read once at start; "off" builds no reader and issues no catalog request at all. A bad mirror
 	// host (PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY) is a start error, like the mode or the pin.
-	if reader, err := templateupdates.NewCatalogReader(templateupdates.CatalogConfig{
-		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest,
-		Registry: cfg.Jobs.TemplateUpdatesCatalogRegistry, DB: pg,
-		Audit: func(st templateupdates.CatalogStatus) {
-			ev := audit.SystemEvent()
-			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
-			ev.ResourceDisplayName = "VM catalog refused"
-			ev.Outcome = audit.OutcomeFailure
-			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: st.Refusal}}
-			if st.Alert != "" { // equivocation/downgrade: a tamper/rollback alarm, filterable apart
-				ev.Changes = append(ev.Changes, audit.PropertyChange{Field: "alert", NewValue: st.Alert})
-			}
-			auditSvc.LogAsync(ev)
-		},
-	}); err != nil {
+	if reader, err := templateupdates.NewCatalogReader(templateCatalogConfig(cfg, pg, auditSvc.LogAsync)); err != nil {
 		return fmt.Errorf("template update catalog: %w", err)
 	} else if reader != nil {
 		tuSvc.Catalog = reader
@@ -2264,6 +2250,25 @@ type functionRecords interface {
 func wireFunctionRecords(r *platformlife.Runner, setAdmin func(exist func(context.Context, string) (bool, error), forget func()), fns functionRecords) {
 	r.FunctionsExist, r.EndFunctions = fns.FunctionsExist, fns.EndFunctions
 	setAdmin(fns.FunctionsExist, fns.ForgetFunctionTokens)
+}
+
+// templateCatalogConfig is what the environment gives the signed VM catalog reader, with the audit of a refused refresh.
+func templateCatalogConfig(cfg *config.Config, pg *pgdoc.DB, log func(audit.AuditEvent)) templateupdates.CatalogConfig {
+	return templateupdates.CatalogConfig{
+		Mode: cfg.Jobs.TemplateUpdatesCatalogMode, Digest: cfg.Jobs.TemplateUpdatesCatalogDigest,
+		Registry: cfg.Jobs.TemplateUpdatesCatalogRegistry, DB: pg,
+		Audit: func(st templateupdates.CatalogStatus) {
+			ev := audit.SystemEvent()
+			ev.Action, ev.ResourceType, ev.ResourceID = audit.ActionCreate, "TEMPLATE_CATALOG", "v1"
+			ev.ResourceDisplayName = "VM catalog refused"
+			ev.Outcome = audit.OutcomeFailure
+			ev.Changes = []audit.PropertyChange{{Field: "refusal", NewValue: st.Refusal}}
+			if st.Alert != "" { // equivocation/downgrade: a tamper/rollback alarm, filterable apart
+				ev.Changes = append(ev.Changes, audit.PropertyChange{Field: "alert", NewValue: st.Alert})
+			}
+			log(ev)
+		},
+	}
 }
 
 // billingRegistry is the charge job's registry: the billing provider of each cloud row type that is billed.

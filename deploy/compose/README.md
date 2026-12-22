@@ -368,7 +368,8 @@ TEMPLATE_UPDATES_CATALOG=pinned         # exactly one catalog, never the v1 poin
 TEMPLATE_UPDATES_CATALOG_DIGEST=sha256:<64 hex>
 TEMPLATE_UPDATES_CATALOG_REGISTRY=      # v0.15.3: a mirror host serving the same repository path
                                         # (host[:port] — DNS name or IP literal; no scheme, no path, no
-                                        # credentials); default ghcr.io. An air-gapped site either copies
+                                        # credentials) with anonymous pull; a token service must be on
+                                        # the same host and port; default ghcr.io. An air-gapped site either copies
                                         # the tags with `oras copy` into the mirror and sets this, or
                                         # uploads catalog.json + manifest.json + bundle.json on the
                                         # Template updates page (verified offline; see the link above).

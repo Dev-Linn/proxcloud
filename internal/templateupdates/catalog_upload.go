@@ -11,8 +11,9 @@ package templateupdates
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -80,23 +81,23 @@ func (s *Service) UploadCatalog(ctx context.Context, actor string, req CatalogUp
 // unavailable). The table is the single one for both routes; the
 // serial-reset-only codes (the confirmation mismatch, catalog_state_changed,
 // catalog_invalid_recovery_target, the reset's request validation) layer on
-// top in resetError. An unexpected internal error keeps the fixed 503 and no
-// internal text reaches the operator.
+// top in resetError. A code outside the table and an error without a code keep
+// the fixed 503; no internal text reaches the operator, the cause is logged.
 func catalogRefusalError(err error) error {
-	switch err.Error() {
+	switch code := string(catalogCodeOf(err)); code {
 	// The store's own words for a malformed upload; the routes phrase them
 	// for their endpoint.
 	case "catalog_invalid_upload", "catalog_invalid_size", "catalog_invalid_manifest":
-		return lcErr(http.StatusBadRequest, err.Error(), "The uploaded catalog.json, manifest.json and bundle.json are malformed or out of bounds.")
-	case "catalog_verifier_unavailable", "catalog_store_unavailable", "catalog_unavailable", "catalog_unreachable":
-		return lcErr(http.StatusServiceUnavailable, "catalog_check_failed", "Could not verify the catalog. Reload the catalog status before trying again.")
+		return lcErr(http.StatusBadRequest, code, "The uploaded catalog.json, manifest.json and bundle.json are malformed or out of bounds.")
 	case "catalog_revoked_locally", "catalog_below_floor", "catalog_serial_future", "catalog_serial_stale", "catalog_missing_signing_time",
 		"catalog_invalid_signing_time", "catalog_pin_mismatch", "catalog_equivocation", "catalog_downgrade", "catalog_invalid_bundle",
 		"catalog_signature_invalid", "catalog_wrong_identity", "catalog_document_mismatch", "catalog_invalid_statement",
 		"catalog_subject_mismatch", "catalog_source_mismatch", "catalog_rerun", "catalog_wrong_workflow", "catalog_digest_mismatch",
-		"catalog_invalid_candidate", "catalog_invalid_serial", "catalog_invalid_reference":
-		return lcErr(http.StatusConflict, err.Error(), "The catalog did not pass verification or the site's catalog policy.")
+		"catalog_invalid_document", "catalog_invalid_candidate", "catalog_invalid_serial", "catalog_invalid_reference":
+		logRefusalCause(code, err)
+		return lcErr(http.StatusConflict, code, "The catalog did not pass verification or the site's catalog policy.")
 	}
+	logRefusalCause("catalog_check_failed", err)
 	return lcErr(http.StatusServiceUnavailable, "catalog_check_failed", "Could not verify the catalog. Reload the catalog status before trying again.")
 }
 
@@ -124,14 +125,20 @@ const (
 // digest once the manifest was read and its serial once the document was
 // parsed (empty otherwise). Only fixed values are recorded: never the
 // uploaded bytes, never internal error text. Best effort like every other
-// audit write; its error is never returned to the caller.
+// audit write; its error is never returned to the caller. An equivocation or a
+// downgrade also carries alert, like the event of a refused refresh, and raises
+// the alarm of GET catalog.
 func (s catalogStore) auditRefusal(ctx context.Context, action, source, actor string, err error, candidate catalogMark) {
-	if err == nil || err == errCatalogStoreUnavailable {
+	if err == nil || errors.Is(err, errCatalogStoreUnavailable) {
 		return // a site that cannot be reached cannot be audited either
 	}
-	code := err.Error()
-	if !catalogRefusalCode.MatchString(code) {
-		code = "catalog_check_failed"
+	code := catalogRefusal(err)
+	meta := map[string]any{"source": source, "code": code}
+	if alert := catalogAlert(err); alert != "" {
+		meta["alert"] = alert
+		if err := s.raiseAlarm(ctx, alert, actor, candidate); err != nil {
+			slog.Warn("vm catalog: the tamper alarm of a refused candidate was not stored", "alert", alert, "err", err)
+		}
 	}
 	after := map[string]any{}
 	if candidate.Serial != "" {
@@ -141,11 +148,28 @@ func (s catalogStore) auditRefusal(ctx context.Context, action, source, actor st
 		after["digest"] = candidate.Digest
 	}
 	_ = s.writeCatalogAudit(ctx, action, actor, audit.OutcomeFailure, code,
-		map[string]any{"source": source, "code": code}, nil, after)
+		meta, nil, after)
 }
 
-// A fixed refusal code; anything else (a driver detail) is never recorded.
-var catalogRefusalCode = regexp.MustCompile(`^catalog_[a-z_]{1,60}$`)
+// raiseAlarm stores the refused candidate next to the catalog it conflicts
+// with, for the alert of GET catalog. Only a correctly signed candidate gets
+// here (the serial policy runs after the verification), so a made-up file
+// cannot raise it. An acceptance that answers it clears it: an upload, a serial
+// reset, or a registry read that moves the stored mark.
+func (s catalogStore) raiseAlarm(ctx context.Context, code, actor string, candidate catalogMark) error {
+	return s.db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.db.LockXact(tc, catalogLock); err != nil {
+			return err
+		}
+		state, err := s.read(tc)
+		if err != nil {
+			return err
+		}
+		state.RefusedCandidate = &CatalogRefusedCandidate{Code: code, Serial: candidate.Serial, Digest: candidate.Digest,
+			Actor: actor, At: time.Now().UTC().Format(time.RFC3339)}
+		return s.db.C(catalogCollection).Upsert(tc, catalogRow, state)
+	})
+}
 
 // writeCatalogAudit is the one shape both acceptance events of this action
 // (auditUpload) and refusal events (auditRefusal) share: an admin event,

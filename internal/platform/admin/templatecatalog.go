@@ -38,10 +38,12 @@ func (h *Handler) templateUpdatesCatalogDecision(action string) http.HandlerFunc
 }
 
 // templateUpdatesCatalogUploadMaxBody bounds one air-gapped artifact-body
-// JSON (the upload and the serial reset's uploaded target share it): room for
+// JSON (the upload and the serial reset's uploaded target share it): exactly
 // the three bounded fields (256 KiB catalog, 64 KiB manifest, 64 KiB bundle)
-// as base64, plus the JSON envelope.
-const templateUpdatesCatalogUploadMaxBody = 2 * ((256<<10 + 128<<10) * 4 / 3)
+// as padded base64, plus 32 KiB for the rest: the JSON around them, the
+// reset's own fields and the line breaks `base64` puts after every 76
+// characters (the service bounds each field again after decoding).
+const templateUpdatesCatalogUploadMaxBody = 4*((256<<10+2)/3+2*((64<<10+2)/3)) + 32<<10
 
 func (h *Handler) templateUpdatesCatalogSerialReset(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, templateUpdatesManagePerm) || !h.templateUpdatesReady(w) {
@@ -72,8 +74,6 @@ func (h *Handler) templateUpdatesCatalogUpload(w http.ResponseWriter, r *http.Re
 	if !h.require(w, r, templateUpdatesManagePerm) || !h.templateUpdatesReady(w) {
 		return
 	}
-	// Room for the three bounded fields (256 KiB catalog, 64 KiB manifest,
-	// 64 KiB bundle) as base64, plus the JSON envelope.
 	var req templateupdates.CatalogUploadRequest
 	if !decodeStrictLimited(w, r, &req, templateUpdatesCatalogUploadMaxBody) {
 		return

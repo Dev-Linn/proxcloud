@@ -53,6 +53,20 @@ type catalogState struct {
 	// reset, an operator action like the upload), so GET catalog reports the
 	// source "uploaded" only while that is still true.
 	LastUpload *catalogUploadMarkDoc `json:"lastUpload,omitempty"`
+	// RefusedCandidate is the standing tamper alarm of an upload or a serial
+	// reset (raiseAlarm). The reader keeps its own refresh failure in memory:
+	// the next read repeats it, an operator's upload is not repeated.
+	RefusedCandidate *CatalogRefusedCandidate `json:"refusedCandidate,omitempty"`
+}
+
+// CatalogRefusedCandidate names a correctly signed catalog that an operator
+// supplied and the serial policy refused as an equivocation or a downgrade.
+type CatalogRefusedCandidate struct {
+	Code   string `json:"code"`
+	Serial string `json:"serial"`
+	Digest string `json:"digest"`
+	Actor  string `json:"actor"`
+	At     string `json:"at"`
 }
 
 // The offline verifier authenticates the manifest with the catalog workflow
@@ -70,13 +84,13 @@ type catalogStore struct {
 
 // errCatalogStoreUnavailable: a reader built without a database (only a test or a
 // misconfigured caller does that) refuses instead of dereferencing a nil store.
-var errCatalogStoreUnavailable = errors.New("catalog_store_unavailable")
+var errCatalogStoreUnavailable = catalogCode("catalog_store_unavailable")
 
 // errCatalogUpload: the upload body's fields failed the basic shape (an empty
 // or over-bounded base64 field). The admin adapter answers this 400; anything
 // the verification or the serial policy refuses keeps its own code
 // (catalogDecisionError).
-var errCatalogUpload = errors.New("catalog_invalid_upload")
+var errCatalogUpload = catalogCode("catalog_invalid_upload")
 
 // catalogUploadRequest is POST /admin/template-updates/catalog/upload (design
 // 6.5, v0.15.3): the exact three artifact files — catalog.json, the signed
@@ -164,7 +178,7 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		return catalogMark{}, nil, errCatalogStoreUnavailable
 	}
 	if _, enabled := s.policy.reference(); !enabled {
-		return catalogMark{}, nil, errors.New("catalog_disabled")
+		return catalogMark{}, nil, catalogCode("catalog_disabled")
 	}
 	raw, err := q.bytes()
 	if err != nil {
@@ -197,7 +211,7 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 			return err
 		}
 		before := state.Highest
-		state.Highest, state.LastGood = next, &raw
+		state.Highest, state.LastGood, state.RefusedCandidate = next, &raw, nil
 		state.LastUpload = &catalogUploadMarkDoc{Actor: actor, At: time.Now().UTC().Format(time.RFC3339)}
 		// The acceptance writes exactly what a fetch writes: the display
 		// baselines and their audit events, then the state row, in this
@@ -211,9 +225,8 @@ func (s catalogStore) upload(ctx context.Context, actor string, q catalogUploadR
 		// A refusal of the candidate is audited as one FAILURE operator event
 		// with the real actor, the fixed code and the candidate's serial and
 		// digest (parsed and verified by here); never the uploaded bytes. It
-		// is written outside the rolled-back transaction so it survives. The
-		// operator sees the refusal in the answer; the reader's system tamper
-		// alarm is raised by a refresh only.
+		// is written outside the rolled-back transaction so it survives. An
+		// equivocation or a downgrade also raises the alarm of GET catalog.
 		s.auditRefusal(ctx, catalogUploadAction, "uploaded", actor, err, candidate)
 		return catalogMark{}, nil, err
 	}
@@ -226,7 +239,7 @@ func (s catalogStore) ensure(ctx context.Context) error {
 		return errCatalogStoreUnavailable
 	}
 	if _, ok := catalogStamp(s.policy.floor); !ok {
-		return errors.New("catalog_invalid_floor")
+		return catalogCode("catalog_invalid_floor")
 	}
 	if err := s.db.C(catalogCollection).Ensure(ctx); err != nil {
 		return err
@@ -251,7 +264,7 @@ func (s catalogStore) ensure(ctx context.Context) error {
 		}
 		if found {
 			if !state.valid() {
-				return errors.New("catalog_invalid_high_water_mark")
+				return catalogCode("catalog_invalid_high_water_mark")
 			}
 			// Sites that have never fetched anything can still have an earlier
 			// release's initial floor. Never lower a floor or clear a real mark.
@@ -284,12 +297,12 @@ func (s catalogStore) read(ctx context.Context) (catalogState, error) {
 		return catalogState{}, err
 	}
 	if !found || !state.valid() {
-		return catalogState{}, errors.New("catalog_invalid_high_water_mark")
+		return catalogState{}, catalogCode("catalog_invalid_high_water_mark")
 	}
 	return state, nil
 }
 
-var errCatalogChanged = errors.New("catalog_state_changed")
+var errCatalogChanged = catalogCode("catalog_state_changed")
 
 // A reload rechecks the exact stored bytes and cannot promote an old pin to a
 // newer serial. When the stored bytes match, visit runs under the same lock
@@ -324,12 +337,17 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 		}
 		if !store {
 			if next != state.Highest {
-				return errors.New("catalog_invalid_high_water_mark")
+				return catalogCode("catalog_invalid_high_water_mark")
 			}
 			if visit != nil {
 				return visit(tc, doc, candidate, state.Highest)
 			}
 			return nil
+		}
+		if next != state.Highest {
+			// A re-read of the same catalog leaves an alarm standing: it says
+			// nothing about the candidate the operator was given.
+			state.RefusedCandidate = nil
 		}
 		state.Highest = next
 		state.LastGood = &raw
@@ -354,13 +372,13 @@ func (s catalogStore) verifyAndCheck(ctx context.Context, raw catalogBytes, stor
 // target with them).
 func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, catalogMark, error) {
 	if _, enabled := s.policy.reference(); !enabled {
-		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_disabled")
+		return nil, catalogSigningTimes{}, catalogMark{}, catalogCode("catalog_disabled")
 	}
 	if len(raw.Manifest) == 0 || len(raw.Manifest) > catalogManifestLimit || len(raw.Document) == 0 || len(raw.Document) > maxCatalogBytes || len(raw.Bundle) == 0 || len(raw.Bundle) > catalogBundleLimit {
-		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_invalid_size")
+		return nil, catalogSigningTimes{}, catalogMark{}, catalogCode("catalog_invalid_size")
 	}
 	if s.verifier == nil {
-		return nil, catalogSigningTimes{}, catalogMark{}, errors.New("catalog_verifier_unavailable")
+		return nil, catalogSigningTimes{}, catalogMark{}, catalogCode("catalog_verifier_unavailable")
 	}
 	if s.db == nil {
 		return nil, catalogSigningTimes{}, catalogMark{}, errCatalogStoreUnavailable
@@ -373,7 +391,7 @@ func (s catalogStore) verifyCandidate(ctx context.Context, raw catalogBytes) (*c
 		return nil, catalogSigningTimes{}, manifestMark, err
 	}
 	if doc == nil {
-		return nil, catalogSigningTimes{}, manifestMark, errors.New("catalog_invalid_candidate")
+		return nil, catalogSigningTimes{}, manifestMark, catalogCode("catalog_invalid_candidate")
 	}
 	return doc, times, catalogMark{Serial: doc.Serial, Digest: manifestMark.Digest}, nil
 }
@@ -407,7 +425,7 @@ func (s catalogStore) accept(ctx context.Context, raw catalogBytes) (*catalogDoc
 // carries (a pin can select an older digest) and the stored high-water mark.
 func (s catalogStore) withLastGood(ctx context.Context, visit catalogVisitor) (*catalogDocument, catalogSigningTimes, error) {
 	if _, enabled := s.policy.reference(); !enabled {
-		return nil, catalogSigningTimes{}, errors.New("catalog_disabled")
+		return nil, catalogSigningTimes{}, catalogCode("catalog_disabled")
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		state, err := s.read(ctx)
@@ -415,7 +433,7 @@ func (s catalogStore) withLastGood(ctx context.Context, visit catalogVisitor) (*
 			return nil, catalogSigningTimes{}, err
 		}
 		if state.LastGood == nil {
-			return nil, catalogSigningTimes{}, errors.New("catalog_unavailable")
+			return nil, catalogSigningTimes{}, catalogCode("catalog_unavailable")
 		}
 		doc, times, _, err := s.verifyAndCheck(ctx, *state.LastGood, false, visit)
 		if !errors.Is(err, errCatalogChanged) {

@@ -146,6 +146,9 @@ func (r *CatalogReader) fallback(ctx context.Context, checked time.Time, failure
 	if ctx.Err() != nil {
 		return catalogSelection{}, ctx.Err()
 	}
+	// Logged even when the refresh failure is the one shown: this is why the
+	// stored catalog is not served either.
+	logRefusalCause(catalogRefusal(err), err)
 	if failure == nil {
 		failure = err
 	}
@@ -171,8 +174,13 @@ type CatalogStatus struct {
 	Refusal          string `json:"refusal,omitempty"`
 	// Alert names a refusal that is a tamper/rollback alarm rather than an
 	// ordinary refresh failure ("catalog_equivocation", "catalog_downgrade"):
-	// operators filter these apart from the ordinary refusals.
+	// operators filter these apart from the ordinary refusals. It comes from
+	// the last refresh or, while that raised none, from RefusedCandidate.
 	Alert string `json:"alert,omitempty"`
+	// RefusedCandidate is the catalog an upload or a serial reset was refused
+	// for with such an alarm, until an upload, a reset or a newer catalog from
+	// the registry is accepted.
+	RefusedCandidate *CatalogRefusedCandidate `json:"refusedCandidate,omitempty"`
 	// TrustedRoot reports that the daily trusted-root refresh has failed and
 	// the embedded snapshot is in use (design 6.2): the catalog still verifies,
 	// but a later key rotation may make new ones unverifiable.
@@ -243,10 +251,14 @@ func catalogAlert(err error) string {
 // event with the refusal reason (downgrade, equivocation, below-floor,
 // re-run, wrong identity, unreachable, ...).
 func (r *CatalogReader) note(err error) {
-	if err == nil || r.audit == nil {
+	if err == nil {
 		return
 	}
-	r.audit(CatalogStatus{Refusal: err.Error(), Alert: catalogAlert(err)})
+	logRefusalCause(catalogRefusal(err), err)
+	if r.audit == nil {
+		return
+	}
+	r.audit(CatalogStatus{Refusal: catalogRefusal(err), Alert: catalogAlert(err)})
 }
 
 // CatalogStatus reports the current read-only state. force is the page's
@@ -274,6 +286,7 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 	// mark may be exactly what needs resetting.
 	if st, err := r.store.read(ctx); err == nil && st.Highest.Digest != "" {
 		out.Recovery = &CatalogRecoveryMark{Serial: st.Highest.Serial, Digest: st.Highest.Digest}
+		out.RefusedCandidate = st.RefusedCandidate
 		if st.LastUpload != nil {
 			out.LastUpload = &CatalogUploadMark{Actor: st.LastUpload.Actor, At: st.LastUpload.At}
 			// The stored last-good came from an upload (or an uploaded serial
@@ -291,8 +304,11 @@ func (r *CatalogReader) CatalogStatus(ctx context.Context, force bool) (CatalogS
 		out.CheckedAt = sel.checkedAt.UTC().Format(time.RFC3339)
 	}
 	if sel.failure != nil {
-		out.Refusal = sel.failure.Error()
+		out.Refusal = catalogRefusal(sel.failure)
 		out.Alert = catalogAlert(sel.failure)
+	}
+	if out.Alert == "" && out.RefusedCandidate != nil {
+		out.Alert = out.RefusedCandidate.Code
 	}
 	if r.rootFailed.Load() {
 		out.TrustedRoot = "trusted_root_outdated"
@@ -489,7 +505,7 @@ func (r *CatalogReader) run(ctx context.Context, refreshRoot func(context.Contex
 		err := refreshRoot(ctx)
 		r.rootFailed.Store(err != nil)
 		if err != nil && !wasFailed && ctx.Err() == nil {
-			report(errors.New("catalog_trust_refresh_failed"))
+			report(catalogCode("catalog_trust_refresh_failed"))
 		}
 		wasFailed = err != nil
 	}
@@ -515,7 +531,7 @@ func (r *CatalogReader) run(ctx context.Context, refreshRoot func(context.Contex
 				return
 			}
 			if err != nil || selection.failure != nil {
-				report(errors.New("catalog_refresh_failed"))
+				report(catalogCode("catalog_refresh_failed"))
 			}
 		}
 	}

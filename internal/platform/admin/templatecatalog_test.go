@@ -106,6 +106,28 @@ func TestTemplateCatalogUploadRoute(t *testing.T) {
 	if w := tuDo(r, "POST", path, `{"catalog":"`+strings.Repeat("A", 2*templateUpdatesCatalogUploadMaxBody)+`"}`, op); w.Code != http.StatusBadRequest {
 		t.Errorf("oversized body: %d %s", w.Code, w.Body.String())
 	}
+	// The bound holds the three fields at their own limits as `base64` prints them (a line break
+	// after every 76 characters), and not one byte more than it says.
+	wrapped := func(n int) string {
+		var b strings.Builder
+		for enc := base64.StdEncoding.EncodeToString(make([]byte, n)); enc != ""; {
+			k := min(76, len(enc))
+			b.WriteString(enc[:k] + `\n`)
+			enc = enc[k:]
+		}
+		return b.String()
+	}
+	full := `{"catalog":"` + wrapped(256<<10) + `","manifest":"` + wrapped(64<<10) + `","bundle":"` + wrapped(64<<10) + `"}`
+	if w := tuDo(r, "POST", path, full, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
+		t.Errorf("a body with every field at its limit (%d bytes): %d %s", len(full), w.Code, w.Body.String())
+	}
+	atBound := full + strings.Repeat(" ", templateUpdatesCatalogUploadMaxBody-len(full))
+	if w := tuDo(r, "POST", path, atBound, op); w.Code != http.StatusConflict {
+		t.Errorf("a body of exactly the bound: %d %s", w.Code, w.Body.String())
+	}
+	if w := tuDo(r, "POST", path, atBound+" ", op); w.Code != http.StatusBadRequest {
+		t.Errorf("one byte over the bound: %d %s", w.Code, w.Body.String())
+	}
 	if w := tuDo(r, "POST", path, `{"catalog":"eA==","manifest":"eA=="}`, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "catalog_disabled") {
 		t.Errorf("missing bundle on a disabled site: %d %s", w.Code, w.Body.String())
 	}

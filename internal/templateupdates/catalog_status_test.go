@@ -210,7 +210,7 @@ func TestCatalogStatusSurface(t *testing.T) {
 	var refusals []string
 	r := &CatalogReader{store: store, now: time.Now,
 		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-			return catalogBytes{}, errors.New("catalog_unreachable")
+			return catalogBytes{}, catalogCode("catalog_unreachable")
 		}),
 		audit: func(st CatalogStatus) { refusals = append(refusals, st.Refusal) }}
 	st, err = r.CatalogStatus(t.Context(), true)
@@ -250,7 +250,7 @@ func TestCatalogStatusSurface(t *testing.T) {
 	if _, err = r.CatalogStatus(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	if len(refusals) != 1 || refusals[0] != "fixture verification failed" {
+	if len(refusals) != 1 || refusals[0] != "catalog_signature_invalid" {
 		t.Fatalf("audited: %v", refusals)
 	}
 }
@@ -292,7 +292,7 @@ func TestNewCatalogReaderNowRunAndAlerts(t *testing.T) {
 	stamp, _ := catalogStamp(floor)
 	r.store.policy, r.store.verifier = catalogPolicy{mode: catalogFollow, floor: floor}, catalogTestVerifier{}
 	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
+		return catalogBytes{}, catalogCode("catalog_unreachable")
 	})
 	r.now = func() time.Time { return stamp.Add(time.Hour) }
 	// The worker's startup trusted-root refresh hangs until the test cancels:
@@ -413,7 +413,7 @@ func TestCatalogStatusDigestIsTheShownCatalog(t *testing.T) {
 	}
 	// The unreachable fallback reports the last-good bytes' own digest too.
 	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
+		return catalogBytes{}, catalogCode("catalog_unreachable")
 	})
 	if st, err = r.CatalogStatus(t.Context(), true); err != nil || st.Source != "last_good" || st.Digest != olderMark.Digest {
 		t.Fatalf("last-good status %+v %v", st, err)

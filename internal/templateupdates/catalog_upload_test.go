@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -36,13 +37,13 @@ type catalogUploadVerifier struct{}
 
 func (catalogUploadVerifier) verifyCatalog(_ context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, error) {
 	if err := checkCatalogLayer(raw.Manifest, raw.Document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err != nil {
-		return nil, catalogSigningTimes{}, errors.New("fixture verification failed")
+		return nil, catalogSigningTimes{}, catalogCode("catalog_signature_invalid")
 	}
 	var b struct {
 		Subject string `json:"subject"`
 	}
 	if json.Unmarshal(raw.Bundle, &b) != nil || b.Subject != catalogDigest(raw.Manifest) {
-		return nil, catalogSigningTimes{}, errors.New("fixture verification failed")
+		return nil, catalogSigningTimes{}, catalogCode("catalog_signature_invalid")
 	}
 	d, err := parseCatalogDocument(raw.Document)
 	if err != nil {
@@ -141,7 +142,7 @@ func TestPGCatalogUploadAccepted(t *testing.T) {
 	}
 	r := &CatalogReader{store: s, now: time.Now,
 		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-			return catalogBytes{}, errors.New("catalog_unreachable")
+			return catalogBytes{}, catalogCode("catalog_unreachable")
 		})}
 	st, err := r.CatalogStatus(t.Context(), true)
 	if err != nil {
@@ -551,7 +552,7 @@ func TestNewCatalogReaderMirror(t *testing.T) {
 		t.Fatalf("real-floor mirror reader: %v %v", r, err)
 	}
 	r.registry = catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
+		return catalogBytes{}, catalogCode("catalog_unreachable")
 	})
 	st, err := r.CatalogStatus(t.Context(), false)
 	if err != nil || st.Registry != "mirror.internal" {
@@ -655,7 +656,7 @@ func TestPGCatalogRecoveryUploadedTarget(t *testing.T) {
 	}
 	if _, err := svc.ResetCatalogSerial(ctx, "admin", tampered); err == nil {
 		t.Fatal("bad-signature uploaded target accepted")
-	} else if le, ok := err.(*LifecycleError); !ok || le.Code != "catalog_check_failed" {
+	} else if le, ok := err.(*LifecycleError); !ok || le.Status != http.StatusConflict || le.Code != "catalog_signature_invalid" {
 		t.Fatalf("bad-signature uploaded target: %v", err)
 	}
 	state, _ = s.read(ctx)
@@ -781,7 +782,7 @@ func TestPGCatalogUploadServiceRefusalCodes(t *testing.T) {
 			// database in the test below).
 			r := &CatalogReader{store: s, now: time.Now,
 				registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-					return catalogBytes{}, errors.New("catalog_unreachable")
+					return catalogBytes{}, catalogCode("catalog_unreachable")
 				})}
 			var refusals []CatalogStatus
 			r.audit = func(st CatalogStatus) {
@@ -855,6 +856,9 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 		for _, c := range e.Changes {
 			got[c.Field] = fmt.Sprint(c.NewValue)
 		}
+		if alert, _ := e.ResourceMetadata["alert"].(string); (e.ErrorMessage == "catalog_downgrade") != (alert == "catalog_downgrade") {
+			t.Fatalf("alert of %s: %q", e.ErrorMessage, alert)
+		}
 		switch e.ErrorMessage {
 		case "catalog_downgrade":
 			if got["serial"] != "20261212095000" || got["digest"] != catalogDigest(downgrade.Manifest) {
@@ -899,7 +903,7 @@ func TestPGCatalogUploadRefusalAuditEvent(t *testing.T) {
 // "last_good" (the proof was cleared, the read just failed).
 func TestPGCatalogOriginAtStatus(t *testing.T) {
 	unreachable := catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
+		return catalogBytes{}, catalogCode("catalog_unreachable")
 	})
 	t.Run("upload then registry acceptance reports registry", func(t *testing.T) {
 		_, s := uploadDB(t)
@@ -1174,6 +1178,7 @@ func TestCatalogRefusalStatusMapping(t *testing.T) {
 		"catalog_subject_mismatch": http.StatusConflict, "catalog_source_mismatch": http.StatusConflict,
 		"catalog_rerun": http.StatusConflict, "catalog_wrong_workflow": http.StatusConflict,
 		"catalog_digest_mismatch": http.StatusConflict, "catalog_invalid_candidate": http.StatusConflict,
+		"catalog_invalid_document": http.StatusConflict,
 		// the site cannot answer
 		"catalog_verifier_unavailable": http.StatusServiceUnavailable,
 		"catalog_store_unavailable":    http.StatusServiceUnavailable,
@@ -1182,20 +1187,325 @@ func TestCatalogRefusalStatusMapping(t *testing.T) {
 		"catalog_check_failed":         http.StatusServiceUnavailable,
 		"some driver detail":           http.StatusServiceUnavailable,
 	} {
-		if got, ok := catalogRefusalError(errors.New(code)).(*LifecycleError); !ok || got.Status != want {
-			t.Errorf("%s: upload route %d, want %d", code, got.Status, want)
+		wantCode := code
+		if want == http.StatusServiceUnavailable {
+			wantCode = "catalog_check_failed"
 		}
-		if got, ok := resetError(errors.New(code)).(*LifecycleError); !ok || got.Status != want {
-			t.Errorf("%s: reset route %d, want %d", code, got.Status, want)
+		// The code decides, not the text: a wrapped refusal answers like a bare one.
+		for _, err := range []error{catalogCode(code), fmt.Errorf("attempt 2: %w", catalogCode(code))} {
+			if got, ok := catalogRefusalError(err).(*LifecycleError); !ok || got.Status != want || got.Code != wantCode {
+				t.Errorf("%v: upload route %+v, want %d %s", err, got, want, wantCode)
+			}
+			if got, ok := resetError(err).(*LifecycleError); !ok || got.Status != want || got.Code != wantCode {
+				t.Errorf("%v: reset route %+v, want %d %s", err, got, want, wantCode)
+			}
+		}
+		// The same text without a code is an internal error, whatever it says.
+		if got, _ := catalogRefusalError(errors.New(code)).(*LifecycleError); got.Status != http.StatusServiceUnavailable || got.Code != "catalog_check_failed" {
+			t.Errorf("untyped %q: %+v", code, got)
 		}
 	}
 	// The reset-only codes layer on top of the shared mapping.
-	got, _ := resetError(errCatalogChanged).(*LifecycleError)
+	got, _ := resetError(fmt.Errorf("retry: %w", errCatalogChanged)).(*LifecycleError)
 	if got.Status != http.StatusConflict || got.Code != "catalog_state_changed" {
 		t.Errorf("state changed: %+v", got)
 	}
-	got, _ = resetError(errors.New("catalog_invalid_recovery_target")).(*LifecycleError)
+	got, _ = resetError(catalogCode("catalog_invalid_recovery_target")).(*LifecycleError)
 	if got.Status != http.StatusConflict || got.Code != "catalog_invalid_recovery_target" {
 		t.Errorf("recovery target: %+v", got)
+	}
+}
+
+// A refused upload or reset target that is an equivocation or a downgrade
+// raises the alarm of GET catalog and keeps it across reads of the same
+// catalog and across a restart (a new reader); an ordinary refusal raises
+// none; only an acceptance that answers it clears it.
+func TestPGCatalogRefusedCandidateAlarm(t *testing.T) {
+	const current = "20261212100000"
+	twinOf := func(raw catalogBytes) catalogBytes {
+		raw.Manifest = mutate(t, raw.Manifest, func(m map[string]any) {
+			m["layers"].([]any)[0].(map[string]any)["annotations"].(map[string]any)["org.opencontainers.image.created"] = "2026-12-12T10:07:00Z"
+		})
+		raw.Bundle = []byte(`{"subject":"` + catalogDigest(raw.Manifest) + `"}`)
+		return raw
+	}
+	setup := func(t *testing.T) (catalogStore, *Service, *catalogBytes) {
+		_, s := uploadDB(t)
+		served := uploadExample(t, current)
+		if _, _, err := s.upload(t.Context(), "operator", uploadRequest(served)); err != nil {
+			t.Fatal(err)
+		}
+		return s, &Service{Catalog: &CatalogReader{store: s, now: time.Now}}, &served
+	}
+	upload := func(t *testing.T, svc *Service, raw catalogBytes) error {
+		q := uploadRequest(raw)
+		_, err := svc.UploadCatalog(t.Context(), "operator", CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64})
+		return err
+	}
+	// A new reader each time: the alarm is stored, not remembered.
+	status := func(t *testing.T, s catalogStore, served *catalogBytes) CatalogStatus {
+		r := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			if served == nil {
+				return catalogBytes{}, errCatalogUnreachable
+			}
+			return *served, nil
+		})}
+		st, err := r.CatalogStatus(t.Context(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	for _, tc := range []struct {
+		name, alert string
+		candidate   catalogBytes
+	}{
+		{"downgrade", "catalog_downgrade", uploadExample(t, "20261212095000")},
+		{"equivocation", "catalog_equivocation", twinOf(uploadExample(t, current))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, svc, served := setup(t)
+			if le, ok := upload(t, svc, tc.candidate).(*LifecycleError); !ok || le.Code != tc.alert {
+				t.Fatalf("refusal: %+v", le)
+			}
+			// Offline the last refresh failed for its own, ordinary reason; online the same
+			// catalog is accepted again. The alarm stands in both.
+			for _, reg := range []*catalogBytes{nil, served} {
+				st := status(t, s, reg)
+				c := st.RefusedCandidate
+				if st.Alert != tc.alert || c == nil || c.Code != tc.alert || c.Actor != "operator" || c.Digest != catalogDigest(tc.candidate.Manifest) || c.Serial == "" || c.At == "" {
+					t.Fatalf("status: alert %q candidate %+v", st.Alert, c)
+				}
+				if st.Serial != current || (reg == nil) != (st.Refusal == "catalog_unreachable") {
+					t.Fatalf("the alarm changed the rest of the status: %+v", st)
+				}
+			}
+			next := uploadExample(t, "20261212120000")
+			if st := status(t, s, &next); st.Alert != "" || st.RefusedCandidate != nil {
+				t.Fatalf("a newer catalog left the alarm: %+v", st.RefusedCandidate)
+			}
+		})
+	}
+	t.Run("an accepted upload clears it", func(t *testing.T) {
+		s, svc, served := setup(t)
+		_ = upload(t, svc, uploadExample(t, "20261212095000"))
+		if st := status(t, s, nil); st.Alert == "" {
+			t.Fatal("no alarm to clear")
+		}
+		if err := upload(t, svc, *served); err != nil {
+			t.Fatal(err)
+		}
+		if st := status(t, s, nil); st.Alert != "" || st.RefusedCandidate != nil {
+			t.Fatalf("alarm after the current catalog was uploaded again: %+v", st)
+		}
+	})
+	t.Run("a reset raises it and clears it", func(t *testing.T) {
+		s, svc, served := setup(t)
+		reset := func(raw catalogBytes) error {
+			_, err := svc.ResetCatalogSerial(t.Context(), "admin", CatalogResetRequest{
+				Highest: CatalogRecoveryMark{Serial: current, Digest: catalogDigest(served.Manifest)}, ConfirmSerial: current,
+				Digest: catalogDigest(raw.Manifest), Reason: "restore", DocumentB64: b64(raw.Document), ManifestB64: b64(raw.Manifest), BundleB64: b64(raw.Bundle)})
+			return err
+		}
+		if err := reset(twinOf(uploadExample(t, current))); err == nil {
+			t.Fatal("a twin of the stored serial was accepted")
+		}
+		if st := status(t, s, nil); st.Alert != "catalog_equivocation" || st.RefusedCandidate == nil || st.RefusedCandidate.Actor != "admin" {
+			t.Fatalf("status: %+v", st)
+		}
+		if err := reset(uploadExample(t, uploadFloor)); err != nil {
+			t.Fatal(err)
+		}
+		if st := status(t, s, nil); st.Alert != "" || st.RefusedCandidate != nil {
+			t.Fatalf("alarm after the reset: %+v", st)
+		}
+	})
+	t.Run("an ordinary refusal raises none", func(t *testing.T) {
+		s, svc, _ := setup(t)
+		unsigned := uploadExample(t, "20261212110000")
+		unsigned.Bundle = []byte(`{"subject":"x"}`)
+		for _, raw := range []catalogBytes{unsigned, uploadExample(t, "20261211090000")} {
+			if err := upload(t, svc, raw); err == nil {
+				t.Fatal("accepted")
+			}
+		}
+		if st := status(t, s, nil); st.Alert != "" || st.RefusedCandidate != nil {
+			t.Fatalf("status: %+v", st)
+		}
+	})
+}
+
+// An error without a code (a driver detail) reaches neither the status nor
+// the audit.
+func TestPGCatalogStatusHidesInternalErrors(t *testing.T) {
+	_, s := uploadDB(t)
+	var audited []CatalogStatus
+	r := &CatalogReader{store: s, now: time.Now, audit: func(st CatalogStatus) { audited = append(audited, st) },
+		registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
+			return catalogBytes{}, errors.New("dial tcp: driver detail")
+		})}
+	st, err := r.CatalogStatus(t.Context(), true)
+	if err != nil || st.Refusal != "catalog_check_failed" || len(audited) != 1 || audited[0].Refusal != "catalog_check_failed" {
+		t.Fatalf("status %+v audited %+v: %v", st, audited, err)
+	}
+}
+
+type failingCatalogVerifier struct{ err error }
+
+func (v failingCatalogVerifier) verifyCatalog(context.Context, catalogBytes) (*catalogDocument, catalogSigningTimes, error) {
+	return nil, catalogSigningTimes{}, v.err
+}
+
+// The code shown leaves the cause out, so the API log must have it: for a
+// stored catalog that fails after a good refresh (no refresh to log it) and for
+// the answer of an upload.
+func TestPGCatalogRefusalCauseIsLogged(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{errors.New("verifier detail"), "catalog_check_failed"},
+		{fmt.Errorf("%w: verifier detail", catalogCode("catalog_invalid_document")), "catalog_invalid_document"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			_, s := uploadDB(t)
+			raw := uploadExample(t, "20261212100000")
+			r := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) { return raw, nil })}
+			if st, err := r.CatalogStatus(t.Context(), true); err != nil || st.Refusal != "" {
+				t.Fatalf("refresh: %+v %v", st, err)
+			}
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(prev)
+			logged := func(where string) {
+				t.Helper()
+				if got := logs.String(); strings.Count(got, "verifier detail") != 1 || !strings.Contains(got, "code="+tc.code) {
+					t.Fatalf("%s: log %q", where, got)
+				}
+				logs.Reset()
+			}
+			r.store.verifier = failingCatalogVerifier{tc.err}
+			st, err := r.CatalogStatus(t.Context(), false)
+			if err != nil || st.Refusal != tc.code || st.Source != "builtin" {
+				t.Fatalf("cached status: %+v %v", st, err)
+			}
+			logged("cached status")
+			q := uploadRequest(raw)
+			_, err = (&Service{Catalog: r}).UploadCatalog(t.Context(), "operator", CatalogUploadRequest{DocumentB64: q.DocumentB64, ManifestB64: q.ManifestB64, BundleB64: q.BundleB64})
+			if le, ok := err.(*LifecycleError); !ok || le.Code != tc.code || strings.Contains(le.Error(), "detail") {
+				t.Fatalf("upload: %v", err)
+			}
+			logged("upload")
+		})
+	}
+}
+
+// ── the token realm of a mirror ────────────────────────────────────────────
+
+// A mirror without a usable /token whose reads answer 401 names its token
+// endpoint in WWW-Authenticate. The token is asked there, on the mirror's own
+// host only, for our own scope only, and without any credential.
+func TestCatalogMirrorTokenRealm(t *testing.T) {
+	const host = "mirror.internal:5000"
+	raw := uploadExample(t, uploadFloor)
+	bundleManifest, err := json.Marshal(Manifest{SchemaVersion: 2, MediaType: MediaOCIManifest, Config: &Descriptor{MediaType: catalogBundleType}, Layers: []Descriptor{layer("bundle.json", catalogBundleLayerType, raw.Bundle)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/v2/" + catalogRepository
+	blobs := map[string][]byte{
+		base + "/manifests/v1": raw.Manifest, base + "/manifests/" + catalogDigest(raw.Manifest): raw.Manifest, base + "/blobs/" + catalogDigest(raw.Document): raw.Document,
+		base + "/manifests/v1-" + uploadFloor + "-bundle": bundleManifest, base + "/manifests/" + catalogDigest(bundleManifest): bundleManifest, base + "/blobs/" + catalogDigest(raw.Bundle): raw.Bundle,
+	}
+	const ours = `Bearer realm="https://mirror.internal:5000/service/token?account=x",service="harbor-registry",scope="repository:other/secret:pull,push"`
+	notFound := func(req *http.Request) *http.Response { return catalogReply(req, nil, 404) }
+	for _, tc := range []struct {
+		name       string
+		challenges []string
+		fixed      func(*http.Request) *http.Response // the answer of /token
+		reply      string                             // the answer of the realm
+		want       string                             // "" = the catalog is read
+	}{
+		{"no fixed endpoint", []string{ours}, notFound, `{"token":"realm-example"}`, ""},
+		{"a web page at the fixed endpoint", []string{ours}, func(req *http.Request) *http.Response {
+			return catalogReply(req, []byte("<!doctype html>"), 200)
+		}, `{"token":"realm-example"}`, ""},
+		{"access_token, after a Basic challenge", []string{`Basic realm="x"`, ours}, notFound, `{"access_token":"realm-example"}`, ""},
+		{"no token in the answer", []string{ours}, notFound, `{}`, "catalog_invalid_token_response"},
+		{"only Basic", []string{`Basic realm="https://mirror.internal:5000/service/token"`}, notFound, "", "catalog_unreachable"},
+		{"another host", []string{`Bearer realm="https://metadata.example/latest"`}, notFound, "", "catalog_token_realm_refused"},
+		{"another port", []string{`Bearer realm="https://mirror.internal/service/token"`}, notFound, "", "catalog_token_realm_refused"},
+		{"plain http", []string{`Bearer realm="http://mirror.internal:5000/service/token"`}, notFound, "", "catalog_token_realm_refused"},
+		{"userinfo", []string{`Bearer realm="https://mirror.internal:5000@other.example/token"`}, notFound, "", "catalog_token_realm_refused"},
+		{"credentials", []string{`Bearer realm="https://u:p@mirror.internal:5000/token"`}, notFound, "", "catalog_token_realm_refused"},
+		{"relative", []string{`Bearer realm="/service/token"`}, notFound, "", "catalog_token_realm_refused"},
+		{"no realm", []string{`Bearer service="x"`}, notFound, "", "catalog_token_realm_refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			realm := 0
+			reg := catalogRegistry{host: host, transport: catalogTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Scheme != "https" || req.URL.Host != host || req.URL.User != nil {
+					t.Fatalf("request left the mirror: %s", req.URL)
+				}
+				auth := req.Header.Get("Authorization")
+				switch req.URL.Path {
+				case "/token":
+					return tc.fixed(req), nil
+				case "/service/token":
+					realm++
+					q := req.URL.Query()
+					if auth != "" || q.Get("account") != "x" || q.Get("service") != "harbor-registry" || len(q["scope"]) != 1 || q.Get("scope") != "repository:"+catalogRepository+":pull" {
+						t.Fatalf("token request: %q %v", auth, q)
+					}
+					return catalogReply(req, []byte(tc.reply), 200), nil
+				}
+				if auth != "Bearer realm-example" {
+					res := catalogReply(req, nil, 401)
+					res.Header["Www-Authenticate"] = tc.challenges
+					return res, nil
+				}
+				b, ok := blobs[req.URL.Path]
+				if !ok {
+					t.Fatalf("unexpected path %s", req.URL.Path)
+				}
+				return catalogReply(req, b, 200), nil
+			})}
+			got, err := reg.fetch(t.Context(), "v1")
+			if tc.want != "" {
+				if err == nil || catalogRefusal(err) != tc.want {
+					t.Fatalf("want %s: %v", tc.want, err)
+				}
+				return
+			}
+			if err != nil || realm != 1 || !bytes.Equal(got.Manifest, raw.Manifest) || !bytes.Equal(got.Document, raw.Document) || !bytes.Equal(got.Bundle, raw.Bundle) {
+				t.Fatalf("realm requests %d: %v", realm, err)
+			}
+		})
+	}
+	// The default port may be written out on either side.
+	if p, err := (catalogRegistry{host: "mirror.internal"}).realmPath(`Bearer realm="https://Mirror.internal:443/t"`); err != nil || !strings.HasPrefix(p, "/t?") {
+		t.Errorf("default port: %q %v", p, err)
+	}
+	// ghcr.io answers its own /token: garbage there stays a refusal, never a second try.
+	calls := 0
+	ghcr := catalogRegistry{transport: catalogTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		return catalogReply(req, []byte("<html>"), 200), nil
+	})}
+	if _, err := ghcr.fetch(t.Context(), "v1"); catalogRefusal(err) != "catalog_invalid_token_response" || calls != 1 {
+		t.Errorf("ghcr.io with a bad token answer: %v after %d calls", err, calls)
+	}
+}
+
+// A header of blanks is no challenge (it used to index an empty slice).
+func TestParseChallengeBlank(t *testing.T) {
+	for _, h := range []string{"", " ", "   ", "Bearer", " Bearer "} {
+		if got := parseChallenge(h); len(got) != 0 {
+			t.Errorf("%q: %v", h, got)
+		}
+	}
+	if got := parseChallenge(` bearer realm="https://a/b",service="s"`); got["realm"] != "https://a/b" || got["service"] != "s" {
+		t.Errorf("params: %v", got)
 	}
 }

@@ -2,6 +2,7 @@ package templateupdates
 
 import (
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -14,6 +15,39 @@ const (
 	catalogPinned catalogMode = "pinned"
 	catalogOff    catalogMode = "off"
 )
+
+// catalogCode is one fixed refusal code of the catalog (catalog_downgrade,
+// catalog_invalid_size, ...). Every refusal is this type, bare or wrapped with
+// %w, so the status, the audit and the HTTP mapping read the code itself and
+// never compare message text. Two equal codes are the same error to errors.Is.
+type catalogCode string
+
+func (c catalogCode) Error() string { return string(c) }
+
+// catalogCodeOf is the refusal code err carries, "" when it carries none (a
+// driver or context error).
+func catalogCodeOf(err error) catalogCode {
+	var code catalogCode
+	errors.As(err, &code)
+	return code
+}
+
+// catalogRefusal is the code to show and to audit for err: its own, or
+// catalog_check_failed, so no internal error text leaves the package.
+func catalogRefusal(err error) string {
+	if code := catalogCodeOf(err); code != "" {
+		return string(code)
+	}
+	return "catalog_check_failed"
+}
+
+// logRefusalCause keeps what the shown code leaves out of err (a driver error,
+// the parse detail of a document): the API log is the only place that has it.
+func logRefusalCause(shown string, err error) {
+	if err.Error() != shown {
+		slog.Warn("vm catalog refused", "code", shown, "err", err)
+	}
+}
 
 type catalogPolicy struct {
 	mode  catalogMode
@@ -32,19 +66,19 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 	// turns a reader built on it into one that fetches nothing and reports
 	// catalog_floor_not_set, and release_policy.py refuses a tag that still holds it.
 	if _, ok := catalogStamp(floor); !ok && floor != catalogSerialFloorPlaceholder {
-		return catalogPolicy{}, errors.New("catalog_invalid_floor")
+		return catalogPolicy{}, catalogCode("catalog_invalid_floor")
 	}
 	switch p.mode {
 	case catalogPinned:
 		if !digestRE.MatchString(digest) {
-			return catalogPolicy{}, errors.New("catalog_invalid_pin")
+			return catalogPolicy{}, catalogCode("catalog_invalid_pin")
 		}
 	case catalogFollow, catalogOff:
 		if digest != "" {
-			return catalogPolicy{}, errors.New("catalog_unexpected_pin")
+			return catalogPolicy{}, catalogCode("catalog_unexpected_pin")
 		}
 	default:
-		return catalogPolicy{}, errors.New("catalog_invalid_mode")
+		return catalogPolicy{}, catalogCode("catalog_invalid_mode")
 	}
 	return p, nil
 }
@@ -62,7 +96,7 @@ func newCatalogPolicy(mode, digest, floor string) (catalogPolicy, error) {
 func (p catalogPolicy) checkFloorReady() error {
 	if p.mode != catalogOff && p.floor != catalogSerialFloorPlaceholder {
 		if _, ok := catalogStamp(p.floor); !ok {
-			return errors.New("catalog_invalid_floor")
+			return catalogCode("catalog_invalid_floor")
 		}
 	}
 	return nil
@@ -96,12 +130,12 @@ type catalogSigningTimes struct {
 
 func (t catalogSigningTimes) check(generated time.Time) error {
 	if t.NotBefore.IsZero() || len(t.Verified) == 0 {
-		return errors.New("catalog_missing_signing_time")
+		return catalogCode("catalog_missing_signing_time")
 	}
 	earliest := t.Verified[0]
 	for _, stamp := range t.Verified {
 		if stamp.IsZero() || stamp.Before(t.NotBefore) {
-			return errors.New("catalog_invalid_signing_time")
+			return catalogCode("catalog_invalid_signing_time")
 		}
 		if stamp.Before(earliest) {
 			earliest = stamp
@@ -109,9 +143,9 @@ func (t catalogSigningTimes) check(generated time.Time) error {
 	}
 	switch {
 	case generated.Before(t.NotBefore.Add(-time.Hour)):
-		return errors.New("catalog_serial_stale")
+		return catalogCode("catalog_serial_stale")
 	case generated.After(earliest.Add(5 * time.Minute)):
-		return errors.New("catalog_serial_future")
+		return catalogCode("catalog_serial_future")
 	}
 	return nil
 }
@@ -121,20 +155,20 @@ func (t catalogSigningTimes) check(generated time.Time) error {
 // bytes. Invalid state must never cause a silent reset.
 func (p catalogPolicy) nextMark(highest, candidate catalogMark, times catalogSigningTimes) (catalogMark, error) {
 	if p.mode != catalogFollow && p.mode != catalogPinned {
-		return highest, errors.New("catalog_disabled")
+		return highest, catalogCode("catalog_disabled")
 	}
 	if _, ok := catalogStamp(p.floor); !ok {
-		return highest, errors.New("catalog_invalid_floor")
+		return highest, catalogCode("catalog_invalid_floor")
 	}
 	generated, ok := catalogStamp(candidate.Serial)
 	if !ok || !digestRE.MatchString(candidate.Digest) {
-		return highest, errors.New("catalog_invalid_candidate")
+		return highest, catalogCode("catalog_invalid_candidate")
 	}
 	if p.mode == catalogPinned && candidate.Digest != p.pin {
-		return highest, errors.New("catalog_pin_mismatch")
+		return highest, catalogCode("catalog_pin_mismatch")
 	}
 	if candidate.Serial < p.floor {
-		return highest, errors.New("catalog_below_floor")
+		return highest, catalogCode("catalog_below_floor")
 	}
 	if err := times.check(generated); err != nil {
 		return highest, err
@@ -146,7 +180,7 @@ func (p catalogPolicy) nextMark(highest, candidate catalogMark, times catalogSig
 		return candidate, nil
 	}
 	if _, ok := catalogStamp(highest.Serial); !ok || !digestRE.MatchString(highest.Digest) {
-		return highest, errors.New("catalog_invalid_high_water_mark")
+		return highest, catalogCode("catalog_invalid_high_water_mark")
 	}
 	switch {
 	case candidate.Serial == highest.Serial && candidate.Digest != highest.Digest:
@@ -165,9 +199,9 @@ func (p catalogPolicy) nextMark(highest, candidate catalogMark, times catalogSig
 // the reader's audit trail names them (see catalogAlert) so operators can
 // filter them apart from an unreachable registry.
 var (
-	errCatalogEquivocation = errors.New("catalog_equivocation")
-	errCatalogDowngrade    = errors.New("catalog_downgrade")
+	errCatalogEquivocation = catalogCode("catalog_equivocation")
+	errCatalogDowngrade    = catalogCode("catalog_downgrade")
 	// errCatalogRevokedLocally: this digest was retired by an audited serial
 	// reset (design 6.3); it is refused from the pointer, a pin and a mirror.
-	errCatalogRevokedLocally = errors.New("catalog_revoked_locally")
+	errCatalogRevokedLocally = catalogCode("catalog_revoked_locally")
 )

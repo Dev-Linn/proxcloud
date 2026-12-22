@@ -115,7 +115,7 @@ func catalogDisabledError() error {
 // catalogDecisionError keeps refusal codes fixed: no driver or verification
 // text reaches the operator from an unexpected failure (503 with a fixed code).
 func catalogDecisionError(err error) error {
-	switch code := err.Error(); code {
+	switch code := string(catalogCodeOf(err)); code {
 	case "preview_not_acknowledged":
 		return lcErr(http.StatusConflict, code, "Acknowledge the preview before approving this entry.")
 	case "catalog_snapshot_changed", "catalog_decision_changed", "catalog_entry_changed", "catalog_state_changed", "catalog_entry_missing", "catalog_no_decision", "catalog_invalid_decision":
@@ -125,6 +125,7 @@ func catalogDecisionError(err error) error {
 	case "catalog_unavailable", "catalog_revoked_locally", "catalog_downgrade", "catalog_below_floor", "catalog_pin_mismatch", "catalog_equivocation":
 		return lcErr(http.StatusConflict, code, "No matching verified catalog is available. Reload the catalog status.")
 	default:
+		logRefusalCause("catalog_decision_unavailable", err)
 		return lcErr(http.StatusServiceUnavailable, "catalog_decision_unavailable", "Could not confirm the decision. Reload the catalog before trying again.")
 	}
 }

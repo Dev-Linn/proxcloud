@@ -138,7 +138,7 @@ func TestPGCatalogDecisionLifecycle(t *testing.T) {
 	}
 	// A fresh reader without a registry response can only recover this decision from persistence.
 	reloaded := &CatalogReader{store: s, now: time.Now, registry: catalogSourceFunc(func(context.Context, string) (catalogBytes, error) {
-		return catalogBytes{}, errors.New("catalog_unreachable")
+		return catalogBytes{}, catalogCode("catalog_unreachable")
 	})}
 	status, err := reloaded.CatalogStatus(ctx, false)
 	if err != nil || status.Source != "last_good" || status.Digest != first.seen.Digest {

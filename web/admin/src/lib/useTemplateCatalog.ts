@@ -49,6 +49,8 @@ export type CatalogStatus = {
   refusal?: string
   /** A tamper/rollback alarm refusal (catalog_equivocation / catalog_downgrade), distinct from ordinary refusals. */
   alert?: string
+  /** The signed catalog an upload or a serial reset was refused for with that alarm; stands until an upload, a reset or a newer catalog is accepted. */
+  refusedCandidate?: { code: string; serial: string; digest: string; actor: string; at: string }
   /** Set while the daily trusted-root refresh has failed: the embedded snapshot is in use. */
   trustedRoot?: string
   /** The stored high-water mark POST catalog/serial/reset confirms (design 6.3). */

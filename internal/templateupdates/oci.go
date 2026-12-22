@@ -309,8 +309,8 @@ func base64Needles(pat string) []string {
 // parseChallenge parses `Bearer realm="…",service="…",scope="…"`.
 func parseChallenge(h string) map[string]string {
 	out := map[string]string{}
-	_, rest, ok := strings.Cut(h, " ")
-	if !ok || !strings.EqualFold(strings.Fields(h)[0], "Bearer") {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(h), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return out
 	}
 	for _, part := range splitParams(rest) {

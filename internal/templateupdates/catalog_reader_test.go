@@ -77,7 +77,7 @@ func TestPGCatalogReaderFallbackAndCache(t *testing.T) {
 	first, _ := catalogExample(t, floor)
 	second, _ := catalogExample(t, "20261212100000")
 	var calls atomic.Int32
-	unreachable := errors.New("catalog_unreachable")
+	unreachable := catalogCode("catalog_unreachable")
 	r := CatalogReader{store: st, now: func() time.Time { return clock }, registry: catalogSourceFunc(func(_ context.Context, ref string) (catalogBytes, error) {
 		if ref != "v1" {
 			return catalogBytes{}, errors.New("wrong reference")
@@ -126,7 +126,7 @@ func TestPGCatalogReaderFallbackAndCache(t *testing.T) {
 	clock = clock.Add(time.Second)
 	check(false, "last_good", floor, "catalog_unreachable", 3)
 	check(false, "last_good", floor, "catalog_unreachable", 3)
-	check(true, "last_good", floor, "fixture verification failed", 4)
+	check(true, "last_good", floor, "catalog_signature_invalid", 4)
 	check(true, "registry", "20261212100000", "", 5)
 }
 

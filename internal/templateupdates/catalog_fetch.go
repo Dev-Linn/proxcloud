@@ -44,7 +44,7 @@ func ValidateCatalogRegistryHost(host string) error {
 	if catalogRegistryHostRE.MatchString(host) || validateRegistryIP(host) == nil {
 		return nil
 	}
-	return errors.New("catalog_invalid_registry_host")
+	return catalogCode("catalog_invalid_registry_host")
 }
 
 // validateRegistryIP checks an IP-literal host with net/netip: the bare form
@@ -53,7 +53,7 @@ func ValidateCatalogRegistryHost(host string) error {
 // a zone is refused in either spelling ("[fd00::1%eth0]" and "[fe80::1%25eth0]":
 // a zone cannot be addressed across a URL).
 func validateRegistryIP(host string) error {
-	invalid := errors.New("catalog_invalid_registry_host")
+	invalid := catalogCode("catalog_invalid_registry_host")
 	if strings.HasPrefix(host, "[") {
 		end := strings.IndexByte(host, ']')
 		if end < 0 {
@@ -112,7 +112,7 @@ func (r catalogRegistry) base() string {
 func (r catalogRegistry) read(ctx context.Context, path, token, accept string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base()+path, nil)
 	if err != nil {
-		return nil, errors.New("catalog_invalid_request")
+		return nil, catalogCode("catalog_invalid_request")
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "proxcloud-vm-catalog")
@@ -134,18 +134,25 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 		return nil, errCatalogUnreachable
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized && token == "" {
+		for _, h := range res.Header.Values("WWW-Authenticate") {
+			if len(parseChallenge(h)) > 0 {
+				return nil, &catalogChallenge{h}
+			}
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, errCatalogUnreachable
 	}
 	if res.ContentLength > limit {
-		return nil, errors.New("catalog_invalid_size")
+		return nil, catalogCode("catalog_invalid_size")
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return nil, errors.New("catalog_unreachable")
+		return nil, errCatalogUnreachable
 	}
 	if len(b) == 0 || int64(len(b)) > limit {
-		return nil, errors.New("catalog_invalid_size")
+		return nil, catalogCode("catalog_invalid_size")
 	}
 	return b, nil
 }
@@ -153,31 +160,89 @@ func (r catalogRegistry) read(ctx context.Context, path, token, accept string, l
 func catalogDigest(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
 
 // errCatalogUnreachable: a registry request that failed, answered non-200 or
-// hung up. Named so the mirror's no-token retry (fetch) can tell it apart
-// from a content refusal; its text stays "catalog_unreachable".
-var errCatalogUnreachable = errors.New("catalog_unreachable")
+// hung up.
+var errCatalogUnreachable = catalogCode("catalog_unreachable")
 
+// fetch reads the catalog anonymously. The pull token comes from the fixed
+// /token of the registry (ghcr.io and what is compatible with it). Without a
+// usable token there the reads go out with none, and a registry that answers
+// them 401 with a Bearer challenge names its token endpoint itself.
 func (r catalogRegistry) fetch(ctx context.Context, ref string) (catalogBytes, error) {
 	if ref != "v1" && !digestRE.MatchString(ref) {
-		return catalogBytes{}, errors.New("catalog_invalid_reference")
+		return catalogBytes{}, catalogCode("catalog_invalid_reference")
 	}
-	q := url.Values{"scope": {"repository:" + catalogRepository + ":pull"}, "service": {r.hostOr("ghcr.io")}}
-	auth, err := r.read(ctx, "/token?"+q.Encode(), "", "application/json", 16<<10)
-	if err != nil {
-		// A mirror that needs no token serves the API anonymously: retry the
-		// fetches without a bearer instead of refusing the whole site.
-		if errors.Is(err, errCatalogUnreachable) {
-			return r.fetchWithToken(ctx, ref, "")
-		}
+	q := url.Values{"scope": {catalogPullScope}, "service": {r.hostOr(defaultCatalogRegistry)}}
+	token, err := r.token(ctx, "/token?"+q.Encode())
+	if err == nil {
+		return r.fetchWithToken(ctx, ref, token)
+	}
+	// Another registry may serve anything at /token (a web page, for one), so
+	// every answer without a token counts as none; ghcr.io must not.
+	if r.host == "" && !errors.Is(err, errCatalogUnreachable) {
 		return catalogBytes{}, err
 	}
+	raw, err := r.fetchWithToken(ctx, ref, "")
+	var refused *catalogChallenge
+	if !errors.As(err, &refused) {
+		return raw, err
+	}
+	path, err := r.realmPath(refused.header)
+	if err != nil {
+		return catalogBytes{}, err
+	}
+	if token, err = r.token(ctx, path); err != nil {
+		return catalogBytes{}, err
+	}
+	return r.fetchWithToken(ctx, ref, token)
+}
+
+const catalogPullScope = "repository:" + catalogRepository + ":pull"
+
+// catalogChallenge is a read without a token that was answered 401 with a
+// Bearer challenge. It is errCatalogUnreachable to everything but fetch.
+type catalogChallenge struct{ header string }
+
+func (*catalogChallenge) Error() string { return errCatalogUnreachable.Error() }
+func (*catalogChallenge) Unwrap() error { return errCatalogUnreachable }
+
+// realmPath is the token request a challenge asks for, as a path on the
+// registry's own host. The realm is remote input: any other host, scheme or
+// port is refused, so an answer of the registry cannot aim the API's requests
+// at another address. The scope is always our own; only service is echoed.
+func (r catalogRegistry) realmPath(challenge string) (string, error) {
+	host := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), ":443") }
+	params := parseChallenge(challenge)
+	u, err := url.Parse(params["realm"])
+	if err != nil || u.Scheme != "https" || u.User != nil || host(u.Host) != host(r.hostOr(defaultCatalogRegistry)) {
+		return "", catalogCode("catalog_token_realm_refused")
+	}
+	q := u.Query()
+	q.Set("scope", catalogPullScope)
+	if s := params["service"]; s != "" {
+		q.Set("service", s)
+	}
+	u.RawQuery = q.Encode()
+	return u.RequestURI(), nil
+}
+
+// token reads one anonymous pull token from a path of the registry.
+func (r catalogRegistry) token(ctx context.Context, path string) (string, error) {
+	b, err := r.read(ctx, path, "", "application/json", 16<<10)
+	if err != nil {
+		return "", err
+	}
 	var response struct {
-		Token string `json:"token"`
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"` // the OAuth2 name; a registry may send either
 	}
-	if json.Unmarshal(auth, &response) != nil || response.Token == "" || len(response.Token) > maxPullTokenBytes || strings.ContainsAny(response.Token, " \t\r\n") {
-		return catalogBytes{}, errors.New("catalog_invalid_token_response")
+	bad := json.Unmarshal(b, &response) != nil
+	if response.Token == "" {
+		response.Token = response.AccessToken
 	}
-	return r.fetchWithToken(ctx, ref, response.Token)
+	if bad || response.Token == "" || len(response.Token) > maxPullTokenBytes || strings.ContainsAny(response.Token, " \t\r\n") {
+		return "", catalogCode("catalog_invalid_token_response")
+	}
+	return response.Token, nil
 }
 
 func (r catalogRegistry) hostOr(fallback string) string {
@@ -193,7 +258,7 @@ func (r catalogRegistry) fetchWithToken(ctx context.Context, ref, token string) 
 		err error
 	)
 	if ref != "v1" && !digestRE.MatchString(ref) {
-		return raw, errors.New("catalog_invalid_reference")
+		return raw, catalogCode("catalog_invalid_reference")
 	}
 	manifest := func(reference string) ([]byte, error) {
 		path := "/v2/" + catalogRepository + "/manifests/"
@@ -223,7 +288,7 @@ func (r catalogRegistry) fetchWithToken(ctx context.Context, ref, token string) 
 			return nil, err
 		}
 		if int64(len(b)) != d.Size || catalogDigest(b) != d.Digest {
-			return nil, errors.New("catalog_digest_mismatch")
+			return nil, catalogCode("catalog_digest_mismatch")
 		}
 		return b, nil
 	}
@@ -240,7 +305,7 @@ func (r catalogRegistry) fetchWithToken(ctx context.Context, ref, token string) 
 	obj, err := strictObject(raw.Document)
 	serial, _ := strOf(obj["serial"])
 	if _, ok := catalogStamp(serial); err != nil || !ok {
-		return catalogBytes{}, errors.New("catalog_invalid_serial")
+		return catalogBytes{}, catalogCode("catalog_invalid_serial")
 	}
 	bundleManifest, err := manifest("v1-" + serial + "-bundle")
 	if err != nil {

@@ -164,7 +164,7 @@ images can be imported, and every image still goes import → smoke test → Pub
 | Action | Route (all `admin:service:manage`, audited) | Body |
 |---|---|---|
 | Approve / reject / reset one entry | `POST …/catalog/entries/{package}/approve`, `…/reject`, `…/reset` | `{serial, digest, trustHash?, revision?, acknowledgePreview?}` — the snapshot `GET catalog` showed (`serial`+`digest` bind the decision to it; `revision` from the entry row; `trustHash` for approve/reject, omitted for reset; `acknowledgePreview` required to approve a `preview` entry) |
-| Upload a catalog on an air-gapped site (v0.15.3) | `POST …/catalog/upload` | `{catalog, manifest, bundle}` — the `catalog.json`, the exact `manifest.json` (what `oras manifest fetch` prints) and the `bundle.json` bytes, base64, each bounded after decoding (256 KiB / 64 KiB / 64 KiB; the JSON body itself is bounded to the three fields as base64 plus the envelope). Verified offline with the embedded trusted root (no TUF refresh, no registry request), same policy and serial rules, one transaction under the catalog lock; audited `template_catalog.uploaded`. See [below](#air-gapped-upload-and-the-mirror-v0153). |
+| Upload a catalog on an air-gapped site (v0.15.3) | `POST …/catalog/upload` | `{catalog, manifest, bundle}` — the `catalog.json`, the exact `manifest.json` (what `oras manifest fetch` prints) and the `bundle.json` bytes, base64, each bounded after decoding (256 KiB / 64 KiB / 64 KiB; the JSON body itself is bounded to the three fields as base64 plus 32 KiB for the rest). Verified offline with the embedded trusted root (no TUF refresh, no registry request), same policy and serial rules, one transaction under the catalog lock; audited `template_catalog.uploaded`. See [below](#air-gapped-upload-and-the-mirror-v0153). |
 | Reset the serial back to a verified catalog (§6.3) | `POST …/catalog/serial/reset` | `{highest: {serial, digest}, confirmSerial, digest, reason}` — `highest`/`confirmSerial` confirm the stored high-water mark (shown as `recovery` on the status); `digest` is the immutable catalog to return to. It fetches exactly that digest, verifies it with the full policy (floor, signing-time bound, revocation list — every rule except the downgrade refusal, which is the point), retires the old digest on the local revocation list `templateCatalogRevoked` (refused afterwards as `catalog_revoked_locally` from the pointer, a pin and a mirror) and stores the target as the new last-good. There is no way to raise the serial by hand. On an air-gapped site add `{catalog, manifest, bundle}` (v0.15.3, base64): the target's three artifact files are supplied instead of fetched — the same policy, and `digest` must be the digest of the uploaded `manifest.json`. |
 
 Approvals survive a serial reset when the entry's trust hash is unchanged; a rejected entry can be
@@ -220,7 +220,7 @@ Where to set them: on a Compose install, the `.env` keys `TEMPLATE_UPDATES_CATAL
 
 Two ways to run without `ghcr.io`:
 
-- **Mirror registry.** Copy both tags into an internal registry (`oras copy ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-<serial> <mirror>/mutex-solutions/proxcloud-vm-catalog:v1-<serial>` and the same for `v1-<serial>-bundle` — plain tags, so no referrers support is needed), set `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY` to its `host[:port]`, and the reader fetches the same repository path from it. Anonymous pull keeps working against the mirror: the pull-token request goes to the mirror's own `/token` (service = the mirror host), and a mirror that needs no token is served anonymously. Every byte is verified exactly as from `ghcr.io` (the trusted root is embedded; the Sigstore TUF CDN is still the only other egress host: the reader keeps trying its daily root refresh, and on an offline site that fails and keeps the embedded root). `GET catalog` reports the mirror in `registry`.
+- **Mirror registry.** Copy both tags into an internal registry (`oras copy ghcr.io/mutex-solutions/proxcloud-vm-catalog:v1-<serial> <mirror>/mutex-solutions/proxcloud-vm-catalog:v1-<serial>` and the same for `v1-<serial>-bundle` — plain tags, so no referrers support is needed), set `PROXCLOUD_TEMPLATE_UPDATES_CATALOG_REGISTRY` to its `host[:port]`, and the reader fetches the same repository path from it. Anonymous pull keeps working against the mirror: the pull-token request goes to the mirror's own `/token` (service = the mirror host), and a mirror that needs no token is served anonymously. A mirror that gives no token there and answers the reads `401` with `WWW-Authenticate: Bearer realm="…"` (Harbor, for one) is asked for an anonymous token at that realm (v0.17.0). The realm must be `https` on the mirror's own host and port: any other address is not requested and the status shows `catalog_token_realm_refused`, so a mirror whose token service has a host of its own does not work here. No credential is ever sent: the repository must allow anonymous pull. Every byte is verified exactly as from `ghcr.io` (the trusted root is embedded; the Sigstore TUF CDN is still the only other egress host: the reader keeps trying its daily root refresh, and on an offline site that fails and keeps the embedded root). `GET catalog` reports the mirror in `registry`.
 - **Upload.** `POST /api/v1/admin/template-updates/catalog/upload` (`admin:service:manage`, audited as `template_catalog.uploaded` with the actor and the before/after marks) takes `{"catalog": "<base64 catalog.json>", "manifest": "<base64 manifest.json>", "bundle": "<base64 bundle.json>"}`, bounded after decoding (256 KiB, 64 KiB, 64 KiB). The three files are the artifact's exact bytes — the `manifest.json` is what `oras manifest fetch ghcr.io/mutex-solutions/proxcloud-vm-catalog@<digest>` prints, created annotation and all — and they are bound together before verification exactly as the registry fetch path binds its responses: the manifest's sha256 is the accepted digest, its single `catalog.json` layer must name the uploaded document by digest and size, and the bundle's statement subject must be that same manifest digest. Nothing is recomputed from the `catalog.json` (the real manifest carries a push-time `org.opencontainers.image.created` annotation no derivation could reproduce). It is verified **offline** with the embedded trusted root — no TUF refresh, no registry request at all — with the same identity policy, the same serial rules and the same acceptance path as a fetched catalog, in one transaction under the catalog lock: approvals, withdrawals and the display audit behave exactly as for a fetch. The response is the accepted `{serial, digest}`; `GET catalog` reports the source as `uploaded` (with `lastUpload`, which names the actor of the acceptance that produced the stored last-good) while that upload is its origin — an accepted registry read supersedes it (a cached or last-good read of a registry-accepted catalog reports `registry` or `last_good`, never `uploaded`); an uploaded serial reset re-marks the proof on its own actor, and a fetched one clears it (a reset's last-good reads `registry` or `last_good`, never `uploaded`).
 
 The admin console (the **VM catalog** panel on Template updates, `admin:service:manage`) offers
@@ -253,7 +253,7 @@ else is unchanged). In `off` mode there is no reader at all and the
 endpoint stays inert: **409 `catalog_disabled`**, nothing read or written. A refusal carries the
 same fixed codes as a fetched candidate (`catalog_wrong_identity`, `catalog_downgrade`,
 `catalog_below_floor`, `catalog_serial_future`, `catalog_serial_stale`, `catalog_revoked_locally`,
-`catalog_equivocation`, …) with the documented status — `400` `catalog_invalid_upload`,
+`catalog_equivocation`, `catalog_invalid_document` for a signed catalog this portal cannot read, …) with the documented status — `400` `catalog_invalid_upload`,
 `catalog_invalid_size` or `catalog_invalid_manifest` for a malformed or unbounded body/upload
 field, `409` for any policy or verification refusal of the candidate (the reset's own codes
 `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at `409`; the reset's
@@ -268,6 +268,20 @@ the fixed refusal code, the candidate's manifest digest once the manifest was re
 once the document verified — never the uploaded bytes; a refusal of a malformed body records no
 candidate. The request checks before any candidate is read (a malformed HTTP body, the
 confirmation, a stale state, the pin) and a site whose database cannot be reached write no event.
+
+Since v0.17.0 a refusal as `catalog_downgrade` (an upload in `follow` mode that is older than the stored
+catalog) or as `catalog_equivocation` (an upload or a serial-reset target that reuses the stored serial with
+other contents) also raises the tamper/rollback alarm, as a refused refresh does. An older reset target raises
+none: the reset accepts it, and a pinned site refuses an older upload that is not the pin as
+`catalog_pin_mismatch`. The event carries `resourceMetadata.alert`, and `GET catalog` reports `alert`
+and `refusedCandidate` (`code`, `serial`, `digest`, `actor`, `at`), which the panel shows as a notice. Only a
+correctly signed catalog gets that far, so check where the files came from: they are a real, older catalog or
+a second one under a serial this site already has. The alarm is stored with the catalog state, so it survives
+a restart and a refresh that reads the same catalog again. It clears when an upload or a serial reset is
+accepted or when the registry serves a newer catalog; after a harmless mistake in
+`follow` mode, upload the current catalog again. On a pinned site whose pin reuses the stored serial, correct
+the pin first.
+
 A pinned upload of an older pin never lowers the stored high-water mark: the mark only moves
 forward, and a later fetch of a serial between the pin and the mark stays a `catalog_downgrade`
 refusal.
@@ -291,7 +305,8 @@ than the verified signing time + 5 min (`catalog_serial_future`) or earlier than
 NotBefore − 60 min (`catalog_serial_stale`); in `follow`, a lower serial than the stored one is
 refused (`catalog_downgrade`) and the same serial with another digest is refused
 (`catalog_equivocation`) and audited. **Every refusal of a fetched candidate is audited** as a system
-audit event (`TEMPLATE_CATALOG`) and is shown on the page (an operator's upload or serial reset is
+audit event (`TEMPLATE_CATALOG`) and is shown on the page by its fixed code, or as `catalog_check_failed` with
+the cause in the API log when the failure has none (an operator's upload or serial reset is
 audited as that operator's own event, see the air-gapped section); equivocation and downgrade are audited with a
 distinct `alert` field (and shown as their own badge) so operators can filter the tamper/rollback
 alarms apart from the ordinary refresh failures. A refused catalog never replaces the last good
@@ -326,7 +341,8 @@ mark of the serial reset, and the entries with their approval state (`builtin`, 
 `changed`, `rejected`, `unsupported`, `gone`), the trust hash, the row `revision` the decision
 routes take, and the approval's actor and time. Since v0.15.3 it also reports `registry` (the mirror
 host when set) and, on a site whose current catalog came from the upload endpoint, `lastUpload`
-(actor and time) with the source `uploaded`. The *Catalog* panel above the VM tabs on
+(actor and time) with the source `uploaded`, and since v0.17.0 `refusedCandidate` while the
+tamper/rollback alarm of a refused upload or serial-reset target stands. The *Catalog* panel above the VM tabs on
 **Admin → System → Template updates** shows the same, and carries the decisions for
 `admin:service:manage` (v0.15.3, `web/admin/src/components/TemplateCatalogPanel.tsx`):
 

@@ -211,6 +211,23 @@ export function TemplateCatalogPanel({ data, loading, error, canManage }: { data
         {data.refusal && data.verification === "verified" ? (
           <p className="text-xs text-muted-foreground">The last refresh failed ({data.refusal}); the last verified catalog is shown.</p>
         ) : null}
+        {data.refusedCandidate ? (
+          <Alert variant="destructive">
+            <AlertTitle>Refused catalog, possibly a rollback or tampering ({data.refusedCandidate.code})</AlertTitle>
+            <AlertDescription>
+              <p>
+                {data.refusedCandidate.actor} supplied catalog serial {data.refusedCandidate.serial} (
+                {data.refusedCandidate.digest.replace("sha256:", "").slice(0, 12)}) on {fmtDateTime(data.refusedCandidate.at)}. It{" "}
+                {data.refusedCandidate.code === "catalog_equivocation"
+                  ? "carries the serial of the stored catalog with other contents"
+                  : "is older than the catalog this site already accepted"}
+                , so nothing changed. Check where the files came from. This notice goes away when an upload or a serial reset is
+                accepted, or a newer catalog arrives from the registry
+                {data.mode === "pinned" ? "" : "; uploading the current catalog again is enough"}.
+              </p>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {newCount > 0 ? (
           <Alert>
             <AlertTitle>
@@ -416,7 +433,8 @@ function CatalogUploadDialog({ onClose }: { onClose: () => void }) {
           <DialogDescription>
             For an air-gapped site: the three catalog artifact files, verified <b>offline</b> with the embedded
             trusted root (no registry request at all) under the same identity policy and serial rules as a fetched
-            catalog, and audited. On a pinned site the upload must be the configured pin — moving a pinned site is
+            catalog, and audited. A refusal names its code and changes nothing; a signed catalog that reuses the
+            stored serial, or in follow mode is older than the stored one, also leaves a notice on this panel. On a pinned site the upload must be the configured pin — moving a pinned site is
             the serial reset's job.
           </DialogDescription>
         </DialogHeader>
@@ -481,7 +499,10 @@ function SerialResetDialog({ data, onClose }: { data: CatalogStatus; onClose: ()
       onClose()
       void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
     },
-    onError: (e) => toast.error(errText(e)),
+    onError: (e) => {
+      toast.error(errText(e))
+      void qc.invalidateQueries({ queryKey: ["tu-catalog"] }) // the refusal can have raised the panel's alarm
+    },
   })
   const ready =
     target.trim().startsWith("sha256:") && target.trim() !== recovery.digest && reason.trim().length > 0 && (!useUpload || UPLOAD_FIELDS.every((f) => files[f.key]))

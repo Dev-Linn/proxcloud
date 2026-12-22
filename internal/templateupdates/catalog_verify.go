@@ -86,7 +86,7 @@ func (v *signedCatalogVerifier) refresh(ctx context.Context) error {
 // Both artifacts have a single titled layer. The producer writes OCI 1.0
 // (artifact type in config.mediaType); also accept the OCI 1.1 representation.
 func catalogLayer(raw []byte, artifactType, title, media string, limit int64) (Descriptor, error) {
-	invalid := errors.New("catalog_invalid_manifest")
+	invalid := catalogCode("catalog_invalid_manifest")
 	if len(raw) == 0 || len(raw) > catalogManifestLimit {
 		return Descriptor{}, invalid
 	}
@@ -119,10 +119,10 @@ func catalogLayer(raw []byte, artifactType, title, media string, limit int64) (D
 // upload reuses it instead of re-implementing the check.
 func checkCatalogManifest(raw []byte, reference string) error {
 	if len(raw) == 0 || len(raw) > catalogManifestLimit {
-		return errors.New("catalog_invalid_size")
+		return catalogCode("catalog_invalid_size")
 	}
 	if catalogDigest(raw) != reference {
-		return errors.New("catalog_digest_mismatch")
+		return catalogCode("catalog_digest_mismatch")
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func checkCatalogManifest(raw []byte, reference string) error {
 // code instead of the binding's generic one.
 func catalogLayerShape(manifest []byte) error {
 	if len(manifest) == 0 || len(manifest) > catalogManifestLimit {
-		return errors.New("catalog_invalid_size")
+		return catalogCode("catalog_invalid_size")
 	}
 	_, err := catalogLayer(manifest, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes)
 	return err
@@ -150,7 +150,7 @@ func checkCatalogLayer(manifest, blob []byte, artifactType, title, media string,
 		return err
 	}
 	if d.Size != int64(len(blob)) || d.Digest != catalogDigest(blob) {
-		return errors.New("catalog_document_mismatch")
+		return catalogCode("catalog_document_mismatch")
 	}
 	return nil
 }
@@ -159,13 +159,13 @@ func checkCatalogCertificate(c *certificate.Summary, doc *catalogDocument) error
 	if c == nil || c.Issuer != catalogIssuer || c.SubjectAlternativeName != catalogIdentity || c.BuildSignerURI != catalogIdentity || c.BuildConfigURI != catalogIdentity ||
 		c.SourceRepositoryURI != catalogRepoURL || c.SourceRepositoryRef != catalogRef || c.SourceRepositoryIdentifier != "1429848902" || c.SourceRepositoryOwnerIdentifier != "341487370" ||
 		c.RunnerEnvironment != "github-hosted" || (c.BuildTrigger != "workflow_dispatch" && c.BuildTrigger != "schedule") {
-		return errors.New("catalog_wrong_identity")
+		return catalogCode("catalog_wrong_identity")
 	}
 	if c.SourceRepositoryDigest != doc.Commit {
-		return errors.New("catalog_source_mismatch")
+		return catalogCode("catalog_source_mismatch")
 	}
 	if c.RunInvocationURI != doc.RunRef+"/attempts/1" {
-		return errors.New("catalog_rerun")
+		return catalogCode("catalog_rerun")
 	}
 	return nil
 }
@@ -175,28 +175,28 @@ func checkCatalogCertificate(c *certificate.Summary, doc *catalogDocument) error
 func checkCatalogStatement(payload []byte, manifest []byte, doc *catalogDocument) error {
 	m, err := strictObject(payload)
 	if err != nil || m["_type"] != "https://in-toto.io/Statement/v1" || m["predicateType"] != "https://slsa.dev/provenance/v1" {
-		return errors.New("catalog_invalid_statement")
+		return catalogCode("catalog_invalid_statement")
 	}
 	subjects, _ := m["subject"].([]any)
 	if len(subjects) != 1 {
-		return errors.New("catalog_subject_mismatch")
+		return catalogCode("catalog_subject_mismatch")
 	}
 	sub, _ := subjects[0].(map[string]any)
 	digests, _ := sub["digest"].(map[string]any)
 	if !keysExact(sub, []string{"name", "digest"}) || sub["name"] != catalogSubject || len(digests) != 1 || digests["sha256"] != fmt.Sprintf("%x", sha256.Sum256(manifest)) {
-		return errors.New("catalog_subject_mismatch")
+		return catalogCode("catalog_subject_mismatch")
 	}
 	pred, _ := m["predicate"].(map[string]any)
 	build, _ := pred["buildDefinition"].(map[string]any)
 	external, _ := build["externalParameters"].(map[string]any)
 	wf, _ := external["workflow"].(map[string]any)
 	if wf["repository"] != catalogRepoURL || wf["path"] != catalogWorkflow || wf["ref"] != catalogRef {
-		return errors.New("catalog_wrong_workflow")
+		return catalogCode("catalog_wrong_workflow")
 	}
 	run, _ := pred["runDetails"].(map[string]any)
 	metadata, _ := run["metadata"].(map[string]any)
 	if metadata["invocationId"] != doc.RunRef+"/attempts/1" {
-		return errors.New("catalog_rerun")
+		return catalogCode("catalog_rerun")
 	}
 	deps, _ := build["resolvedDependencies"].([]any)
 	matches := 0
@@ -207,12 +207,12 @@ func checkCatalogStatement(payload []byte, manifest []byte, doc *catalogDocument
 		}
 		digest, _ := dep["digest"].(map[string]any)
 		if digest["gitCommit"] != doc.Commit {
-			return errors.New("catalog_source_mismatch")
+			return catalogCode("catalog_source_mismatch")
 		}
 		matches++
 	}
 	if matches != 1 {
-		return errors.New("catalog_source_mismatch")
+		return catalogCode("catalog_source_mismatch")
 	}
 	return nil
 }
@@ -224,14 +224,14 @@ func (v *signedCatalogVerifier) verifyCatalog(ctx context.Context, raw catalogBy
 	}
 	verifier := v.current.Load()
 	if verifier == nil {
-		return nil, times, errors.New("catalog_verifier_unavailable")
+		return nil, times, catalogCode("catalog_verifier_unavailable")
 	}
 	if len(raw.Document) > maxCatalogBytes || len(raw.Bundle) > catalogBundleLimit || len(raw.Manifest) > catalogManifestLimit {
-		return nil, times, errors.New("catalog_invalid_size")
+		return nil, times, catalogCode("catalog_invalid_size")
 	}
 	var b bundle.Bundle
 	if err := b.UnmarshalJSON(raw.Bundle); err != nil || b.GetDsseEnvelope() == nil || b.GetDsseEnvelope().GetPayloadType() != "application/vnd.in-toto+json" {
-		return nil, times, errors.New("catalog_invalid_bundle")
+		return nil, times, catalogCode("catalog_invalid_bundle")
 	}
 	identity, err := verify.NewShortCertificateIdentity(catalogIssuer, "", catalogIdentity, "")
 	if err != nil {
@@ -240,17 +240,17 @@ func (v *signedCatalogVerifier) verifyCatalog(ctx context.Context, raw catalogBy
 	result, err := verifier.Verify(&b, verify.NewPolicy(verify.WithArtifact(bytes.NewReader(raw.Manifest)), verify.WithCertificateIdentity(identity)))
 	var wrongIdentity *verify.ErrNoMatchingCertificateIdentity
 	if errors.As(err, &wrongIdentity) {
-		return nil, times, errors.New("catalog_wrong_identity")
+		return nil, times, catalogCode("catalog_wrong_identity")
 	}
 	if err != nil || result == nil || result.Signature == nil || result.Statement == nil || result.VerifiedIdentity == nil {
-		return nil, times, errors.New("catalog_signature_invalid")
+		return nil, times, catalogCode("catalog_signature_invalid")
 	}
 	if err := checkCatalogLayer(raw.Manifest, raw.Document, catalogArtifactType, "catalog.json", catalogLayerType, maxCatalogBytes); err != nil {
 		return nil, times, err
 	}
 	doc, err := parseCatalogDocument(raw.Document)
 	if err != nil {
-		return nil, times, err
+		return nil, times, fmt.Errorf("%w: %v", catalogCode("catalog_invalid_document"), err)
 	}
 	if err := checkCatalogCertificate(result.Signature.Certificate, doc); err != nil {
 		return nil, times, err
@@ -260,7 +260,7 @@ func (v *signedCatalogVerifier) verifyCatalog(ctx context.Context, raw catalogBy
 	}
 	material, err := b.VerificationContent()
 	if err != nil || material.Certificate() == nil {
-		return nil, times, errors.New("catalog_wrong_identity")
+		return nil, times, catalogCode("catalog_wrong_identity")
 	}
 	times.NotBefore = material.Certificate().NotBefore
 	for _, ts := range result.VerifiedTimestamps {

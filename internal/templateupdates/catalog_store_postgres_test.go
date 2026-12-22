@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -18,7 +17,7 @@ type catalogTestVerifier struct{}
 
 func (catalogTestVerifier) verifyCatalog(_ context.Context, raw catalogBytes) (*catalogDocument, catalogSigningTimes, error) {
 	if !bytes.Equal(raw.Bundle, []byte("test bundle")) || !bytes.Equal(raw.Manifest, []byte(fmt.Sprintf("fixture:%x", sha256.Sum256(raw.Document)))) {
-		return nil, catalogSigningTimes{}, errors.New("fixture verification failed")
+		return nil, catalogSigningTimes{}, catalogCode("catalog_signature_invalid")
 	}
 	d, err := parseCatalogDocument(raw.Document)
 	if err != nil {
@@ -96,7 +95,7 @@ func TestPGCatalogPinAndRevocation(t *testing.T) {
 	}
 	bad := first
 	bad.Bundle = []byte("wrong")
-	if _, err := s.accept(ctx, bad); err == nil || err.Error() != "fixture verification failed" {
+	if _, err := s.accept(ctx, bad); err == nil || err.Error() != "catalog_signature_invalid" {
 		t.Fatalf("verification: %v", err)
 	}
 	if doc, _, err := s.lastGood(ctx); err != nil || doc.Serial != high.Serial {
@@ -128,7 +127,7 @@ func TestPGCatalogPinAndRevocation(t *testing.T) {
 	if err = db.C(catalogCollection).Upsert(ctx, catalogRow, state); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.lastGood(ctx); err == nil || err.Error() != "fixture verification failed" {
+	if _, _, err = s.lastGood(ctx); err == nil || err.Error() != "catalog_signature_invalid" {
 		t.Fatalf("last-good not checked: %v", err)
 	}
 }

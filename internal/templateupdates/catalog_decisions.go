@@ -8,7 +8,6 @@ package templateupdates
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -133,7 +132,7 @@ func (s catalogStore) inventory(ctx context.Context, portal string) ([]catalogIn
 		byPackage := make(map[string]catalogEntryRow, len(rows))
 		for _, row := range rows {
 			if !row.valid() {
-				return errors.New("catalog_invalid_decision")
+				return catalogCode("catalog_invalid_decision")
 			}
 			byPackage[row.Package] = row
 		}
@@ -188,13 +187,13 @@ func (r catalogEntryRow) valid() bool {
 // admin:service:manage and takes the actor from the request context.
 func (s catalogStore) decide(ctx context.Context, portal, actor string, choice catalogChoice) (*catalogDecisionEvent, error) {
 	if strings.TrimSpace(actor) == "" || !catalogPackage.MatchString(choice.Package) {
-		return nil, errors.New("catalog_invalid_choice")
+		return nil, catalogCode("catalog_invalid_choice")
 	}
 	var event catalogDecisionEvent
 	_, _, err := s.withLastGood(ctx, func(tc context.Context, doc *catalogDocument, active, _ catalogMark) error {
 		pkg := choice.Package
 		if _, builtin := builtinCatalogEntries()[pkg]; builtin {
-			return errors.New("catalog_builtin")
+			return catalogCode("catalog_builtin")
 		}
 		table := s.db.C(catalogEntryCollection)
 		var row catalogEntryRow
@@ -203,21 +202,21 @@ func (s catalogStore) decide(ctx context.Context, portal, actor string, choice c
 			return err
 		}
 		if found && !row.valid() {
-			return errors.New("catalog_invalid_decision")
+			return catalogCode("catalog_invalid_decision")
 		}
 		// Bind each new decision to the exact catalog the panel displayed; a
 		// refresh that landed meanwhile must not decide on stale facts.
 		if choice.Seen != active {
-			return errors.New("catalog_snapshot_changed")
+			return catalogCode("catalog_snapshot_changed")
 		}
 		if row.Revision != choice.Revision {
-			return errors.New("catalog_decision_changed")
+			return catalogCode("catalog_decision_changed")
 		}
 		event = catalogDecisionEvent{Package: pkg, Serial: doc.Serial, Actor: actor, At: time.Now().UTC(), Before: row.Decision, Action: choice.Action}
 		switch choice.Action {
 		case "reset":
 			if row.Decision == nil {
-				return errors.New("catalog_no_decision")
+				return catalogCode("catalog_no_decision")
 			}
 			event.TrustHash = row.Decision.TrustHash
 		case "approve", "reject":
@@ -229,18 +228,18 @@ func (s catalogStore) decide(ctx context.Context, portal, actor string, choice c
 				}
 			}
 			if entry == nil {
-				return errors.New("catalog_entry_missing")
+				return catalogCode("catalog_entry_missing")
 			}
 			if reason := entry.unsupportedReason(portal); reason != "" {
-				return errors.New(reason)
+				return catalogCode(reason)
 			}
 			if choice.TrustHash != entry.TrustHash {
-				return errors.New("catalog_entry_changed")
+				return catalogCode("catalog_entry_changed")
 			}
 			status := stateRejected
 			if choice.Action == "approve" {
 				if entry.Stability == "preview" && !choice.AcknowledgePreview {
-					return errors.New("preview_not_acknowledged")
+					return catalogCode("preview_not_acknowledged")
 				}
 				status = stateApproved
 			}
@@ -251,7 +250,7 @@ func (s catalogStore) decide(ctx context.Context, portal, actor string, choice c
 				PreviewAcknowledged: status == stateApproved && entry.Stability == "preview",
 			}
 		default:
-			return errors.New("catalog_invalid_choice")
+			return catalogCode("catalog_invalid_choice")
 		}
 		revision, err := s.db.C(catalogDecisionLog).InsertOne(tc, event)
 		if err != nil {

@@ -42,19 +42,19 @@ type catalogRecoveryEvent struct {
 
 func (q catalogRecovery) validate(p catalogPolicy, actor string) error {
 	if _, ok := p.reference(); !ok {
-		return errors.New("catalog_disabled")
+		return catalogCode("catalog_disabled")
 	}
 	if _, ok := catalogStamp(q.Highest.Serial); !ok || q.ConfirmSerial != q.Highest.Serial || !digestRE.MatchString(q.Highest.Digest) {
-		return errors.New("catalog_confirmation_required")
+		return catalogCode("catalog_confirmation_required")
 	}
 	if !digestRE.MatchString(q.TargetDigest) || q.TargetDigest == q.Highest.Digest {
-		return errors.New("catalog_invalid_recovery_target")
+		return catalogCode("catalog_invalid_recovery_target")
 	}
 	if p.mode == catalogPinned && p.pin != q.TargetDigest {
-		return errors.New("catalog_pin_mismatch")
+		return catalogCode("catalog_pin_mismatch")
 	}
 	if strings.TrimSpace(actor) == "" || strings.TrimSpace(q.Reason) == "" || len(q.Reason) > 512 || !utf8.ValidString(q.Reason) || strings.IndexFunc(q.Reason, unicode.IsControl) >= 0 {
-		return errors.New("catalog_invalid_recovery_request")
+		return catalogCode("catalog_invalid_recovery_request")
 	}
 	return nil
 }
@@ -111,7 +111,7 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 		return refuse(err)
 	}
 	if candidate.Digest != q.TargetDigest {
-		return refuse(errors.New("catalog_digest_mismatch"))
+		return refuse(catalogCode("catalog_digest_mismatch"))
 	}
 	var event catalogRecoveryEvent
 	err = s.db.WithTx(ctx, func(tc context.Context) error {
@@ -138,7 +138,7 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 		// A valid older pin normally keeps the higher mark. An explicit,
 		// confirmed reset is the only operation allowed to retire that mark.
 		if candidate.Serial >= state.Highest.Serial {
-			return errors.New("catalog_invalid_recovery_target")
+			return catalogCode("catalog_invalid_recovery_target")
 		}
 		event = catalogRecoveryEvent{Action: "template_catalog.serial_reset", Actor: actor, At: time.Now().UTC(),
 			Reason: strings.TrimSpace(q.Reason), Before: state.Highest, After: candidate}
@@ -148,7 +148,7 @@ func (s catalogStore) resetSerial(ctx context.Context, actor string, q catalogRe
 		}{state.Highest.Digest, event}); err != nil {
 			return err
 		}
-		state.Highest, state.LastGood = candidate, &raw
+		state.Highest, state.LastGood, state.RefusedCandidate = candidate, &raw, nil
 		// The origin of the stored last-good follows the reset like every
 		// other acceptance (finding 4): an uploaded target is an upload again
 		// (the proof names this reset's actor and time), a fetched one is a
@@ -207,7 +207,7 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 	}
 	q := catalogRecovery{Highest: catalogMark(req.Highest), ConfirmSerial: req.ConfirmSerial, TargetDigest: req.Digest, Reason: req.Reason}
 	if err := q.validate(r.store.policy, actor); err != nil {
-		switch err.Error() {
+		switch code := string(catalogCodeOf(err)); code {
 		case "catalog_disabled":
 			return empty, catalogDisabledError()
 		case "catalog_pin_mismatch":
@@ -216,7 +216,7 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 			// The remaining validation codes (catalog_confirmation_required,
 			// catalog_invalid_recovery_target, catalog_invalid_recovery_request)
 			// keep their own fixed code, as the pre-service route always answered.
-			return empty, lcErr(http.StatusBadRequest, err.Error(), "Confirm the stored serial, supply a different target digest and give a reason.")
+			return empty, lcErr(http.StatusBadRequest, code, "Confirm the stored serial, supply a different target digest and give a reason.")
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 80*time.Second)
@@ -232,7 +232,7 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 	if req.DocumentB64 != "" || req.ManifestB64 != "" || req.BundleB64 != "" {
 		// These refusals come before the store: audited here, the same event.
 		refused := func(code, msg string, m catalogMark) (CatalogRecoveryMark, error) {
-			r.store.auditRefusal(ctx, catalogResetAction, "uploaded", actor, errors.New(code), m)
+			r.store.auditRefusal(ctx, catalogResetAction, "uploaded", actor, catalogCode(code), m)
 			return empty, lcErr(http.StatusBadRequest, code, msg)
 		}
 		if req.DocumentB64 == "" || req.ManifestB64 == "" || req.BundleB64 == "" {
@@ -264,13 +264,11 @@ func (s *Service) ResetCatalogSerial(ctx context.Context, actor string, req Cata
 // route answers; an unexpected failure (a driver detail, a fetch failure)
 // answers 503 catalog_check_failed and nothing more.
 func resetError(err error) error {
-	switch err.Error() {
-	case "catalog_state_changed":
+	switch catalogCodeOf(err) {
+	case errCatalogChanged:
 		return lcErr(http.StatusConflict, "catalog_state_changed", "The stored catalog changed. Reload its status and confirm the current serial.")
 	case "catalog_invalid_recovery_target":
 		return lcErr(http.StatusConflict, "catalog_invalid_recovery_target", "The verified target must have an older serial.")
-	case "fixture verification failed": // never true in production; the test verifier's refusal
-		return lcErr(http.StatusConflict, "catalog_check_failed", "The selected catalog did not pass verification.")
 	}
 	return catalogRefusalError(err)
 }

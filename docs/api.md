@@ -1082,7 +1082,7 @@ Uploading a catalog on an air-gapped site: `POST /api/v1/admin/template-updates/
 with `{"catalog": "<base64 catalog.json>", "manifest": "<base64 manifest.json>", "bundle": "<base64 bundle.json>"}`
 — the artifact's three exact files, `manifest.json` being what `oras manifest fetch …@<digest>` prints —
 each field bounded after decoding (256 KiB, 64 KiB, 64 KiB; the JSON body is bounded to the three
-fields as base64 plus the envelope, and the serial reset with the same fields shares that bound). The three files are bound together before
+fields as base64 plus 32 KiB for the rest, and the serial reset with the same fields shares that bound). The three files are bound together before
 verification exactly as the registry fetch path binds its responses (the manifest's sha256 is the
 accepted digest, its `catalog.json` layer must name the uploaded document, the bundle's statement
 subject must be that manifest digest) and the bytes are verified offline with the embedded Sigstore
@@ -1094,7 +1094,7 @@ that produced the stored last-good) while that upload is its origin — an accep
 clears it — and `registry` when a mirror host is configured; an uploaded serial reset re-marks
 the proof on its own actor and a fetched one clears it. A refusal carries the same fixed codes as a fetched candidate in `errors.details.code`
 (`catalog_wrong_identity`, `catalog_downgrade`, `catalog_below_floor`, `catalog_serial_future`,
-`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`), `400` for a malformed
+`catalog_serial_stale`, `catalog_revoked_locally`, `catalog_equivocation`, `catalog_invalid_document`), `400` for a malformed
 or unbounded body/upload field (`catalog_invalid_upload`, `catalog_invalid_size`,
 `catalog_invalid_manifest`), `409` for any policy or verification refusal of the candidate (the
 serial reset's own `catalog_state_changed` and `catalog_invalid_recovery_target` layer on top at
@@ -1106,7 +1106,11 @@ refused serial reset as one FAILURE `template_catalog.serial_reset` operator eve
 the fixed refusal code, the candidate's manifest digest once the manifest was read and its serial
 once the document verified — never the uploaded bytes; a refusal of a malformed body records no
 candidate. The request checks before any candidate is read (a malformed HTTP body, the
-confirmation, a stale state, the pin) and a site whose database cannot be reached write no event. The same `catalog`/`manifest`/`bundle` fields
+confirmation, a stale state, the pin) and a site whose database cannot be reached write no event. A refusal as
+`catalog_downgrade` (an upload in `follow` mode; a serial reset accepts an older target) or `catalog_equivocation`
+(an upload or a reset target with the stored serial and other contents) also carries `resourceMetadata.alert`, and `GET …/catalog` then reports
+that code as `alert` with `refusedCandidate` `{code, serial, digest, actor, at}` until an upload or a serial reset is
+accepted or the registry serves a newer catalog. The same `catalog`/`manifest`/`bundle` fields
 on `POST …/catalog/serial/reset` supply an uploaded serial-reset target for a site that cannot reach
 the registry. [template-updates.md](template-updates.md#air-gapped-upload-and-the-mirror-v0153).
 

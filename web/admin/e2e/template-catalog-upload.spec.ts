@@ -73,6 +73,21 @@ test("a refusal shows the server's code and message and refreshes the catalog", 
   expect(await calls(page, "POST", UPLOAD)).toHaveLength(1)
 })
 
+test("a refused rollback stays on the panel with who supplied it and when", async ({ page }) => {
+  const refusedCandidate = { code: "catalog_downgrade", serial: "20261211080000", digest: TARGET, actor: "ops@example.com", at: "2026-12-15T08:00:00Z" }
+  await open(page, {
+    "GET /admin/template-updates/catalog": {
+      mode: "follow", source: "last_good", serial: RECOVERY.serial, digest: RECOVERY.digest, verification: "verified", floor: "20261210000000",
+      alert: refusedCandidate.code, refusedCandidate, recovery: RECOVERY, entries: [],
+    },
+  })
+  const notice = page.getByRole("alert").filter({ hasText: "Refused catalog" })
+  await expect(notice).toContainText("catalog_downgrade")
+  await expect(notice).toContainText("ops@example.com supplied catalog serial 20261211080000 (111111111111)")
+  await expect(notice).toContainText("is older than the catalog this site already accepted, so nothing changed")
+  await expect(page.locator("[data-slot=badge]").filter({ hasText: "catalog_downgrade" })).toBeVisible()
+})
+
 test("an oversized file is refused client-side without a POST", async ({ page }) => {
   // The manifest bound is 64 KiB after decoding (the backend's catalogManifestLimit).
   await open(page)
