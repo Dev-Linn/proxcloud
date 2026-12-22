@@ -78,24 +78,29 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
   })
 }
 
-// The issue date is the UTC day the bill was sent, as on its PDF: the fixtures send at 00:30 UTC, still the day
-// before in Los Angeles, and create the bill on another day.
-test.describe("the issue date of a bill, west of UTC", () => {
+// The issue and due dates are UTC days, as on the bill's PDF: the fixtures send at 00:30 UTC and are due at 00:00 UTC,
+// still the day before in Los Angeles, and create the bill on another day.
+test.describe("the dates of a bill, west of UTC", () => {
   test.use({ timezoneId: "America/Los_Angeles" })
 
-  for (const [id, status, issued] of [
-    ["bill-2026-05", "SENT", "02 Jun 2026"],
-    ["bill-2026-06", "PAID", "02 Jul 2026"],
+  for (const [id, what, issued, due] of [
+    ["bill-2026-05", "a SENT bill", "02 Jun 2026", "15 Jun 2026"],
+    ["bill-2026-06", "a PAID bill", "02 Jul 2026", "15 Jul 2026"],
+    ["bill-2026-04", "a bill paid as it was sent", "02 May 2026", ""],
   ]) {
-    test(`a ${status} bill shows the day it was sent`, async ({ page }) => {
+    test(`${what} shows the days it was sent and is due`, async ({ page }) => {
       await page.goto(`${base}/history/bills/${id}`)
       await expect(page.getByText("Issued", { exact: true }).locator("..")).toHaveText(`Issued${issued}`)
+      const field = page.getByText("Due", { exact: true })
+      if (due) await expect(field.locator("..")).toHaveText(`Due${due}`)
+      else await expect(field).toHaveCount(0)
     })
   }
 
-  test("an OPEN bill shows no issue date", async ({ page }) => {
+  test("an OPEN bill shows neither", async ({ page }) => {
     await page.goto(`${base}/history/bills/bill-2026-07`)
     await expect(page.getByText("Accrued so far")).toBeVisible()
     await expect(page.getByText("Issued", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Due", { exact: true })).toHaveCount(0)
   })
 })

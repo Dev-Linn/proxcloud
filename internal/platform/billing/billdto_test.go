@@ -69,13 +69,14 @@ func TestToBillDto_SentUnpaid(t *testing.T) {
 	}
 }
 
-// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate/dueAt omitted, and sentAt on an
-// OPEN bill, also when one is stored; items always present; money fields are JSON NUMBERS (unquoted).
+// TestBillDtoJSON_NonNull: year/month emitted as 0; vatRate omitted, and sentAt/dueAt on an
+// OPEN bill, also when they are stored; items always present; money fields are JSON NUMBERS (unquoted).
 func TestBillDtoJSON_NonNull(t *testing.T) {
 	profile := &BillingProfile{Currency: "USD"}
 	bill := goldenBill(pricing.BillStatusOpen, "1")
 	sent := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
-	bill.SentAt = &sent // an operator set a sent bill back to OPEN
+	due := sent.AddDate(0, 0, 7)
+	bill.SentAt, bill.DueAt = &sent, &due // an operator set a sent bill back to OPEN
 	dto, err := ToBillDto(profile, bill, nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -109,13 +110,14 @@ func TestBillDtoJSON_NonNull(t *testing.T) {
 	}
 }
 
-// TestBillDtoJSON_SentAt: an issued bill carries its stored sent instant, not its creation date.
-func TestBillDtoJSON_SentAt(t *testing.T) {
+// TestBillDtoJSON_IssuedDates: an issued bill carries its stored sent and due instants, not its creation date.
+func TestBillDtoJSON_IssuedDates(t *testing.T) {
 	created := time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC)
 	sent := time.Date(2026, 7, 1, 0, 30, 0, 0, time.UTC)
+	due := sent.AddDate(0, 0, 7)
 	for _, status := range []pricing.BillStatus{pricing.BillStatusSent, pricing.BillStatusPaid} {
 		bill := goldenBill(status, "1")
-		bill.CreatedAt, bill.SentAt = &created, &sent
+		bill.CreatedAt, bill.SentAt, bill.DueAt = &created, &sent, &due
 		dto, err := ToBillDto(&BillingProfile{Currency: "USD"}, bill, nil, "USD", pricing.NewExchanger(nil), time.Now().UTC())
 		if err != nil {
 			t.Fatal(err)
@@ -130,6 +132,9 @@ func TestBillDtoJSON_SentAt(t *testing.T) {
 		}
 		if m["sentAt"] != "2026-07-01T00:30:00Z" {
 			t.Errorf("%s: sentAt = %v, want 2026-07-01T00:30:00Z", status, m["sentAt"])
+		}
+		if m["dueAt"] != "2026-07-08T00:30:00Z" {
+			t.Errorf("%s: dueAt = %v, want 2026-07-08T00:30:00Z", status, m["dueAt"])
 		}
 	}
 }

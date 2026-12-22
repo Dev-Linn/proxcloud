@@ -146,6 +146,23 @@ export const bills: Bill[] = [
     appliedPromotionalCredits: [],
     appliedAccountCredits: [],
   },
+  {
+    // Covered by the balance when it was sent, so it has no due date.
+    id: "bill-2026-04",
+    status: "PAID",
+    netAmount: 20.0,
+    grossAmount: 22.0,
+    unpaidGrossAmount: 0,
+    invoiceCurrency: "USD",
+    createdAt: "2026-05-01T00:00:00Z",
+    sentAt: "2026-05-02T00:30:00Z",
+    items: [
+      { name: "web-01", resourceId: "res-server-001", projectId: PID, resourceType: "SERVER", netAmount: 20.0, currency: "USD" },
+    ],
+    adjustments: [],
+    appliedPromotionalCredits: [],
+    appliedAccountCredits: [],
+  },
 ]
 
 // `billId` scopes a transaction to the bill it settled (deposits carry none).

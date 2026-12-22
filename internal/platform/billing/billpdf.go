@@ -157,11 +157,12 @@ func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, ra
 	if bill.InvoiceNumber != "" {
 		invoiceNo = bill.InvoiceNumber
 	}
-	if bill.SentAt != nil {
-		issued = bill.SentAt.UTC().Format(pdfDateFmt)
+	sentAt, dueAt := issuedDates(bill)
+	if sentAt != nil {
+		issued = sentAt.UTC().Format(pdfDateFmt)
 	}
-	if bill.DueAt != nil {
-		due = bill.DueAt.UTC().Format(pdfDateFmt)
+	if dueAt != nil {
+		due = dueAt.UTC().Format(pdfDateFmt)
 	}
 	period := joinNonEmpty(" – ", start, end)
 	if period == "" {

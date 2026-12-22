@@ -70,39 +70,51 @@ func TestBillListTypedEndToEnd(t *testing.T) {
 	t.Logf("bill-list typed e2e: net=%s gross=%s", dto.NetAmount, dto.GrossAmount)
 }
 
-// TestBillSentAtOverHTTP: the customer's bill list and detail carry the instant a bill was sent, and
-// no sentAt while the bill is open. A bill is created at the start of its cycle and sent after its
-// end, so the creation date is never the issue date.
-func TestBillSentAtOverHTTP(t *testing.T) {
+// TestBillDatesOverHTTP: the customer's bill list and detail carry the stored instants an issued bill
+// was sent and is due, and neither while the bill is open. A bill is created at the start of its cycle
+// and sent after its end, so the creation date is never the issue date.
+func TestBillDatesOverHTTP(t *testing.T) {
 	f := newAuthzFixture(t)
-	const bpID = "bp-sent-at"
+	const bpID = "bp-dates"
 	payer := f.org("payer", map[string]string{"owner": rbac.RoleOwner})
 	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true})
 	mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bpID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
 
+	const sent, due = "2026-06-01T00:30:00Z", "2026-06-08T00:30:00Z"
 	type billCase struct {
-		status pricing.BillStatus
-		stored string // the bill's stored sentAt
-		want   string // the answered one; "" is no sentAt
+		status       pricing.BillStatus
+		sentAt       string // stored; "" is none
+		dueAt        string // stored; "" is none
+		wantS, wantD string // answered; "" is no key
 	}
 	cases := map[string]billCase{
 		"bill-open": {status: pricing.BillStatusOpen},
-		"bill-sent": {pricing.BillStatusSent, "2026-06-01T00:30:00Z", "2026-06-01T00:30:00Z"},
-		"bill-paid": {pricing.BillStatusPaid, "2026-05-01T00:30:00Z", "2026-05-01T00:30:00Z"},
-		// An operator set a sent bill back to OPEN: the update keeps the stored instant.
-		"bill-reopened": {pricing.BillStatusOpen, "2026-06-01T00:30:00Z", ""},
+		"bill-sent": {pricing.BillStatusSent, sent, due, sent, due},
+		"bill-paid": {pricing.BillStatusPaid, sent, due, sent, due},
+		// The credit balance covered it at the send, so it never became due.
+		"bill-paid-at-send": {pricing.BillStatusPaid, sent, "", sent, ""},
+		// Issued again with nothing left to pay, when the send still kept the due date of the first issue.
+		"bill-due-before-sent": {pricing.BillStatusPaid, due, sent, due, ""},
+		"bill-due-as-sent":     {pricing.BillStatusSent, sent, sent, sent, sent},
+		"bill-due-not-sent":    {pricing.BillStatusSent, "", due, "", due},
+		// An operator set a sent bill back to OPEN, or left the status out: the update keeps both instants.
+		"bill-reopened":  {pricing.BillStatusOpen, sent, due, "", ""},
+		"bill-no-status": {"", sent, due, "", ""},
 	}
 	for id, c := range cases {
 		doc := pgdoc.M{
 			"_id": id, "billingProfileId": bpID, "status": string(c.status), "invoiceCurrency": "USD", "items": []any{},
 			"createdAt": time.Date(2026, 4, 1, 1, 0, 0, 0, time.UTC),
 		}
-		if c.stored != "" {
-			sentAt, err := time.Parse(time.RFC3339, c.stored)
+		for key, stored := range map[string]string{"sentAt": c.sentAt, "dueAt": c.dueAt} {
+			if stored == "" {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, stored)
 			if err != nil {
 				t.Fatal(err)
 			}
-			doc["sentAt"] = sentAt
+			doc[key] = at
 		}
 		mustInsert(t, f.db, "bill", doc)
 	}
@@ -143,12 +155,14 @@ func TestBillSentAtOverHTTP(t *testing.T) {
 				t.Errorf("%s: no bill %s, got id %v", where, id, bill["id"])
 				continue
 			}
-			got, present := bill["sentAt"]
-			if c.want == "" && present {
-				t.Errorf("%s: %s has sentAt %v, want none on an open bill", where, id, got)
-			}
-			if c.want != "" && got != c.want {
-				t.Errorf("%s: %s has sentAt %v (createdAt %v), want %s", where, id, got, bill["createdAt"], c.want)
+			for key, want := range map[string]string{"sentAt": c.wantS, "dueAt": c.wantD} {
+				got, present := bill[key]
+				if want == "" && present {
+					t.Errorf("%s: %s has %s %v, want none", where, id, key, got)
+				}
+				if want != "" && got != want {
+					t.Errorf("%s: %s has %s %v, want %s", where, id, key, got, want)
+				}
 			}
 		}
 	}

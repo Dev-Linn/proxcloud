@@ -174,14 +174,23 @@ func checkBillCells(t *testing.T, out string, cells ...string) {
 func TestBillStatementPDF_DifferenceLabelsByStatus(t *testing.T) {
 	const usage = "Usage so far minus the rounded items above: this statement only"
 	const adjustments = "Total after adjustments minus the rounded lines above"
+	const dash = "\x97" // the em dash in cp1252, the encoding of the core font
 	for _, tc := range []struct {
 		status                       pricing.BillStatus
 		usage, adjustments, rounding string
+		issued, due                  string
 	}{
-		{pricing.BillStatusOpen, usage, adjustments, "Rounding"},
-		{pricing.BillStatusSent, "", adjustments, "Rounding"},
-		{pricing.BillStatusPaid, "", adjustments, "Rounding"},
+		{pricing.BillStatusOpen, usage, adjustments, "Rounding", dash, dash},
+		{pricing.BillStatusSent, "", adjustments, "Rounding", "01.09.2026", "04.09.2026"},
+		{pricing.BillStatusPaid, "", adjustments, "Rounding", "01.09.2026", "04.09.2026"},
 	} {
+		t.Run(string(tc.status)+"/dates", func(t *testing.T) {
+			// The status alone changes, as when an operator sets a sent bill back to OPEN.
+			bill := sampleBill(pricing.BillStatusSent)
+			bill.Status = tc.status
+			out, _ := renderBill(t, bill, sgIssuer(), nil)
+			checkBillCells(t, out, "Issue date", tc.issued, "Due date", tc.due, "Billing period")
+		})
 		t.Run(string(tc.status)+"/usage", func(t *testing.T) {
 			bill := sampleBill(tc.status)
 			bill.Adjustments = nil

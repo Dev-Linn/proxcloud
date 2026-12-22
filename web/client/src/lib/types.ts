@@ -270,6 +270,7 @@ export type Bill = {
   createdAt?: string
   /** When the bill was issued; absent while it is open. */
   sentAt?: string
+  /** When an issued bill is due; absent while it is open, and when nothing was left to pay as it was issued. */
   dueAt?: string
   items?: Array<Record<string, any>>
   [k: string]: unknown

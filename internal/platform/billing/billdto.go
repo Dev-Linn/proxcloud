@@ -13,9 +13,9 @@ import (
 // Money is a JSON NUMBER (a big-decimal value), so the fields are json.Number — never
 // money.Money (which quotes).
 //
-// Null-omit behavior: toBillDto never sets vatRate/dueAt
-// → they stay null → OMITTED; it never sets year/month → they stay 0 → primitive ints, EMITTED.
-// sentAt is OMITTED on an OPEN bill, also when one is stored.
+// Null-omit behavior: toBillDto never sets vatRate
+// → it stays null → OMITTED; it never sets year/month → they stay 0 → primitive ints, EMITTED.
+// sentAt/dueAt are OMITTED on an OPEN bill, also when they are stored (issuedDates).
 // The gross/net/unpaid math reuses the existing pricing layer (tax → FX), so this is the
 // I/O mapping only.
 type BillItemDto struct {
@@ -46,9 +46,10 @@ type BillDto struct {
 	// toBillDto leaves year/month at 0 (primitive ints — always emitted, NON_NULL keeps them).
 	Year  int `json:"year"`
 	Month int `json:"month"`
-	// vatRate/dueAt are NOT set by toBillDto → null → omitted (NON_NULL).
-	// SentAt is the issue date the PDF prints; CreatedAt is when the cycle's bill was opened.
+	// vatRate is NOT set by toBillDto → null → omitted (NON_NULL).
+	// SentAt and DueAt are the dates the PDF prints; CreatedAt is when the cycle's bill was opened.
 	SentAt    *time.Time `json:"sentAt,omitempty"`
+	DueAt     *time.Time `json:"dueAt,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 }
@@ -132,12 +133,7 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		promoCredits[i] = c
 	}
 
-	// An operator can set a sent bill back to OPEN, which keeps the stored instant.
-	sentAt := bill.SentAt
-	if bill.Status == pricing.BillStatusOpen {
-		sentAt = nil
-	}
-
+	sentAt, dueAt := issuedDates(bill)
 	return &BillDto{
 		ID:                        bill.ID,
 		Status:                    string(bill.Status),
@@ -154,9 +150,24 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 		AppliedPromotionalCredits: promoCredits,
 		Adjustments:               adjustments,
 		SentAt:                    sentAt,
+		DueAt:                     dueAt,
 		CreatedAt:                 bill.CreatedAt,
 		UpdatedAt:                 bill.UpdatedAt,
 	}, nil
+}
+
+// issuedDates returns the stored issue and due instants of an issued bill, nil for any other. An
+// operator can set a sent bill back to OPEN, which keeps both stored. A due date before the issue date
+// is the one of an earlier send, which a later send with nothing left to pay used to keep: not shown.
+func issuedDates(bill *pricing.Bill) (sentAt, dueAt *time.Time) {
+	switch bill.Status {
+	case pricing.BillStatusSent, pricing.BillStatusPaid:
+		if bill.SentAt != nil && bill.DueAt != nil && bill.DueAt.Before(*bill.SentAt) {
+			return bill.SentAt, nil
+		}
+		return bill.SentAt, bill.DueAt
+	}
+	return nil, nil
 }
 
 // num renders a Decimal as a JSON number. The canonical decimal string is

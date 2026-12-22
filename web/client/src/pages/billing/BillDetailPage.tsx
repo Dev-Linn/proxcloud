@@ -384,9 +384,11 @@ export default function BillDetailPage() {
               <span className="text-sm tabular-nums">{fmtDate(bill.sentAt, "UTC")}</span>
             </Meta>
           ) : null}
-          <Meta label="Due">
-            <span className="text-sm tabular-nums">{fmtDate(bill.dueAt)}</span>
-          </Meta>
+          {bill.dueAt ? (
+            <Meta label="Due">
+              <span className="text-sm tabular-nums">{fmtDate(bill.dueAt, "UTC")}</span>
+            </Meta>
+          ) : null}
           {summary?.fullName ? (
             <Meta label="Billed to">
               <span className="text-sm">{summary.fullName}</span>

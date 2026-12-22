@@ -3,16 +3,28 @@
 package integration
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type billMailCapture struct {
@@ -261,5 +273,112 @@ func TestSendBillInvoicesShortSandboxes(t *testing.T) {
 	_, _ = db.C("bill").Get(ctx, billID, &again)
 	if len(again.Items) != 33 || !again.CalculateTotalAmount().Equal(decimalOf(t, "11.13")) || len(mails.sent) != 1 {
 		t.Fatalf("after a second send: %d items, total %s, %d mails", len(again.Items), again.CalculateTotalAmount(), len(mails.sent))
+	}
+}
+
+// TestSendReopenedBillDueDate: an operator sets a sent bill back to OPEN, which keeps its dates, and the
+// job sends it again. A send that leaves nothing to pay drops the due date of the first one, for the
+// customer's API and PDF too; a send that leaves something to pay writes its own.
+func TestSendReopenedBillDueDate(t *testing.T) {
+	first := time.Date(2026, 6, 1, 0, 30, 0, 0, time.UTC)
+	second := time.Date(2026, 6, 20, 0, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		cover  func(t *testing.T, f *authzFixture, b *pricing.Bill)
+		status pricing.BillStatus
+		due    string // answered by the API; "" is no key
+		pdfDue string
+	}{
+		{"covered by credit at the second send", func(t *testing.T, f *authzFixture, b *pricing.Bill) {
+			mustInsert(t, f.db, "accountCredit", pgdoc.M{"billingProfileId": b.BillingProfileID, "currency": "USD", "invoiceCurrency": "USD",
+				"amount": decimalOf(t, "100"), "initialAmount": decimalOf(t, "100")})
+		}, pricing.BillStatusPaid, "", "\x97"},
+		{"paid before the second send", func(t *testing.T, f *authzFixture, b *pricing.Bill) {
+			ten := decimalOf(t, "10")
+			b.CollectedAmounts = []pricing.AppliedCollectedCredit{{Currency: "USD", Amount: &ten}}
+			if err := f.billing.SaveBillDoc(context.Background(), b); err != nil {
+				t.Fatal(err)
+			}
+		}, pricing.BillStatusPaid, "", "\x97"},
+		{"still to pay", func(*testing.T, *authzFixture, *pricing.Bill) {}, pricing.BillStatusSent, "2026-06-27T00:30:00Z", "27.06.2026"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newAuthzFixture(t)
+			const bpID, iss, cid = "bp-resend", "https://idp.example", "admin-client"
+			payer := f.org("payer", map[string]string{"owner": rbac.RoleOwner})
+			mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD", "defaultConfiguration": true})
+			mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bpID, "organizationId": payer, "status": billing.StatusActive, "currency": "USD"})
+			billID := mustInsertID(t, f.db, "bill", pgdoc.M{"billingProfileId": bpID, "status": "OPEN", "invoiceCurrency": "USD",
+				"billingCycle": pgdoc.M{"startDate": first.AddDate(0, -1, 0), "endDate": time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)},
+				"items":        []any{pgdoc.M{"resourceType": "instance", "currency": "USD", "netAmount": decimalOf(t, "10")}}})
+			svc := billing.NewBillSendService(f.billing, pricing.NewRepo(f.db))
+			send := func(at time.Time) *pricing.Bill {
+				t.Helper()
+				if ok, err := svc.SendBillForProfile(ctx, &billing.BillingProfile{ID: bpID, Currency: "USD", Status: billing.StatusActive}, at); err != nil || !ok {
+					t.Fatalf("send at %s: ok=%v err=%v", at, ok, err)
+				}
+				b, err := f.billing.BillByID(ctx, billID)
+				if err != nil || b == nil {
+					t.Fatalf("bill after the send: %v %v", b, err)
+				}
+				return b
+			}
+
+			b := send(first)
+			if b.DueAt == nil || !b.DueAt.Equal(first.AddDate(0, 0, 7)) {
+				t.Fatalf("first send: due %v", b.DueAt)
+			}
+			tc.cover(t, f, b)
+			admin := &httpx.RequestContext{Sub: "op-1", Email: "op@example.com", Issuer: iss, Azp: cid}
+			w := doAdmin(newAdminRouter(f.db, iss, cid, nil), admin, "PUT", "/admin/bill/"+billID,
+				`{"status":"OPEN","invoiceCurrency":"USD","billingProfileId":"`+bpID+`"}`)
+			if w.Code != http.StatusOK {
+				t.Fatalf("reopen: %d %s", w.Code, w.Body)
+			}
+			b = send(second)
+			if b.Status != tc.status || b.SentAt == nil || !b.SentAt.Equal(second) {
+				t.Fatalf("second send: status %s, sent %v", b.Status, b.SentAt)
+			}
+			if tc.due == "" && b.DueAt != nil {
+				t.Errorf("stored due date %v, want none", b.DueAt)
+			}
+
+			r := chi.NewRouter()
+			org.NewBillingHandler(f.orgSvc, f.orgPolicy, f.billing, nil, nil, nil, nil, nil, "", user.NewRepo(f.db), nil).Routes(r)
+			get := func(path string) []byte {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner"})))
+				if w.Code != http.StatusOK {
+					t.Fatalf("GET %s: %d %s", path, w.Code, w.Body)
+				}
+				return w.Body.Bytes()
+			}
+			var detail struct {
+				Data map[string]any `json:"data"`
+			}
+			if err := json.Unmarshal(get("/bill/"+bpID+"/"+billID), &detail); err != nil {
+				t.Fatal(err)
+			}
+			if got, present := detail.Data["dueAt"]; present != (tc.due != "") || present && got != tc.due {
+				t.Errorf("the API answers dueAt %v, want %q", got, tc.due)
+			}
+			_, stream, _ := bytes.Cut(get("/bill/"+bpID+"/download/"+billID+"/statement"), []byte("stream\n"))
+			page, err := zlib.NewReader(bytes.NewReader(stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := io.ReadAll(page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, due, _ := strings.Cut(string(text), "(Due date)")
+			due, _, _ = strings.Cut(due, "(Billing period)")
+			if !strings.Contains(due, "("+tc.pdfDue+")") {
+				t.Errorf("the PDF's due date is %q, want %q", due, tc.pdfDue)
+			}
+		})
 	}
 }

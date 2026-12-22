@@ -158,8 +158,10 @@ is off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`, and no debug triggers) the call answ
 `409` and changes nothing, instead of leaving the project `DELETE_IN_PROGRESS`.
 
 A customer's bills: `GET /api/v1/bill/{billingProfileId}` (list) and `GET /api/v1/bill/{billingProfileId}/{billId}`
-answer `sentAt`, the instant the bill was issued (RFC 3339), on a `SENT` or `PAID` bill. An `OPEN` bill has no `sentAt`.
-A bill that an operator set to `SENT` or `PAID` by hand may have none either: only the send job stores it.
+answer `sentAt`, the instant the bill was issued, and `dueAt`, the instant it is due (RFC 3339), on a `SENT` or `PAID`
+bill. A bill keeps its `dueAt` once paid; one that was fully covered when it was issued has none. An `OPEN` bill has
+neither, also when an operator moved it back to `OPEN`. Both can be missing on a bill that an operator set to `SENT` or
+`PAID` by hand: only the send job stores them.
 `createdAt` is when the bill was opened, not its issue date.
 
 Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
