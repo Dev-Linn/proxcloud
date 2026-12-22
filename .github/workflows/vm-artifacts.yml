@@ -158,7 +158,7 @@ jobs:
           # No gh run download, download-artifact extraction, unzip, qemu or guest execution.
           python3 images/vm_publish_stage.py unpack --archive "$RUNNER_TEMP/vm-artifact.zip" \
             --staging-dir "$RUNNER_TEMP/vm-publish-payload" > "$RUNNER_TEMP/vm-publication-plan.json"
-      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
         with:
           version: 1.3.0
           # Since v2.0.4 the action sends the job token with the download of the ORAS CLI unless told not to.
