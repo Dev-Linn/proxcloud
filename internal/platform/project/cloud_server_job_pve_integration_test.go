@@ -382,7 +382,7 @@ func processDB(ctx context.Context, t *testing.T, db *pgdoc.DB) (*pgdoc.DB, *dur
 // server's, the reservation is released and the job ends.
 func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	ctx := context.Background()
-	db, _ := serverJobDB(ctx, t, map[string]int{"p1": 5})
+	db, _ := serverJobDB(ctx, t, map[string]int{"p1": 6})
 	serverJobBusyWait = 200 * time.Millisecond
 
 	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", pool: "", status: "stopped", template: true}}, tasks: map[string]int{}}
@@ -567,31 +567,39 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	stopU()
 
 	// 4. Killed after the rename again, and the project is disabled before the next process comes: the server it made
-	// is taken, but not started.
-	frontE := &buildFakeFront{f: fake, gone: make(chan struct{}), dieAfter: func(r *http.Request) bool {
-		return r.Method == http.MethodPost && r.PostForm.Get("name") == "web-3"
-	}}
-	hE, stopE := newProcess(frontE)
-	row3, _ := queue(hE, "web-3")
-	until("the rename", frontE.isDead)
-	stopE()
-	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": StatusDisabled}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Its record is one of a release that kept no uuid on it: the name and the tag tell the server then.
-	if _, err := db.Pool.Exec(ctx, `UPDATE "pveServerBuild" SET doc=doc-'uuid' WHERE id=$1`, row3.ExternalID); err != nil {
-		t.Fatal(err)
-	}
-	hF, stopF := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
-	defer stopF()
-	until("the job of web-3", func() bool { s, _ := jobOf(row3); return s == "succeeded" })
-	got, err := hF.cloud.FindByID(ctx, row3.ID)
-	if err != nil || got == nil {
-		t.Fatal(err)
-	}
-	vmid, _ := strconv.Atoi(got.ExternalID)
-	if vm := fake.pool(pool)[vmid]; vm.name != "web-3" || vm.status != "stopped" {
-		t.Fatalf("%+v: the server of a disabled project was started", vm)
+	// is taken, but not started. The run was an earlier release's, which records no uuid: the record has none, or still
+	// has the one of a run before it (an upgrade that was rolled back). The name and the tag tell the server then.
+	for name, record := range map[string]string{
+		"web-3": `UPDATE "pveServerBuild" SET doc=doc-'uuid'-'uuidBuild' WHERE id=$1`,
+		"web-4": `UPDATE "pveServerBuild" SET doc=doc||'{"uuid":"22222222-2222-4222-8222-222222222222","uuidBuild":"pc-build-1700000000-0123456789ab"}' WHERE id=$1`,
+	} {
+		if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": StatusEnabled}, nil); err != nil {
+			t.Fatal(err)
+		}
+		frontE := &buildFakeFront{f: fake, gone: make(chan struct{}), dieAfter: func(r *http.Request) bool {
+			return r.Method == http.MethodPost && r.PostForm.Get("name") == name
+		}}
+		hE, stopE := newProcess(frontE)
+		row3, _ := queue(hE, name)
+		until("the rename", frontE.isDead)
+		stopE()
+		if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": StatusDisabled}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Pool.Exec(ctx, record, row3.ExternalID); err != nil {
+			t.Fatal(err)
+		}
+		hF, stopF := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
+		until("the job of "+name, func() bool { s, _ := jobOf(row3); return s == "succeeded" || s == "dead" })
+		got, err := hF.cloud.FindByID(ctx, row3.ID)
+		if err != nil || got == nil {
+			t.Fatal(err)
+		}
+		vmid, _ := strconv.Atoi(got.ExternalID)
+		if vm := fake.pool(pool)[vmid]; vm.name != name || vm.status != "stopped" {
+			t.Fatalf("%s: row %s for %+v, want the server that was made, not started", name, got.ExternalID, vm)
+		}
+		stopF()
 	}
 }
 
@@ -738,7 +746,24 @@ func TestServerCreateJobFailures(t *testing.T) {
 	fake.vms[9000] = &buildFakeVM{name: "debian", status: "stopped", template: true}
 	fake.mu.Unlock()
 
-	// 4. A project that no longer exists fails its create at once.
+	// 4. A clone that fails while it copies ends the create, also when its error names something that exists.
+	row, reservation = queueServerJob(ctx, t, h, "p1", "web-5")
+	fake.set(func(f *buildFake) {
+		f.lose = func(newid int) string {
+			return fmt.Sprintf("clone failed: unable to create image: '/mnt/pve/nfs/images/%d/vm-%d-disk-0.qcow2' already exists", newid, newid)
+		}
+	})
+	if did, err := runner.RunOnce(ctx); !did || err != nil {
+		t.Fatalf("run: %v %v", did, err)
+	}
+	fake.set(func(f *buildFake) { f.lose = nil })
+	failed(row, reservation, "build_failed", "could not be created")
+	clonesMade, _ := fake.counts()
+	if clonesMade != 1 {
+		t.Fatalf("%d clones, want the one that failed", clonesMade)
+	}
+
+	// 5. A project that no longer exists fails its create at once.
 	row, reservation = queueServerJob(ctx, t, h, "p2", "web-2")
 	if _, err := db.C("project").DeleteByID(ctx, "p2"); err != nil {
 		t.Fatal(err)
@@ -748,7 +773,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 	}
 	failed(row, reservation, "project_gone", "could not be created")
 
-	// 5. A job that died without ending its create (its last run's process stopped) is ended by the runner.
+	// 6. A job that died without ending its create (its last run's process stopped) is ended by the runner.
 	row, reservation = queueServerJob(ctx, t, h, "p1", "web-3")
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET state='dead',attempts=max_attempts,last_error='lease_expired',finished_at=clock_timestamp() WHERE id::text=$1`, row.Data["jobId"]); err != nil {
 		t.Fatal(err)
@@ -765,7 +790,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 		}
 	}
 	failed(row, reservation, "cleaned_up", "could not be created")
-	if clones, _ := fake.counts(); clones != 0 {
+	if clones, _ := fake.counts(); clones != clonesMade {
 		t.Fatalf("%d clones", clones)
 	}
 }
@@ -802,7 +827,17 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 		fake.vms[newid] = &vm
 		return fmt.Sprintf(exit, newid)
 	}
-	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1")
+	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) { p.Req.SpreadGroup = "db" })
+	// queued is what stands for this create when another one is placed, next to the VMs the cluster lists.
+	ps, _ := h.pveFor(nil)
+	queued := func() (vms, standins []pve.ClusterResource) {
+		vms, err := ps.C.ClusterResources(ctx, "vm")
+		if err != nil {
+			t.Error(err)
+		}
+		return vms, h.pveQueuedServers(ctx, ps, "svc", vms)
+	}
+	configured := false
 	var between []any // the row's status each time a vmid is asked for
 	fake.gate = func(r *http.Request) bool {
 		if r.URL.Path == "/api2/json/cluster/nextid" {
@@ -812,6 +847,23 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 				return true
 			}
 			between = append(between, got.Data["server"].(map[string]any)["status"])
+			// The other member of its strict spread group, placed now, goes to the other node: the VM listed under the
+			// lost number is not this create's.
+			if len(between) == 2 {
+				vms, standins := queued()
+				nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 8, MaxMem: 8 << 30}, {Node: "pve2", Status: "online", MaxCPU: 8, MaxMem: 4 << 30}}
+				member := pve.SchedReq{VCPUs: 1, RAMMb: 512, SpreadPool: "pc-p1", SpreadGroup: "db", SpreadStrict: true}
+				if node, err := pve.PickNode(nodes, append(vms, standins...), member); err != nil || node != "pve2" {
+					t.Errorf("the group's other member was placed on %q (%v), next to a create that asks for a fresh vmid", node, err)
+				}
+			}
+		}
+		// Its own clone, once done, counts for itself.
+		if r.Method == http.MethodPost && r.PostForm.Get("cores") != "" {
+			configured = true
+			if _, standins := queued(); len(standins) != 0 {
+				t.Errorf("the create is counted next to its own VM: %+v", standins)
+			}
 		}
 		return true
 	}
@@ -828,6 +880,9 @@ func serverJobLosesItsVMID(t *testing.T, exit string) {
 	}
 	if len(asked) != 2 || asked[0] != 500 || asked[1] != 501 || len(between) != 2 || between[1] != "BUILD" {
 		t.Fatalf("clones asked for %v with the row in %v, want 500, then 501 with the row still in BUILD", asked, between)
+	}
+	if !configured {
+		t.Fatal("the server was not configured")
 	}
 	if vm := fake.pool("pc-p2")[500]; vm != theirs {
 		t.Fatalf("the other create's VM is %+v, was %+v", vm, theirs)

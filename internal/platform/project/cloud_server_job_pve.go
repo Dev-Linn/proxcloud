@@ -78,12 +78,23 @@ type pveServerBuild struct {
 	Plan      pveServerPlan `json:"plan"` // the seed's user data encrypted (SeedRepo's key)
 	// BuildName, VMID and Started are the clone of the run in flight: the name before the clone, the vmid once PVE
 	// accepted it. That number is this create's VM only once UUID holds the VM's SMBIOS uuid, recorded when the clone's
-	// task is done: until then another create may have it. nil: a record of a release that kept no uuid.
+	// task is done: until then another create may have it. UUIDBuild is the build name UUID was written for. Any other
+	// one means an earlier release, which keeps no uuid, ran this build.
 	BuildName string    `json:"buildName,omitempty"`
 	VMID      int       `json:"vmid,omitempty"`
-	UUID      *string   `json:"uuid,omitempty"`
+	UUID      string    `json:"uuid,omitempty"`
+	UUIDBuild string    `json:"uuidBuild,omitempty"`
 	Started   time.Time `json:"started,omitzero"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// vmKnown reports that VMID is this create's own VM, and by which uuid ("" = an earlier release ran the build and kept
+// none).
+func (b *pveServerBuild) vmKnown() (uuid string, known bool) {
+	if b.UUIDBuild != b.BuildName {
+		return "", b.VMID != 0
+	}
+	return b.UUID, b.VMID != 0 && b.UUID != ""
 }
 
 type serverJobPayload struct {
@@ -181,7 +192,7 @@ func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, service
 	}
 	var out []pve.ClusterResource
 	for _, b := range builds {
-		if b.VMID != 0 && listed[b.VMID] {
+		if _, known := b.vmKnown(); known && listed[b.VMID] {
 			continue // its clone is counted already
 		}
 		req := b.Plan.Req
@@ -432,13 +443,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		vmid, err := ps.RemoveBuild(ctx, b.ProjectID, b.BuildName, b.VMID)
 		var cr *cloud.CloudResource
 		// The server gets its name after its uuid is recorded: with none, the run named no server.
-		if err == nil && vmid == 0 && b.VMID != 0 && (b.UUID == nil || *b.UUID != "") {
+		if uuid, known := b.vmKnown(); err == nil && vmid == 0 && known {
 			req := b.Plan.Req
 			req.StillWanted = h.stillWanted(proj.ID) // a project suspended or deleted since gets its server stopped
-			uuid := ""
-			if b.UUID != nil {
-				uuid = *b.UUID
-			}
 			cr, err = ps.ResumedServer(ctx, req, b.VMID, uuid)
 		}
 		switch {
@@ -489,7 +496,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	plan.Req.BuildName = b.BuildName
 	plan.Req.Cloned = func(ctx context.Context, vmid int, uuid string) error {
 		return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
-			_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid}, nil)
+			_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
 			return err
 		})
 	}

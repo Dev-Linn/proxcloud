@@ -1257,7 +1257,8 @@ server behind (`internal/cloud/pve/building.go`):
 
 **A create job resumes** (`cloud_server_job_pve.go`, `durablejobs.ServerCreate`). The job records each run's build
 name before the clone, the clone's vmid once PVE accepted it, and the VM's SMBIOS uuid once the clone's task is done
-(until then the vmid can still turn out to be another create's). The process that runs it renews its lease while it
+(until then the vmid can still turn out to be another create's, and the create counts on its node for placement beside
+whatever VM is listed under that number). The process that runs it renews its lease while it
 builds (each renewal bounded by a third of the lease), and stops the build two thirds of a lease after the last
 renewal that held, or as soon as one finds the lease lost: before another process may take the job. At a stop the
 process cancels its builds and waits for them to undo what they made, within the shutdown grace. Once the lease has
@@ -1268,7 +1269,7 @@ left:
   process) the job waits, 15 s at a time, for up to an hour; then the VM is destroyed with its address, seed and egress record
   (`RemoveBuild`), and the build runs again under a new build name;
 - the vmid holding the VM of the recorded uuid, under the server's name with the `proxcloud` tag (the run stopped after
-  the rename; a record of an earlier release has no uuid field, and the name and the tag decide): that server is
+  the rename; a build an earlier release ran has no uuid of its own, and the name and the tag decide): that server is
   taken as it is, started if it is not running and the project still takes new usage (a project suspended or being
   deleted since keeps it stopped; `ResumedServer`); no second clone is made. A vmid on a node that is down is waited
   for, 15 s at a time, as a locked clone is: whether it holds the server cannot be told;

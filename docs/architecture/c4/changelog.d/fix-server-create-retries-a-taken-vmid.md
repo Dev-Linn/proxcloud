@@ -7,8 +7,9 @@
   `CreateServer` and `RebuildServer`, asks for a fresh vmid and clones again, with the wait of `retryClone` and within
   the 15 minutes of either.
 - Server create job (`internal/platform/project/cloud_server_job_pve.go`): the record (`pveServerBuild`) also keeps the
-  VM's SMBIOS uuid, written once the clone's task is done. `ResumedServer` takes the VM of that uuid only. A record with
-  no uuid field, of an earlier release, is resumed by name and tag as before.
+  VM's SMBIOS uuid, written once the clone's task is done, and the build name it was written for. `ResumedServer` takes
+  the VM of that uuid only. A build an earlier release ran has no uuid of its own and is resumed by name and tag as
+  before. `pveQueuedServers` counts a create until that uuid is there, so one that lost its vmid still counts.
 - Diagrams: `c4-code.md` sequence (a) (the clone loop, both checkpoints, what a resumed run takes).
 - Tests: `building_test.go`, `rebuild_test.go`, `resume_test.go`, `cloud_server_job_pve_integration_test.go` (its new
   test is in the project integration list of `.github/workflows/test.yml`). Docs: `docs/cloud-integration.md`,
