@@ -266,8 +266,9 @@ func (h *Handler) kamajiSnapshot(ctx context.Context, ks *kamaji.Service, comput
 	}, nil
 }
 
-// kamajiPlaceLock serializes placement decisions on one compute provider, from the snapshot to the Application that
-// records the decision: the snapshot of the next request then sees it as pending workers.
+// kamajiPlaceLock serializes placement and quota decisions on one compute provider, from the snapshot (and the
+// sibling clusters' values the quota reads) to the Application that records the decision: the snapshot of the next
+// request then sees the earlier workers as pending, and its quota check counts what the earlier values asked for.
 func (h *Handler) kamajiPlaceLock(ctx context.Context, computeID string) (func(), error) {
 	if h.sdnLock == nil {
 		return func() {}, nil

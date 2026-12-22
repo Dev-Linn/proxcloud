@@ -88,6 +88,23 @@ func TestKamajiWorkerDemand(t *testing.T) {
 	}
 }
 
+// What a sibling cluster's live values ask Proxmox for, read as the chart renders it: machineCount at the size the
+// values carry (machineCores, machineMemoryMiB, machineRootVolume.diskSize).
+func TestKamajiWorkerValuesDemand(t *testing.T) {
+	got := kamajiWorkerValuesDemand(map[string]any{"nodeGroups": []any{
+		map[string]any{"name": "w", "machineCount": float64(3), "machineCores": float64(2), "machineMemoryMiB": float64(4096),
+			"machineRootVolume": map[string]any{"diskSize": float64(40)}},
+		map[string]any{"name": "big", "machineCount": 1, "machineCores": 4, "machineMemoryMiB": 8192,
+			"machineRootVolume": map[string]any{"diskSize": 100}},
+	}})
+	if want := (pveQuotaDemand{Servers: 4, VCPUs: 10, RAMMb: 20480, DiskGb: 220}); got != want {
+		t.Errorf("kamajiWorkerValuesDemand = %+v, want %+v", got, want)
+	}
+	if g := kamajiWorkerValuesDemand(map[string]any{}); g != (pveQuotaDemand{}) {
+		t.Errorf("no node groups: %+v", g)
+	}
+}
+
 // The switch that keeps PVE tokens out of tenant clusters. Without the gateway no class goes out, so the tenant-side
 // controller is never rendered with a token; a regression here hands tenants other projects' disks without failing
 // anything.

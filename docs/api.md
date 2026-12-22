@@ -950,6 +950,12 @@ From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineD
 that neither the cluster's row nor the request names count as the project's while the group's object stands, and
 the edit answers `503 Quota usage is temporarily unavailable` when the management cluster cannot be read
 ([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), row Quota).
+From v0.17.0 a cluster create and `SET_NODE_GROUPS` count what the sibling clusters of the same project on the same
+Proxmox provider have asked for and no worker row holds yet (#1043): both read the sibling clusters' live values,
+take the provider's place lock before their check and hold it until their values are written, so the next request
+reads what the previous one asked for. While another change of a cluster of the provider holds that lock, the request
+waits up to 30 s and then answers `409 Another cluster change is being placed on this provider. Try again in a
+moment.` Other writes under the same limits, and `quota-usage`, do not count this gap.
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer

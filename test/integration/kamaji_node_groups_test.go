@@ -118,20 +118,31 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 	}
 }
 
-// mdKube is a management cluster that answers the list of MachineDeployments with mds, or with err.
+// mdKube is a management cluster that answers the list of MachineDeployments with mds, or with err, and the list
+// of Applications with apps (the sibling clusters' live values).
 type mdKube struct {
 	kamaji.K8sAPI
-	mds []map[string]any
-	err error
+	mds  []map[string]any
+	apps []map[string]any
+	err  error
 }
 
 func (k *mdKube) ListMachineDeployments(context.Context, string, string) ([]map[string]any, error) {
 	return k.mds, k.err
 }
 
+func (k *mdKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return k.apps, nil
+}
+
 // mgmt is the Kubernetes provider of a management cluster that holds the MachineDeployments mds.
 func mgmt(mds ...map[string]any) *kamaji.Service {
-	return kamaji.NewWithAPI(&mdKube{mds: mds}, kamaji.Config{}, "k8s")
+	return mgmtApps(nil, mds...)
+}
+
+// mgmtApps is mgmt with the Applications apps on the management cluster too.
+func mgmtApps(apps []map[string]any, mds ...map[string]any) *kamaji.Service {
+	return kamaji.NewWithAPI(&mdKube{mds: mds, apps: apps}, kamaji.Config{}, "k8s")
 }
 
 // object is a MachineDeployment of cluster pc-c-1 as the API server answers it: node group group on node n1, named
@@ -220,16 +231,34 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		}
 		return md
 	}
+	// appGroup and siblingApp are a sibling cluster's live Application values: what it asks Proxmox for.
+	appGroup := func(count, cores, memMiB, rootGiB int) map[string]any {
+		return map[string]any{"name": "w", "machineFlavor": "f", "machineCount": float64(count), "machineCores": float64(cores),
+			"machineMemoryMiB": float64(memMiB), "machineRootVolume": map[string]any{"diskSize": float64(rootGiB)}}
+	}
+	siblingApp := func(p, id string, groups ...map[string]any) map[string]any {
+		g := make([]any, len(groups))
+		for i := range groups {
+			g[i] = groups[i]
+		}
+		values := map[string]any{"proxmox": map[string]any{"pool": "pc-" + p}, "nodeGroups": g}
+		return map[string]any{
+			"metadata": map[string]any{"name": id, "labels": map[string]any{
+				kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelService: "k8s", kamaji.LabelProject: p}},
+			"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}},
+		}
+	}
 	for _, c := range []struct {
 		name      string
 		seed      func(projectID string)
 		row       *cloud.CloudResource
 		quota     map[string]any
 		to        int
-		flavor    string           // the flavor the edit puts w on; "" = f, the one it is on
-		wantLimit string           // the key the refusal names; "" = the edit passes
-		mds       []map[string]any // the cluster's MachineDeployments on the management cluster
-		wantText  string           // what the refusal must also say; "" = not checked
+		flavor    string                          // the flavor the edit puts w on; "" = f, the one it is on
+		wantLimit string                          // the key the refusal names; "" = the edit passes
+		mds       []map[string]any                // the cluster's MachineDeployments on the management cluster
+		apps      func(p string) []map[string]any // the Applications on the management cluster (this cluster and its siblings)
+		wantText  string                          // what the refusal must also say; "" = not checked
 	}{
 		{name: "the row still says 5 after a scale-down to 1 (5 Machines seen, 1 worker row): 1 + 8 more is over 5 servers",
 			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
@@ -457,11 +486,114 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 		{name: "nor does one with no node group label",
 			seed: leftovers, mds: []map[string]any{object("w", false), relabel(object("gone", false), "proxcloud.io/node-group", "")},
 			row: cluster(5, 5), quota: map[string]any{"servers": 5}, to: 5},
+		// A sibling cluster's requested workers count before their rows exist (#1043): the workers its live values ask
+		// for less the worker rows of it the project holds. Here pc-c-2 asked for 4 workers, none has a row yet, and
+		// this cluster's edit from 1 to 2 is 5 in use + 1 requested.
+		{name: "a sibling's requested workers count before their rows: 1 + 4 asked by pc-c-2, an edit to 2 fits 6",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"servers": 6}, to: 2,
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		{name: "and an edit to 2 is refused at a limit of 5: 5 in use, 1 requested, limit 5",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"servers": 5}, to: 2, wantLimit: "servers",
+			wantText: "5 in use, 1 requested, limit 5",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		// The sibling's worker rows that exist make room: 4 asked, 3 recorded is one more. Its 3 rows are in the
+		// usage already, so 2 + 3 rows and one gap is 6 in use, and an edit from 2 to 3 asks 1 more.
+		{name: "a sibling's recorded workers make room: pc-c-2 asked 4 and has 3 rows, 6 in use + 1 requested fits 7",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 2, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
+			},
+			row: cluster(2, 2), quota: map[string]any{"servers": 7}, to: 3,
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		{name: "and one that is more than its rows is refused at a limit of 6: 6 in use, 1 requested, limit 6",
+			seed: func(p string) {
+				seedWorkers(t, rows, p, "pc-c-1-w", 100, 2, 30)
+				seedWorkers(t, rows, p, "pc-c-2-w", 200, 3, 30)
+			},
+			row: cluster(2, 2), quota: map[string]any{"servers": 6}, to: 3, wantLimit: "servers",
+			wantText: "6 in use, 1 requested, limit 6",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		// The sizes follow the values: vcpus, memory and root disk. 1 worker of f in use, 4 asked by pc-c-2.
+		{name: "a sibling's requested vcpus count: 2 + 8 in use, 2 asked, limit 10",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"vcpus": 10}, to: 2, wantLimit: "vcpus",
+			wantText: "10 in use, 2 requested, limit 10",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		{name: "and its memory: 2048 + 8192 in use, 2048 asked, limit 10240",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"ramMb": 10240}, to: 2, wantLimit: "ramMb",
+			wantText: "10240 in use, 2048 requested, limit 10240",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		{name: "and its disks are counted from the values' root size: 30 + 120 in use, 30 asked, limit 150",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"diskGb": 150}, to: 2, wantLimit: "diskGb",
+			wantText: "150 in use, 30 requested, limit 150",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(4, 2, 2048, 30))}
+			}},
+		// The cluster being edited is not its own sibling: its old values are what the worker rows and prev speak for.
+		{name: "the cluster's own old values are no sibling: an edit from 2 to 3 fits 3 though its own values ask 2",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 2, 30) },
+			row:  cluster(2, 2), quota: map[string]any{"servers": 3}, to: 3,
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-1", appGroup(2, 2, 2048, 30))}
+			}},
+		// An Application of another project runs in another pool and is no sibling.
+		{name: "a cluster of another project is no sibling",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 2, 30) },
+			row:  cluster(2, 2), quota: map[string]any{"servers": 3}, to: 3,
+			apps: func(p string) []map[string]any {
+				other := siblingApp(p, "pc-c-9", appGroup(4, 2, 2048, 30))
+				other["metadata"].(map[string]any)["labels"].(map[string]any)[kamaji.LabelProject] = "p-other"
+				other["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["proxmox"].(map[string]any)["pool"] = "pc-p-other"
+				return []map[string]any{other}
+			}},
+		// An Application on another Proxmox provider bound to the same project runs in another pool: no sibling.
+		{name: "a sibling in another pool of the project is no sibling",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 2, 30) },
+			row:  cluster(2, 2), quota: map[string]any{"servers": 3}, to: 3,
+			apps: func(p string) []map[string]any {
+				other := siblingApp(p, "pc-c-9", appGroup(4, 2, 2048, 30))
+				other["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["proxmox"].(map[string]any)["pool"] = "pc-other"
+				return []map[string]any{other}
+			}},
+		// Two siblings add up: 2 asked each, none recorded, is 4.
+		{name: "two siblings' requests add up: pc-c-2 and pc-c-3 each asked 2, 1 + 4 in use, an edit to 2 fits 6",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"servers": 6}, to: 2,
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(2, 2, 2048, 30)), siblingApp(p, "pc-c-3", appGroup(2, 2, 2048, 30))}
+			}},
+		{name: "...and not a limit of 5",
+			seed: func(p string) { seedWorkers(t, rows, p, "pc-c-1-w", 100, 1, 30) },
+			row:  cluster(1, 1), quota: map[string]any{"servers": 5}, to: 2, wantLimit: "servers",
+			wantText: "5 in use, 1 requested, limit 5",
+			apps: func(p string) []map[string]any {
+				return []map[string]any{siblingApp(p, "pc-c-2", appGroup(2, 2, 2048, 30)), siblingApp(p, "pc-c-3", appGroup(2, 2, 2048, 30))}
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			projectID := fmt.Sprintf("p-%x", md5.Sum([]byte(c.name)))
 			c.seed(projectID)
-			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, mgmt(c.mds...), c.row,
+			var apps []map[string]any
+			if c.apps != nil {
+				apps = c.apps(projectID)
+			}
+			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, mgmtApps(apps, c.mds...), c.row,
 				[]kamaji.NodeGroup{{Name: "w", FlavorID: cmp.Or(c.flavor, "f"), Count: c.to}})
 			if c.wantLimit == "" {
 				if err != nil {

@@ -158,6 +158,15 @@ func (h *Handler) kamajiHydrateGroups(ctx context.Context, compute *externalserv
 //
 // The check by the rows and prev runs first, as it was, so what it refuses keeps its answer. The keys it asked nothing
 // for are checked after it.
+//
+// The workers another cluster of the project on this provider has asked for and no worker row holds yet count in the
+// usage for every create and edit: a worker the values ask for is a request before Cluster API clones it and the sync
+// writes its row. What a sibling asks for is its live values' node groups at the sizes they carry; what it has
+// recorded is its worker rows (kamajiWorkerRows), and the gap is max(0, desired less recorded) per key. A cluster of
+// another project, or in another pool of the project, is no sibling (kamajiSiblingGap). A create and an edit hold
+// kamajiPlaceLock from this check to the Application that records the request, so the next check reads what the one
+// before it asked for. When the values cannot be read, the request fails closed like a failed usage read; with no
+// worker key limited the values are not read.
 func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, clusterID string, groups, prev, kept []kamaji.NodeGroup) error {
 	if d.Shared != nil {
 		return nil
@@ -169,15 +178,41 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 		return err
 	}
 	limits := pveQuotaLimits(proj, compute)
-	if clusterID == "" || len(limits) == 0 {
-		if herr := h.enforcePVEQuota(ctx, proj, compute, want); herr != nil {
+	if clusterID == "" {
+		if !kamajiWorkersLimited(limits) {
+			if herr := h.enforcePVEQuota(ctx, proj, compute, want); herr != nil {
+				return herr
+			}
+			return nil
+		}
+		rows, err := h.cloud.FindAllByProjectID(ctx, proj.ID)
+		if err != nil {
+			return errQuotaUsageUnavailable()
+		}
+		gap, err := h.kamajiSiblingGap(ctx, proj, compute, ks, rows, "")
+		if err != nil {
+			return err
+		}
+		if herr := checkPVEQuota(limits, want, func() (pveQuotaDemand, error) {
+			u, err := h.pveQuotaUsageOf(ctx, proj.ID, compute.ID, rows)
+			return pveUsageWithGap(u, gap), err
+		}, func() (int, error) { return 0, nil }); herr != nil {
 			return herr
 		}
+		return nil
+	}
+	if len(limits) == 0 {
 		return nil
 	}
 	rows, err := h.cloud.FindAllByProjectID(ctx, proj.ID)
 	if err != nil {
 		return errQuotaUsageUnavailable()
+	}
+	var gap pveQuotaDemand
+	if kamajiWorkersLimited(limits) {
+		if gap, err = h.kamajiSiblingGap(ctx, proj, compute, ks, rows, clusterID); err != nil {
+			return err
+		}
 	}
 	mds, err := ks.MachineDeployments(ctx, proj.ID, clusterID)
 	if err != nil {
@@ -209,6 +244,7 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 			if err != nil {
 				return u, err
 			}
+			u = pveUsageWithGap(u, gap)
 			used = &u
 		}
 		return *used, nil
@@ -238,6 +274,67 @@ func (h *Handler) kamajiEnforceQuota(ctx context.Context, proj *Project, compute
 		return herr
 	}
 	return nil
+}
+
+// kamajiWorkersLimited reports whether limits holds a key the workers count against (servers, vcpus, ramMb, diskGb).
+func kamajiWorkersLimited(limits map[string]any) bool {
+	for _, key := range []string{"servers", "vcpus", "ramMb", "diskGb"} {
+		if _, ok := limits[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// pveUsageWithGap adds the workers sibling clusters have asked for and no worker row holds yet to the usage.
+func pveUsageWithGap(u, gap pveQuotaDemand) pveQuotaDemand {
+	u.VCPUs, u.RAMMb, u.Servers, u.DiskGb = u.VCPUs+gap.VCPUs, u.RAMMb+gap.RAMMb, u.Servers+gap.Servers, u.DiskGb+gap.DiskGb
+	return u
+}
+
+// kamajiSiblingGap is what the project's other clusters on this provider have asked for and no worker row holds
+// yet: per key, max(0, what a cluster's live values ask for less its worker rows). self is the cluster being changed
+// ("" at a create), and is not a sibling: its own request is what the caller checks. A cluster of another project, or
+// on another Proxmox provider of the project, runs in another pool and is no sibling.
+func (h *Handler) kamajiSiblingGap(ctx context.Context, proj *Project, compute *externalservice.ExternalService, ks *kamaji.Service, rows []cloud.CloudResource, self string) (pveQuotaDemand, error) {
+	clusters, err := ks.ListClusterValues(ctx)
+	if err != nil {
+		return pveQuotaDemand{}, errQuotaUsageUnavailable()
+	}
+	var gap pveQuotaDemand
+	pool := compute.PoolFor(proj.ID)
+	for _, c := range clusters {
+		if c.ID == self || digAnyStr(c.Values, "proxmox", "pool") != pool {
+			continue
+		}
+		desired := kamajiWorkerValuesDemand(c.Values)
+		recorded := pveUsageOf(kamajiWorkerRows(rows, compute.ID, c.ID, func(string) bool { return false }), compute.ID)
+		gap.Servers += max(0, desired.Servers-recorded.Servers)
+		gap.VCPUs += max(0, desired.VCPUs-recorded.VCPUs)
+		gap.RAMMb += max(0, desired.RAMMb-recorded.RAMMb)
+		gap.DiskGb += max(0, desired.DiskGb-recorded.DiskGb)
+	}
+	return gap, nil
+}
+
+// kamajiWorkerValuesDemand is what a cluster's live chart values ask Proxmox for: its node groups at the size the
+// values carry (what the chart renders machines from).
+func kamajiWorkerValuesDemand(values map[string]any) pveQuotaDemand {
+	var out pveQuotaDemand
+	raw, _ := values["nodeGroups"].([]any)
+	for _, r := range raw {
+		g, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		n := intAny(g["machineCount"])
+		rv, _ := g["machineRootVolume"].(map[string]any)
+		out.Servers += n
+		out.VCPUs += n * intAny(g["machineCores"])
+		out.RAMMb += n * intAny(g["machineMemoryMiB"])
+		out.DiskGb += n * intAny(rv["diskSize"])
+	}
+	return out
 }
 
 // kamajiWorkerRows are the rows the usage counts for a cluster's workers: the SERVER rows named after the cluster's id

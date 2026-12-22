@@ -75,8 +75,9 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	}
 	// Detached like the other PVE write paths: a browser leaving mid-create must not strand tokens.
 	ctx := context.WithoutCancel(r.Context())
-	// One placement at a time per compute provider, held until the Application records this one (kamajiPlaceLock).
-	if compute, cerr := h.kamajiCompute(ctx, proj, ks.Config().Defaults); cerr == nil && kamaji.ChartHasPlacement(ks.Config().ChartVersion) {
+	// One placement and quota check at a time per compute provider, held until the Application records this one
+	// (kamajiPlaceLock): the quota counts the workers the sibling clusters' values ask for and no row holds yet.
+	if compute, cerr := h.kamajiCompute(ctx, proj, ks.Config().Defaults); cerr == nil {
 		release, lerr := h.kamajiPlaceLock(ctx, compute.ID)
 		if lerr != nil {
 			h.fail(w, lerr)
@@ -230,6 +231,14 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
+		// The check reads the siblings' live values for the quota and this cluster's MachineDeployments, so it runs
+		// under the place lock and the values patch that records the edit comes after it (cloud_kamaji_create.go).
+		release, lerr := h.kamajiPlaceLock(r.Context(), compute.ID)
+		if lerr != nil {
+			h.fail(w, lerr)
+			return true
+		}
+		defer release()
 		if err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups); err != nil {
 			h.fail(w, err)
 			return true
@@ -242,12 +251,6 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		release, lerr := h.kamajiPlaceLock(r.Context(), compute.ID)
-		if lerr != nil {
-			h.fail(w, lerr)
-			return true
-		}
-		defer release()
 		placer := h.kamajiPlacer(r.Context(), ks, compute, nil, proj, cr.ExternalID)
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
 			return kamajiSetGroupsValues(values, chartVersion, groups, d, placer)
