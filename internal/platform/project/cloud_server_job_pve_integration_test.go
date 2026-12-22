@@ -3,6 +3,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,10 @@ type buildFake struct {
 	// hold it: false answers it with an error.
 	nodeDown bool
 	gate     func(*http.Request) bool
+	// lose, when set, sees each clone's new vmid under the lock. An answer other than "" is the error the accepted
+	// clone's task ends with before it made anything.
+	lose  func(newid int) string
+	exits map[string]string // UPID → the error its task ended with
 }
 
 var (
@@ -150,7 +155,7 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.tasks[upid] != 0 {
 			say(map[string]any{"status": "running"})
 		} else {
-			say(map[string]any{"status": "stopped", "exitstatus": "OK"})
+			say(map[string]any{"status": "stopped", "exitstatus": cmp.Or(f.exits[upid], "OK")})
 		}
 	case p == "/api2/json/nodes/pve1/qemu/9000/clone" && r.Method == http.MethodPost:
 		id, _ := strconv.Atoi(r.PostForm.Get("newid"))
@@ -159,6 +164,14 @@ func (f *buildFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.clones++
+		if f.lose != nil {
+			if exit := f.lose(id); exit != "" {
+				upid := f.task("qmclone", 9000, false)
+				f.exits = map[string]string{upid: exit}
+				say(upid)
+				return
+			}
+		}
 		f.vms[id] = &buildFakeVM{name: r.PostForm.Get("name"), pool: r.PostForm.Get("pool"), status: "stopped"}
 		if f.hold {
 			f.vms[id].lock = "clone"
@@ -512,7 +525,38 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	}
 	stopD()
 
-	// 3. Killed after the rename again, and the project is disabled before the next process comes: the server it made
+	// 3. Killed while it asks for a fresh vmid, its first one lost to a create of the same name in the same project. The
+	// next process makes this create's server; the one under the lost number is not it.
+	var lost int
+	fake.set(func(f *buildFake) {
+		f.lose = func(newid int) string {
+			if lost != 0 {
+				return ""
+			}
+			lost = newid
+			f.vms[newid] = &buildFakeVM{name: "web-twin", pool: pool, tags: pve.TagManaged, status: "running"}
+			return fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", newid)
+		}
+	})
+	asks := 0
+	frontT := &buildFakeFront{f: fake, gone: make(chan struct{}), dieAfter: func(r *http.Request) bool {
+		if r.URL.Path == "/api2/json/cluster/nextid" {
+			asks++
+		}
+		return asks == 2
+	}}
+	hT, stopT := newProcess(frontT)
+	rowT, reservationT := queue(hT, "web-twin")
+	until("the second vmid", frontT.isDead)
+	stopT()
+	hU, stopU := newProcess(&buildFakeFront{f: fake, gone: make(chan struct{})})
+	done(hU, rowT, reservationT, "web-twin")
+	if got, err := hU.cloud.FindByID(ctx, rowT.ID); err != nil || got.ExternalID == strconv.Itoa(lost) || len(fake.pool(pool)) != 4 {
+		t.Fatalf("the create took vmid %s (%v), pool %+v: want a server of its own next to the other create's %d", got.ExternalID, err, fake.pool(pool), lost)
+	}
+	stopU()
+
+	// 4. Killed after the rename again, and the project is disabled before the next process comes: the server it made
 	// is taken, but not started.
 	frontE := &buildFakeFront{f: fake, gone: make(chan struct{}), dieAfter: func(r *http.Request) bool {
 		return r.Method == http.MethodPost && r.PostForm.Get("name") == "web-3"
@@ -709,6 +753,76 @@ func TestServerCreateJobFailures(t *testing.T) {
 	failed(row, reservation, "cleaned_up", "could not be created")
 	if clones, _ := fake.counts(); clones != 0 {
 		t.Fatalf("%d clones", clones)
+	}
+}
+
+// Two creates asked Proxmox for the next vmid before either had its VM: both clones are accepted under the same number,
+// and the task of the one that comes second ends on the other's lock. That create is made under the next number: its
+// row stays in BUILD until it is the server's, and the other create's VM is left as it is.
+func TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt(t *testing.T) {
+	ctx := context.Background()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1, "p2": 1})
+	fake := &buildFake{vms: map[int]*buildFakeVM{9000: {name: "debian", status: "stopped", template: true}}, tasks: map[string]int{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	runner := &ServerJobRunner{Jobs: jobs, Handler: h, Workers: 1, Poll: 50 * time.Millisecond, Lease: 5 * time.Second, Log: slog.Default()}
+
+	theirs := buildFakeVM{name: pve.NewBuildName(), pool: "pc-p2", lock: "clone", status: "stopped"}
+	var asked []int
+	fake.lose = func(newid int) string {
+		if asked = append(asked, newid); len(asked) > 1 {
+			return ""
+		}
+		vm := theirs
+		fake.vms[newid] = &vm
+		return fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", newid)
+	}
+	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1")
+	var between []any // the row's status each time a vmid is asked for
+	fake.gate = func(r *http.Request) bool {
+		if r.URL.Path == "/api2/json/cluster/nextid" {
+			got, err := h.cloud.FindByID(ctx, row.ID)
+			if err != nil || got == nil {
+				t.Errorf("the row while its server is built: %v", err)
+				return true
+			}
+			between = append(between, got.Data["server"].(map[string]any)["status"])
+		}
+		return true
+	}
+	if did, err := runner.RunOnce(ctx); !did || err != nil {
+		t.Fatalf("run: %v %v", did, err)
+	}
+
+	got, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || got == nil {
+		t.Fatalf("row: %v", err)
+	}
+	if srv := got.Data["server"].(map[string]any); srv["status"] != "ACTIVE" || got.ExternalID != "501" {
+		t.Fatalf("row %s %+v, want the server ACTIVE under vmid 501", got.ExternalID, srv)
+	}
+	if len(asked) != 2 || asked[0] != 500 || asked[1] != 501 || len(between) != 2 || between[1] != "BUILD" {
+		t.Fatalf("clones asked for %v with the row in %v, want 500, then 501 with the row still in BUILD", asked, between)
+	}
+	if vm := fake.pool("pc-p2")[500]; vm != theirs {
+		t.Fatalf("the other create's VM is %+v, was %+v", vm, theirs)
+	}
+	if _, deletes := fake.counts(); deletes != 0 || len(fake.pool("pc-p1")) != 1 {
+		t.Fatalf("%d destroys, pool %+v: want one server and nothing destroyed", deletes, fake.pool("pc-p1"))
+	}
+	// One server, one row to bill, one event, nothing held.
+	if n, _ := db.C("cloudResource").Count(ctx, pgdoc.M{}); n != 1 {
+		t.Fatalf("%d rows, want one", n)
+	}
+	if n, _ := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); n != 0 {
+		t.Fatal("the reservation was not released")
+	}
+	if evs := createEvents(ctx, t, db, "501", 1); len(evs) != 1 || evs[0] != "SUCCESS " {
+		t.Fatalf("create events: %q, want one SUCCESS", evs)
+	}
+	if evs := createEvents(ctx, t, db, row.ExternalID, 0); len(evs) != 0 {
+		t.Fatalf("create events under the build name: %q, want none", evs)
 	}
 }
 

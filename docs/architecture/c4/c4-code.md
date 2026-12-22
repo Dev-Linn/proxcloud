@@ -904,9 +904,13 @@ sequenceDiagram
   J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried); a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
+  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried); a clone refused for a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
   PS->>J: Cloned: Checkpoint the vmid
-  alt clone failed or its wait was lost
+  opt the clone's task ended because another create has the vmid (its lock, or its VM is there), nothing was made
+    PS->>J: Cloned: Checkpoint vmid 0
+    PS->>PVE: after the same wait: NextID and the clone again, within the same 15 minutes
+  end
+  alt clone failed for another reason or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
     PS-->>J: error (VMLeftError while the task is not known to have stopped)
   end

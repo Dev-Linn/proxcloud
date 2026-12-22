@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -248,6 +249,160 @@ func shortCloneBackoff(t *testing.T) {
 	base, most := cloneBackoffBase, cloneBackoffMax
 	cloneBackoffBase, cloneBackoffMax = time.Millisecond, 4*time.Millisecond
 	t.Cleanup(func() { cloneBackoffBase, cloneBackoffMax = base, most })
+}
+
+// takenVMID is every way a clone's task ends because another create has the vmid.
+func takenVMID(vmid int) map[string]string {
+	return map[string]string{
+		"its clone runs":              fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", vmid),
+		"its VM is there":             fmt.Sprintf("VM %d already exists", vmid),
+		"its VM is on another node":   fmt.Sprintf("VM %d already exists on node 'pve2'", vmid),
+		"a container has it":          fmt.Sprintf("CT %d already exists on node 'pve1'", vmid),
+		"its config was just written": fmt.Sprintf("unable to create VM %d: config file already exists", vmid),
+	}
+}
+
+// askedVMIDs is the vmid of every clone asked for. A clone cut by its create's clock may still be served meanwhile.
+type askedVMIDs struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (a *askedVMIDs) list() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.ids)
+}
+
+func (a *askedVMIDs) add(id string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ids = append(a.ids, id)
+	return len(a.ids)
+}
+
+// loseClones makes the tasks of the first n clones of template 9000 end with exit; those clones are asked for under
+// vmid taken. asked records the vmid of every clone.
+func loseClones(routes fakeRoutes, n, taken int, exit string, asked *askedVMIDs) fakeRoutes {
+	const lostUPID = "UPID:pve1:0:0:1:qmclone:9000:u:"
+	const next, path = "GET /api2/json/cluster/nextid", "POST /api2/json/nodes/pve1/qemu/9000/clone"
+	free, clone := routes[next], routes[path]
+	routes[next] = func(w http.ResponseWriter, r *http.Request) {
+		if len(asked.list()) < n {
+			fmt.Fprintf(w, `{"data":"%d"}`, taken)
+			return
+		}
+		free(w, r)
+	}
+	routes[path] = func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if asked.add(r.PostForm.Get("newid")) <= n {
+			fmt.Fprintf(w, `{"data":%q}`, lostUPID)
+			return
+		}
+		clone(w, r)
+	}
+	routes["GET /api2/json/nodes/pve1/tasks/"+lostUPID+"/status"] = say(fmt.Sprintf(`{"data":{"status":"stopped","exitstatus":%q}}`, exit))
+	return routes
+}
+
+// PVE accepts a clone under a vmid another create has just been given too, and only its task finds out. The create is
+// made again under a fresh vmid and destroys nothing.
+func TestCreateServerTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
+	shortCloneBackoff(t)
+	for name, exit := range takenVMID(499) {
+		t.Run(name, func(t *testing.T) {
+			b := &buildCluster{disk: "local-zfs:vm-500-disk-0,size=20G"}
+			var asked askedVMIDs
+			cr, err := b.service(t, loseClones(b.routes(), 1, 499, exit, &asked)).CreateServer(context.Background(), buildReq)
+			if err != nil || cr == nil || cr.ExternalID != "500" {
+				t.Fatalf("create = %+v, %v after clones under %v; want the server under 500", cr, err, asked.list())
+			}
+			if !slices.Equal(asked.list(), []string{"499", "500"}) || b.started != 1 || b.deleted != 0 {
+				t.Fatalf("clones under %v, started %d, deleted %d; want 499 then 500, one start, no destroy", asked.list(), b.started, b.deleted)
+			}
+		})
+	}
+}
+
+// A clone task that ends for any other reason ends the create, one that names a lock or something that exists too.
+func TestCreateServerCloneTaskFailuresThatStayFinal(t *testing.T) {
+	shortCloneBackoff(t)
+	for name, exit := range map[string]string{
+		"a disk that exists, while it copied":  "clone failed: volume 'vm-499-disk-0' already exists",
+		"a storage lock, while it copied":      "clone failed: can't lock file '/var/lock/pve-manager/pve-storage-local-lvm' - got timeout",
+		"the vmid's own lock, while it copied": "clone failed: can't lock file '/var/lock/qemu-server/lock-499.conf' - got timeout",
+		"the template's lock":                  "can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout",
+		"another VM exists":                    "VM 4990 already exists",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := &buildCluster{name: "someone-elses"}
+			var asked askedVMIDs
+			_, err := b.service(t, loseClones(b.routes(), 1, 499, exit, &asked)).CreateServer(context.Background(), buildReq)
+			if err == nil || !strings.Contains(err.Error(), exit) || len(asked.list()) != 1 {
+				t.Fatalf("err = %v after clones under %v; want the task's error after one clone", err, asked.list())
+			}
+		})
+	}
+	// The wait failed, so nobody knows whether the task still runs: no second clone, whatever the answer says.
+	t.Run("a wait that failed", func(t *testing.T) {
+		lostTaskWait = 50 * time.Millisecond
+		t.Cleanup(func() { lostTaskWait = time.Minute })
+		b := &buildCluster{name: "someone-elses"}
+		var asked askedVMIDs
+		routes := loseClones(b.routes(), 1, 499, "", &asked)
+		for k := range routes {
+			if strings.Contains(k, "/tasks/UPID:pve1:0:0:1:qmclone") {
+				routes[k] = func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"can't lock file '/var/lock/qemu-server/lock-499.conf' - got timeout"}`)
+				}
+			}
+		}
+		_, err := b.service(t, routes).CreateServer(context.Background(), buildReq)
+		var left *VMLeftError
+		if !errors.As(err, &left) || left.VMID != 499 || len(asked.list()) != 1 {
+			t.Fatalf("err = %v after clones under %v; want 499 left to the sweep after one clone", err, asked.list())
+		}
+	})
+}
+
+// A job that cannot forget the lost vmid makes no second clone: its record would name another create's VM.
+func TestCreateServerStopsWhenTheLostVMIDCannotBeForgotten(t *testing.T) {
+	shortCloneBackoff(t)
+	b := &buildCluster{}
+	var asked askedVMIDs
+	leaseLost := errors.New("lease lost")
+	req := buildReq
+	req.Cloned = func(_ context.Context, vmid int) error {
+		if vmid == 0 {
+			return leaseLost
+		}
+		return nil
+	}
+	_, err := b.service(t, loseClones(b.routes(), 1, 499, takenVMID(499)["its clone runs"], &asked)).CreateServer(context.Background(), req)
+	if !errors.Is(err, leaseLost) || len(asked.list()) != 1 || b.deleted != 0 {
+		t.Fatalf("err = %v after clones under %v, deleted %d; want the record's error after one clone", err, asked.list(), b.deleted)
+	}
+}
+
+// A vmid that never comes free ends the create with its own clock, and the VM that has the number is left alone.
+func TestCreateServerStopsAskingForAVMIDWithItsClock(t *testing.T) {
+	shortCloneBackoff(t)
+	b := &buildCluster{}
+	var asked askedVMIDs
+	routes := loseClones(b.routes(), 1<<30, 499, takenVMID(499)["its clone runs"], &asked)
+	routes["GET /api2/json/cluster/resources"] = say(`{"data":[{"id":"qemu/499","type":"qemu","vmid":499,"node":"pve1","pool":"tp-p2","name":"someone-elses"}]}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := b.service(t, routes).CreateServer(ctx, buildReq)
+	var left *VMLeftError
+	if err == nil || errors.As(err, &left) || ctx.Err() == nil || len(asked.list()) < 5 {
+		t.Fatalf("err = %v after %d clones, want tries until the clock ran out and nothing left behind", err, len(asked.list()))
+	}
+	if b.deleted != 0 || b.stopped != 0 {
+		t.Fatalf("stopped %d, deleted %d: the VM is another create's", b.stopped, b.deleted)
+	}
 }
 
 // A project whose deletion starts while its create runs: the create is undone before the build gets its name, and

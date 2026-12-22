@@ -1230,10 +1230,19 @@ server behind (`internal/cloud/pve/building.go`):
   are compared in bytes, so a `3584M` disk is grown to a 4 GiB request. A server
   that does not start is still created: it stays, stopped, its row says `SHUTOFF`, and the answer carries
   `data.createWarning`.
-- **The template's clone lock.** Proxmox clones one template at a time; a clone asked for meanwhile is refused with
-  `can't lock file`. A create (and a rebuild's clone) asks again, as it does when another create took its vmid, after
-  a wait that doubles from 0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in
-  step, until the create's 15 minutes run out (`retryClone`). Up to v0.13.0 it asked three times within about 3
+- **A vmid another create took.** Proxmox hands out the lowest free vmid of the whole cluster and reserves nothing, so
+  two creates, of one project or of two, can ask for the same one. The one that comes second is refused at once, or
+  its clone is accepted and the clone's task ends before it made anything: on the lock of that vmid
+  (`can't lock file '/var/lock/qemu-server/lock-<vmid>.conf' - got timeout`), which the first clone holds while it
+  copies the disk, or because the VM is there already (`VM <vmid> already exists`, `CT <vmid> already exists`,
+  `unable to create VM <vmid>: config file already exists`). Either way a create (and a rebuild's clone) asks for a
+  fresh vmid and clones again (`retryClone`, `vmidTaken`), after a wait that doubles from 0.5 s up to 15 s, drawn
+  between half and all of it so a burst of creates does not ask in step. The row stays in `BUILD`. When the create's
+  15 minutes run out first, the row shows `ERROR`, with "The server is busy with another operation. Try again in a
+  moment" when a lock was the last answer. A clone's task that ends for any other reason (`clone failed: ...`, the
+  template's lock) is not tried again.
+- **The template's clone lock.** A clone Proxmox refuses with `can't lock file` is asked for again in the same way,
+  until the create's 15 minutes run out (`retryClone`). Up to v0.13.0 it was asked for three times within about 3
   seconds, so the fourth create of a burst on one template failed while the first clone still copied its disk.
 - **A project that starts its deletion during a create.** The project's gate (deleting, or suspended) is asked once
   at the request and once more just before the build gets its name (`CreateServerReq.StillWanted`). A project that
