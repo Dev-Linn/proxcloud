@@ -692,6 +692,23 @@ downstream (collect, dunning) has anything to act on.
 - **`BillStatementPDF`** — a consumption statement (header, statement dates,
   statement-for block, an items table with subtotal + adjustments + total, and a
   payments table of applied credits). Filename `Bill-<dd.MM.yyyy>.pdf`.
+  The open statement previews the invoice's rounded items, including short sandbox
+  runs grouped by project (see `ScaleUpItems` above). It omits items that round to
+  zero. The provisional total uses full-precision usage. The invoice uses the rounded
+  items, so its total can change even if usage stays the same.
+  - **Open statement only:** **Usage so far minus the rounded items above: this statement only**
+    shows the difference before the subtotal when it exceeds one cent in either direction.
+    A $0.11 server and ten disks at $0.0049 each show $0.11 in items and a $0.05 difference.
+    With no adjustments or tax, the total is $0.16 with no **Rounding** line. Running resources
+    keep accruing usage on their own rows. If each disk reaches $0.10 and the server stays at
+    $0.11, the invoice shows ten disk rows and a $1.11 total.
+  - **Open statements and issued invoices (sent or paid):** **Total after adjustments minus the rounded lines above**
+    shows any gap over one cent after adding the printed adjustments. For example, three discounts
+    of −$1.0045 each print as −$1.00 each. The difference of −$0.0135 prints as −$0.01.
+    On a $100.00 invoice with 9% GST, that −$0.01 contributes to the $105.72 total.
+  - **Open statements and issued invoices (sent or paid):** **Rounding** appears
+    just before the total only for a remaining difference after tax (at most
+    one cent, plus up to half a unit for currencies charged in whole units).
 - **`CollectReceiptPDF`** — a payment receipt for a collect transaction (the
   bill-history "Download" button). Filename `Receipt-<txnId>.pdf`.
 

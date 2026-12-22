@@ -160,6 +160,180 @@ func TestBillStatementPDF_TaxMatchesCharge(t *testing.T) {
 	}
 }
 
+func checkBillCells(t *testing.T, out string, cells ...string) {
+	t.Helper()
+	for _, cell := range cells {
+		var found bool
+		_, out, found = strings.Cut(out, "("+cell+")")
+		if !found {
+			t.Fatalf("missing or out-of-order PDF cell %q", cell)
+		}
+	}
+}
+
+func TestBillStatementPDF_DifferenceLabelsByStatus(t *testing.T) {
+	const usage = "Usage so far minus the rounded items above: this statement only"
+	const adjustments = "Total after adjustments minus the rounded lines above"
+	for _, tc := range []struct {
+		status                       pricing.BillStatus
+		usage, adjustments, rounding string
+	}{
+		{pricing.BillStatusOpen, usage, adjustments, "Rounding"},
+		{pricing.BillStatusSent, "", adjustments, "Rounding"},
+		{pricing.BillStatusPaid, "", adjustments, "Rounding"},
+	} {
+		t.Run(string(tc.status)+"/usage", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			bill.Adjustments = nil
+			for range 10 {
+				bill.Items = append(bill.Items, pricing.BillItem{Name: "Disk", NetAmount: decimal.RequireFromString("0.0049")})
+			}
+			if tc.status != pricing.BillStatusOpen {
+				pricing.ScaleUpItems(bill)
+			}
+			out, _ := renderBill(t, bill, sgIssuer(), nil)
+			if tc.usage != "" {
+				checkBillCells(t, out, tc.usage, "0.05 SGD")
+			} else if strings.Contains(out, usage) || strings.Contains(out, "(0.05 SGD)") {
+				t.Fatal("issued invoice includes a provisional usage difference")
+			}
+		})
+		t.Run(string(tc.status)+"/adjustments", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			discount := decimal.RequireFromString("-1.0045")
+			bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}, {Amount: &discount}, {Amount: &discount}}
+			out, _ := renderBill(t, bill, sgIssuer(), gst9)
+			checkBillCells(t, out, tc.adjustments, "-0.01 SGD", "GST 9%", "8.73 SGD", "105.72 SGD")
+		})
+		t.Run(string(tc.status)+"/rounding", func(t *testing.T) {
+			bill := sampleBill(tc.status)
+			discount := decimal.RequireFromString("-1.004")
+			bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}, {Amount: &discount}}
+			out, _ := renderBill(t, bill, sgIssuer(), gst9)
+			checkBillCells(t, out, "GST 9%", tc.rounding, "-0.01 SGD", "106.81 SGD")
+		})
+	}
+}
+
+func TestBillStatementPDF_OpenShortSandboxes(t *testing.T) {
+	bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
+	for i := range bill.Items {
+		bill.Items[i] = pricing.BillItem{ProjectID: "one", ResourceType: "sandbox", NetAmount: decimal.RequireFromString("0.0049")}
+	}
+	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+	if strings.Contains(out, "(Rounding)") {
+		t.Fatal("10,000 short sandboxes should print 49.00 USD of usage and no rounding")
+	}
+	checkBillCells(t, out, `Sandbox runs below 0.005 each \(10000\)`, "49.00 USD",
+		"Subtotal", "49.00 USD", "GST 9%", "4.41 USD", "Total", "53.41 USD")
+	if len(bill.Items) != 10000 || bill.Items[0].NetAmount.String() != "0.0049" {
+		t.Fatal("rendering changed the open bill")
+	}
+}
+
+func TestBillStatementPDF_SubCentUsageBoundsRounding(t *testing.T) {
+	const label = "Usage so far minus the rounded items above: this statement only"
+	// Functions aren't pooled, and sandbox items at or above half a cent round individually.
+	for _, tc := range []struct{ kind, amount, difference, subtotal, total, invoice string }{
+		{"function", "0.0049", "49.00 USD", "49.00 USD", "53.41 USD", "0.00 USD"},
+		{"sandbox", "0.0051", "-49.00 USD", "51.00 USD", "55.59 USD", "109.00 USD"},
+	} {
+		bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: make([]pricing.BillItem, 10000)}
+		for i := range bill.Items {
+			bill.Items[i] = pricing.BillItem{ResourceType: tc.kind, NetAmount: decimal.RequireFromString(tc.amount)}
+		}
+		out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+		if strings.Contains(out, "(Rounding)") {
+			t.Fatalf("%s per %s: accumulated usage must not appear as Rounding", tc.amount, tc.kind)
+		}
+		checkBillCells(t, out, label, tc.difference, "Subtotal", tc.subtotal, "Total", tc.total)
+
+		pricing.ScaleUpItems(bill)
+		bill.Status = pricing.BillStatusSent
+		out, _ = renderBill(t, bill, IssuerInfo{}, gst9)
+		if strings.Contains(out, label) {
+			t.Fatal("the provisional usage difference must disappear at issue")
+		}
+		checkBillCells(t, out, "Total", tc.invoice)
+	}
+}
+
+func TestBillStatementPDF_SubCentAdjustmentsBoundRounding(t *testing.T) {
+	bill := sampleBill(pricing.BillStatusSent)
+	discount := decimal.RequireFromString("-0.0049")
+	bill.Adjustments = make([]pricing.BillAdjustment, 100)
+	for i := range bill.Adjustments {
+		bill.Adjustments[i].Amount = &discount
+	}
+	out, _ := renderBill(t, bill, IssuerInfo{}, gst9)
+	checkBillCells(t, out, "Subtotal", "100.00 SGD", "Total after adjustments minus the rounded lines above", "-0.49 SGD",
+		"GST 9%", "8.96 SGD", "Total", "108.47 SGD")
+	if strings.Contains(out, "(Rounding)") {
+		t.Fatal("the discounts add up to exactly 49 cents")
+	}
+}
+
+func TestBillStatementPDF_RoundingLimit(t *testing.T) {
+	// The largest remaining difference is one cent, plus at most half a unit
+	// when the currency rounds the charge to whole units.
+	bill := &pricing.Bill{Status: pricing.BillStatusOpen, Items: []pricing.BillItem{
+		{NetAmount: decimal.RequireFromString("1.494")},
+		{NetAmount: decimal.RequireFromString("0.003")},
+		{NetAmount: decimal.RequireFromString("0.003")},
+	}}
+	for currency, limit := range map[string]string{"USD": "0.01", "JPY": "0.51"} {
+		bill.InvoiceCurrency = currency
+		out, _ := renderBill(t, bill, IssuerInfo{}, nil)
+		checkBillCells(t, out, "Rounding", limit+" "+currency)
+	}
+}
+
+func TestBillStatementPDF_OpenRounding(t *testing.T) {
+	bill := &pricing.Bill{Status: pricing.BillStatusOpen, InvoiceCurrency: "USD", Items: []pricing.BillItem{
+		{Name: "Server", NetAmount: decimal.RequireFromString("0.012")},
+		{Name: "Disk", NetAmount: decimal.RequireFromString("0.004")},
+		{Name: "Snapshot", NetAmount: decimal.RequireFromString("0.004")},
+	}}
+	out, _ := renderBill(t, bill, IssuerInfo{}, nil)
+	// The displayed items add up to one cent, but the provisional total is two.
+	if strings.Count(out, "(Rounding)") != 1 {
+		t.Fatal("want one Rounding line between 0.01 USD of displayed items and the 0.02 USD total")
+	}
+	checkBillCells(t, out, "Server", "0.01 USD",
+		"Subtotal", "0.01 USD", "Rounding", "0.01 USD", "Total", "0.02 USD")
+}
+
+func TestBillStatementPDF_NoRoundingWhenLinesAgree(t *testing.T) {
+	bill := sampleBill(pricing.BillStatusPaid)
+	bill.Adjustments = nil
+	out, _ := renderBill(t, bill, sgIssuer(), nil)
+	if strings.Contains(out, "Rounding") {
+		t.Fatal("unexpected Rounding line for an exact invoice")
+	}
+}
+
+func TestBillStatementPDF_NegativeItemIsNotRounding(t *testing.T) {
+	bill := sampleBill(pricing.BillStatusSent)
+	bill.Items[1] = pricing.BillItem{Name: "Correction", NetAmount: decimal.NewFromInt(-2)}
+	out, _ := renderBill(t, bill, sgIssuer(), nil)
+	if !strings.Contains(out, "Correction") || !strings.Contains(out, "-2.00 SGD") || strings.Contains(out, "Rounding") {
+		t.Fatal("the exact -2.00 SGD item must appear under its own name, not as rounding")
+	}
+}
+
+func TestBillStatementPDF_IssuedRounding(t *testing.T) {
+	bill := sampleBill(pricing.BillStatusSent)
+	discount := decimal.RequireFromString("-1.004")
+	bill.Adjustments = []pricing.BillAdjustment{{Amount: &discount}, {Amount: &discount}}
+	out, _ := renderBill(t, bill, sgIssuer(), gst9)
+	// 97.992 plus 9% GST rounds to 106.81. The printed discounts and tax give 106.82.
+	checkBillCells(t, out, "100.00 SGD", "-1.00 SGD", "-1.00 SGD", "GST 9%", "8.82 SGD",
+		"Rounding", "-0.01 SGD", "106.81 SGD")
+	if bill.Items[0].NetAmount.String() != "100" || bill.Adjustments[0].Amount.String() != "-1.004" {
+		t.Error("rendering changed issued amounts")
+	}
+}
+
 func TestBillStatementPDF_OpenIsStatement(t *testing.T) {
 	out, name := renderBill(t, sampleBill(pricing.BillStatusOpen), sgIssuer(), gst9)
 	if name != "Bill-01.08.2026.pdf" {
