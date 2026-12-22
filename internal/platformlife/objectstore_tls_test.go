@@ -155,12 +155,12 @@ func TestValidateObjectStoreTLS(t *testing.T) {
 	}
 }
 
-// Only the tls sub-object may change on an enabled store block; every other diff stays ErrObjectStorePreserved.
+// Only the tls sub-object may change on the block of a store a run built; every other diff stays ErrObjectStorePreserved.
 func TestObjectStorePreserveAllowsOnlyTLSChange(t *testing.T) {
 	stored := &ObjectStoreSpec{Enabled: true, TenantSizeGiB: 100, InternalCapacityGiB: 50, Host: "s3.example.invalid", GatewayIP: "10.200.200.205", PathStyle: true}
 	next := &Spec{ObjectStore: stored.clone()}
 	next.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSACMEDnsCF, ACMEEmail: "ops@example.org"}
-	if err := next.PreserveObjectStore(&Spec{ObjectStore: stored}, false); err != nil {
+	if err := next.PreserveObjectStore(&Spec{ObjectStore: stored}, built, false); err != nil {
 		t.Fatalf("tls-only change refused: %v", err)
 	}
 	if next.ObjectStore.TLS == nil || next.ObjectStore.TLS.Mode != StoreTLSACMEDnsCF {
@@ -177,13 +177,13 @@ func TestObjectStorePreserveAllowsOnlyTLSChange(t *testing.T) {
 		req := &Spec{ObjectStore: stored.clone()}
 		req.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSUpload}
 		edit(req.ObjectStore)
-		if err := req.PreserveObjectStore(&Spec{ObjectStore: stored}, false); !errors.Is(err, ErrObjectStorePreserved) {
+		if err := req.PreserveObjectStore(&Spec{ObjectStore: stored}, built, false); !errors.Is(err, ErrObjectStorePreserved) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	req := &Spec{ObjectStore: stored.clone()}
 	req.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSInternal}
-	if err := req.PreserveObjectStore(&Spec{ObjectStore: stored}, false); err != nil {
+	if err := req.PreserveObjectStore(&Spec{ObjectStore: stored}, built, false); err != nil {
 		t.Fatalf("internal tls: %v", err)
 	}
 }

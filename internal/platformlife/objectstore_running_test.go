@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // storeRecords are the records a run can leave of the store pair, one at a time and as a completed pair leaves them.
@@ -365,6 +366,10 @@ func TestStoreClaimsBesideNonCSIVolumes(t *testing.T) {
 					pv["metadata"].(map[string]any)["annotations"] = map[string]any{"volume.beta.kubernetes.io/storage-class": tc.annotation}
 				}
 				x, wl, p := storeClaimsFixture(t, pv)
+				row := checkMap(Preflight{Installation: x.in, Workload: wl}.objectStoreChecks(t.Context(), x.bom, x.in))["object-store-claims"]
+				if (row.Status == CheckOK) != tc.free || !tc.free && (row.Status != CheckFail || !strings.Contains(row.Message, "pvc-x")) {
+					t.Errorf("the Check does not predict it: %+v", row)
+				}
 				err := x.storeClaimsStep(t.Context(), wl)
 				_, in, _ := p.state.snapshot()
 				var se *stageErr
@@ -414,5 +419,110 @@ func TestPlanShowsTheFirstEnable(t *testing.T) {
 	in.Status.Components, in.Status.Volumes, in.Status.StoreClaims, in.Spec.ObjectStore = nil, nil, nil, nil
 	if c := row(in); c != nil {
 		t.Errorf("no store asked for: %+v", c)
+	}
+}
+
+// The Check row object-store-claims says what the claim step would, writes nothing, is there only before the first
+// enable, and is never ok on volumes nobody read: a failure once the platform is installed, a warning before that.
+func TestStoreClaimsCheckRow(t *testing.T) {
+	left := map[string]any{"metadata": map[string]any{"name": "objectstore-data", "namespace": "store-green", "uid": "u-left", "resourceVersion": "rv-1"}}
+	for name, tc := range map[string]struct {
+		edit      func(*Installation, *platform)
+		installed bool
+		noAPI     bool
+		status    string // "" = no row
+		says      string
+	}{
+		"nothing of a store": {status: CheckOK},
+		"a left claim": {edit: func(_ *Installation, p *platform) {
+			p.wl.put(recoveryTenantClaims, map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaimList", "metadata": map[string]any{"resourceVersion": "rv-1"}, "items": []any{left}})
+		}, status: CheckFail, says: "claim store-green/objectstore-data"},
+		"another boot storage":           {edit: func(in *Installation, _ *platform) { in.Spec.Storage.Boot = "other" }, status: CheckFail, says: "boot storage other"},
+		"unread, installed":              {edit: func(_ *Installation, p *platform) { p.wl.drop(recoveryVolumes) }, installed: true, status: CheckFail, says: "not established"},
+		"unread, a first install":        {edit: func(_ *Installation, p *platform) { p.wl.drop(recoveryClass) }, status: CheckWarn, says: "not established"},
+		"no connection, installed":       {noAPI: true, installed: true, status: CheckFail, says: "not established"},
+		"no connection, a first install": {noAPI: true},
+		"off":                            {edit: func(in *Installation, _ *platform) { in.Spec.ObjectStore.Enabled = false }, installed: true},
+		"a journal":                      {edit: func(in *Installation, _ *platform) { in.Status.StoreClaims = &StoreClaimJournal{} }, installed: true},
+		"a journal, no connection":       {edit: func(in *Installation, _ *platform) { in.Status.StoreClaims = &StoreClaimJournal{} }, noAPI: true, installed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: storeRunFixture(t)})
+			x, wl, p := storeClaimsFixture(t, storeTestVolume("etcd", "kamaji-system"), storeTestVolume("db", "pc-db-p1"))
+			if tc.edit != nil {
+				tc.edit(x.in, p)
+			}
+			x.in.Status.BOM = nil
+			if tc.installed {
+				x.in.Status.BOM = &BOMRef{Release: "x"}
+			}
+			if tc.noAPI {
+				wl = nil
+			}
+			writes := p.wl.writeCount()
+			rows := Preflight{Installation: x.in, Workload: wl}.objectStoreChecks(t.Context(), x.bom, x.in)
+			row, has := checkMap(rows)["object-store-claims"]
+			if has != (tc.status != "") || row.Status != tc.status || !strings.Contains(row.Message, tc.says) {
+				t.Errorf("row %v %+v", has, row)
+			}
+			if i := slices.IndexFunc(rows, func(c Check) bool { return c.ID == "object-store-claims" }); i > 0 && rows[i-1].ID != "object-store-address" {
+				t.Errorf("the row stands after %s", rows[i-1].ID)
+			}
+			if p.wl.writeCount() != writes {
+				t.Errorf("the Check wrote: %v", p.wl.writes)
+			}
+		})
+	}
+}
+
+// The whole Check of a set-up site with the pair saved and not built: a left store volume alone turns it to not ok, the
+// volumes of others do not.
+func TestPreflightDecidesOnStoreVolumes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ns     string
+		failed []string
+	}{"others' volumes": {"pc-db-p1", nil}, "a store's volume": {"store-blue", []string{"object-store-claims"}}} {
+		t.Run(name, func(t *testing.T) {
+			b := storeRunFixture(t)
+			overrideCurrent(t, Embedded{SHA256: "store-bom", BOM: b})
+			_, wl, _ := storeClaimsFixture(t, storeTestVolume("etcd", "kamaji-system"), storeTestVolume("x", tc.ns))
+			in := storeRunInstallation(t)
+			in.Spec.Storage.Import = "local"
+			for i := range in.Spec.Clusters[0].NodeGroups {
+				in.Spec.Clusters[0].NodeGroups[i].Nodes = []string{"pve1"}
+			}
+			grant := func(checks []pve.PrivCheck) map[string][]string {
+				out := map[string][]string{}
+				for _, c := range checks {
+					out[c.Path] = append(out[c.Path], c.Privs...)
+				}
+				return out
+			}
+			f := &preflightPVE{
+				perms: map[string]map[string][]string{
+					pve.CAPITokenID:            grant(pve.CAPIPrivileges(in.Spec.Storage.Boot, in.Spec.Storage.ISO)),
+					pve.CSITokenID:             grant(pve.CSIPrivileges(in.Spec.Storage.Boot)),
+					pve.DefaultPlatformTokenID: grant(pve.KubeMintPrivileges(nil, nil)),
+				},
+				extra: map[string]string{"/nodes/pve1/storage": `[{"storage":"local-lvm","type":"lvmthin","content":"images","active":1,"enabled":1,"total":4000000000000,"used":0,"avail":4000000000000}]`},
+			}
+			srv := httptest.NewServer(http.HandlerFunc(f.serve))
+			t.Cleanup(srv.Close)
+			checks := Preflight{
+				Installation: in, Site: Site{CIDRPool: "10.100.0.0/16", Blocked: []string{"10.200.200.0/25"}}, Workload: wl,
+				Portal: &pve.Service{C: f.client(t, srv.URL, pve.DefaultPlatformTokenID), ServiceID: "svc-pve"},
+				CAPI:   f.client(t, srv.URL, pve.CAPITokenID), CSI: f.client(t, srv.URL, pve.CSITokenID),
+				TemplateUpdatesVM: true, GitHub: true,
+			}.Run(t.Context())
+			var failed []string
+			for _, c := range checks {
+				if c.Status == CheckFail {
+					failed = append(failed, c.ID)
+				}
+			}
+			if !slices.Equal(failed, tc.failed) || OK(checks) != (tc.failed == nil) {
+				t.Errorf("failed %v, want %v: %+v", failed, tc.failed, checks)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package platformlife
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -108,9 +109,9 @@ func TestObjectStorePreserveSettings(t *testing.T) {
 	off.Enabled = false
 	for _, prev := range []*ObjectStoreSpec{nil, {}, &off, &on} {
 		stored := Spec{ObjectStore: prev}
-		for _, req := range []*ObjectStoreSpec{nil, prev} {
-			s := Spec{ObjectStore: req}
-			if err := s.PreserveObjectStore(&stored, false); err != nil || !reflect.DeepEqual(s.ObjectStore, prev) || (prev != nil && s.ObjectStore == prev) {
+		for _, heldBy := range [][]string{nil, built} {
+			s := Spec{ObjectStore: prev}
+			if err := s.PreserveObjectStore(&stored, heldBy, false); err != nil || !reflect.DeepEqual(s.ObjectStore, prev) || (prev != nil && s.ObjectStore == prev) {
 				t.Fatal("settings changed or aliased on PUT", err)
 			}
 			for _, preset := range []string{PresetHomelab, PresetStandard, PresetCustom} {
@@ -131,5 +132,78 @@ func TestObjectStorePreserveSettings(t *testing.T) {
 				t.Fatal("legacy plan changed", err)
 			}
 		}
+	}
+}
+
+// StoreHeldBy decides whether a saved block can be taken back: any one record of a store, a run that reached the claim
+// step (its sealed root credentials) or the provider holds it; an installed platform alone does not.
+func TestStoreHeldBy(t *testing.T) {
+	in := storeRunInstallation(t)
+	in.Status.BOM = &BOMRef{Release: "x"}
+	in.Status.Components = []ComponentStatus{{Name: "cilium", Cluster: ClusterWorkload}}
+	in.Status.Volumes = []Volume{{Component: "kamaji-etcd", PVC: "kamaji-system/data"}}
+	in.Status.Providers = &ProviderIDs{Kubernetes: "svc-k8s"}
+	free := in.Status
+	if got := in.StoreHeldBy(&Secrets{K3sToken: "x"}); len(got) != 0 {
+		t.Fatalf("a platform without a store: %v", got)
+	}
+	records := storeRecords()
+	delete(records, "completed pair")
+	records["empty claim journal"] = func(st *Status) { st.StoreClaims = &StoreClaimJournal{} }
+	records["provider"] = func(st *Status) { st.Providers = &ProviderIDs{ObjectStorage: "svc-s3"} }
+	for name, record := range records {
+		in.Status = free
+		record(&in.Status)
+		if got := in.StoreHeldBy(nil); len(got) != 1 {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	in.Status = free
+	if got := in.StoreHeldBy(&Secrets{StoreRoots: &StoreRoots{}}); len(got) != 1 {
+		t.Errorf("a run that reached the claim step: %v", got)
+	}
+}
+
+// A block no run built is taken back by leaving it out or by a disabled one, without the approval; it can be changed,
+// and switched on again after it was disabled.
+func TestTakeBackNeverBuiltStore(t *testing.T) {
+	on := storeRunInstallation(t).Spec.ObjectStore
+	moved := on.clone()
+	moved.GatewayIP, moved.TenantSizeGiB = "10.200.200.206", 1
+	for name, tc := range map[string]struct{ stored, request, want *ObjectStoreSpec }{
+		"left out":                 {on, nil, nil},
+		"disabled":                 {on, &ObjectStoreSpec{}, &ObjectStoreSpec{}},
+		"disabled with its values": {on, &ObjectStoreSpec{TenantSizeGiB: 100}, &ObjectStoreSpec{}},
+		"disabled one left out":    {&ObjectStoreSpec{}, nil, nil},
+		"changed":                  {on, moved, moved},
+		"enabled again":            {&ObjectStoreSpec{}, on, on},
+	} {
+		s := Spec{ObjectStore: tc.request.clone()}
+		if err := s.PreserveObjectStore(&Spec{ObjectStore: tc.stored}, nil, false); err != nil || !reflect.DeepEqual(s.ObjectStore, tc.want) {
+			t.Errorf("%s: %v %+v", name, err, s.ObjectStore)
+		}
+		if name == "left out" || name == "disabled one left out" {
+			continue // refused over a built store: TestPreserveObjectStoreApproval
+		}
+		s = Spec{ObjectStore: tc.request.clone()}
+		if err := s.PreserveObjectStore(&Spec{ObjectStore: tc.stored}, built, false); !errors.Is(err, ErrObjectStorePreserved) || !strings.Contains(err.Error(), built[0]) {
+			t.Errorf("%s over a built store: %v", name, err)
+		}
+	}
+}
+
+// The credentials StoreHeldBy reads are sealed before the claim step: a run that is refused there without a journal
+// leaves them.
+func TestClaimStepLeavesTheHold(t *testing.T) {
+	p, _ := storeClaimRecoveryFixture(t)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Status.StoreBootstrapDone = false })
+	if _, in, sec := p.state.snapshot(); len(in.StoreHeldBy(sec)) != 0 {
+		t.Fatalf("held before the stage: %v", in.StoreHeldBy(sec))
+	}
+	p.wl.put(recoveryVolumes+"/pvc-left", storeTestVolume("left", "")) // of nobody, so no store volume is recorded
+	end := p.until(30)
+	_, in, sec := p.state.snapshot()
+	if held := in.StoreHeldBy(sec); end != "fail:"+CodeObjectStorePreserved || in.Status.StoreClaims != nil || len(held) != 1 || !strings.Contains(held[0], "root credentials") {
+		t.Fatalf("end %s, journal %+v, held by %v", end, in.Status.StoreClaims, held)
 	}
 }

@@ -24,7 +24,7 @@ export type Spec = {
   // Optional: where sandboxes run (internal/platformlife/sandbox.go). A spec without it keeps what is stored; "off"
   // switches them off. Offered only by a release whose BOM has the sandbox chart (bomOffersSandboxes).
   sandbox?: SandboxSpec
-  objectStore?: ManagedS3Spec // omitted on PUT when the S3 form is unchanged: the server keeps its saved pair
+  objectStore?: ManagedS3Spec // sent back as stored when the S3 form is unchanged: a PUT without it takes the block back
   // Database engines beyond PostgreSQL (internal/platformlife/databases.go). The form has no control: a save sends it back as stored.
   databases?: { engines?: string[] }
 }
@@ -84,6 +84,8 @@ export type Installation = {
   // The operator's stored certificates by use ("sandbox": sandbox-proxy's with tls.mode secret; "s3-gateway": the
   // gateway's with spec.objectStore.tls.mode upload): what each says, never its key.
   certificates?: Record<string, OperatorCertificate>
+  // What keeps the saved objectStore block from being taken back or changed; absent while no run built a store.
+  objectStoreHeldBy?: string[]
   // Whether a Cloudflare API token is stored for the gateway's ACME solver (never its value).
   storeAcme?: { provider: string; stored: boolean }
   // In the answer of a save only: what the save wrote into the provider's network settings.
@@ -113,7 +115,7 @@ export const bomOffersStore = (bom?: BOM) => !!bom?.components.some((c) => c.fea
 export const storeReason = (installation?: Installation, plan?: Plan, installedBom?: BOM) =>
   storeBlocked(plan) ? STORE_ACTION
     : installation?.status.bom && installation.spec.objectStore?.enabled && installedBom && !bomOffersStore(installedBom)
-      ? `The saved settings enable object storage, and the platform runs release ${installedBom.release}, which has none: the server's check (row object-store) fails every apply and upgrade. No store was built. docs/managed-object-storage.md, “Enabled too early”, says what to do.`
+      ? `The saved settings enable object storage, and the platform runs release ${installedBom.release}, which has none: the server's check (row object-store) fails every apply and upgrade. No store was built: switch the stores off in step 1 and save, upgrade the platform in step 4, then enable them again.`
       : ""
 
 export type Check = { id: string; status: "ok" | "warn" | "fail"; message: string }
@@ -236,7 +238,7 @@ export type Form = {
   attach: Attach | "" // "": not chosen yet; the settings step shows the default for the site
   argoAddress: string; argoSources: string // both empty: the platform cluster's ArgoCD gets no address
   sandbox: SandboxForm
-  s3: ManagedS3Form // spec.objectStore; saved only when the operator changed it (see s3Changed)
+  s3: ManagedS3Form // spec.objectStore; sent as stored unless the operator changed it (see s3Changed)
 }
 // What an uploaded certificate says (pve.LBCertificate): PUT /admin/platform/installations/{id}/certificates/{use}.
 export type OperatorCertificate = {
@@ -381,23 +383,23 @@ const machineForm = (m: { cores: number; memoryMiB: number; diskGiB: number }): 
 
 // What the form sends. The API fills the rest (seed mode and pool, cluster name and roles, node image mode); prev
 // keeps the values of a stored spec the form does not show.
-// s3Changed: the managed S3 form differs from what the installation stores. An untouched form sends no
-// objectStore at all, so saving other settings never writes (or disturbs) the stored pair.
+// s3Changed: the managed S3 form differs from what the installation stores. An untouched form sends
+// the stored block as it is, so saving other settings never changes the stored pair.
 export function s3Changed(f: Form, prev?: Spec): boolean {
   return JSON.stringify(f.s3) !== JSON.stringify(specToManagedS3Form(prev?.objectStore))
 }
 
-export function formToSpec(f: Form, prev?: Spec, site = ""): Spec {
+// s3Free: no run built the stored S3 pair (validateManagedS3), so switching it off sends no block, which takes it back.
+export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false): Spec {
   const mtu = f.mtu.trim() ? num(f.mtu) : undefined
   // The mode is sent only when routed, and the tag only with a bridge: a spec stored before either field stays as it is.
   const routed = f.networkMode === "routed"
   const vlan = !routed && f.vlan.trim() ? num(f.vlan) : undefined
-  // Omit the whole block the form did not touch (also fields unknown to this console), so the server keeps its
-  // saved pair. When the S3 form was changed, send the spec it maps to (managedS3FormToSpec).
-  const writable = { ...prev }
-  delete writable.objectStore
+  // An S3 form that was not touched sends the stored block as it is (also fields unknown to this console). When it was
+  // changed, send the spec it maps to (managedS3FormToSpec); undefined sends no key, which takes the block back.
+  const objectStore = s3Changed(f, prev) ? managedS3FormToSpec(f.s3, site, s3Free) : prev?.objectStore
   return {
-    ...writable,
+    ...prev,
     pveApiUrl: f.pveApiUrl.trim(),
     storage: { boot: f.boot.trim(), iso: f.iso.trim(), import: f.import.trim() },
     network: { ...(routed ? { mode: "routed" } : {}), bridge: f.bridge.trim(), ...(vlan ? { vlan } : {}), prefix: f.prefix.trim(), gateway: f.gateway.trim(), dns: words(f.dns), ...(mtu ? { mtu } : {}) },
@@ -414,9 +416,7 @@ export function formToSpec(f: Form, prev?: Spec, site = ""): Spec {
     // Both empty clears the block (JSON drops the key), also one a stored spec had.
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
     sandbox: sandboxSpec(f.sandbox),
-    // Only a changed S3 form is sent: an untouched one leaves the stored pair to the server (and unknown fields too).
-    // An invalid form gives undefined: send no key rather than a null the server reads as "keep".
-    ...(s3Changed(f, prev) && managedS3FormToSpec(f.s3, site) ? { objectStore: managedS3FormToSpec(f.s3, site) } : {}),
+    objectStore,
   }
 }
 
@@ -752,6 +752,7 @@ const CHECK_ACTION: Record<string, string> = {
   placement: "Every node used needs the import store and the boot store. Change the nodes or the stores in step 1.",
   capacity: "A node has less memory than the settings place on it, counted with the one more machine an update of the control plane makes. In step 1 use smaller or fewer machines, one control plane machine in place of three, or other nodes; or free memory on the node in Proxmox (a stopped VM counts with its configured memory). Then save and press Check.",
   "object-store": "The installed release has no object storage: the page's section Managed S3 records says what to do.",
+  "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
   images: "A platform image is blocked. For a new installation, install a newer ProxCloud release. An installed platform stays on its release's images: no release changes them yet.",
 }
 export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Read the message, correct it, then press Check."

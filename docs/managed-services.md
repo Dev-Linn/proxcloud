@@ -1901,7 +1901,9 @@ Three pieces are in this build:
   anything is recorded of a store (an enabled pair a run completed included), is refused with `409 object_store_preserved` unless the operator confirms with `deleteData: "delete the
   data"` (`DeleteDataApproval`, any other value `400 invalid_delete_data`), after a backup of their own. On a save of
   an installation whose stored block is enabled, `deleteData` turns it off to a bare `{"enabled":false}` block and
-  nothing else: an approval never enables, resizes or otherwise changes a pair. On a run start (`POST …/runs`,
+  nothing else: an approval never enables, resizes or otherwise changes a pair. A saved block that no run built needs
+  no approval: a save takes it back or changes it
+  ([managed-object-storage.md](managed-object-storage.md#what-an-operator-enables)). On a run start (`POST …/runs`,
   recorded as `deleteData` on the run and in the audit entry), `deleteData` lets a Remove, or an apply whose
   settings no longer enable the store block, go past the refusal:
   - a Remove deletes the recorded store volumes with the CSI token, like every recorded volume;
@@ -1974,11 +1976,13 @@ The chart's `cert-reload` sidecar runs the same digest-pinned HAProxy image (che
 `sleep`, `pidof`, `kill`), shares the process namespace and mounts, checksums `server.pem`, `server.pem.key` and
 `haproxy.cfg` every 30 s and sends `SIGUSR2` to the HAProxy master process (master-worker mode `-W`) on a change, so
 a cert-manager renewal or an operator upload is picked up without a restart. A mode change is allowed on an enabled
-store block (only the `tls` sub-object may change; every other field diff remains `object_store_preserved`): the
+store block (once a run built the stores only the `tls` sub-object may change; every other field diff is
+`object_store_preserved`): the
 plan has an `object-store-tls` row `old mode → new mode`; returning to `internal` after another mode mints a new CA,
 so clients that pinned the old one must re-import it. The `object-store-tls` Check row reports the mode and state
 (warn-only, like `certificates`), and `object-store-tls-acme` in acme mode shows a solver failure's reason and
-message verbatim. The Check rows report both stores
+message verbatim. The Check rows report that nothing is in the way of
+the stores' claims before the first enable (`object-store-claims`), both stores
 Ready, that the admin sources overlap no tenant, sandbox or public network, whether the portal reached the admin frontend with the root credential, the
 system nodes' free space (omitted once the run recorded store inventory), and a warning that there is no copy
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares

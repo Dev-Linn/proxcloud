@@ -28,8 +28,10 @@ function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode
   )
 }
 
-export function ManagedS3Settings({ value, onChange, site, tooEarly, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
   value: ManagedS3Form; onChange: (v: ManagedS3Form) => void; site: string; problems?: S3Problem[]; readOnly?: boolean
+  // free: no run built the stored pair, so it can be switched off and changed; else heldBy is what the server says holds it.
+  free?: boolean; heldBy?: string[]
   tooEarly?: string // why the stores cannot be switched on yet: the installed release has none
   // The stored certificate for s3-gateway (what it says, never its key), the recorded internal CA sum and whether a
   // Cloudflare token is stored. None of them are form state: token and certificate upload are separate write-only
@@ -39,9 +41,10 @@ export function ManagedS3Settings({ value, onChange, site, tooEarly, problems = 
 }) {
   const set = (p: Partial<ManagedS3Form>) => onChange({ ...value, ...p })
   const host = site.trim() ? s3Host(site) : "s3.<site>"
-  // An enabled pair that is stored cannot be switched off here, and no box can stand in for the approval it needs.
-  const locked = value.stored?.enabled === true
-  const hint = locked ? SWITCH_OFF_LOCKED : value.enabled ? undefined : tooEarly
+  // A stored pair that a run built, or may have, cannot be switched off here, and no box can stand in for the approval
+  // it needs. One that no run built (free) can.
+  const locked = value.stored?.enabled === true && !free
+  const hint = locked ? [SWITCH_OFF_LOCKED, heldBy?.length ? `Recorded: ${heldBy.join("; ")}.` : ""].filter(Boolean).join(" ") : value.enabled ? undefined : tooEarly
   const enabledProblem = problems.find((p) => p.field === "s3-enabled")
   const siteProblem = problems.find((p) => p.field === "s3-site")
   const describedBy = [hint ? "s3-enabled-hint" : "", enabledProblem ? "s3-enabled-error" : ""].filter(Boolean).join(" ") || undefined

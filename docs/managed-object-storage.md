@@ -25,7 +25,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `tenantSizeGiB` | Size of the tenant store's data claim, 1 to 65536 GiB. Holds the customers' buckets and objects; not a place for backups. |
 | `internalCapacityGiB` | Size of the internal store's data claim, 1 to 65536 GiB, explicit (no default). Holds the platform's own buckets. |
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
-| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool, held by nothing else: it cannot be changed on an enabled block. A save refuses ArgoCD's and sandbox-proxy's address. The Check row `object-store-address` fails while another LoadBalancer Service of the platform cluster has it, and a run stops before it creates the stores. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
+| `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool, held by nothing else: it cannot be changed once a run built the stores. A save refuses ArgoCD's and sandbox-proxy's address. The Check row `object-store-address` fails while another LoadBalancer Service of the platform cluster has it, and a run stops before it creates the stores. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
 | `host` | `s3.<site domain>`, path-style. DNS must point it at `gatewayIP`, both for tenants and for the portal: the portal calls the admin ports by this name (`https://s3.<site>:9443` and `:9444`), so the resolver of the host that runs the ProxCloud API must answer it too. |
 | `pathStyle` | Must be `true` in this release. |
@@ -38,8 +38,17 @@ also when a save enables a block on an installation that had none. An otherwise 
 fields or only `tls` can retain invalid claim settings from an earlier release. The console may block submission
 when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
 
-An enabled block keeps its settings: a save may change only `tls`, and every other diff answers `409
-object_store_preserved`. Sizes cannot be changed or shrunk on an enabled pair. Switching the block off is a
+**Before a run built the stores** the saved block is only a setting: a save may change every field, switch it off with
+`{"enabled": false}`, or take it back by leaving `spec.objectStore` out, without an approval, and enable it again
+later. It counts as built once anything shows that a run built a store, or may have: a claim journal (even an empty
+one), a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
+provider, or the stores' root credentials, which a run seals when it reaches the stage that creates the stores
+(`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove takes
+the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
+
+**A built block keeps its settings**: a save may change only `tls`, and every other diff answers `409
+object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.
+Sizes cannot be changed or shrunk on a built pair. Switching the block off is a
 separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
 ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 
@@ -250,7 +259,7 @@ host storage.
   transfer; the admin paths and ambiguous paths (dot segments, encoded slashes, backslashes) are refused. Keys
   with repeated or leading slashes are normalised by the store.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
-- **Settings cannot change on an enabled pair** except the certificate source; the two claims cannot be enlarged.
+- **Settings cannot change on a built pair** except the certificate source; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
 - **Single site.** The provider is the installation's own gateway; no cross-site replication.
 
@@ -263,23 +272,23 @@ none.
 
 - **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
-  An enabled block on a BOM without the components is refused, and so is any diff of an enabled block's settings.
+  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls`.
   `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
   `workload-platform`); a later release does not. Upgrade the portal, then apply again. The plan shows the first
   enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
   released by a store namespace, or that has no owner and the class `std`; other volumes, NFS and hostPath ones
-  included, do not matter.
+  included, do not matter. The Check row `object-store-claims` says so before the apply, by the same rule: it fails and
+  names the claims and volumes in the way, it also fails while the volumes of an installed platform cannot be read, and
+  it is gone once a run sent the claims. Delete a volume it names only when nothing needs its data, or take the setting
+  back.
 - **Enabled too early**: upgrading the portal does not move the platform, and the API saves an enabled pair also while
   the platform is still on a BOM without the stores (`status.bom` before `0.16.0`). The console no longer offers the
   switch there; the form of `v0.16.0` did. On such a platform the Check row `object-store` fails ("The BOM declares no
   object store route"), and with it every apply, Retry and upgrade, because the check reads the installed BOM. A run
   started through the API then marks the platform failed; what runs on it keeps running. The console switches these
-  buttons off and says why. No store was built, so no data is at stake. There are two ways on:
-  - Without object storage: save through the API with `spec.objectStore` as `{"enabled": false}` and
-    `deleteData: "delete the data"`, then upgrade the platform. This build does not enable the pair again on that
-    installation (`object_store_preserved`).
-  - With object storage: remove managed services and install again; the new install takes this build's BOM and builds
-    the stores. It deletes the platform cluster, and is refused while tenant clusters or databases exist.
+  buttons off and says why. No store was built, so no data is at stake and the setting can be taken back: switch the stores off in step 1 of the
+  page and save, or save through the API without `spec.objectStore`. Then upgrade the platform, enable the stores again
+  and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
   keep`). An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
@@ -290,9 +299,10 @@ none.
   it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls`; the console
   may block TLS edits on an invalid block. Apply preflight names each invalid field, and new applies stop at
   validation, including certificate changes and upgrades (including the seed part). A resumed run that already
-  passed validation does not repeat that stage. The settings cannot be corrected on an enabled pair.
-  Before upgrading the portal, read `spec.objectStore` (`GET /api/v1/admin/platform/installations/{id}`); if it
-  holds such settings, contact the maintainers before you upgrade.
+  passed validation does not repeat that stage. A save corrects them as long as no run built the stores; on a built
+  pair they cannot be corrected. Before upgrading the portal, read `spec.objectStore`
+  (`GET /api/v1/admin/platform/installations/{id}`); if stores were built with such settings, contact the maintainers
+  before you upgrade.
 - **In the operator console** (**Managed services**), an installation with the pair enabled is installed, applied and
   upgraded like any other, once the platform is on a BOM with the stores. `v0.16.0` switched off its **Apply this
   release**, **Retry**, upgrade and **Remove managed services** whatever the server said; a later release follows the
@@ -308,6 +318,7 @@ none.
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
   `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
+  Object storage cannot be enabled again on that platform.
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

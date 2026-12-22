@@ -216,6 +216,15 @@ test("absent, disabled and legacy settings survive a round trip without display 
   expect(managedS3FormToSpec(off, "old.example")).toBeUndefined()
 })
 
+test("a stored pair no run built is switched off, moved and shrunk", () => {
+  const stored = { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 40, gatewayIP: "192.0.2.40", host: "s3.old.example" }
+  const form = specToManagedS3Form(stored)
+  expect(managedS3FormToSpec({ ...form, tenantSizeGiB: "1", gatewayIP: "192.0.2.41" }, "new.example", true)).toMatchObject({ tenantSizeGiB: 1, gatewayIP: "192.0.2.41", host: "s3.new.example" })
+  expect(validateManagedS3({ ...form, enabled: false }, "new.example", true)).toEqual([])
+  expect(managedS3FormToSpec({ ...form, enabled: false }, "new.example", true)).toBeUndefined() // no block: taken back
+  expect(validateManagedS3({ ...form, enabled: false }, "new.example").map((p) => p.field)).toEqual(["s3-enabled"])
+})
+
 test("enabling a stored pair cannot reuse the old gateway for a different site", async ({ page }) => {
   const stored = { enabled: false, host: "s3.old.example", gatewayIP: "192.0.2.40", tlsSecretRef: "s3-tls", internalCapacityGiB: 40 }
   await mount(page, { site: "new.example", stored })

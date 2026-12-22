@@ -3,8 +3,11 @@
 package integration
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -147,18 +151,21 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 		set(pgdoc.M{"spec.objectStore": v})
 	}
 	off := strings.Replace(pair, "true", "false", 1)
+	// A run reached the store: a save without the block is refused, never answered with the block kept.
+	set(pgdoc.M{"status.storeBootstrapDone": true})
 	seed(off)
-	for _, req := range []string{"", "null", `{"enabled":false}`} {
-		call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, req), 200, "")
-		checkBlock(off)
-	}
-	seed(pair)
-	for _, req := range []string{"", "null", pair} {
-		call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, req), 200, "")
-		checkBlock(pair)
+	call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, `{"enabled":false}`), 200, "")
+	checkBlock(off)
+	for _, stored := range []string{off, pair} {
+		seed(stored)
+		for _, req := range []string{"", "null"} {
+			call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, req), 409, blocked)
+		}
+		call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, stored), 200, "")
+		checkBlock(stored)
 	}
 	before := get()
-	call("admin-sub", "PUT", one, platformObjectStoreBody(before.Rev-1, ""), 409, "rev_conflict")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(before.Rev-1, pair), 409, "rev_conflict")
 	for _, req := range []string{off, strings.Replace(pair, "100,", "99,", 1), strings.Replace(pair, "50,", "51,", 1), strings.Replace(pair, "example.org", "example.net", 1)} {
 		call("admin-sub", "PUT", one, platformObjectStoreBody(before.Rev, req), 409, blocked)
 	}
@@ -197,7 +204,7 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	}
 	testRuns()
 	set(pgdoc.M{"status": pgdoc.M{"phase": "ready", "bom": pgdoc.M{"release": cur.Release, "sha256": cur.SHA256}}})
-	call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, ""), 200, "")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(get().Rev, pair), 200, "")
 	checkBlock(pair)
 	testRuns()
 	seed(off)
@@ -206,7 +213,7 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	checkBlock(off)
 
 	// No volume or component was ever recorded. A later reader may see
-	// only an uncertain POST, even with the setting disabled. A legacy PUT
+	// only an uncertain POST, even with the setting disabled. A PUT
 	// must preserve it, not turn it back into a new installation.
 	set(pgdoc.M{"status": pgdoc.M{"phase": "failed", "storeClaims": pgdoc.M{
 		"operation": "44444444-4444-4444-8444-444444444444", "installationId": id,
@@ -216,9 +223,10 @@ func TestPlatformObjectStorePreservation(t *testing.T) {
 	if j := prior.Status.StoreClaims; j == nil || !j.Tenant.Sent || j.Tenant.UID != "" {
 		t.Fatal("expected a recorded send with no reply")
 	}
-	call("admin-sub", "PUT", one, platformObjectStoreBody(prior.Rev, ""), 200, "")
+	call("admin-sub", "PUT", one, platformObjectStoreBody(prior.Rev, ""), 409, blocked)
+	call("admin-sub", "PUT", one, platformObjectStoreBody(prior.Rev, off), 200, "")
 	if next := get(); next.Rev != prior.Rev+1 || !reflect.DeepEqual(next.Status.StoreClaims, prior.Status.StoreClaims) {
-		t.Fatal("a legacy PUT discarded the uncertain claim")
+		t.Fatal("a PUT discarded the uncertain claim")
 	}
 	testRuns()
 	checkBlock(off)
@@ -658,10 +666,11 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 	if err := json.Unmarshal([]byte(legacy), &legacyBlock); err != nil {
 		t.Fatal(err)
 	}
-	// seed stores the block as an older build saved it, or none when block is nil, so no subtest depends on another.
+	// seed stores the block as an older build saved it, or none when block is nil, so no subtest depends on another. A
+	// run reached the store, so the block is fenced.
 	seed := func(t *testing.T, block pgdoc.M) *platformlife.Installation {
 		t.Helper()
-		set := pgdoc.M{"name": "lab"}
+		set := pgdoc.M{"name": "lab", "status.storeBootstrapDone": true}
 		var unset []string
 		if block == nil {
 			unset = []string{"spec.objectStore"}
@@ -687,8 +696,6 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 		name, block string
 		wantTLS     *platformlife.StoreTLS
 	}{
-		{name: "omitted", block: ""},
-		{name: "null", block: "null"},
 		{name: "unchanged", block: legacy},
 		{name: "TLS only", block: withTLS("internal"), wantTLS: &platformlife.StoreTLS{Mode: platformlife.StoreTLSInternal}},
 	} {
@@ -722,7 +729,9 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 		before := seed(t, legacyBlock)
 		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, withTLS("acme-http")), http.StatusBadRequest, invalid)
 		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, pair), http.StatusConflict, blocked)
-		call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, `{"enabled":false}`), http.StatusConflict, blocked)
+		for _, block := range []string{`{"enabled":false}`, "", "null"} {
+			call(t, http.MethodPut, one, platformObjectStoreBody(before.Rev, block), http.StatusConflict, blocked)
+		}
 		if !reflect.DeepEqual(before, get(t)) {
 			t.Fatal("a refused edit changed the saved record")
 		}
@@ -730,11 +739,22 @@ func TestPlatformObjectStoreClaimSettingsBoundaries(t *testing.T) {
 	t.Run("approved switch-off and disabled save", func(t *testing.T) {
 		input := strings.Replace(platformObjectStoreBody(seed(t, legacyBlock).Rev, `{"enabled":false}`), `"spec":`, `"deleteData":"delete the data","spec":`, 1)
 		call(t, http.MethodPut, one, input, http.StatusOK, "")
-		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, ""), http.StatusOK, "")
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, `{"enabled":false}`), http.StatusOK, "")
 		if !reflect.DeepEqual(get(t).Spec.ObjectStore, &platformlife.ObjectStoreSpec{}) {
 			t.Fatal("the approved switch-off did not leave a disabled block")
 		}
 		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, pair), http.StatusConflict, blocked)
+	})
+	t.Run("invalid settings no run built are corrected", func(t *testing.T) {
+		seed(t, legacyBlock)
+		if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, created.ID, pgdoc.M{"status.storeBootstrapDone": false}, nil); err != nil || !ok {
+			t.Fatal("seed", err)
+		}
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, invalidBlocks[1].block), http.StatusBadRequest, invalid)
+		call(t, http.MethodPut, one, platformObjectStoreBody(get(t).Rev, pair), http.StatusOK, "")
+		if got := get(t).Spec.ObjectStore; got == nil || got.InternalCapacityGiB != 65536 {
+			t.Fatalf("not corrected: %+v", got)
+		}
 	})
 }
 
@@ -788,7 +808,7 @@ func TestPlatformRemoveKeepsACompletedStore(t *testing.T) {
 		t.Fatal("create", err)
 	}
 	one := base + "/" + in.ID
-	call("PUT", one, withArgo(platformObjectStoreBody(in.Rev, ""), "10.200.200.205"), 400, taken)
+	call("PUT", one, withArgo(platformObjectStoreBody(in.Rev, pair), "10.200.200.205"), 400, taken)
 
 	receipt := pgdoc.M{"namespace": "ns", "sizeGiB": 1, "sent": true, "uid": "u", "resourceVersion": "1"}
 	records := map[string]any{
@@ -848,5 +868,308 @@ func TestPlatformRemoveKeepsACompletedStore(t *testing.T) {
 	}
 	if err := store.Mutate(ctx, id, wipe); err != nil {
 		t.Fatalf("an approved Remove: %v", err)
+	}
+}
+
+// platformStoreRig is the admin API over one Proxmox provider, for the store tests below. call returns the body.
+func platformStoreRig(t *testing.T, apiURL string) (*pgdoc.DB, *platformlife.Store, *durablejobs.Store, func(method, path, input string, want int, says ...string) string) {
+	t.Helper()
+	ctx, db, enc := t.Context(), freshPG(t), textcrypt.New("test-key")
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "proxmox", "region": "lab", "apiUrl": apiURL, "tokenId": "proxcloud@pve!platform", "importStorage": "nas-templates",
+		"network": pgdoc.M{"cidrPool": "10.100.0.0/16"}}, "secret": pgdoc.M{"tokenSecret": enc.Encrypt(portalToken)}})
+	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
+	store, jobs := platformlife.NewStore(db, enc), durablejobs.New(db)
+	if err := store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil,
+		externalservice.NewService(externalservice.NewRepo(db), enc), "", "", "")
+	h.SetPlatform(store)
+	h.SetPlatformRuns(jobs)
+	h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+		c, err := pve.New(es.PVEConfig())
+		return &pve.Service{C: c, ServiceID: es.ID}, err
+	})
+	router := chi.NewRouter()
+	h.Routes(router)
+	return db, store, jobs, func(method, path, input string, want int, says ...string) string {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(input))
+		r = r.WithContext(httpx.WithRC(ctx, &httpx.RequestContext{Sub: "admin-sub"}))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		for _, s := range says {
+			if !strings.Contains(w.Body.String(), s) {
+				t.Fatalf("%s %s: %d without %q: %s", method, path, w.Code, s, w.Body)
+			}
+		}
+		if w.Code != want {
+			t.Fatalf("%s %s: %d, want %d: %s", method, path, w.Code, want, w.Body)
+		}
+		return w.Body.String()
+	}
+}
+
+const storePairHost = "s3.example.org"
+
+const storePair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","host":"s3.example.org","pathStyle":true}`
+
+// A saved pair no run built is taken back without the approval, by a save without the block or with a disabled one,
+// changed, and enabled again. Every single record of a store, a run that reached the claim step and an unfinished run
+// keep the fence: the save is refused, says what holds the block, and changes nothing.
+func TestPlatformTakeBackNeverBuiltStore(t *testing.T) {
+	ctx := t.Context()
+	db, store, jobs, call := platformStoreRig(t, "https://127.0.0.1:1")
+	const base, refused = "/admin/platform/installations", platformlife.CodeObjectStorePreserved
+	var created struct{ Data platformlife.Installation }
+	if err := json.Unmarshal([]byte(call("POST", base, platformObjectStoreBody(0, storePair), 200)), &created); err != nil || created.Data.ID == "" {
+		t.Fatal("create", err)
+	}
+	id := created.Data.ID
+	one := base + "/" + id
+	get := func() *platformlife.Installation {
+		t.Helper()
+		in, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	save := func(block string, want int, says ...string) string {
+		t.Helper()
+		return call("PUT", one, platformObjectStoreBody(get().Rev, block), want, says...)
+	}
+	set := func(collection, docID string, fields pgdoc.M) {
+		t.Helper()
+		if ok, err := db.C(collection).SetByID(ctx, docID, fields, nil); err != nil || !ok {
+			t.Fatal("seed", err)
+		}
+	}
+	// An installed platform with its own components and providers, none of a store.
+	free := func() pgdoc.M {
+		return pgdoc.M{"phase": "ready", "components": []any{pgdoc.M{"name": "cilium", "cluster": "workload"}},
+			"volumes": []any{pgdoc.M{"component": "kamaji-etcd", "pvc": "kamaji-system/data"}}, "providers": pgdoc.M{"kubernetes": "svc-k8s", "database": "svc-db"}}
+	}
+	set(platformlife.InstallationCollection, id, pgdoc.M{"status": free()})
+	for _, gone := range []string{"", "null", `{"enabled":false}`} {
+		answer := save(gone, 200)
+		if read := call("GET", one, "", 200); strings.Contains(answer, storePairHost) || strings.Contains(read, storePairHost) || strings.Contains(read, "objectStoreHeldBy") {
+			t.Fatalf("%q did not take the block back: %s", gone, read)
+		}
+		want := (*platformlife.ObjectStoreSpec)(nil)
+		if strings.HasPrefix(gone, "{") {
+			want = &platformlife.ObjectStoreSpec{}
+		}
+		if got := get().Spec.ObjectStore; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q left %+v", gone, got)
+		}
+		save(storePair, 200, storePairHost)
+	}
+	save(strings.Replace(strings.Replace(storePair, ".205", ".206", 1), "100,", "10,", 1), 200, `"gatewayIP":"10.200.200.206"`, `"tenantSizeGiB":10,`)
+	save(storePair, 200)
+
+	// The fence, one proof at a time.
+	records := map[string]pgdoc.M{
+		"status.storeClaims":        {"storeClaims": pgdoc.M{}},
+		"component objectstore":     {"components": []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}}},
+		"volume private/data":       {"volumes": []any{pgdoc.M{"component": "objectstore-internal", "pvc": "private/data"}}},
+		"status.storeBootstrapDone": {"storeBootstrapDone": true},
+		"status.objectStore":        {"objectStore": pgdoc.M{"tlsMode": "internal"}},
+		"provider svc-s3":           {"providers": pgdoc.M{"kubernetes": "svc-k8s", "objectStorage": "svc-s3"}},
+	}
+	fenced := func(says string) {
+		t.Helper()
+		before := get()
+		for _, block := range []string{"", "null", `{"enabled":false}`, strings.Replace(storePair, ".205", ".206", 1)} {
+			save(block, 409, refused, says)
+		}
+		// The store decides again under its lock, whatever a caller checked.
+		if _, _, err := store.Update(ctx, id, before.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
+			old.Spec.ObjectStore = nil
+			return &old, nil
+		}); !errors.Is(err, platformlife.ErrObjectStorePreserved) {
+			t.Fatalf("%s: Update dropped the block: %v", says, err)
+		}
+		if !reflect.DeepEqual(before, get()) {
+			t.Fatalf("%s: a refused save changed the installation", says)
+		}
+		call("GET", one, "", 200, "objectStoreHeldBy", says)
+		save(storePair, 200)
+	}
+	for says, record := range records {
+		status := free()
+		for k, v := range record {
+			status[k] = v
+		}
+		set(platformlife.InstallationCollection, id, pgdoc.M{"status": status})
+		fenced(says)
+	}
+	set(platformlife.InstallationCollection, id, pgdoc.M{"status": free()})
+	run, err := store.StartRun(ctx, jobs, id, platformlife.RunApply, "admin-sub", "", "", "", platformlife.SeedBackup{}, platformlife.RollRead{}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save("", 409, "run_active")
+	// The run seals the root credentials on its way to the claim step and ends there without a journal.
+	if err := store.Mutate(ctx, run.ID, func(r *platformlife.Run, _ *platformlife.Installation, sec *platformlife.Secrets) error {
+		r.State = platformlife.RunFailed
+		sec.K3sToken = "planted"
+		sec.StoreRoots = &platformlife.StoreRoots{Tenant: &platformlife.S3Key{AccessKey: "a", SecretKey: "planted-root-secret"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fenced("root credentials")
+	if strings.Contains(call("GET", one, "", 200), "planted-root-secret") {
+		t.Fatal("the answer holds a root credential")
+	}
+	call("PUT", one, platformObjectStoreBody(get().Rev-1, ""), 409, "rev_conflict")
+	// The approval still switches it off.
+	call("PUT", one, strings.Replace(platformObjectStoreBody(get().Rev, `{"enabled":false}`), `"spec":`, `"deleteData":"delete the data","spec":`, 1), 200)
+}
+
+// The Check of an installed platform with the pair saved and not built, over HTTP with a fake seed and platform
+// cluster: a store volume or claim in the way and an inventory nobody could read answer ok false with the row
+// object-store-claims, other components' volumes do not. It sends the clusters nothing but reads.
+func TestPlatformCheckPredictsTheStoreClaims(t *testing.T) {
+	ctx := t.Context()
+	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"errors":{"fake":"nothing here"}}`, http.StatusInternalServerError)
+	}))
+	t.Cleanup(fakePVE.Close)
+	db, store, _, call := platformStoreRig(t, fakePVE.URL)
+	pemOf := func(s *httptest.Server) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}))
+	}
+	ns := map[string]string{}
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cur.Components {
+		ns[c.Name] = c.Namespace
+	}
+	volume := func(name, claimNS string) string {
+		return fmt.Sprintf(`{"metadata":{"name":%q,"uid":"u-%s","resourceVersion":"1"},"spec":{"storageClassName":"std","csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"lab/pve1/local-lvm/vm-9999-%s"},`+
+			`"claimRef":{"namespace":%q,"name":"data","uid":"c-%s"}},"status":{"phase":"Released"}}`, name, name, name, claimNS, name)
+	}
+	others := volume("pvc-etcd", "kamaji-system") + "," + volume("pvc-db", "pc-db-p1")
+	var volumes, claims string
+	readable := true
+	var writes []string
+	wl := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+		}
+		list := func(kind, items string) {
+			fmt.Fprintf(w, `{"apiVersion":"v1","kind":%q,"metadata":{"resourceVersion":"1"},"items":[%s]}`, kind, items)
+		}
+		switch r.URL.Path {
+		case "/apis/storage.k8s.io/v1/storageclasses/std":
+			fmt.Fprint(w, `{"apiVersion":"storage.k8s.io/v1","kind":"StorageClass","metadata":{"name":"std","uid":"33333333-3333-4333-8333-333333333333","resourceVersion":"1"},`+
+				`"provisioner":"csi.proxmox.sinextra.dev","volumeBindingMode":"WaitForFirstConsumer","reclaimPolicy":"Delete","allowVolumeExpansion":true,"parameters":{"storage":"local-lvm","csi.storage.k8s.io/fstype":"ext4"}}`)
+		case "/api/v1/namespaces/" + ns["objectstore"] + "/persistentvolumeclaims":
+			list("PersistentVolumeClaimList", claims)
+		case "/api/v1/namespaces/" + ns["objectstore-internal"] + "/persistentvolumeclaims":
+			list("PersistentVolumeClaimList", "")
+		case "/api/v1/persistentvolumes":
+			if !readable {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			list("PersistentVolumeList", volumes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(wl.Close)
+	kubeconfig, err := kamajik8s.BuildKubeconfig("pc-platform", wl.URL, []byte(pemOf(wl)), "planted-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+		}
+		if r.URL.Path != "/api/v1/namespaces/pc-platform/secrets/pc-platform-kubeconfig" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, `{"data":{"value":%q}}`, base64.StdEncoding.EncodeToString([]byte(kubeconfig)))
+	}))
+	t.Cleanup(seed.Close)
+
+	var created struct{ Data platformlife.Installation }
+	if err := json.Unmarshal([]byte(call("POST", "/admin/platform/installations", platformObjectStoreBody(0, storePair), 200)), &created); err != nil || created.Data.ID == "" {
+		t.Fatal("create", err)
+	}
+	id := created.Data.ID
+	run := &platformlife.Run{ID: "pr-0123456789abcdef", InstallationID: id, State: platformlife.RunRunning, Kind: platformlife.RunApply}
+	if err := store.SaveRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Mutate(ctx, run.ID, func(r *platformlife.Run, in *platformlife.Installation, sec *platformlife.Secrets) error {
+		r.State = platformlife.RunSucceeded
+		in.Status.BOM = &platformlife.BOMRef{Release: cur.Release, SHA256: cur.SHA256}
+		in.Status.Clusters = []platformlife.ClusterStatus{{Name: "pc-platform"}}
+		in.Status.Seed = &platformlife.SeedStatus{APIServer: seed.URL, CACert: pemOf(seed)}
+		sec.SeedKubeconfig = &platformlife.SeedKubeconfig{Server: seed.URL, CA: pemOf(seed), Token: "planted-seed"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The other rows fail on the refusing Proxmox alike in every call; the row and the rest are told apart.
+	check := func() (row *platformlife.Check, others []string, ok bool) {
+		t.Helper()
+		var a struct {
+			Data struct {
+				OK     bool                 `json:"ok"`
+				Checks []platformlife.Check `json:"checks"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(call("POST", "/admin/platform/installations/"+id+"/preflight", "", 200)), &a); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range a.Data.Checks {
+			if c.ID == "object-store-claims" {
+				row = &a.Data.Checks[i]
+			} else if c.Status == platformlife.CheckFail {
+				others = append(others, c.ID)
+			}
+		}
+		return row, others, a.Data.OK
+	}
+	volumes = others
+	row, baseline, _ := check()
+	if row == nil || row.Status != platformlife.CheckOK {
+		t.Fatalf("other components' volumes: %+v", row)
+	}
+	for says, edit := range map[string]func(){
+		"volume pvc-left of claim " + ns["objectstore-internal"] + "/data": func() { volumes += "," + volume("pvc-left", ns["objectstore-internal"]) },
+		"claim " + ns["objectstore"] + "/objectstore-data": func() {
+			claims = `{"metadata":{"name":"objectstore-data","namespace":"` + ns["objectstore"] + `","uid":"u-1","resourceVersion":"1"}}`
+		},
+		"not established": func() { readable = false },
+	} {
+		volumes, claims, readable = others, "", true
+		edit()
+		row, rest, ok := check()
+		if row == nil || row.Status != platformlife.CheckFail || !strings.Contains(row.Message, says) || ok || !slices.Equal(rest, baseline) {
+			t.Errorf("%s: ok %v, row %+v, other failures %v, want %v", says, ok, row, rest, baseline)
+		}
+	}
+	// A claim journal: the run's own claims are no conflict, and the row is gone.
+	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"status.storeClaims": pgdoc.M{}}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if row, _, _ := check(); row != nil {
+		t.Errorf("a row beside a journal: %+v", row)
+	}
+	if len(writes) != 0 {
+		t.Errorf("the Check wrote: %v", writes)
 	}
 }

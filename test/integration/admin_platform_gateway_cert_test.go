@@ -185,7 +185,10 @@ func TestPlatformGatewayCertificate(t *testing.T) {
 	if status, _, raw := call(http.MethodPut, inPath, spec(`,"tls":{"mode":"acme-dns-cloudflare","acmeEmail":"ops@example.org"}`)); status != http.StatusOK || !strings.Contains(raw, `"mode":"acme-dns-cloudflare"`) {
 		t.Fatalf("acme save: %d %s", status, raw)
 	}
-	// A non-tls diff alongside a tls change is still refused with object_store_preserved.
+	// A non-tls diff alongside a tls change is refused with object_store_preserved once a run built the store.
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, id, pgdoc.M{"status.storeBootstrapDone": true}, nil); err != nil {
+		t.Fatal(err)
+	}
 	other := strings.Replace(spec(`,"tls":{"mode":"internal"}`), `"tenantSizeGiB":100`, `"tenantSizeGiB":101`, 1)
 	if status, code, _ := call(http.MethodPut, inPath, other); status != http.StatusConflict || code != platformlife.CodeObjectStorePreserved {
 		t.Fatalf("size diff: %d %s", status, code)

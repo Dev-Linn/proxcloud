@@ -549,17 +549,17 @@ func TestStoreGateNeedsBOMComponents(t *testing.T) {
 	if !off.ObjectStoreBlocked() {
 		t.Fatal("records without the enabled pair must block")
 	}
-	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a pair or turning
+	// PreserveObjectStore: with the components shipped, an absent block may be turned on; changing a built pair or turning
 	// it off still needs the deleteData approval.
 	overrideCurrent(t, Embedded{SHA256: "shipped", BOM: embedded(t)})
 	s := Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}
-	if err := s.PreserveObjectStore(&Spec{}, false); err != nil {
+	if err := s.PreserveObjectStore(&Spec{}, nil, false); err != nil {
 		t.Fatalf("enabling over an absent block: %v", err)
 	}
 	changed := *storeRunInstallation(t).Spec.ObjectStore
 	changed.TenantSizeGiB = 101
 	req := Spec{ObjectStore: &changed}
-	if err := req.PreserveObjectStore(&Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}, false); err != ErrObjectStorePreserved {
+	if err := req.PreserveObjectStore(&Spec{ObjectStore: storeRunInstallation(t).Spec.ObjectStore.clone()}, built, false); !errors.Is(err, ErrObjectStorePreserved) {
 		t.Fatalf("enabled pair changed: %v", err)
 	}
 }

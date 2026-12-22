@@ -127,7 +127,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 
 // Create stores a new installation in phase draft with a fresh id.
 func (s *Store) Create(ctx context.Context, in *Installation) error {
-	if err := in.Spec.PreserveObjectStore(nil, false); err != nil {
+	if err := in.Spec.PreserveObjectStore(nil, nil, false); err != nil {
 		return err
 	}
 	var b [4]byte
@@ -211,7 +211,11 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		if claims != next.storeClaimContext() || !inventory.matches(&next.Status) {
 			return ErrObjectStorePreserved
 		}
-		if err := next.Spec.PreserveObjectStore(&old.Spec, approveDelete); err != nil {
+		sec, err := s.Secrets(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := next.Spec.PreserveObjectStore(&old.Spec, old.StoreHeldBy(sec), approveDelete); err != nil {
 			return err
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()

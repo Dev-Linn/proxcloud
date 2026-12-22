@@ -28,6 +28,8 @@ async function open(page: Page, preset: string, status?: object, objectStore?: o
   await expect(button(page, "Save settings")).toBeVisible()
 }
 
+const saves = async (page: Page) => (await calls(page, "PUT", /\/installations\/pi-[0-9a-f]+$/)).map((c) => c.body)
+
 const PAIR = { enabled: true, tenantSizeGiB: 100, internalCapacityGiB: 50, storageProfile: "std", gatewayIP: "10.90.0.120", host: "s3.helium.example.com", pathStyle: true }
 const box = (page: Page) => page.getByRole("checkbox", { name: "Enable the tenant and internal stores together" })
 
@@ -38,7 +40,7 @@ async function enable(page: Page) {
   await form.getByLabel("Capacity (GiB)", { exact: true }).fill("50")
   await form.getByLabel("Gateway address (IPv4)", { exact: true }).fill("10.90.0.120")
   await button(page, "Save settings").click()
-  await expect(page.getByText("Settings saved")).toBeVisible()
+  await expect(page.getByText("Settings saved").first()).toBeVisible() // an earlier save's may still be shown
 }
 
 async function upgrade(page: Page) {
@@ -71,6 +73,15 @@ test("a platform with object storage is applied, upgraded and removed", async ({
   await expect(page.getByRole("cell", { name: "objectstore-internal", exact: true })).toBeVisible()
   await expect(records).toContainText("Recorded storage resources")
   await expect(button(page, "Apply this release")).toBeEnabled()
+
+  // Built: the pair is locked with what holds it, and a save of another setting sends it back as it is stored.
+  await expect(box(page)).toBeDisabled()
+  await expect(box(page)).toHaveAccessibleDescription(/cannot be done here\. Recorded: a run's claim journal .*the recorded volume objectstore\/data/)
+  await page.getByRole("radio", { name: /^New projects only/ }).check()
+  await button(page, "Save settings").click()
+  await expect.poll(async () => (await saves(page)).length).toBe(2)
+  expect((await saves(page))[1].spec.objectStore).toMatchObject(PAIR)
+  await expect(page.getByText(/That is not applied yet: press “Apply this release”/)).toBeVisible()
   await upgrade(page)
   await expect(button(page, "Apply this release")).toBeEnabled()
 
@@ -126,6 +137,58 @@ test("stores saved as enabled on a release without them: no run that would fail 
     const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
     return (await dispatch("/admin/platform/installations", {})).data[0].status.phase
   })).toBe("failed")
+})
+
+test("stores saved too early are taken back, and the upgrade is on offer again", async ({ page }) => {
+  await open(page, "upgrade", {}, PAIR)
+  const records = page.getByRole("region", { name: "Managed S3 records" })
+  await expect(records).toContainText("switch the stores off in step 1 and save, upgrade the platform in step 4, then enable them again")
+  await box(page).uncheck()
+  await button(page, "Save settings").click()
+  await expect(page.getByText("Settings saved")).toBeVisible()
+  await expect(records).toHaveCount(0)
+  const [sent] = await saves(page)
+  expect(sent.spec.objectStore).toBeUndefined() // no block: taken back
+  expect(sent).not.toHaveProperty("deleteData")
+  // From here the test above goes on: upgrade, then enable.
+  await expect(button(page, "Upgrade to release 0.7.0")).toBeEnabled()
+  await expect(button(page, "Apply this release")).toBeEnabled()
+})
+
+test("stores no run built: the Check names a volume in the way, the settings are corrected, taken back and enabled again", async ({ page }) => {
+  await open(page, "ready", {}, PAIR)
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.leftStoreVolume = "pvc-left of claim objectstore/data"
+  })
+  await button(page, "Check").click()
+  await expect(page.getByText(/without a claim journal: volume pvc-left of claim objectstore\/data/)).toBeVisible()
+  await expect(page.getByRole("list", { name: "What to do for each failed check" })).toContainText("switch the stores off in step 1 and save")
+
+  // A wrong address and a size too large are corrected, also downwards.
+  const form = page.getByRole("form", { name: "Managed S3 settings" })
+  await form.getByLabel("Gateway address (IPv4)", { exact: true }).fill("10.90.0.121")
+  await form.getByLabel("Size (GiB)", { exact: true }).fill("10")
+  await button(page, "Save settings").click()
+  const records = page.getByRole("region", { name: "Managed S3 records" })
+  await expect(records).toContainText("10 GiB")
+  await box(page).uncheck()
+  await button(page, "Save settings").click()
+  await expect(records).toHaveCount(0)
+  await enable(page)
+  await expect(records).toContainText("Enabled in saved settings")
+  expect((await saves(page)).map((b) => b.spec.objectStore)).toMatchObject([{ ...PAIR, gatewayIP: "10.90.0.121", tenantSizeGiB: 10 }, undefined, PAIR])
+})
+
+test("a run that reached the stores' stage without a record keeps the pair, and the save says why", async ({ page }) => {
+  await open(page, "ready", {}, PAIR)
+  await box(page).uncheck()
+  await page.evaluate(async () => { // another session's apply got that far after this page was loaded
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    mockPlatform.secrets[mockPlatform.installations[0].id].storeRoots = true
+  })
+  await button(page, "Save settings").click()
+  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("their root credentials exist")
 })
 
 test("an apply the server refuses for its stores is off with the reason, and a removal takes the approval", async ({ page }) => {

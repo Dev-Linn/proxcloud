@@ -586,7 +586,11 @@ block off to a bare disabled block (and changes nothing else); on a run start it
 Remove, or an apply whose settings no longer enable the store pair, pass the block, and
 that run deletes the recorded store volumes, the store Applications (with ArgoCD's
 resources finalizer) and the store records — its component rows, volumes and claim
-journal (`dropStoreRecords`) — at stage `cluster`. The approval never enables, resizes
+journal (`dropStoreRecords`) — at stage `cluster`. A saved block that no run built holds
+no data and needs no approval: `StoreHeldBy` proves that from the persisted status and
+secrets under the run lock, and a save may then take the block back, change it and enable
+it again. Without that proof a save that leaves the block out is refused, never answered
+with the block kept. The approval never enables, resizes
 or manages a store: an apply whose settings keep the pair enabled is still refused; a Remove with the approval
 deletes the data. This build deletes no
 store volume on a save and provisions no store; it only disposes of records a build with

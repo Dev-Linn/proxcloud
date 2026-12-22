@@ -13,14 +13,15 @@ const pair = {
   host: "s3.helium.example.com", gatewayIP: "192.0.2.40", tlsSecretRef: "old-gateway-tls", pathStyle: true,
 }
 
-async function open(page: Page, preset = "draft", spec?: unknown) {
+async function open(page: Page, preset = "draft", spec?: unknown, volumes?: unknown) {
   await page.goto(`/dashboard?mock-platform=${preset}`)
   await page.getByRole("link", { name: "Managed services", exact: true }).waitFor()
   if (spec !== undefined) {
-    await page.evaluate(async (next) => {
+    await page.evaluate(async ([next, volumes]) => {
       const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
       mockPlatform.installations[0].spec.objectStore = next
-    }, spec)
+      if (volumes) mockPlatform.installations[0].status.volumes = volumes
+    }, [spec, volumes])
   }
   await recordCalls(page)
   await navigate(page, "/platform")
@@ -108,19 +109,19 @@ test("the certificate source, the write-only token and the gateway certificate u
   expect(await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)).toHaveLength(0)
 })
 
-test("a stored enabled pair cannot be switched off here and unrelated saves leave it alone", async ({ page }) => {
-  await open(page, "ready", pair)
+test("a built pair cannot be switched off here and unrelated saves send it as it is stored", async ({ page }) => {
+  await open(page, "ready", pair, [{ component: "objectstore", pvc: "objectstore/data", handle: "h" }])
   const ui = form(page)
   const box = ui.getByRole("checkbox", { name: switchName })
   await expect(box).toBeChecked()
   await expect(box).toBeDisabled()
   await expect(ui.getByText("cannot be done here")).toBeVisible()
-  // Saving another setting sends no objectStore: the server keeps the stored pair untouched.
+  // Saving another setting sends the stored pair back: a save without it would take it back, and is refused here.
   await page.getByRole("radio", { name: /^New projects only/ }).check()
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByText("Settings saved")).toBeVisible()
   const [saved] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
-  expect(saved.body.spec).not.toHaveProperty("objectStore")
+  expect(saved.body.spec.objectStore).toEqual(pair)
 })
 
 test("a stored disabled pair can be switched on again with its stored values and sent", async ({ page }) => {
@@ -131,8 +132,7 @@ test("a stored disabled pair can be switched on again with its stored values and
   await ui.getByRole("checkbox", { name: switchName }).check()
   await expect(ui.getByText("Stored hostname:", { exact: false })).toHaveCount(0)
   await page.getByRole("button", { name: "Save settings" }).click()
-  // The API keeps a block it stored as disabled: 409 object_store_preserved, shown in the page's save error.
-  await expect(page.getByRole("alert").filter({ hasText: "The settings were not saved" })).toContainText("existing stores must be preserved")
+  await expect(page.getByText("Settings saved")).toBeVisible()
   const [saved] = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
   expect(saved.body.spec.objectStore).toEqual({ ...pair, enabled: true, tls: { mode: "internal" } })
 })

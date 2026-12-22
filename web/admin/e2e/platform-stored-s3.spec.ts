@@ -33,7 +33,7 @@ async function saveUnrelated(page: Page, stored?: ManagedS3Spec) {
   const saves = await calls(page, "PUT", /\/admin\/platform\/installations\/pi-[0-9a-f]+$/)
   expect(saves).toHaveLength(1)
   expect(saves[0].body.spec.tenants).toEqual({ attach: "new" })
-  expect(saves[0].body.spec).not.toHaveProperty("objectStore")
+  expect(saves[0].body.spec.objectStore).toEqual(stored) // as it is stored: a save without it takes it back
   const retained = await page.evaluate(async () => {
     const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
     return (await dispatch("/admin/platform/installations", {})).data[0].spec.objectStore
@@ -50,7 +50,7 @@ test("an installation without storage records stays unchanged", async ({ page })
   await saveUnrelated(page)
 })
 
-test("only actual stored values are shown and settings never write the pair", async ({ page }) => {
+test("only actual stored values are shown and an unrelated save sends the pair as it is stored", async ({ page }) => {
   await open(page, pair)
   const saved = panel(page)
   await expect(saved).toContainText("Enabled in saved settings")
@@ -126,7 +126,7 @@ test("another session's saved pair appears on revision conflict without replayin
   expect(await calls(page, "PUT", /\/admin\/platform\/installations\//)).toHaveLength(1)
 })
 
-test("the mock preserves a null PUT and refuses edits, and a removal of recorded stores without the approval", async ({ page }) => {
+test("the mock refuses to drop or edit a built pair, and a removal of recorded stores without the approval", async ({ page }) => {
   await open(page, pair)
   const result = await page.evaluate(async () => {
     const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
@@ -136,15 +136,15 @@ test("the mock preserves a null PUT and refuses edits, and a removal of recorded
     const path = `/admin/platform/installations/${row.id}`
     const refusal = (e: { status: number; details?: { code?: string } }) => [e.status, e.details?.code]
     const put = (objectStore: unknown) => dispatch(path, { method: "PUT", body: { name: row.name, rev: row.rev, spec: { ...row.spec, objectStore } } })
-    await put(null)
-    const edit = await put({ ...row.spec.objectStore, tenantSizeGiB: 400 }).then(() => "accepted", refusal)
     row.status.volumes = [{ component: "objectstore", pvc: "objectstore/data", handle: "private-handle" }]
+    const drop = await put(null).then(() => "accepted", refusal)
+    const edit = await put({ ...row.spec.objectStore, tenantSizeGiB: 400 }).then(() => "accepted", refusal)
     const remove = (deleteData?: string) => dispatch(`${path}/runs`, { method: "POST", body: { kind: "remove", confirm: `remove ${row.name}`, ...(deleteData ? { deleteData } : {}) } }).then(() => "accepted", refusal)
     const refused = [await remove(), await remove("yes")]
-    return { stored: row.spec.objectStore, refused, newRuns: mockPlatform.runs.length - count, edit, approved: await remove("delete the data") }
+    return { stored: row.spec.objectStore, refused, newRuns: mockPlatform.runs.length - count, drop, edit, approved: await remove("delete the data") }
   })
   const blocked = [409, "object_store_preserved"]
-  expect(result).toEqual({ stored: pair, refused: [blocked, [400, "invalid_delete_data"]], newRuns: 0, edit: blocked, approved: "accepted" })
+  expect(result).toEqual({ stored: pair, refused: [blocked, [400, "invalid_delete_data"]], newRuns: 0, drop: blocked, edit: blocked, approved: "accepted" })
 })
 
 test("a long saved hostname wraps on a narrow screen without exposing a gateway or certificate reference", async ({ page }) => {

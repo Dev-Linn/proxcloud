@@ -211,6 +211,9 @@ type installationView struct {
 	} `json:"credentials"`
 	// Certificates is what each stored certificate of the operator's says, by use (platform_cert.go); never its key.
 	Certificates map[string]pve.LBCertificate `json:"certificates,omitempty"`
+	// ObjectStoreHeldBy is what keeps the saved spec.objectStore block from being taken back or changed
+	// (platformlife.StoreHeldBy); absent while no run built a store.
+	ObjectStoreHeldBy []string `json:"objectStoreHeldBy,omitempty"`
 	// StoreACME names whether an ACME solver token is stored (provider only, never the token).
 	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
@@ -239,8 +242,12 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 		v.SchedulerNote = platformlife.SchedulerOffNote
 	}
 	sec, err := h.platform.Secrets(r.Context(), in.ID)
-	if err != nil || sec == nil {
+	if err != nil {
 		return v, err
+	}
+	v.ObjectStoreHeldBy = in.StoreHeldBy(sec)
+	if sec == nil {
+		return v, nil
 	}
 	if sec.CAPI != nil {
 		v.Credentials.CAPI = &tokenView{TokenID: sec.CAPI.TokenID}
@@ -337,10 +344,20 @@ func (h *Handler) siteDefaults(r *http.Request, in *platformlife.Installation, b
 	return ch
 }
 
-// checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. stored is
-// the spec an update replaces (nil on a create): what it already holds is not refused by a rule that came later.
-func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, stored *platformlife.Spec, approveDelete bool) error {
-	if err := in.Spec.PreserveObjectStore(stored, approveDelete); err != nil {
+// checked fills in from preset, normalizes it and checks it on its own and against its provider's networks. old is
+// the installation an update replaces (nil on a create): what its spec already holds is not refused by a rule that came later.
+func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset string, old *platformlife.Installation, approveDelete bool) error {
+	var stored *platformlife.Spec
+	var heldBy []string
+	var sec *platformlife.Secrets
+	if old != nil {
+		var err error
+		if sec, err = h.platform.Secrets(r.Context(), old.ID); err != nil {
+			return err
+		}
+		stored, heldBy = &old.Spec, old.StoreHeldBy(sec)
+	}
+	if err := in.Spec.PreserveObjectStore(stored, heldBy, approveDelete); err != nil {
 		return err
 	}
 	if err := platformlife.ApplyPreset(preset, &in.Spec, in.BuildsThree()); err != nil {
@@ -365,12 +382,6 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
-	var sec *platformlife.Secrets
-	if in.ID != "" {
-		if sec, err = h.platform.Secrets(r.Context(), in.ID); err != nil {
-			return err
-		}
-	}
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
@@ -476,7 +487,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		if code, why := h.functionsOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: code, msg: why, problems: []string{"spec.sandbox.functions.enabled"}}
 		}
-		if err := h.checked(r, &next, req.Preset, &old.Spec, approveDelete); err != nil {
+		if err := h.checked(r, &next, req.Preset, &old, approveDelete); err != nil {
 			return nil, err
 		}
 		if why := platformlife.ControlPlaneShrink(&old, &next); why != "" {

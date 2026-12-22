@@ -1477,7 +1477,7 @@ are several, `errors.details.problems`.
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
   `tlsSecretRef` is optional: empty uses the fixed gateway Secret name `s3-gateway-tls`; when set it must be a
   separate Secret name (never a store's `-root` Secret). `tls` picks the gateway's certificate source (the only field
-  of an enabled store block a save may change; any other diff is still `409 object_store_preserved`):
+  a save may change once a run built the stores; any other diff is then `409 object_store_preserved`):
   - `{"mode": "internal"}` (default; absent or empty `mode` means internal): the chart mints a self-signed CA and a
     serving certificate for `s3.<site>`; `acmeEmail` must be absent.
   - `{"mode": "upload"}`: the operator's stored certificate for use `s3-gateway` (`PUT …/certificates/s3-gateway`),
@@ -1491,10 +1491,15 @@ are several, `errors.details.problems`.
     outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
     `acme-dns-<provider>` mode and one chart branch. `gatewayIP` must not be the
   address of `access.argocd` or `sandbox.proxyAddress` (`400 invalid_installation`, whichever of them the save changes),
-  nor, when it is new, one a run last gave to either. Leaving the block out of a PUT or sending `null`
-  keeps the stored block, even on a draft. A disabled block keeps the stored settings while disabled; if
-  none exist only `enabled: false` is saved. An absent block can be enabled; enabling a stored disabled block or
-  changing an enabled pair is refused with `409 object_store_preserved`. A TLS reference is a Secret name, not its contents. Never send keys here.
+  nor, when it is new, one a run last gave to either. While no run built a store, the
+  saved block is free: leaving it out of a PUT or sending `null` takes it back, `{"enabled": false}` switches it off
+  without `deleteData`, and it can be changed and enabled again. Once anything shows that a run built one, or may have,
+  the answer of `GET /installations/{id}` lists it in `objectStoreHeldBy` (strings; absent otherwise): the claim journal,
+  a store component or volume in the status, `status.storeBootstrapDone`, `status.objectStore`, the object storage
+  provider, or the root credentials a run seals in stage `workload-platform`. From then on a PUT without the block,
+  one that enables or disables it and any diff but `tls` is refused with `409 object_store_preserved`, whose message
+  names what holds the block; it is never a `200` that keeps the block. Send the block as you read it. A disabled block
+  keeps the stored settings while disabled; if none exist only `enabled: false` is saved. A TLS reference is a Secret name, not its contents. Never send keys here.
   If the pair is not enabled and either store has a recorded component or volume or the claim journal is present, or
   the journal of an enabled pair is incomplete, preflight fails, the plan is blocked and an apply returns
   `409 object_store_preserved` before enqueue. A Remove returns it whenever anything is recorded of a store (the claim
@@ -1511,7 +1516,8 @@ are several, `errors.details.problems`.
   build that supports the full lifecycle; do not clear the stored settings or volume inventory to retry.
 - `GET|PUT /installations/{id}`: the PUT replaces `name` and `spec`, names
   the `rev` it read (`409 rev_conflict` otherwise), and may carry `deleteData: "delete the data"`
-  (`400 invalid_delete_data` for any other value) to turn an enabled store block off. It is refused during a run
+  (`400 invalid_delete_data` for any other value) to turn the block of a built store off. A PUT without
+  `spec.objectStore` takes a block no run built back, and is `409 object_store_preserved` for any other. It is refused during a run
   (`409 run_active`) and for a fixed field (`409 fixed_fields`): `serviceId`
   always; once a run succeeded also `provisionedBy` (but a stored `installer`
   may become `portal`), `layout`, `name`,
@@ -1584,7 +1590,11 @@ are several, `errors.details.problems`.
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
   when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
-  Services cannot be read or the next apply takes the address away there), `object-store-ready` (both RustFS
+  Services cannot be read or the next apply takes the address away there), `object-store-claims` (until a run sent the
+  stores' claims, so absent once `status.storeClaims` exists: `fail` with the names when a claim or volume is in a store
+  namespace, a volume was released by one, or a `std` volume has no owner, by the rule the apply refuses by, and when
+  the `std` StorageClass does not match the boot storage. Volumes that cannot be read, also because the platform cluster
+  could not be opened, are `fail` on an installed platform, and `warn` before the first install finished), `object-store-ready` (both RustFS
   stores have a Ready pod), `object-store-admin-sources` (`fail` when an admin source CIDR overlaps the tenant pool,
   a sandbox or a public network), `object-store-admin` (the internal store's root Secret is present and the run
   recorded that the portal reached the internal store's admin frontend with the root credential

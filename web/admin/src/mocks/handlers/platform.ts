@@ -49,10 +49,11 @@ export const publishAllState: Record<string, Record<string, number>> = {}
 export const mockPlatform = {
   enabled: preset !== "disabled",
   installations: [] as Doc[],
-  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
+  secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
+  leftStoreVolume: "", // a volume an earlier store left in the platform cluster: the row object-store-claims fails on it
   probes: {} as Record<string, Doc>, // the last tenant path test per installation; it ends two reads after its start
 }
 
@@ -91,13 +92,31 @@ function storeBlocked(row: Doc) {
   return storeRecords(row)
 }
 
-// As Spec.PreserveObjectStore: a save may add the block, enabled or not. After that it never switches the pair on or
-// off (off takes an approval this page does not send) and changes the tls sub-object of an enabled one only.
-function preserveStores(spec: Doc, old?: Doc) {
-  const request = spec.objectStore
+// Installation.StoreHeldBy: what shows that a run built the stores, or may have. Empty: the saved block is free.
+function storeHeldBy(row: Doc): string[] {
+  const st = row.status
+  return [
+    ...(st.storeClaims ? ["a run's claim journal (status.storeClaims)"] : []),
+    ...(st.components ?? []).filter((c: Doc) => isStore(c.name)).map((c: Doc) => `the recorded component ${c.name}`),
+    ...(st.volumes ?? []).filter((v: Doc) => isStore(v.component)).map((v: Doc) => `the recorded volume ${v.pvc}`),
+    ...(st.storeBootstrapDone ? ["a run reached the internal store (status.storeBootstrapDone)"] : []),
+    ...(st.objectStore ? ["the store gateway's certificate state (status.objectStore)"] : []),
+    ...(st.providers?.objectStorage ? [`the object storage provider ${st.providers.objectStorage}`] : []),
+    ...(mockPlatform.secrets[row.id]?.storeRoots ? ["a run reached the stage that creates the stores (their root credentials exist)"] : []),
+  ]
+}
+
+// As Spec.PreserveObjectStore. A block that nothing holds is taken back by a save without it, switched off or on, and
+// changed. A held one is never dropped, switched on or off (off takes an approval this page does not send), and only the
+// tls sub-object of an enabled one changes.
+function preserveStores(spec: Doc, row: Doc = { spec: {}, status: {} }) {
+  const request = spec.objectStore, heldBy = storeHeldBy(row)
+  const old = heldBy.length || (request && !request.enabled && !row.spec.objectStore?.enabled) ? row.spec.objectStore : undefined
+  const refused = `${STORE_MESSAGE}. A run built the stores, or may have: ${heldBy.join("; ")}`
+  if (old && !request) throw fail(409, PRESERVED, `${refused}. Leaving spec.objectStore out does not remove it: send it as it is stored, or, to give up what the stores hold, {"enabled": false} with deleteData "${DELETE_DATA}"`)
   if (old && request && (Boolean(old.enabled) !== Boolean(request.enabled) ||
     (old.enabled && Object.keys(OBJECT_STORE).some((k) => k !== "tls" && old[k] !== request[k])))) {
-    throw fail(409, PRESERVED, STORE_MESSAGE)
+    throw fail(409, PRESERVED, refused)
   }
   if (old) {
     // Only the tls sub-object may change on an enabled block; every other field keeps the stored value.
@@ -198,6 +217,7 @@ const view = (in_: Doc) => {
   // The function presets are a site with the job scheduler on: functions cannot be switched on without it.
   return { ...in_, ...(functionsBuilt ? {} : { schedulerNote: SCHEDULER_NOTE }), credentials: { ...(sec.capi ? { capi: { tokenId: "capmox@pve!capi" } } : {}), ...(sec.csi ? { csi: { tokenId: "csi@pve!csi" } } : {}) },
     ...(sec.sandboxCert || sec.storeCert ? { certificates: { ...(sec.sandboxCert ? { sandbox: sec.sandboxCert } : {}), ...(sec.storeCert ? { "s3-gateway": sec.storeCert } : {}) } } : {}),
+    ...(storeHeldBy(in_).length ? { objectStoreHeldBy: storeHeldBy(in_) } : {}),
     ...(sec.storeAcme ? { storeAcme: { provider: "cloudflare", stored: true } } : {}) }
 }
 const activeRun = (id: string) => mockPlatform.runs.find((r) => r.installationId === id && !TERMINAL.includes(tick(r).state))
@@ -241,11 +261,13 @@ function tick(run: Doc): Doc {
     if (i > at) break
     Object.assign(s, { startedAt: t(i), deadline: t(i + 1800), progress: PROGRESS[s.id] })
     if (s.id === "validate") s.items = checks(in_).map((c) => ({ id: c.id, state: c.status, message: c.message }))
-    if (s.id === "validate" && storeMissing(in_)) {
-      Object.assign(s, { state: "failed", finishedAt: t(i + 1), code: "preflight_failed", message: "Failed checks: object-store." })
+    const failed = storeMissing(in_) ? "object-store" : claimsInWay(in_) ? "object-store-claims" : ""
+    if (s.id === "validate" && failed) {
+      Object.assign(s, { state: "failed", finishedAt: t(i + 1), code: "preflight_failed", message: `Failed checks: ${failed}.` })
       end("failed", "failed", s.code, s.message)
       return run
     }
+    if (s.id === "workload-platform" && in_.spec.objectStore?.enabled) (mockPlatform.secrets[in_.id] ??= {}).storeRoots = true
     if (s.id === "seed-vm") s.receipt = { vmid: 9100, name: `pc-seed-${in_.id}`, generation: 1 }
     if (s.id === "remove-seed") s.items = [
       { id: "token-capi", state: "deleted", message: "The token capmox@pve!capi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
@@ -387,6 +409,10 @@ function offerVersion(in_: Doc, serviceId: string) {
 // Preflight.objectStoreChecks reads the installed BOM, also while an upgrade runs.
 const storeMissing = (in_: Doc) => !!in_.spec.objectStore?.enabled && in_.status.bom?.sha256 === previous.sha256 && !previous.components.some((c) => c.name === "objectstore")
 
+// Preflight.storeClaimsCheck: before the first enable, a volume in the way of the stores' claims.
+const claimsUnsent = (in_: Doc) => !!in_.spec.objectStore?.enabled && !!in_.status.bom && !storeMissing(in_) && !in_.status.storeClaims
+const claimsInWay = (in_: Doc) => claimsUnsent(in_) && !!mockPlatform.leftStoreVolume
+
 function checks(in_: Doc): Doc[] {
   const sec = mockPlatform.secrets[in_.id] ?? {}
   const both = !!sec.capi && !!sec.csi
@@ -415,6 +441,8 @@ function checks(in_: Doc): Doc[] {
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
     row("images", true, "Neither BOM image is on the blocklist.", ""),
     ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
+    ...(claimsUnsent(in_) ? [row("object-store-claims", !claimsInWay(in_), "No claim or volume in the platform cluster is in the way of the two stores' own.",
+      `${STORE_MESSAGE}. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, without a claim journal: volume ${mockPlatform.leftStoreVolume}.`)] : []),
     ...(storeMissing(in_) ? [{ id: "object-store", status: "fail", message: "The BOM declares no object store route: platform: S3 needs the gateway and both object stores" }] : []),
     ...(storeBlocked(in_) ? [{ id: PRESERVED, status: "fail", message: STORE_MESSAGE }] : []),
     // FunctionsPortalCheck: present while the settings ask for functions.
@@ -643,7 +671,7 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   // same for the API address and the node range).
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
   const spec = structuredClone(b.spec)
-  preserveStores(spec, in_.spec.objectStore)
+  preserveStores(spec, in_)
   Object.assign(in_, { name: b.name, spec, rev: in_.rev + 1, updatedAt: now() })
   return { data: was === is ? view(in_) : { ...view(in_), siteChanges: { blockedCidrs: [`${is}/32`], blockedCidrsRemoved: [`${was}/32`] } } }
 })

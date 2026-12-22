@@ -373,7 +373,9 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const setup = useQuery(setupStatusQuery(serviceId, false))
   // The site domain: from the public URL of this site the API answers in the setup status (seedUrl), else this page's own origin.
   const siteDomain = siteDomainFromUrl(setup.data?.seedUrl) || (typeof window === "undefined" ? "" : siteDomainFromUrl(window.location.origin))
-  const s3Problems = validateManagedS3(form.s3, siteDomain)
+  // Absent: no run built the saved pair, so it can be switched off and changed here.
+  const heldBy = installation?.objectStoreHeldBy
+  const s3Problems = validateManagedS3(form.s3, siteDomain, !heldBy)
   const s3Dirty = JSON.stringify(form.s3) !== JSON.stringify(specToManagedS3Form(installation?.spec.objectStore))
   const [shown, setShown] = useState(false) // problems are shown after the first Save
   useEffect(() => onDirty(false), [onDirty]) // a form that just mounted shows what is stored
@@ -386,7 +388,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const fixed = installed || !canManage // an input the API would refuse to change
   const all = validate(form)
   const problems = shown ? all : []
-  // The S3 form checks only while it was changed: an untouched form sends no objectStore and never blocks a save.
+  // The S3 form checks only while it was changed: an untouched form sends the stored block and never blocks a save.
   const s3Blocking = s3Dirty ? s3Problems : []
   const nodes = (cluster.data?.nodes ?? []).map((n) => n.node)
   const siteNodes = useSiteNodes(serviceId)
@@ -394,7 +396,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const bomSha = installation?.status.bom?.sha256 ?? ""
   const bom = useQuery({ queryKey: ["platform-bom", bomSha], queryFn: () => apiFetch<BOM>(`/admin/platform/bom${bomSha ? `?sha256=${bomSha}` : ""}`), retry: false, staleTime: 300_000 })
   const three = bomBuildsThree(bom.data)
-  // The API stores an enabled pair whatever BOM the platform is on, and one saved too early cannot be taken back here.
+  // The API stores an enabled pair whatever BOM the platform is on, and one saved too early stops every apply.
   const s3TooEarly = !installed || bomOffersStore(bom.data) ? undefined
     : bom.data ? `The platform runs release ${bom.data.release}, which has no object storage. Upgrade the platform in step 4 first, then enable the stores here and apply.`
       : "The contents of the installed release were not read, so whether it has object storage is not known."
@@ -412,7 +414,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
   const attach = form.attach || attachDefault(projects)
-  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain)
+  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy)
 
   const save = useMutation({
     mutationFn: () => installation
@@ -619,7 +621,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} tooEarly={s3TooEarly} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
         onToken={installation ? storeAcmeToken : undefined}
         onCert={installation ? uploadGatewayCert : undefined}
