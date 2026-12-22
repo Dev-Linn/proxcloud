@@ -221,7 +221,7 @@ Typed accessors used by the rest of the code:
 | Accessor | Config key | Meaning |
 |---|---|---|
 | `IsProxmox()` | `config.provider == "proxmox"` | provider kind |
-| `PVERegion()` | `config.region` | the cluster's region, else the first `regions` key |
+| `PVERegion()` | `config.region` | the cluster's region, else the first by name with `compute` enabled, or the first by name if `compute` is off everywhere |
 | `PVEConfig()` | `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `secret.tokenSecret` | the `pve.Config` for `pve.NewService` |
 | `PVEPoolPrefix()` / `PoolFor(projectID)` | `poolPrefix` (default `pc-`) | the project's pool id |
 | `PVENetworkConfig()` | `network.*` | zones, public networks, `cidrPool`, isolation mode |

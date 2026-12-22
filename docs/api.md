@@ -1189,6 +1189,17 @@ When an advance has already published a node and then cannot start its next job,
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
 
+### Provider region — `/api/v1/admin/service`
+
+When `config.regions` names more than one region, set `config.region` to the one the provider should use.
+`POST /api/v1/admin/service` returns `400` if that choice is missing or blank. `PUT /api/v1/admin/service/{id}` checks
+the merged configuration when the request includes `config.region` or `config.regions`. An unrelated edit to an
+older provider still works. To resolve the ambiguity, set `config.region` or reduce `config.regions` to one entry.
+Until then, changing `config.services` can change the effective region. The first region by name with the sync
+service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database` for managed databases,
+`object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
+service. If none qualifies, the provider uses the first region by name.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.

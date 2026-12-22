@@ -140,6 +140,21 @@ func TestExternalServiceMutRoutesNoPanic(t *testing.T) {
 	(&Handler{}).routeExternalServiceMut(chi.NewRouter())
 }
 
+func TestApplyServiceConnectionBodyRefusesAmbiguousRegionBeforeMerge(t *testing.T) {
+	for _, region := range []string{"", "  "} {
+		cfg := pgdoc.M{"region": "west", "regions": pgdoc.M{"east": nil, "west": nil}}
+		doc := pgdoc.M{"name": "original", "config": cfg}
+		body := fmt.Sprintf(`{"name":"edited","config":{"region":%q}}`, region)
+		req := httptest.NewRequest(http.MethodPut, "/service/s", strings.NewReader(body))
+		if herr := (&Handler{}).applyServiceConnectionBody(req, doc); herr == nil {
+			t.Errorf("accepted blank region %q", region)
+		}
+		if doc["name"] != "original" || cfg["region"] != "west" {
+			t.Errorf("refused update merged: %v", doc)
+		}
+	}
+}
+
 // A range in snatSources would open every share of the provider to it, so the save refuses it.
 func TestApplyServiceConnectionBodyRefusesSNATRange(t *testing.T) {
 	h := &Handler{}

@@ -105,16 +105,7 @@ import (
 // IsProxmox reports whether this is a Proxmox VE provider (config.provider == "proxmox").
 func (e *ExternalService) IsProxmox() bool { return e.Provider() == "proxmox" }
 
-// PVERegion is config.region, falling back to the first configured region (ceph precedent).
-func (e *ExternalService) PVERegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) PVERegion() string { return e.providerRegion() }
 
 // PVEPoolPrefix is the pool-prefix half of the PoolFor derivation (default "pc-").
 func (e *ExternalService) PVEPoolPrefix() string {

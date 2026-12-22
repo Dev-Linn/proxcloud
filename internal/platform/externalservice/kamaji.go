@@ -49,16 +49,7 @@ import (
 // IsKamaji reports whether this is a Kamaji Managed-Kubernetes provider (config.provider == "kamaji").
 func (e *ExternalService) IsKamaji() bool { return e.Provider() == "kamaji" }
 
-// KamajiRegion is config.region, falling back to the first configured region (ceph precedent).
-func (e *ExternalService) KamajiRegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) KamajiRegion() string { return e.providerRegion() }
 
 // KamajiConfig assembles the kamaji.Config for kamaji.New: the decrypted management kubeconfig
 // (secret.kubeconfig) + the argocd/cluster config blocks with their defaults.

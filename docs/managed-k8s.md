@@ -98,7 +98,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Form field | Config key | Notes |
 |---|---|---|
 | Management kubeconfig | `secret.kubeconfig` | The ProxCloud ServiceAccount kubeconfig assembled per the recipe in `deploy/mgmt-cluster/rbac.yaml`. Plain token or client certificate only, no exec plugins. Encrypted at rest. |
-| Regions | `config.regions` | The region(s) stamped on cached clusters. |
+| Region | `config.region`, `config.regions` | Cached clusters use `config.region` or the sole entry in `config.regions`. With several entries, specify `config.region`. |
 | Services | `config.services` | `{"kubernetes": {"<region>": true}}` — drives the client-portal nav gating and the sync. |
 | ArgoCD namespace / project | `config.argocd.namespace` / `.project` | Must match `deploy/mgmt-cluster` (`argocd` / `proxcloud-k8s`). |
 | Chart repo / name / version | `config.argocd.chartRepo` / `.chartName` / `.chartVersion` | All three required. OCI repo **without** the `oci://` prefix. The version is the pin for NEW clusters; existing clusters keep their own pin until moved (§3). |

@@ -211,6 +211,24 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	httpx.OK(w, doc)
 }
 
+func providerRegionErr(cfg, stored pgdoc.M) *httpx.HTTPError {
+	rawRegion, setsRegion := cfg["region"]
+	rawRegions, setsRegions := cfg["regions"]
+	if !setsRegion && !setsRegions {
+		return nil // Allow unrelated edits to older providers with several regions.
+	}
+	if !setsRegion {
+		rawRegion = stored["region"]
+	}
+	if !setsRegions {
+		rawRegions = stored["regions"]
+	}
+	if err := externalservice.ValidateProviderRegion(rawRegion, rawRegions); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
+	return nil
+}
+
 // createExternalService validates and stores a new provider row from a POST /admin/service body and answers the
 // stored document (secret encrypted, `_id` set). The handler and a platform run's stage 10 share it.
 func (h *Handler) createExternalService(ctx context.Context, body map[string]any) (pgdoc.M, error) {
@@ -235,6 +253,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		doc["status"] = "PUBLIC"
 	}
 	cfg, _ := doc["config"].(map[string]any)
+	if herr := providerRegionErr(cfg, nil); herr != nil {
+		return nil, herr
+	}
 	if cfg["provider"] == "truenas" {
 		if _, err := externalservice.ParseSNATSources(cfg["snatSources"]); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -403,12 +424,17 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if herr := platformOnlySecretErr(body["secret"]); herr != nil {
 		return herr
 	}
+	c, _ := body["config"].(map[string]any)
+	stored, _ := doc["config"].(map[string]any)
+	if herr := providerRegionErr(c, stored); herr != nil {
+		return herr
+	}
 	for _, k := range []string{"name", "status", "defaultPricePlan"} {
 		if v, ok := body[k]; ok {
 			doc[k] = v
 		}
 	}
-	if c, ok := body["config"].(map[string]any); ok {
+	if c != nil {
 		// Checked before the merge: a bad value must leave the stored doc as it was.
 		if err := externalservice.ValidateAttachPolicy(c); err != nil {
 			return httpx.BadRequest(err.Error())

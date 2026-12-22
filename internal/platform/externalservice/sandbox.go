@@ -130,16 +130,7 @@ func (e *ExternalService) FunctionProjectQuota(project map[string]any) sandbox.F
 	return q
 }
 
-// SandboxRegion is config.region, falling back to the first configured region.
-func (e *ExternalService) SandboxRegion() string {
-	if r := str(e.Config["region"]); r != "" {
-		return r
-	}
-	if rs := e.RegionNames(); len(rs) > 0 {
-		return rs[0]
-	}
-	return ""
-}
+func (e *ExternalService) SandboxRegion() string { return e.providerRegion() }
 
 func mirrorCredential(password string) sandbox.RegistryCredential {
 	if password == "" {
