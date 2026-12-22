@@ -3750,22 +3750,24 @@ compared with the mirror before the first push.
 
 Kamaji: upstream publishes its chart for edge releases only as the moving
 version `0.0.0+latest`. The mirror packages `charts/kamaji` and
-`charts/kamaji-crds` from the upstream tag `26.11.2-edge` (commit
-`31fed7a654b361ff8332a79184e6b0d2a05eb343`), the tag of the image the BOM pins,
-as chart version and `appVersion` `26.11.2-edge`. That is a valid SemVer
-version without `+`, equal to the upstream tag, and it makes the chart's
-default image the pinned one. The `kamaji` chart declares `kamaji-etcd` as a
-dependency and locks `0.15.0`; that archive is vendored by sha256, as upstream's
-own package does, although the platform installs `kamaji-etcd` 0.18.1
-separately and sets `kamaji-etcd.deploy: false`.
+`charts/kamaji-crds` from the upstream tag `26.12.4-edge` (commit
+`d0c56578b9d77f9dd3071a24f685d554dba5a6ba`), as chart version and `appVersion`
+`26.12.4-edge`. That is a valid SemVer version without `+`, equal to the
+upstream tag, which is also the image tag, so it makes the chart's default image
+the one of that tag. The `kamaji` chart declares `kamaji-etcd` as a dependency
+and locks `0.19.0`; that archive is vendored by sha256, as upstream's own
+package does, although the platform installs `kamaji-etcd` separately and sets
+`kamaji-etcd.deploy: false`. The BOM still pins `26.11.2-edge`, which
+`charts-mirror-v1` published from commit
+`31fed7a654b361ff8332a79184e6b0d2a05eb343` with `kamaji-etcd` 0.15.0 vendored.
 
 Difference between a mirrored Kamaji chart and `charts/<chart>` of the upstream
 commit, all of it:
 
-- `Chart.yaml`: `version` and `appVersion` are `26.11.2-edge` (upstream:
+- `Chart.yaml`: `version` and `appVersion` are `26.12.4-edge` (upstream:
   `0.0.0+latest` and `latest`); the annotation `charts-mirror/changes` is
   added (`Modified by oci://ghcr.io/mutex-solutions/charts-mirror: version set
-  to 26.11.2-edge and appVersion set to 26.11.2-edge; see NOTICE`); and
+  to 26.12.4-edge and appVersion set to 26.12.4-edge; see NOTICE`); and
   `helm package` rewrites the file (key order, no comments, long lines
   folded). Upstream's annotations are kept.
 - `LICENSE`: added, a byte-for-byte copy of the `LICENSE` at the root of the
@@ -3776,7 +3778,7 @@ commit, all of it:
   repository, tag, commit and directory and lists these changes. The paragraph
   has no date, so it does not change the `content` digest between runs.
 - `kamaji` only: `charts/kamaji-etcd/`, the dependency: the files of its
-  publisher's 0.15.0 archive, unpacked by `helm package`, unchanged.
+  publisher's 0.19.0 archive, unpacked by `helm package`, unchanged.
 - Not included: `.helmignore`, `Makefile` and `README.md.gotmpl`, which the
   chart's own `.helmignore` excludes from any package.
 
@@ -3790,7 +3792,11 @@ neither chart directory has one, and both packaged archives hold `LICENSE`
 byte-equal to upstream's and a `NOTICE` that starts with upstream's 913 bytes.
 `diff -r` of each upstream chart directory against the unpacked archive shows
 exactly the differences listed above, and `charts/kamaji-etcd/` equals the
-unpacked publisher archive (sha256 `b8e88d5f...f209`) file for file.
+unpacked publisher archive (sha256 `b8e88d5f...f209`) file for file. Checked
+again on 2026-12-22 against commit `d0c56578b9d7` with Helm 3.21.4, with the
+same result: `LICENSE` and `NOTICE` of the root have the same sizes, and
+`charts/kamaji-etcd/` equals the publisher's 0.19.0 archive (sha256
+`dc0f2aa8...7da6`).
 
 `helm package` is not byte-reproducible: it stamps the current time on every
 file, so two runs give archives with different sha256 (measured with Helm
@@ -3798,11 +3804,11 @@ file, so two runs give archives with different sha256 (measured with Helm
 "the one archive CI pushed", not "what anyone can rebuild bit for bit". The
 script prints a second digest, `content`, over the path and sha256 of every file
 in the archive; that one is equal across runs and is what decides "same
-content" below. For the seven unchanged charts the published archive has the
+content" below. For the charts that are not repackaged the published archive has the
 sha256 of the upstream one.
 
 The script does not push over a version the mirror serves. For each chart it
-first pulls that version from the mirror, and all nine are compared before the
+first pulls that version from the mirror, and all are compared before the
 first push:
 
 - The same files: the chart is skipped.
@@ -3962,7 +3968,10 @@ order (the first one: cert-manager v1.20.2 to v1.21.3):
    `deploy/platform/charts-mirror.yaml`: the new version and its upstream
    digest. For an `https` entry that is the `digest` of the version in the
    repository's `index.yaml`; download the `.tgz` from the same repository and
-   check that its sha256 is that value before writing it. The BOM is not
+   check that its sha256 is that value before writing it. For an OCI entry it is
+   the manifest digest of the version. For the two Kamaji entries `version`,
+   `tag`, `appVersion` and `commit` move together, and `vendorVersion` and
+   `vendorDigest` follow the `Chart.lock` of that commit. The BOM is not
    changed: the test allows the manifest to be ahead of the BOM. The pull
    request's dry run fetches the new version, checks its digest and reports it
    as not published yet.
@@ -3988,6 +3997,19 @@ For cert-manager v1.21.3: the manifest pull request was #409, the tag
 `sha256:0f159f17f9ed152737a96aa113f042c43ce1b28061660d14aef7d5c6c2a88600` is
 pinned in both BOM entries; `bom_verify.py` printed `all pins match` for it,
 anonymously, on 2026-11-21.
+
+Since 2026-12-22 the manifest is ahead of the BOM for eight charts, which the
+next tag, `charts-mirror-v5`, publishes. The BOM moves in later changes:
+
+| Chart | In the BOM on 2026-12-22 | In the manifest |
+|---|---|---|
+| cert-manager | v1.21.3 | v1.21.4 |
+| cilium | 1.18.16 | 1.19.12 |
+| cloudnative-pg | 0.29.1 | 0.29.2 |
+| proxmox-csi-plugin | 0.5.15 | 0.5.17 |
+| kamaji-etcd | 0.18.1 | 0.19.0 |
+| kamaji-crds, kamaji | 26.11.2-edge | 26.12.4-edge |
+| plugin-barman-cloud | 0.8.1 | 0.9.0 |
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that
@@ -4043,7 +4065,9 @@ gate) fails when the version resolves to another digest. ArgoCD still pulls by
 version, so between two checks it would install the replaced chart.
 
 Licences of the mirrored charts (the `LICENSE` file at the head of each upstream
-repository, read on 2026-11-16; for Kamaji also at the pinned commit). All are
+repository, read on 2026-11-16; for Kamaji also at the pinned commit). Read
+again on 2026-12-22 for the eight charts whose version moved, at the head of the
+repository and at the tag of the new version. All are
 Apache-2.0, which allows redistribution, also of a modified work when the
 licence is given, the change is stated and a `NOTICE` is kept (section 4). The
 script refuses a manifest entry whose `licence` is not Apache-2.0 or MIT; the
@@ -4056,6 +4080,7 @@ value is typed by a person, not detected.
 | cilium | <https://github.com/cilium/cilium> | `LICENSE`, from upstream. |
 | metallb | <https://github.com/metallb/metallb> | None. Republished as upstream ships it. |
 | cloudnative-pg | <https://github.com/cloudnative-pg/charts> | `LICENSE`, from upstream. |
+| plugin-barman-cloud | <https://github.com/cloudnative-pg/charts> | `LICENSE`, from upstream. |
 | proxmox-csi-plugin | <https://github.com/sergelogvinov/proxmox-csi-plugin> | None. Republished as upstream ships it. |
 | kamaji-etcd | <https://github.com/clastix/kamaji-etcd> | `LICENSE`, from upstream. |
 | kamaji-crds | <https://github.com/clastix/kamaji> | `LICENSE` and `NOTICE`, added by the mirror from the pinned commit. |

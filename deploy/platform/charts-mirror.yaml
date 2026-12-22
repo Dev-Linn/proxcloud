@@ -20,10 +20,11 @@
 #          NOTICE and the annotation charts-mirror/changes in Chart.yaml state the source and what was changed
 #          (Apache-2.0 section 4); the repository must have a LICENSE and Chart.yaml an `annotations:` block.
 #
-# kamaji and kamaji-crds: version = appVersion = the upstream git tag 26.11.2-edge, which is also the image tag
-# (clastix/kamaji:26.11.2-edge; the BOM pins it through the chart version and sets no image.tag). It is a valid SemVer version (a pre-release of 26.11.2, as upstream means
-# by "edge"), has no "+" (Helm stores "+" as "_" in an OCI tag), and makes the chart's default image the pinned one,
-# because the chart falls back to appVersion when image.tag is unset.
+# kamaji and kamaji-crds: version = appVersion = the upstream git tag 26.12.4-edge, which is also the image tag
+# (clastix/kamaji:26.12.4-edge; a BOM pins the image through the chart version and sets no image.tag). It is a valid
+# SemVer version (a pre-release of 26.12.4, as upstream means by "edge"), has no "+" (Helm stores "+" as "_" in an OCI
+# tag), and makes the chart's default image the one of that tag, because the chart falls back to appVersion when
+# image.tag is unset.
 #
 # .github/scripts/tests/test_charts_mirror.py keeps this file in step with platform-bom.yaml: the same third-party
 # charts, and nothing the BOM does not use. A chart the BOM takes from upstream has the same version and digest here.
@@ -35,13 +36,13 @@
 schemaVersion: 1
 charts:
   - {name: argo-cd, version: 10.14.0, repo: ghcr.io/argoproj/argo-helm, digest: "sha256:09ca0a888b05bdf4c21a7c812dd7612156f63eb2a9fde0434ddb3ee095599a85", licence: Apache-2.0}
-  - {name: cert-manager, version: v1.21.3, repo: "https://charts.jetstack.io", digest: "sha256:9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17", licence: Apache-2.0}
-  - {name: cilium, version: 1.18.16, repo: "https://helm.cilium.io", digest: "sha256:a28a48ef4c5250684317ebeb8f55b7de422235a86eef3530b6288b4f23fd4dd5", licence: Apache-2.0}
+  - {name: cert-manager, version: v1.21.4, repo: "https://charts.jetstack.io", digest: "sha256:5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2", licence: Apache-2.0}
+  - {name: cilium, version: 1.19.12, repo: "https://helm.cilium.io", digest: "sha256:f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2", licence: Apache-2.0}
   - {name: metallb, version: 0.16.2, repo: "https://metallb.github.io/metallb", digest: "sha256:96667a810bdf9b9d1e6d320af16a4e66c63ba56301bc21005e645cd7a1c298a4", licence: Apache-2.0}
-  - {name: cloudnative-pg, version: 0.29.1, repo: "https://cloudnative-pg.github.io/charts", digest: "sha256:b53d3991fe84bcf38767e7702cae78666265427a127a26fff168ab4207d2b1df", licence: Apache-2.0}
-  - {name: proxmox-csi-plugin, version: 0.5.15, repo: ghcr.io/sergelogvinov/charts, digest: "sha256:d5125be66d23c3380f3ccadc26018d21f0a44e203d93998a9e80ef82eaa2dc59", licence: Apache-2.0}
-  - {name: kamaji-etcd, version: 0.18.1, repo: "https://clastix.github.io/charts", digest: "sha256:634fccec8f9434f8f53f8b49d9c34d634c93f14478cf1c550fb3b5c1ec8e90be", licence: Apache-2.0}
-  - {name: kamaji-crds, version: 26.11.2-edge, git: "https://github.com/clastix/kamaji", tag: 26.11.2-edge, commit: 31fed7a654b361ff8332a79184e6b0d2a05eb343, path: charts/kamaji-crds, appVersion: 26.11.2-edge, licence: Apache-2.0}
-  - {name: kamaji, version: 26.11.2-edge, git: "https://github.com/clastix/kamaji", tag: 26.11.2-edge, commit: 31fed7a654b361ff8332a79184e6b0d2a05eb343, path: charts/kamaji, appVersion: 26.11.2-edge, licence: Apache-2.0, vendorName: kamaji-etcd, vendorVersion: 0.15.0, vendorRepo: "https://clastix.github.io/charts", vendorDigest: "sha256:b8e88d5f535c0d328b46a3ffb5b543d0056e9370cb503e5a11e998d1f555f209"}
-  - {name: plugin-barman-cloud, version: 0.8.1, repo: "https://cloudnative-pg.github.io/charts", digest: "sha256:9ad0b9e56da2777a1a0269feaf7215e18297e9c8b5730e04acb27b5d462e9456", licence: Apache-2.0}
+  - {name: cloudnative-pg, version: 0.29.2, repo: "https://cloudnative-pg.github.io/charts", digest: "sha256:9df3f074ecaa8af10277ad155899470618ea9a565d7c7c48187bdc7887655960", licence: Apache-2.0}
+  - {name: proxmox-csi-plugin, version: 0.5.17, repo: ghcr.io/sergelogvinov/charts, digest: "sha256:3bec3459e1aae65df3449094282c83bff850f06a57e27b8d5ae6c8bc74cd7e48", licence: Apache-2.0}
+  - {name: kamaji-etcd, version: 0.19.0, repo: "https://clastix.github.io/charts", digest: "sha256:dc0f2aa882ea8a7a4c217e6024fac3b6536fd61f70a6c230f7fa08de77657da6", licence: Apache-2.0}
+  - {name: kamaji-crds, version: 26.12.4-edge, git: "https://github.com/clastix/kamaji", tag: 26.12.4-edge, commit: d0c56578b9d77f9dd3071a24f685d554dba5a6ba, path: charts/kamaji-crds, appVersion: 26.12.4-edge, licence: Apache-2.0}
+  - {name: kamaji, version: 26.12.4-edge, git: "https://github.com/clastix/kamaji", tag: 26.12.4-edge, commit: d0c56578b9d77f9dd3071a24f685d554dba5a6ba, path: charts/kamaji, appVersion: 26.12.4-edge, licence: Apache-2.0, vendorName: kamaji-etcd, vendorVersion: 0.19.0, vendorRepo: "https://clastix.github.io/charts", vendorDigest: "sha256:dc0f2aa882ea8a7a4c217e6024fac3b6536fd61f70a6c230f7fa08de77657da6"}
+  - {name: plugin-barman-cloud, version: 0.9.0, repo: "https://cloudnative-pg.github.io/charts", digest: "sha256:7fb78e89f25c18737e5649ae3c5e840065052f89757d541eaf310a1706ebd7dd", licence: Apache-2.0}
   - {name: rustfs, version: 1.0.7, repo: "https://charts.rustfs.com", digest: "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5", licence: Apache-2.0}
