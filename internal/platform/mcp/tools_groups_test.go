@@ -167,6 +167,13 @@ func TestClientManagedTools(t *testing.T) {
 		if d.name == "set_database_access" && !*toolAnnotations(d).DestructiveHint {
 			t.Error("set_database_access must be annotated destructive")
 		}
+		if d.name == "get_database_connection" {
+			for _, phrase := range []string{"PostgreSQL", "TLS", "by default", "Node.js pg", "ssl: { rejectUnauthorized: false }", "without verifying the server", "the password lands in this conversation"} {
+				if !strings.Contains(d.desc, phrase) {
+					t.Errorf("get_database_connection description is missing %q", phrase)
+				}
+			}
+		}
 	}
 }
 

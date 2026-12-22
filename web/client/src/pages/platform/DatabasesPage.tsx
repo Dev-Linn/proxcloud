@@ -1784,9 +1784,18 @@ function ConnectionInfoCard({ info, onClose }: { info: ConnectionInfo; onClose: 
         </div>
       ) : null}
       {info.uri ? (
-        <Button variant="outline" size="sm" className="justify-start" onClick={() => void copyText(info.uri ?? "")}>
-          <Check className="size-4" /> Copy connection URI
-        </Button>
+        <>
+          <Button variant="outline" size="sm" className="justify-start" onClick={() => void copyText(info.uri ?? "")}>
+            <Check className="size-4" /> Copy connection URI
+          </Button>
+          {info.engine === "postgresql" && (
+            <p className="text-xs text-muted-foreground">
+              PostgreSQL supports TLS; psql and common Go and Python drivers negotiate it by default with this URI.
+              With Node.js <code>pg</code>, set <code>{"ssl: { rejectUnauthorized: false }"}</code> to encrypt the
+              connection without verifying the server.
+            </p>
+          )}
+        </>
       ) : null}
     </div>
   )

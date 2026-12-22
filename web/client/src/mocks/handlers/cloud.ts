@@ -275,6 +275,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     const d = ((r.data ??= {}).database ??= {}) as Record<string, any>
     switch (action) {
       case "GET_CONNECTION_INFO": {
+        // Override the connection response independently of the database list.
+        const connection = (globalThis as { __mockDatabaseConnection?: unknown }).__mockDatabaseConnection
+        if (connection) return ok(connection)
         const host = d.endpoint || "10.0.0.50"
         const port = d.port ?? 5432
         return ok({
