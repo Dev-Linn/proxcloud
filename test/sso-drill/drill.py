@@ -605,6 +605,24 @@ def otp_after_social():
           end["end"])
 
 
+def another_user_in_the_session():
+    """A browser signed in through Google that is asked to sign in again cannot come back as another account. A rule
+    the product rests on, not a test for one CVE: it holds on Keycloak 26.8.2 too."""
+    for how, hint, identities, act in (
+            ("through Google", "google", [google("g-bea", "bea@" + MAIL)], None),
+            ("with a password", None, [], type_password(PASSWORD, "olga@" + MAIL))):
+        browser = Browser()
+        first = sign_in(browser, "google", [google("g-ann", "ann@" + MAIL)])[1]
+        end = sign_in(browser, hint, identities, act, extra={"prompt": "login"})[1]
+        check("a browser signed in through Google: the login as another user %s is refused" % how,
+              first["end"] == "signed-in" and first["claims"]["sub"] == S["ann"] and end["end"] == "page"
+              and (end["status"] >= 400 or "Invalid" in end["text"]),
+              "%s, then %s %s %r" % (first["end"], end["end"], end.get("status"), end.get("text", "")[:120]))
+        after = sign_in(browser, None, [])[1]
+        check("and the browser's session is still the first user's", after["end"] == "signed-in"
+              and after["claims"]["sub"] == S["ann"], after["end"])
+
+
 def org_rules():
     token = owner_token()
     status, domain = api("POST", "/organizations/%s/sso/domains" % S["org"], token, {"domain": ORG_DOMAIN})
@@ -816,8 +834,8 @@ def killed_realm_job():
 
 
 SCENARIOS = (pins, new_person, invited_person, second_provider, other_external_id, no_address, unverified_google,
-             password_account, address_is_fixed, console_link, otp_after_social, org_rules, verify_email_rule, races,
-             realm_job_again, killed_realm_job)
+             password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
+             verify_email_rule, races, realm_job_again, killed_realm_job)
 
 if __name__ == "__main__":
     setup()

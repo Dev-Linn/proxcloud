@@ -457,12 +457,16 @@ externalRabbitmq:
 
 # ----------------------------------------------------------------------------
 # Keycloak — optional bundled OIDC issuer via codecentric/keycloakx, which runs the OFFICIAL
-# quay.io/keycloak/keycloak image (subchart default; NOT Bitnami). OFF by default — most installs
+# quay.io/keycloak/keycloak image (NOT Bitnami). OFF by default — most installs
 # point auth.*.issuer at an external IdP instead. Expose it via keycloakx.ingress.*. Full options:
 # https://github.com/codecentric/helm-charts/tree/master/charts/keycloakx
 # ----------------------------------------------------------------------------
 keycloakx:
   enabled: false
+  image:
+    # The version of the Compose install and the installer. Without it the subchart runs its own appVersion, an older
+    # Keycloak.
+    tag: "26.8.4"
   # Serve Keycloak at the root path (keycloakx defaults to the legacy /auth),
   # so issuers look like https://id.example.com/realms/<realm>.
   http:

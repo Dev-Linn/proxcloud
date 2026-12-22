@@ -10,7 +10,7 @@ pc_versions:
   cnpg_chart: 0.29.1           # https://cloudnative-pg.github.io/charts
   rabbitmq_operator: v2.23.2   # historical pin only; stage 40 never installs/upgrades/removes it
   cert_manager_chart: v1.21.3  # ingress TLS and CSI gateway certificates; retained without RabbitMQ; stage 40 from the chart mirror
-  keycloak: "26.8.2"
+  keycloak: "26.8.4"
   # Chart + image tag of ProxCloud itself, with images.build=false. It must be a published release.
   # Stable broker-free release v0.16.0 (after v0.15.3); its tag publishes its chart and images. Keep
   # the default images.build=true until they are verified pullable at your site.

@@ -67,7 +67,7 @@ keycloakx:
   enabled: true
   fullnameOverride: proxcloud-keycloak
   image:
-    tag: "26.8.2"
+    tag: "26.8.4"
   command:
     - /opt/keycloak/bin/kc.sh
     - start
