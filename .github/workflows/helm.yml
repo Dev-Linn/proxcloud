@@ -329,6 +329,11 @@ jobs:
             helm lint "$SANDBOX_CHART_DIR" -f "$f"
             helm template test "$SANDBOX_CHART_DIR" -n sandbox-system -f "$f" >/dev/null
           done
+          # A published version is never replaced: one without the digest of an image would stay broken.
+          if grep -n '@pending' "$SANDBOX_CHART_DIR/values.yaml"; then
+            echo "::error::an image of the chart has no digest yet (above): write it, then tag again." >&2
+            exit 1
+          fi
           helm package "$SANDBOX_CHART_DIR" -d /tmp/pkg
           bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$SANDBOX_CHART_NAME-$version.tgz"
 

@@ -7,7 +7,6 @@ what a move of `cnpg`, `barman-cloud`, `kamaji-crds` and `kamaji` restarts. Comp
 renders `pc-platform-kamaji-crds` with ArgoCD prune off.
 
 **Why:** Kamaji and its CRDs must move together and in that order, and a pruned `TenantControlPlane` CRD would delete
-the control plane of every tenant cluster. The operator must read before confirming that a new CloudNativePG operator or
-backup plugin restarts tenant databases.
+the control plane of every tenant cluster. The operator must read before confirming what a move restarts.
 
 **Diagrams updated:** none (no deployed component or relation changed)

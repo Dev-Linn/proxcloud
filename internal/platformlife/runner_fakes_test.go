@@ -290,6 +290,7 @@ type fakePVE struct {
 	deny              map[string]int // "METHOD path" → a permanent status answered every time (a refused or failed delete)
 	refuseACL         bool
 	failed            []string // the requests of the above that Proxmox answered with a 500
+	avail             int64    // the free bytes of local-lvm on every node
 	maxMem            int64    // every node's memory in bytes (0: the nodes report none)
 	// The sandbox fence's generations in the cluster firewall (security groups and IP sets by name, each with the
 	// sandbox comment), and the datacenter firewall's switch.
@@ -393,7 +394,7 @@ func (f *fakePVE) sdn(r *http.Request, path string, data func(any)) bool {
 }
 
 func newFakePVE(t *testing.T) *fakePVE {
-	return &fakePVE{t: t, next: 120, vms: map[int]*fakeVM{}, tasks: map[string]string{}, failOnce: map[string]string{}, cloneTags: "pc-template;ubuntu-2604"}
+	return &fakePVE{t: t, next: 120, avail: 500 << 30, vms: map[int]*fakeVM{}, tasks: map[string]string{}, failOnce: map[string]string{}, cloneTags: "pc-template;ubuntu-2604"}
 }
 
 func (f *fakePVE) upid(typ string, id int) string {
@@ -612,7 +613,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/cluster/resources":
 		data(f.templates)
 	case strings.HasPrefix(path, "/nodes/pve") && strings.HasSuffix(path, "/storage"):
-		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": int64(500) << 30}})
+		data([]map[string]any{{"storage": "local-lvm", "content": "images", "avail": f.avail}})
 	case path == "/nodes":
 		data([]map[string]any{{"node": "pve1", "status": "online", "maxmem": f.maxMem}, {"node": "pve2", "status": "online", "maxmem": f.maxMem}, {"node": "pve3", "status": "online", "maxmem": f.maxMem}})
 	case path == "/nodes/pve1/tasks":
@@ -898,6 +899,13 @@ type fakeSeed struct {
 	// refuse denies matching DELETE and PVC POST requests for as long as they are listed.
 	// A denied PVC POST is recorded in writes; a denied DELETE returns before recording.
 	refuse map[string]denial
+	// The controllers of etcdWorld (etcd_fakes_test.go), all under mu: tick runs before every request, onApply sees an
+	// Application as ArgoCD took it, onDelete an object right before it goes.
+	tick     func()
+	onApply  func(app map[string]any)
+	metrics  func() string         // of the first etcd member
+	agents   func(path string) int // the status the konnectivity server at that path of the pod proxy answers with
+	onDelete func(path string, obj map[string]any)
 }
 
 // argoSync is a sync of Application name without prune: every rendered object is written (the status a controller set
@@ -1038,6 +1046,9 @@ func (f *fakeSeed) serve(w http.ResponseWriter, r *http.Request) {
 		kind = "boot"
 	}
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+kind)
+	if f.tick != nil {
+		f.tick()
+	}
 	switch {
 	case kind == "":
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1083,6 +1094,9 @@ func (f *fakeSeed) serve(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(obj)
 				return
 			}
+		}
+		if f.onDelete != nil {
+			f.onDelete(r.URL.Path, f.objs[r.URL.Path])
 		}
 		delete(f.objs, r.URL.Path)
 		fmt.Fprint(w, `{}`)
@@ -1325,12 +1339,18 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]any{"message": d.message})
 			return
 		}
-		if add, ok := dig(body, "metadata", "annotations").(map[string]any); ok { // annotations are merged, as the API server does
-			m := cur["metadata"].(map[string]any)
-			if m["annotations"] == nil {
-				m["annotations"] = map[string]any{}
+		for _, field := range []string{"annotations", "labels"} { // merged, and a null deletes, as the API server does
+			if add, ok := dig(body, "metadata", field).(map[string]any); ok {
+				m := cur["metadata"].(map[string]any)
+				m[field] = mergePatch(m[field], add)
 			}
-			maps.Copy(m["annotations"].(map[string]any), add)
+		}
+		if sd, ok := body["stringData"].(map[string]any); ok {
+			data := map[string]any{}
+			for k, v := range sd {
+				data[k] = base64.StdEncoding.EncodeToString([]byte(v.(string)))
+			}
+			cur["data"] = mergePatch(cur["data"], data)
 		}
 		if name := path[strings.LastIndex(path, "/")+1:]; f.onRefresh != nil && str(body, "metadata", "annotations", refreshAnnotation) != "" {
 			f.onRefresh(name, cur)
@@ -1381,6 +1401,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			body["metadata"].(map[string]any)["uid"] = fmt.Sprintf("uid-%d", f.uids)
 		} else {
 			body["metadata"].(map[string]any)["uid"] = dig(cur, "metadata", "uid")
+			if made := dig(cur, "metadata", "creationTimestamp"); made != nil {
+				body["metadata"].(map[string]any)["creationTimestamp"] = made
+			}
 		}
 		for _, keep := range []string{"status", "data"} {
 			if body[keep] == nil && cur[keep] != nil {
@@ -1421,6 +1444,9 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			body["status"] = status
 		}
 		f.objs[path] = body
+		if body["kind"] == "Application" && f.onApply != nil && !f.unsynced[name] {
+			f.onApply(body)
+		}
 		if body["kind"] == "Application" && f.argo != nil && !f.unsynced[name] {
 			if objs := f.argo(body); objs != nil {
 				f.argoSync(name, objs)
@@ -1429,6 +1455,13 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		answer(body)
 	case r.Method != http.MethodGet:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	case strings.HasSuffix(path, "/pods/http:kamaji-etcd-0:2381/proxy/metrics") && f.metrics != nil:
+		fmt.Fprint(w, f.metrics())
+	case strings.HasSuffix(path, ":8134/proxy/readyz") && f.agents != nil:
+		status := f.agents(path)
+		if w.WriteHeader(status); status == http.StatusInternalServerError {
+			fmt.Fprint(w, noAgent)
+		}
 	case f.objs[path] != nil:
 		if sync := f.argoCompare(path[strings.LastIndex(path, "/")+1:]); sync != "" && strings.HasPrefix(path, appsPath) {
 			f.objs[path]["status"].(map[string]any)["sync"].(map[string]any)["status"] = sync

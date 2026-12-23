@@ -19,6 +19,10 @@ database:
             - "17"
             - "18"
       lbAddressPool: services
+      scheduling:
+        antiAffinity: required
+        machines: 3
+        zoneKey: topology.kubernetes.io/zone
       storageClasses:
         - std
     namespacePlacement:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Offline check that stages 40 and 50 shorten the shutdown of each PostgreSQL database BEFORE the step that moves
-CloudNativePG and so restarts it, and that an operator that refuses the patch stops neither. No cluster.
+"""Offline check that stages 40 and 50 let CloudNativePG update in place, so that its move restarts no database, that they
+shorten the shutdown of each PostgreSQL database BEFORE that move, and that an operator that refuses the patch stops
+neither. No cluster.
 
 Run with the installer venv: python installer/tests/test_database_stops.py
 """
@@ -64,6 +65,14 @@ class DatabaseStopsTests(unittest.TestCase):
         self.assertEqual(run(shell, ""), (0, []))
         chart = (PLAYBOOKS.parent.parent / "deploy/charts/proxcloud/templates/cnpg/cluster.yaml").read_text()
         self.assertIn("\n  smartShutdownTimeout: 5\n", chart)  # the value a new portal database gets, and keeps
+
+    def test_the_operator_updates_in_place(self):
+        # The string "true": as a boolean the ConfigMap is refused, and the new operator restarts every database.
+        self.assertRegex(SCRIPT, r"up cnpg cloudnative-pg (?:.*\\\n)*.*--set-string config\.data\.ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES=true\n")
+        text = (PLAYBOOKS / "templates/apps-operators.yml.j2").read_text()
+        cnpg = yaml.safe_load(Templar(loader=DataLoader(), variables={"pc_ver": {"cnpg_chart": "1.2.3"}}).template(text.split("\n---\n")[0]))
+        self.assertEqual(cnpg["spec"]["source"]["helm"]["valuesObject"],
+                         {"config": {"data": {"ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES": "true"}}})
 
 
 if __name__ == "__main__":

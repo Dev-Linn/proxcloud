@@ -114,7 +114,8 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 
 // The check behind upgradeFrom of services-gateway (docs/ci-release.md, "What a release checks about its BOM pairs").
 // From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
-// the Deployment changes in the annotation that rolls its pods, and nothing else: the Services with the site's address,
+// the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
+// the grace period), and nothing else: the Services with the site's address,
 // the certificates and the issuers stay as they are.
 func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	helm := helmBin(t)
@@ -148,9 +149,14 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 					t.Fatalf("pod annotations %v", a)
 				}
 			}
+			for _, objs := range []map[string]map[string]any{was, is} {
+				spec := dig(objs[deployment], "spec", "template", "spec").(map[string]any)
+				delete(spec, "terminationGracePeriodSeconds")
+				delete(spec["containers"].([]any)[0].(map[string]any), "lifecycle")
+			}
 			dig(was[deployment], "spec", "template", "metadata").(map[string]any)["annotations"] = dig(is[deployment], "spec", "template", "metadata", "annotations")
 			if !sameJSON(was[deployment], is[deployment]) {
-				t.Errorf("chart %s to the tree changes the Deployment in more than checksum/config", o.Chart.Version)
+				t.Errorf("chart %s to the tree changes the Deployment in more than checksum/config and how a pod stops", o.Chart.Version)
 			}
 		}
 	}

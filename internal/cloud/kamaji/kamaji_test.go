@@ -1507,3 +1507,23 @@ func TestFinalizeCluster(t *testing.T) {
 		}
 	})
 }
+
+// SetHA raises the control plane of a live cluster to what a create with ha gives, touches nothing else of it, and
+// never goes back.
+func TestSetHA(t *testing.T) {
+	for _, from := range []any{1, float64(1), float64(2), nil} {
+		cp := map[string]any{"replicas": from, "dataStoreName": "default"}
+		if err := SetHA(map[string]any{"kamajiControlPlane": cp}); err != nil || cp["replicas"] != 3 || cp["dataStoreName"] != "default" || len(cp) != 2 {
+			t.Errorf("from %v: %v, %v", from, err, cp)
+		}
+	}
+	for _, from := range []any{float64(3), 5} {
+		cp := map[string]any{"replicas": from}
+		if err := SetHA(map[string]any{"kamajiControlPlane": cp}); !errors.Is(err, ErrHasHA) || cp["replicas"] != from {
+			t.Errorf("from %v: %v, %v", from, err, cp)
+		}
+	}
+	if err := SetHA(map[string]any{}); err == nil {
+		t.Error("values without a control plane were taken")
+	}
+}

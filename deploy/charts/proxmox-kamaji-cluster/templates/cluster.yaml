@@ -65,7 +65,15 @@ spec:
   addons:
     coreDNS: {}
     kubeProxy: {}
-    konnectivity: {}
+    # From chart 0.2.0. Each end asks after 60 silent seconds whether the other is there, and drops the connection when no
+    # answer comes within 20 more; the default is one hour. The agent's must stay above 30s: the server cuts an agent that
+    # asks more often. Kamaji adds both lists to its own arguments, so none of those is repeated here, but for the
+    # agent's 60s, which it sets itself from 26.12.4-edge. The port has no default once a server is given.
+    # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
+    # platform run that replaces the API servers writes the same argument on a cluster that names none.
+    konnectivity:
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
+      agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
   kubelet:
     cgroupfs: systemd
     preferredAddressTypes: [InternalIP, Hostname]
@@ -83,23 +91,29 @@ spec:
     {{- end }}
   {{- /* From chart 0.2.0. Kamaji requests nothing by default, and what requests nothing never grows a node group. */}}
   {{- $resources := .Values.kamajiControlPlane.resources | default dict }}
-  {{- if $resources }}
+  {{- $several := gt (int .Values.kamajiControlPlane.replicas) 1 }}
+  {{- if or $resources $several }}
   deployment:
+    {{- if $resources }}
     # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
-    {{- if gt (int .Values.kamajiControlPlane.replicas) 1 }}
-    # Kamaji fills in its own pods as the selector.
+    {{- end }}
+    {{- if $several }}
+    # Kamaji fills in its own pods as the selector. An update runs the new pods beside the old ones: by the template hash
+    # only the new ones count, or they would end up on one machine.
     topologySpreadConstraints:
-      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, matchLabelKeys: [pod-template-hash]}
     {{- end }}
   {{- end }}
-  {{- if or .Values.oidc $resources.apiServer }}
   apiServer:
     {{- with $resources.apiServer }}
     resources: {{ toJson . }}
     {{- end }}
-    {{- with .Values.oidc }}
+    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
     extraArgs:
+      # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
+      - --shutdown-delay-duration=10s
+      {{- with .Values.oidc }}
       - --oidc-issuer-url={{ .issuerUrl }}
       - --oidc-client-id={{ required "oidc.clientId is required with oidc.issuerUrl" .clientId }}
       - --oidc-username-claim={{ .usernameClaim | default "sub" }}
@@ -107,8 +121,7 @@ spec:
       - --oidc-groups-claim={{ .groupsClaim | default "groups" }}
       - --oidc-groups-prefix={{ .groupsPrefix | default "oidc:" }}
       - --oidc-signing-algs={{ .signingAlgs | default "RS256" }}
-    {{- end }}
-  {{- end }}
+      {{- end }}
   {{- with $resources.controllerManager }}
   controllerManager:
     resources: {{ toJson . }}
@@ -117,4 +130,16 @@ spec:
   scheduler:
     resources: {{ toJson . }}
   {{- end }}
+{{- if $several }}
+---
+# From chart 0.2.0. A drain takes one API server at a time. No budget for a single one: it would hold the drain for good.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-kamaji-cp
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {kamaji.clastix.io/name: {{ .Release.Name }}-kamaji-cp}
+{{- end }}
 {{- end }}

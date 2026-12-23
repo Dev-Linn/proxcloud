@@ -100,10 +100,62 @@ controlPlane:
 ` + oldGroups
 )
 
-// A cluster that never had a group that autoscales gets from this chart, byte for byte, what the published charts gave
-// it: moving to 0.2.0 replaces no machine, no control plane pod and no add-on. The sums are of `helm template pc-c-1 -n
-// pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the charts 0.1.19 and 0.1.21 as published (archives sha256
-// 52da4b33... and 4aa3323f...), which render these documents alike.
+// What chart 0.2.0 adds to a tenant cluster that asks for nothing: the API server's shutdown delay, in the one list with
+// the sign-in arguments, for several replicas the spread and the budget, and the keepalive of the konnectivity tunnel.
+// The agent's keepalive reaches the customer cluster's workers; the rest is the hosted control plane's.
+const (
+	tunnelKeepalive = `    # From chart 0.2.0. Each end asks after 60 silent seconds whether the other is there, and drops the connection when no
+    # answer comes within 20 more; the default is one hour. The agent's must stay above 30s: the server cuts an agent that
+    # asks more often. Kamaji adds both lists to its own arguments, so none of those is repeated here, but for the
+    # agent's 60s, which it sets itself from 26.12.4-edge. The port has no default once a server is given.
+    # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
+    # platform run that replaces the API servers writes the same argument on a cluster that names none.
+    konnectivity:
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
+      agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
+`
+	shutdownDelay = `    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
+    extraArgs:
+      # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
+      - --shutdown-delay-duration=10s
+`
+	severalSpread = `  deployment:
+    # Kamaji fills in its own pods as the selector. An update runs the new pods beside the old ones: by the template hash
+    # only the new ones count, or they would end up on one machine.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, matchLabelKeys: [pod-template-hash]}
+`
+	severalBudget = `---
+# Source: proxmox-kamaji-cluster/templates/cluster.yaml
+# From chart 0.2.0. A drain takes one API server at a time. No budget for a single one: it would hold the drain for good.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pc-c-1-kamaji-cp
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {kamaji.clastix.io/name: pc-c-1-kamaji-cp}
+`
+)
+
+// without takes each text out of a render, which must hold it once.
+func without(t *testing.T, out string, texts ...string) string {
+	t.Helper()
+	for _, text := range texts {
+		if n := strings.Count(out, text); n != 1 {
+			t.Fatalf("%d times in the render, want once:\n%s", n, text)
+		}
+		out = strings.Replace(out, text, "", 1)
+	}
+	return out
+}
+
+// A cluster that never had a group that autoscales gets from this chart what the published charts gave it, and for a
+// tenant cluster the texts above: moving to 0.2.0 replaces the control plane's pods once, the konnectivity agents where
+// Kamaji is older than 26.12.4-edge, and no machine and no other add-on. The platform's own cluster (kubeadm) gets the
+// same bytes. The sums are of `helm template pc-c-1 -n pc-p1 --api-versions cilium.io/v2` (Helm goldenHelm) of the charts
+// 0.1.19 and 0.1.21 as published (archives sha256 52da4b33... and 4aa3323f...), which render these documents alike.
 func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 	for name, tc := range map[string]struct{ values, sum string }{
 		"tenant":   {oldTenant, "f78cf818edec7cd3c72a8d01b2462e0caaee4ad1899b1c4ed994a5b4367696c7"},
@@ -113,7 +165,12 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(out))); sum != tc.sum {
+		published := out
+		if name == "tenant" { // three replicas with sign-in
+			published = strings.Replace(without(t, out, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
+			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
+		}
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(published))); sum != tc.sum {
 			t.Errorf("%s: the render is sha256 %s, the published charts 0.1.19 and 0.1.21 rendered %s\n%s", name, sum, tc.sum, out)
 		}
 		if explicit, err := renderCluster(t, strings.ReplaceAll(tc.values, "    machineFlavor:", "    autoscale: false\n    machineFlavor:")); err != nil || explicit != out {
@@ -486,21 +543,16 @@ func TestChartSetsNoDrainOrDetachTimeout(t *testing.T) {
 	}
 }
 
-// kamajiControlPlane.resources: requests on the three containers next to the API server's OIDC arguments, and with
-// more than one replica a spread over the machines, in the one restart the requests cost. A machine that holds a control
-// plane is not the autoscaler's to remove, however many replicas it has.
+// kamajiControlPlane.resources: requests on the three containers next to the API server's arguments. A machine that
+// holds a control plane is not the autoscaler's to remove, however many replicas it has.
 func TestChartControlPlaneResources(t *testing.T) {
-	spec := func(values string) map[string]any {
-		s, _ := find(mustRenderCluster(t, values), "KamajiControlPlane", "pc-c-1-kamaji-cp")["spec"].(map[string]any)
-		return s
-	}
 	const resources = "resources: {apiServer: {requests: {cpu: 100m, memory: 448Mi}}, controllerManager: {requests: {cpu: 25m, memory: 128Mi}}, scheduler: {requests: {cpu: 10m, memory: 64Mi}}}"
 	requests := func(cpu, memory string) any {
 		return map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}
 	}
 	const oidc = "oidc: {issuerUrl: \"https://id.example.com\", clientId: k8s}\n"
 
-	plain, three := spec(oidc), spec("kamajiControlPlane: {replicas: 3, "+resources+"}\n"+oidc)
+	plain, three := controlPlaneSpec(t, oidc), controlPlaneSpec(t, "kamajiControlPlane: {replicas: 3, "+resources+"}\n"+oidc)
 	if plain["deployment"] != nil || plain["controllerManager"] != nil || plain["scheduler"] != nil || dig(plain, "apiServer", "resources") != nil {
 		t.Errorf("without resources: %v", plain)
 	}
@@ -513,15 +565,79 @@ func TestChartControlPlaneResources(t *testing.T) {
 		t.Errorf("the requests change the API server's arguments: %v", args)
 	}
 	keep := map[string]any{"annotations": map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}}
-	if got, want := three["deployment"], any(map[string]any{"podAdditionalMetadata": keep, "topologySpreadConstraints": []any{
-		map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway"}}}); !reflect.DeepEqual(got, want) {
+	if got, want := three["deployment"], any(map[string]any{"podAdditionalMetadata": keep, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(got, want) {
 		t.Errorf("spread %v, want %v", got, want)
 	}
-	one := spec("kamajiControlPlane: {replicas: 1, " + resources + "}\n")
-	if !reflect.DeepEqual(one["deployment"], map[string]any{"podAdditionalMetadata": keep}) || dig(one, "apiServer", "extraArgs") != nil || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
+	one := controlPlaneSpec(t, "kamajiControlPlane: {replicas: 1, "+resources+"}\n")
+	if !reflect.DeepEqual(one["deployment"], map[string]any{"podAdditionalMetadata": keep}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
 		t.Errorf("one replica without OIDC: %v", one)
 	}
-	if noRequests := spec("kamajiControlPlane: {replicas: 3}\n"); noRequests["deployment"] != nil {
-		t.Errorf("three replicas without requests get %v: a restart nobody asked for", noRequests["deployment"])
+}
+
+// --sync-forever is what a platform run writes before it replaces API servers (platformlife, agentFlag): a cluster a run has
+// been at keeps its agents when it takes the chart. The keepalive is the 60s Kamaji sets by itself from 26.12.4-edge,
+// and on an older one the cluster gets it from the chart. Below the server's 30s the agent would be cut
+// (too_many_pings). The port is required by the provider's CRD as soon as a server is given; 8132 is its default, which
+// the firewall rules of sandboxes name too.
+var konnectivityKeepalive = map[string]any{
+	"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}},
+	"agent":  map[string]any{"extraArgs": []any{"--sync-forever=true", "--keepalive-time=60s"}},
+}
+
+func TestChartKonnectivityFindsADeadTunnel(t *testing.T) {
+	for _, values := range []string{"{}\n", oldTenant} {
+		if got := dig(controlPlaneSpec(t, values), "addons", "konnectivity"); !reflect.DeepEqual(got, konnectivityKeepalive) {
+			t.Errorf("konnectivity %v, want %v", got, konnectivityKeepalive)
+		}
+	}
+	if out, err := renderCluster(t, oldPlatform); err != nil || strings.Contains(out, "konnectivity") {
+		t.Errorf("kubeadm mode: %v\n%s", err, out)
+	}
+}
+
+func controlPlaneSpec(t *testing.T, values string) map[string]any {
+	t.Helper()
+	s, _ := find(mustRenderCluster(t, values), "KamajiControlPlane", "pc-c-1-kamaji-cp")["spec"].(map[string]any)
+	return s
+}
+
+// spreadOverMachines counts the pods of one template alone: Kamaji starts all new ones beside the old ones.
+var spreadOverMachines = []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway",
+	"matchLabelKeys": []any{"pod-template-hash"}}}
+
+// Every hosted API server serves for 10 seconds after it was told to stop. The provider hands apiServer.extraArgs to
+// Kamaji as it is, so the flag and the sign-in arguments are one list, and the flag alone is the list a platform upgrade
+// writes on a cluster without sign-in. Several replicas are spread softly and leave one at a time; a single one has no
+// budget, which would hold a drain for good.
+func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
+	const delay = "--shutdown-delay-duration=10s"
+	const oidc = "oidc: {issuerUrl: \"https://id.example.com\", clientId: k8s}\n"
+	for replicas, several := range map[int]bool{1: false, 3: true} {
+		values := fmt.Sprintf("kamajiControlPlane: {replicas: %d}\n", replicas)
+		if got := dig(controlPlaneSpec(t, values), "apiServer"); !reflect.DeepEqual(got, map[string]any{"extraArgs": []any{delay}}) {
+			t.Errorf("%d replicas without sign-in: apiServer %v", replicas, got)
+		}
+		args, _ := dig(controlPlaneSpec(t, values+oidc), "apiServer", "extraArgs").([]any)
+		if len(args) != 8 || args[0] != delay || args[1] != "--oidc-issuer-url=https://id.example.com" || args[7] != "--oidc-signing-algs=RS256" {
+			t.Errorf("%d replicas with sign-in: %v", replicas, args)
+		}
+		objs := mustRenderCluster(t, values)
+		budget, deployment := find(objs, "PodDisruptionBudget", "pc-c-1-kamaji-cp"), controlPlaneSpec(t, values)["deployment"]
+		if !several {
+			if budget != nil || deployment != nil {
+				t.Errorf("one replica gets a budget %v and %v", budget, deployment)
+			}
+			continue
+		}
+		if want := (map[string]any{"maxUnavailable": 1, "selector": map[string]any{"matchLabels": map[string]any{"kamaji.clastix.io/name": "pc-c-1-kamaji-cp"}}}); budget == nil || !reflect.DeepEqual(budget["spec"], want) {
+			t.Errorf("budget %v, want %v", budget, want)
+		}
+		if want := (map[string]any{"topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(deployment, want) {
+			t.Errorf("deployment %v, want %v", deployment, want)
+		}
+	}
+	// The platform's own cluster has machines for a control plane and none of this.
+	if out, err := renderCluster(t, oldPlatform); err != nil || strings.Contains(out, delay) || strings.Contains(out, "PodDisruptionBudget") {
+		t.Errorf("kubeadm mode: %v\n%s", err, out)
 	}
 }

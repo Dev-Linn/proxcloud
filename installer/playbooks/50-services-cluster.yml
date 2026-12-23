@@ -119,6 +119,35 @@
           nothing it created. Move each to proxcloud-k8s or proxcloud-dbaas (spec.project, and config.argocd.project of
           the provider that made it, under Cloud providers), then run this stage again.
       when: pc_default_apps.stdout != ''
+    # The etcd that holds the state of all tenant clusters: "" = none yet, else its members, or the name of a volume it left.
+    # Here and not in the script, whose output no_log hides.
+    - name: Look at the etcd of the tenant clusters
+      ansible.builtin.shell: |
+        set -euo pipefail
+        members=$(kubectl -n kamaji-system get statefulset kamaji-etcd --ignore-not-found -o jsonpath='{.spec.replicas}')
+        [ -n "$members" ] || members=$(kubectl -n kamaji-system get pvc data-kamaji-etcd-0 --ignore-not-found -o jsonpath='{.metadata.name}')
+        echo "$members"
+      args: {executable: /bin/bash}
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      register: pc_etcd
+      changed_when: false
+      retries: 10
+      delay: 20
+      until: pc_etcd.rc == 0
+    - name: Stop when it is gone and its volume is not
+      ansible.builtin.fail:
+        msg: >-
+          The StatefulSet kamaji-system/kamaji-etcd is gone, and its volume claim {{ pc_etcd.stdout }} is still there: it holds
+          the state of every tenant cluster. A new etcd of three members would not start on it. Bring the StatefulSet back
+          first, from a copy of it or with the chart version and the replicas it had. Nothing was changed.
+      when: pc_etcd.stdout is match('data-')
+    - name: Say that an etcd with one member stays as it is
+      ansible.builtin.debug:
+        msg: >-
+          The etcd of the tenant clusters has {{ pc_etcd.stdout }} member(s) and is left as it is, at the chart and the image it has.
+          Chart {{ pc_ver.kamaji_etcd_chart }} and etcd {{ pc_ver.kamaji_etcd_image_tag.split('@')[0] }} with three members are for new
+          clusters only. What it misses is in docs/install.md, "Kamaji 26.12.4-edge and etcd v3.6.18".
+      when: pc_etcd.stdout not in ['', '3']
     - name: Run the platform script
       ansible.builtin.command: bash /root/services-bundle/services-platform.sh
       environment:
@@ -146,6 +175,7 @@
         KAMAJI_ETCD_VERSION: "{{ pc_ver.kamaji_etcd_chart }}"
         KAMAJI_ETCD_IMAGE_TAG: "{{ pc_ver.kamaji_etcd_image_tag }}"
         ETCD_DEFRAG_IMAGE: "{{ pc_ver.etcd_defrag_image }}"
+        KAMAJI_ETCD_HOLD: "{{ 'no' if pc_etcd.stdout in ['', '3'] else 'yes' }}"
         BARMAN_PLUGIN_VERSION: "{{ pc_ver.barman_plugin }}"
       changed_when: false
       no_log: true

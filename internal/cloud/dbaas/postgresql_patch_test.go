@@ -264,6 +264,7 @@ func TestPostgresBaseSurvivesChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	markLive(api, spec.ID)
+	markApplied(api, spec.ID)
 	if err := svc.SetParameters(ctx, spec.ID, EnginePostgreSQL, map[string]string{"max_connections": "200"}); err != nil {
 		t.Fatal(err)
 	}

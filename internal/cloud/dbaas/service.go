@@ -786,7 +786,7 @@ func (s *Service) SetParameters(ctx context.Context, dbID, engine string, params
 	if block == "" {
 		return fmt.Errorf("dbaas: engine %q has no tunable settings", engine)
 	}
-	return s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+	return s.PatchDatabaseAction(ctx, dbID, "SET_PARAMETERS", func(values map[string]any) error {
 		cur, _ := values[block].(map[string]any)
 		if cur == nil {
 			cur = map[string]any{}

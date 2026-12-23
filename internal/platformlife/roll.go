@@ -523,6 +523,19 @@ func (x *acq) rollChecks(ctx context.Context) error {
 	return nil
 }
 
+// noneLeftBehind ends a roll while machines of a node that left its group are there (leftBehind). Also on a Retry, which
+// reads no plan: the settings may have changed since.
+func (x *acq) noneLeftBehind(ctx context.Context, seed *kamajik8s.Client) error {
+	live, err := platformGroups(ctx, seed)
+	if err != nil {
+		return err
+	}
+	if left := leftBehind(x.in.Spec.platformCluster().NodeGroups, live); len(left) > 0 {
+		return permanent(CodePlatformUnhealthy, "%s, then Retry.", leftBehindText(left))
+	}
+	return nil
+}
+
 // apiAway makes a platform API that does not answer a wait: during the control plane's step that is expected.
 func apiAway(err error) error {
 	var se *stageErr
@@ -549,13 +562,8 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 	if wl == nil {
 		return permanent(CodeWorkloadUnreachable, "The seed holds no %s/%s: there is no platform cluster whose machines could be replaced.", ClusterName, kubeconfigSecret)
 	}
-	// Also on a Retry, which reads no plan: the settings may have changed since.
-	live, err := platformGroups(ctx, seed)
-	if err != nil {
+	if err := x.noneLeftBehind(ctx, seed); err != nil {
 		return err
-	}
-	if left := leftBehind(x.in.Spec.platformCluster().NodeGroups, live); len(left) > 0 {
-		return permanent(CodePlatformUnhealthy, "%s, then Retry.", leftBehindText(left))
 	}
 	if rollOf(x.in) == nil {
 		if err := apiAway(x.tenantGate(ctx, wl, true)); err != nil {
@@ -616,7 +624,7 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 		}
 		// With the Nodes the run deleted (nodes): a look that rebuilt the list used to drop them, and the run then held
 		// no trace of the deletion.
-		if items = append(append(slices.Clone(templates), items...), deletedNodes(x.run.Stages[x.si].Items)...); !slices.Equal(items, x.run.Stages[x.si].Items) {
+		if items = append(append(slices.Clone(templates), items...), keptItems(x.run.Stages[x.si].Items)...); !slices.Equal(items, x.run.Stages[x.si].Items) {
 			if err := x.progress(ctx, items); err != nil {
 				return err
 			}
@@ -676,11 +684,12 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 	return x.startAtBoot(ctx)
 }
 
-// deletedNodes are the items of the Nodes a run deleted (nodes), which every later write of the stage's items keeps.
-func deletedNodes(items []StageItem) []StageItem {
+// keptItems are the items every later write of the stage's items keeps: the Nodes a run deleted (nodes), and where the
+// members of etcd stand (etcdStep).
+func keptItems(items []StageItem) []StageItem {
 	var out []StageItem
 	for _, i := range items {
-		if strings.HasPrefix(i.ID, "node/") && i.State == "deleted" {
+		if (strings.HasPrefix(i.ID, "node/") && i.State == "deleted") || i.ID == etcdItem {
 			out = append(out, i)
 		}
 	}

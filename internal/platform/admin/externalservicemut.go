@@ -894,7 +894,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	httpx.OK(w, doc)
 }
 
-// runOwnedConfig are the keys of a provider's config that a platform run alone writes for its autoscaled groups: the
+// runOwnedConfig are the keys of a provider's config that a platform run alone writes, for its autoscaled groups: the
 // memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
 // console sends a config block back as it read it, which may have been before the run.
 var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}}

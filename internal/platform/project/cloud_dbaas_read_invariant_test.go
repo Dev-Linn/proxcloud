@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -92,6 +93,16 @@ func readInvariantFixture(engine string, instances any, reader bool) (*Handler, 
 	// Deliberately contradict actual current policy: actions must not read cache.
 	cr := &cloud.CloudResource{ID: "resource", ProjectID: "p1", ServiceID: es.ID, ExternalID: spec.ID, Type: cloud.TypeDatabaseCluster, Data: map[string]any{"database": map[string]any{"engine": dbaas.EngineValkey, "replicas": float64(1), "read_endpoint": !reader}}}
 	return h, a, &Project{ID: "p1"}, es, cr
+}
+
+// markDatabaseApplied writes what ArgoCD reports once the cluster holds the Application's current source and is healthy.
+func markDatabaseApplied(app map[string]any) {
+	source := app["spec"].(map[string]any)["source"]
+	status, _ := app["status"].(map[string]any)
+	history, _ := status["history"].([]any)
+	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}},
+		"health": map[string]any{"status": "Healthy"}, "history": append(history, map[string]any{"source": source})}
+	maps.Copy(app, copyReadInvariantApp(app))
 }
 func callReadInvariantAction(t *testing.T, h *Handler, p *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) *httptest.ResponseRecorder {
 	t.Helper()

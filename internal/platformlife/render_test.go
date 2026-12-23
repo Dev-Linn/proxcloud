@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -43,6 +44,7 @@ func renderInput() RenderInput {
 		},
 		Templates: map[string]int{"pve1": 9100, "pve2": 9101, "pve3": 9102},
 		WorkerMTU: 1450,
+		Etcd:      RenderEtcd{Members: 3, Endpoints: true},
 	}
 }
 
@@ -148,6 +150,29 @@ func TestRenderGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	golden(t, "seed-bootstrap-manifest.golden.json", []byte(manifest))
+}
+
+// The operator replaces its instance manager inside the running database pods, by a setting that must be the string
+// "true" (cnpgInPlaceChart). An apply of a BOM with an older operator renders none: every kept BOM, the goldens below.
+func TestDatabaseOperatorUpdatesInPlace(t *testing.T) {
+	setting := func(b *BOM) any {
+		apps, err := Applications(b.For(Spec{}), renderInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(apps, func(a map[string]any) bool { return str(a, "metadata", "name") == "pc-platform-cnpg" })
+		return dig(apps[i], "spec", "source", "helm", "valuesObject", "config", "data", "ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES")
+	}
+	if got := setting(embedded(t)); got != "true" {
+		t.Errorf("this build's BOM renders %#v, want the string \"true\"", got)
+	}
+	kept, ok := Lookup(previousSHA256["0.16.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.16.1 BOM")
+	}
+	if got := setting(kept.BOM); got != nil {
+		t.Errorf("an apply of the 0.16.1 BOM renders %#v, want no setting", got)
+	}
 }
 
 // The same for each previous BOM, under testdata/previous/<release>/: what an apply renders for a platform that
@@ -542,7 +567,7 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 		added, removed []string
 	}{
 		{k8s, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId"}, nil},
-		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence"},
+		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence", "config.database.scheduling"},
 			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey"}},
 	} {
 		stage60 := keyPaths(loop[i])
@@ -622,10 +647,17 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 		}
 		return &es
 	}
-	for _, threeNodes := range []bool{true, false} {
-		if !threeNodes {
-			in.Cluster.NodeGroups[2].Nodes = []string{"pve1", "pve2"}
-		}
+	for _, site := range []struct {
+		nodes                 []string
+		machines              int
+		zoneKey, antiAffinity string
+		most                  int // instances of a new database on a chart before 0.6.2, 0 = no limit
+	}{
+		{[]string{"pve1", "pve2", "pve3"}, 4, "topology.kubernetes.io/zone", dbaas.AntiAffinityRequired, 0},
+		{[]string{"pve1", "pve2"}, 3, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 3},
+		{[]string{"pve1"}, 1, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1},
+	} {
+		in.Cluster.NodeGroups[2].Nodes, in.Cluster.NodeGroups[2].Count = site.nodes, site.machines
 		k8sBody, dbBody := ProviderBodies(b, in, plantKubeconfig)
 		if dig(dbBody, "config", "database", "backup") != nil || dig(dbBody, "secret", "backupAccessKey") != nil {
 			t.Errorf("without object storage the database provider gained a backup block: %v", dbBody)
@@ -637,13 +669,12 @@ func TestProviderBodiesAreReadByTheProviders(t *testing.T) {
 			t.Errorf("kubernetes provider: %+v (validate %v)", kc, kc.Validate())
 		}
 		dc := db.DbaasConfig()
-		want := []int{1}
-		if threeNodes {
-			want = []int{1, 3}
-		}
 		if !db.IsDbaas() || dc.Validate() != nil || !dc.EgressFence || dc.Backup.Enabled() || dc.NamespacePlacement.NodeSelector[GroupLabel] != "dbaas" ||
-			!reflect.DeepEqual(dc.Engines["postgresql"].Replicas, want) || db.AttachToNewProjects() || dc.ChartVersion != b.TenantCharts.Database.Version {
-			t.Errorf("database provider (%d dbaas nodes): %+v (validate %v)", len(in.Cluster.NodeGroups[2].Nodes), dc, dc.Validate())
+			!reflect.DeepEqual(dc.Engines["postgresql"].Replicas, []int{1, 3}) || db.AttachToNewProjects() || dc.ChartVersion != b.TenantCharts.Database.Version {
+			t.Errorf("database provider (%d dbaas nodes): %+v (validate %v)", len(site.nodes), dc, dc.Validate())
+		}
+		if dc.ZoneKey != site.zoneKey || dc.AntiAffinity != site.antiAffinity || dc.Machines != site.machines || dc.PlacementLimit("0.5.3") != site.most || dc.PlacementLimit("0.6.2") != 0 {
+			t.Errorf("%d machines on %v: placement %q, %q, %d machines, at most %d", site.machines, site.nodes, dc.ZoneKey, dc.AntiAffinity, dc.Machines, dc.PlacementLimit("0.5.3"))
 		}
 	}
 }

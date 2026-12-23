@@ -17,7 +17,7 @@ export type Spec = {
   // mode: "bridge" (also what a spec without one means) or "routed" (ProxCloud makes the vnet named bridge). vlan: bridge mode only.
   network: { mode?: string; bridge: string; vlan?: number; prefix: string; gateway: string; dns: string[]; mtu?: number }
   seed: { mode?: string; pool?: string; node: string; address: string; cores: number; memoryMiB: number; diskGiB: number; sshKeys?: string[]; apiSources: string[] }
-  clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[] }[]
+  clusters: { name?: string; roles?: string[]; endpoint: string; nodeRange: string; metallbRange: string; controlPlane: Machine; nodeGroups: NodeGroup[]; etcdMembers?: number }[]
   nodeImage?: { mode?: string; templates?: Record<string, number> }
   // Who gets the two providers; a spec without it means "none". Applied by a run when it differs from status.tenantsAttach.
   tenants?: { attach?: Attach }
@@ -67,6 +67,7 @@ export type Installation = {
     clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number; autoscale?: BuiltAutoscale }[]
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
+    etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
     providers?: { kubernetes?: string; database?: string; sandbox?: string }
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
@@ -198,6 +199,8 @@ export type Upgrade = {
   from: BOMRef; to: BOMRef; allowed: boolean; inProgress?: boolean
   confirm?: string // what to type to start it
   changes: PlanChange[]; blocking: string[]
+  // What customers notice, by service; absent on a move that replaces machines, whose rows roll/<unit> say it.
+  effects?: { service: string; interrupts: boolean; what: string }[]
   // The seed-backup row, on a move that replaces the seed's k3s and has not started. When it is not ok, blocking
   // carries seed_backup_missing, which the operator answers with seedBackupTaken on the apply.
   seedBackup?: Check
@@ -846,7 +849,7 @@ const CODE_ACTION: Record<string, string> = {
   workload_api_unreachable: "Add a route from the ProxCloud host to the API address, then Retry. When the message says the cluster's API refuses the credential: it does so for some seconds after it starts; if the run failed on it, Retry.",
   bom_unsupported: "The platform was installed by a ProxCloud whose platform release this one does not carry (a development build, or a release from before 0.8.0), and a platform moves only between releases this ProxCloud carries. Go back to the ProxCloud that installed it. Or, if no tenant cluster or database must be kept, delete them all, then remove managed services and install again: Remove deletes the platform cluster.",
   upgrade_refused: "This ProxCloud cannot move the platform to its own platform release: step 4 lists why. The platform stays on its release, and Apply this release keeps working.",
-  unexpected_rollout: "The upgrade would replace machines of the platform cluster that it is not there to replace, so nothing of that step was synced. If machine sizes, nodes or node groups were changed together with the upgrade, put them back, save, then Retry. Otherwise install the ProxCloud release that corrects it: step 4 then offers the upgrade to that release in place of this one.",
+  unexpected_rollout: "The upgrade would replace or delete machines that it is not there to touch, so no machine was changed. If the message says that the settings have fewer machines than run, set step 1 to what runs, and make a group smaller with an apply of its own, before or after the upgrade. If machine sizes, nodes or node groups were changed together with the upgrade, put them back, save, then Retry. Otherwise install the ProxCloud release that corrects it: step 4 then offers the upgrade to that release in place of this one.",
   argocd_address_unavailable: "MetalLB did not give the platform cluster's ArgoCD the address of the settings; the message names the Service that holds it when one does. The platform keeps serving. Put a free address of the load balancer range under Access in step 1 (or clear both fields), save, then Retry.",
   "argocd-access": "Under Access in step 1, name operator networks that no Proxmox node is in, or clear both fields. On a site where tenant traffic leaves under the node's address, a tenant VM reaches the ArgoCD login page from a network that contains that address.",
   node_image_missing: "A node the platform cluster uses holds no template of the release's node image. Run “Seed and node image” in step 4 first: it imports the image on every node and replaces no machine.",
@@ -855,7 +858,9 @@ const CODE_ACTION: Record<string, string> = {
   platform_unhealthy: "The replacement of the machines starts only on a platform whose machines all run and whose components are all Healthy. Nothing was changed. Repair what the message names (Apply this release, then Retry), then read the plan again.",
   seed_not_upgraded: "The seed's k3s is not at the release's version yet. Run “Seed and node image” in step 4 first.",
   rollout_stalled: "No machine of the unit moved for 30 minutes. The message names the machine and, when a pod cannot be evicted, the pod. The machines that run keep serving. Correct the cause (for a pod held by a PodDisruptionBudget: give it a second replica or remove the budget), then Resume: the run goes on at the same unit.",
-  tenants_unhealthy: "A tenant cluster or database that was healthy before the upgrade is not. Look at the one the message names. Retry goes on from the same step and waits for it again: the upgrade does not go on until it is healthy or deleted.",
+  record_outdated: "Do not press Retry: it asks for the same. Compare step 1 with what runs and save the differences, because the upgrade applies the recorded settings. For a group that autoscales save a fixed count that gives every node at least what it runs, and turn autoscaling on again after the upgrade. Then start the upgrade in step 4 again.",
+  etcd_stopped: "Do what the message says, then Retry soon. Delete no machine of the group kamaji, and a volume only when the message says so: a member of etcd that is away has to come back with its own. Tenant clusters that wait cannot be changed or deleted until then. Do not drain a machine of the group kamaji meanwhile.",
+  tenants_unhealthy: "When the message says that new API servers are not Ready, the old ones serve: read the logs of the new pods, correct what they name (a wrong sign-in setting of that cluster, for example), then Retry soon. Otherwise a tenant cluster or database that was healthy before the upgrade is not. Look at the one the message names. Retry goes on from the same step and waits for it again: the upgrade does not go on until it is healthy or deleted.",
   seed_backup_missing: "The upgrade replaces k3s on the seed VM, and ProxCloud saw no backup of that VM from the last 24 hours; on most sites it cannot see one. Check in Proxmox that there is a backup of this seed VM, made after the seed VM was created and younger than 24 hours (vzdump makes one), tick the box in step 4, then start the upgrade again.",
   seed_k3s_failed: "The seed runs its k3s as before. The message ends with the last lines of the upgrade: a download that failed means the seed cannot reach the release's k3s address. Correct it, then Retry.",
   seed_k3s_refused: "The seed runs another k3s than this upgrade can start from, and nothing was changed. The message names both versions.",

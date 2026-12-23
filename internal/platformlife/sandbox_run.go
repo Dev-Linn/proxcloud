@@ -270,6 +270,11 @@ func (x *acq) sandboxAppsGone(ctx context.Context, seed *kamajik8s.Client, place
 				return classify(CodeSeedAPIUnreachable, err)
 			}
 		}
+		if placement == SandboxSeparate {
+			if err := x.freeDeletedPlanes(ctx, seed); err != nil {
+				return err
+			}
+		}
 		return waiting(CodeMachineDeleteStuck, "Sandboxes are switched off: ArgoCD is deleting what Application %s deployed, and the run goes on when it is gone.", name)
 	}
 	wl, err := x.workload(ctx, seed)
@@ -563,6 +568,9 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	if err := wl.ApplyCore(ctx, "secrets", SandboxCredentials(x.full, in, PVEToken{ID: x.sec.Sandbox.TokenID, Secret: x.sec.Sandbox.Secret})); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	}
+	if err := x.keepsMachines(ctx); err != nil {
+		return err
+	}
 	groups := x.in.Spec.sandboxGroups()
 	mds, err := sandboxDeployments(ctx, wl)
 	if err == nil {
@@ -734,6 +742,9 @@ func (x *acq) removeSandboxCluster(ctx context.Context, seed *kamajik8s.Client) 
 		if err := seed.DeleteApplication(ctx, argoNamespace, SandboxClusterName); err != nil && !kamajik8s.NotFound(err) {
 			return classify(CodeSeedAPIUnreachable, err)
 		}
+	}
+	if err := x.freeDeletedPlanes(ctx, seed); err != nil {
+		return err
 	}
 	return waiting(CodeMachineDeleteStuck, "The sandbox cluster %s is deleted first: Cluster API and Kamaji on the platform cluster delete its machines and its control plane, and go after it.", SandboxClusterName)
 }

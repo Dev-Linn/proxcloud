@@ -260,21 +260,42 @@ Every engine template includes this at whatever path its CRD puts pod scheduling
 {{- end }}
 
 {{/*
-Hard anti-affinity across the failure-domain key (scheduling.zoneKey, default
-topology.kubernetes.io/zone): no two pods matching `labels` may share a zone.
-`required`, not `preferred` — a replica set that silently lands in one zone is
-not highly available, so with fewer zones than instances the surplus pod stays
-Pending instead. A site with a single failure domain overrides
-scheduling.zoneKey (e.g. kubernetes.io/hostname). Callers gate it on
+scheduling.antiAffinity, checked: required (the default, also for a values
+document without the key) or preferred.
+*/}}
+{{- define "database-cluster.antiAffinity" -}}
+{{- $a := .Values.scheduling.antiAffinity | default "required" -}}
+{{- if not (has $a (list "required" "preferred")) -}}
+{{- fail (printf "unknown scheduling.antiAffinity %q (want required or preferred)" $a) -}}
+{{- end -}}
+{{- $a -}}
+{{- end }}
+
+{{/*
+Anti-affinity across the failure-domain key (scheduling.zoneKey, default
+topology.kubernetes.io/zone) for the pods matching `labels`. Required (the
+default): no two may share a zone, and with fewer zones than instances the
+surplus pod stays Pending, so a replica set never lands in one zone silently.
+Preferred: they share one when there is no other. Callers gate it on
 instances > 1 and pass (dict "root" . "labels" <pod label map of ONE database>).
 */}}
 {{- define "database-cluster.zoneAntiAffinity" -}}
 podAntiAffinity:
+  {{- if eq (include "database-cluster.antiAffinity" .root) "preferred" }}
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        topologyKey: {{ .root.Values.scheduling.zoneKey | quote }}
+        labelSelector:
+          matchLabels:
+            {{- toYaml .labels | nindent 12 }}
+  {{- else }}
   requiredDuringSchedulingIgnoredDuringExecution:
     - topologyKey: {{ .root.Values.scheduling.zoneKey | quote }}
       labelSelector:
         matchLabels:
           {{- toYaml .labels | nindent 10 }}
+  {{- end }}
 {{- end }}
 
 {{/*
@@ -403,3 +424,25 @@ opensearch.org/opensearch-cluster: {{ $name }}
 opensearch.org/opensearch-nodepool: nodes
 {{- end -}}
 {{- end }}
+
+{{/*
+spec.postgresql.synchronous of a CloudNativePG Cluster of three or more instances (postgresql, and the backend of
+ferretdb): PostgreSQL confirms a write once one replica has it on disk too. CloudNativePG's default confirms it before,
+and a failover can then lose it. preferred: the operator takes a replica that is not Ready off the list, so writes go on without one while it runs.
+The operator applies a change of this with a reload, not a restart.
+
+Not with two instances: Ready does not mean "follows the primary". With one replica that is up and cannot follow, every
+write waits until somebody repairs it. With three the other replica answers.
+
+failoverQuorum stays off: after some double failures it means no failover until the old primary is back or somebody
+promotes an instance by hand, which neither the customer nor the portal can.
+See docs/managed-dbaas.md, "What a failover can lose".
+*/}}
+{{- define "database-cluster.cnpgSynchronous" -}}
+{{- if ge (int .Values.instances) 3 -}}
+synchronous:
+  method: any
+  number: 1
+  dataDurability: preferred
+{{- end -}}
+{{- end -}}

@@ -6,6 +6,8 @@
 
 The create form starts on the lowest Kubernetes version your operator offers, with **High availability** (three control-plane replicas instead of one) off. Pick a newer version or turn high availability on yourself; ask your operator which versions they have run on this site.
 
+High availability can also come later: **Turn on high availability** on the cluster's page shows the price before and after. It cannot be turned off again, and API requests can fail for some seconds while it is applied. Some locations do not offer it; the page and the create form then say why. [What stops when](/docs/guides/high-availability) says what it protects from.
+
 A first cluster needs two things from you: a **name** and, for its node group, a **flavor** (the size of each worker). The rest has a default:
 
 - **Network.** The worker nodes run on one of your project's networks and get fixed addresses there, 24 of them reserved. When your project has exactly one network that can hold them, the form has it selected. When it has none, **Create a network for this cluster** makes one with the defaults of **Network → Networks** and selects it. A network that hands out addresses by DHCP cannot hold a cluster's nodes: the form marks the ones it knows of, and the create is refused with "Worker nodes need a network without DHCP" for any such network, marked or not. The form cannot tell before it makes a network whether your site gives new networks DHCP: when the one it made turns out to have it, the form says so and names it, so that you can delete it. When every network of your project has DHCP, a new one would be the same, and only your operator can change that.
@@ -117,7 +119,7 @@ A cluster made before its location had block volumes does not get them by itself
 - If the cluster has a StorageClass or a CSI driver of the same name, the platform refuses and names it. Remove or rename it first.
 - If you limited the API with **Allowed API CIDRs**, the platform may not be able to read the cluster. Ask your operator, who can turn block volumes on for you.
 - A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
-- A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another.
+- A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another, and requests to the cluster's API can fail for some seconds.
 
 ## Load balancer addresses
 

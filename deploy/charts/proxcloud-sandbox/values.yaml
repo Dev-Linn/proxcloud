@@ -94,13 +94,13 @@ functions:
 # its exec timeout (#674; the build of d26edd2e that 0.2.3 and older pin lacks it) and whose scan before push found no
 # blocking HIGH or CRITICAL; its sandbox-netguard reads a node's CiliumNodeConfig, as that of d26edd2e did (shared mode
 # needs it: an older one never lets node-setup become Ready there); proxy: cmd/sandbox-proxy, the CI build of main
-# a87bff35 (0.2.5: Go 1.27.5 and golang.org/x/net v0.64.0, GO-2026-7051 and GO-2026-7052; 0.2.2 to 0.2.4 pin the build
-# of 72b8c7a8). It holds a request while a function's only instance restarts (0.2.2), the drain of 0.2.1
-# (DRAIN_TIMEOUT) and the function mode of 0.2.0 (FUNCTION_DOMAIN; without it the binary serves sandboxes as before);
-# FUNCTION_INTERNAL_SOURCES and FUNCTION_PUBLIC_DOMAIN, which this chart does not set, leave it as it was. busybox as
-# deploy/sandbox-cluster/registry.yaml, pause as the installer's versions.yml.
+# 29fc9e89 (0.2.7: a 404 that is not the portal's own means "try again", #1179; 0.2.5 and 0.2.6 pin the
+# build of a87bff35, 0.2.2 to 0.2.4 that of 72b8c7a8). The proxy holds a request while a function's only instance restarts
+# (0.2.2), has the drain of 0.2.1 (DRAIN_TIMEOUT) and the function mode of 0.2.0 (FUNCTION_DOMAIN; without it the binary
+# serves sandboxes as before); FUNCTION_INTERNAL_SOURCES and FUNCTION_PUBLIC_DOMAIN, which this chart does not set,
+# leave it as it was. busybox as deploy/sandbox-cluster/registry.yaml, pause as the installer's versions.yml.
 images:
   runtime: ghcr.io/mutex-solutions/proxcloud-sandbox-runtime:dev-a87bff3@sha256:f6c63b30d7d0a164183b2811ca1b50812986b5753f3b5bbcba65acef34abd218
-  proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-a87bff3@sha256:d2d51b4d928605c5150a3569767f028541dc0cbc61fd32b6e9365400b81ff05b
+  proxy: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-29fc9e8@sha256:cdbb5f3c788d81bdf82c6240fbcd24da92c4d27038370b1af86efde773bdc3f4
   busybox: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
   pause: registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a

@@ -25,5 +25,17 @@
       "impact": "The run writes one rule into the cluster firewall of Proxmox: ACCEPT from the platform's addresses (the seed and the node range) to the port of the Proxmox API. A rule with the same comment that differs is replaced by it. Nothing else in the firewall is touched, and no machine or pod restarts."
     }
   ],
-  "blocking": []
+  "blocking": [],
+  "effects": [
+    {
+      "service": "Kubernetes clusters",
+      "interrupts": false,
+      "what": "No interruption expected: no API server is replaced. Nodes and workloads are not touched."
+    },
+    {
+      "service": "Databases",
+      "interrupts": false,
+      "what": "No interruption expected, with one instance or several: no database restarts."
+    }
+  ]
 }

@@ -23,7 +23,10 @@ package externalservice
 //	      "limits":         {"maxCpu": 32, "maxMemoryGiB": 128, "maxStorageGiB": 2048}, // optional: a key absent or 0
 //	                                         // takes the value shown here (dbaasLimits)
 //	      "scheduling": {                    // optional
-//	        "zoneKey":      "topology.kubernetes.io/zone", // replica spread key (hard anti-affinity)
+//	        "zoneKey":      "topology.kubernetes.io/zone", // replica spread key
+//	        "antiAffinity": "required",    // or "preferred": instances may share a machine (database chart 0.6.2)
+//	        "machines":     3,             // read with "preferred" only: how many database machines there are for
+//	                                       // certain; fewer than the instances asked for refuses an older chart
 //	        "nodeSelector": {"node-role": "database"},     // dedicated database node pool
 //	        "tolerations":  [{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"}]
 //	      },
@@ -111,15 +114,12 @@ func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 	}
 }
 
-// dbaasScheduling reads config.database.scheduling: the replica spread key plus the optional
+// dbaasScheduling reads config.database.scheduling into cfg: how the replicas spread, plus the optional
 // dedicated-node-pool selector and tolerations (placementOf).
-func dbaasScheduling(db map[string]any) (zoneKey string, nodeSelector map[string]string, tolerations []map[string]any) {
+func dbaasScheduling(db map[string]any, cfg *dbaas.Config) {
 	block, _ := db["scheduling"].(map[string]any)
-	if block == nil {
-		return "", nil, nil
-	}
-	nodeSelector, tolerations = placementOf(block)
-	return str(block["zoneKey"]), nodeSelector, tolerations
+	cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = str(block["zoneKey"]), str(block["antiAffinity"]), intOf(block["machines"])
+	cfg.NodeSelector, cfg.Tolerations = placementOf(block)
 }
 
 // namespacePlacement reads config.namespacePlacement, the same {nodeSelector, tolerations} block for a kamaji and a
@@ -216,7 +216,6 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		}
 	}
 	limits, _ := db["limits"].(map[string]any)
-	zoneKey, nodeSelector, tolerations := dbaasScheduling(db)
 	cfg := dbaas.Config{
 		Kubeconfig:         str(e.secretMap()["kubeconfig"]),
 		Region:             e.DbaasRegion(),
@@ -226,16 +225,14 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		ChartName:          str(argo["chartName"]),
 		ChartVersion:       str(argo["chartVersion"]),
 		LBAddressPool:      str(db["lbAddressPool"]),
-		ZoneKey:            zoneKey,
 		Backup:             dbaasBackupConfig(db, e.Config, e.secretMap()),
 		StorageClasses:     dbaasStorageClasses(db),
 		Limits:             dbaasLimits(limits),
 		Engines:            engines,
-		NodeSelector:       nodeSelector,
-		Tolerations:        tolerations,
 		NamespacePlacement: namespacePlacement(e.Config),
 		EgressFence:        db["egressFence"] == true, // a JSON bool only
 	}
+	dbaasScheduling(db, &cfg)
 	if cfg.ArgoNamespace == "" {
 		cfg.ArgoNamespace = "argocd"
 	}

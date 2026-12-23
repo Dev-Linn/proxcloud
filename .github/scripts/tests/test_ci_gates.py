@@ -520,6 +520,19 @@ class ChartPublishTests(unittest.TestCase):
                     self.assertNotIn("helm push", run)
                     self.assertNotIn("exit 0", run)  # the old skip of any published version, whatever its content
 
+    def test_the_sandbox_chart_is_not_published_without_the_digest_of_its_images(self):
+        steps = workflow("helm.yml")["jobs"]["publish-sandbox-chart"]["steps"]
+        for pin, code in {"pending": 1, "sha256:" + "0a" * 32: 0}.items():
+            with self.subTest(pin=pin), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "chart").mkdir()
+                Path(tmp, "chart/values.yaml").write_text(f"images:\n  proxy: ghcr.io/o/p:dev-0a1b2c3@{pin}\n", encoding="utf-8")
+                Path(tmp, ".github/scripts").mkdir(parents=True)
+                Path(tmp, ".github/scripts/publish_chart.sh").write_text("echo published\n", encoding="utf-8")
+                result = run_with_fakes(f"cd '{tmp}'\n" + steps[-1]["run"], {"helm": "print('version: 0.2.7')\n"}, {
+                    "GITHUB_REF_NAME": "proxcloud-sandbox-v0.2.7", "SANDBOX_CHART_NAME": "proxcloud-sandbox",
+                    "SANDBOX_CHART_DIR": "chart", "OCI_REPO": "oci://ghcr.io/o/charts"})
+                self.assertEqual((result.returncode, "published" in result.stdout), (code, not code), result.stderr)
+
     @staticmethod
     def package(folder, name, template):
         chart = Path(folder, "src", name)

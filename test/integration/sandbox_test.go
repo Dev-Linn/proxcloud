@@ -418,6 +418,16 @@ func TestSandboxUsageGatesFailClosed(t *testing.T) {
 		if code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"python"}}`); code != http.StatusForbidden {
 			t.Errorf("create on a suspended profile: %d %s", code, body)
 		}
+		// The profile is the organization's: when it cannot be read the create is an error, not free to go.
+		if _, err := f.db.C("organization").SetByID(context.Background(), "oa", pgdoc.M{"name": 5}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := f.do(sbxA, http.MethodPost, "/project/pa/cloud", `{"type":"SANDBOX","data":{"template":"python"}}`); code != http.StatusInternalServerError {
+			t.Errorf("create with an organization that cannot be read: %d %s", code, body)
+		}
+		if _, err := f.db.C("organization").SetByID(context.Background(), "oa", pgdoc.M{"name": "oa"}, nil); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := f.db.C("project").SetByID(context.Background(), "pa", pgdoc.M{"status": project.StatusDisabled}, nil); err != nil {
 			t.Fatal(err)
 		}

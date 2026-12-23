@@ -4,13 +4,11 @@
   with the `v0.16.0` build. Started from an older one, the upgrade is refused (`409 upgrade_refused`), and the plan says
   which Kubernetes version, k3s and node image to reach first.
 - **Cilium restarts on the platform cluster's nodes, up to two at a time.** Upstream expects little or no effect on open
-  connections. On a node whose agent is down, new pods wait, and DNS fails for sandboxes and for functions with
-  network rules of their own. To shorten that, make upstream's pre-flight check before the upgrade: it pulls the images
+  connections, and on a node whose agent is down new pods wait. To shorten that, make upstream's pre-flight check before the upgrade: it pulls the images
   and checks the network policies on the cluster
   ([commands](docs/managed-services.md#a-cilium-move)).
 - **Volumes stay mounted** while the Proxmox CSI driver is replaced. For that moment no volume is created, attached,
   detached, resized or deleted.
-- None of these moves has run on a lab yet.
 
 ### Changed
 

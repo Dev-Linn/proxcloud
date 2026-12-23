@@ -551,7 +551,7 @@ func TestSandboxOffTakesTheProjectsNamespacesAndTheProvidersIdentity(t *testing.
 				}
 			}
 			for _, w := range p.wl.writes {
-				if strings.HasPrefix(w, "DELETE "+nsPath) && !slices.Contains([]string{"sb-p1", "sb-p2", "fn-p1", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
+				if strings.HasPrefix(w, "DELETE "+nsPath) && !strings.HasSuffix(w, "/"+etcdToolPod) && !slices.Contains([]string{"sb-p1", "sb-p2", "fn-p1", "sandbox-system"}, strings.TrimPrefix(w, "DELETE "+nsPath)) {
 					t.Errorf("the off sent %s", w)
 				}
 			}

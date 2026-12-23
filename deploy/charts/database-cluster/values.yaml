@@ -69,12 +69,17 @@ resources:
 # nodeSelector, so the selector is rendered as an equivalent required
 # nodeAffinity. Same effect, different field.
 scheduling:
-  # -- Failure-domain key the replicas of ONE database must spread across, as a
-  # HARD anti-affinity (required, not preferred) whenever instances > 1. With
-  # fewer failure domains than instances the surplus pod stays Pending — a site
-  # with a single node or zone overrides this, e.g. kubernetes.io/hostname.
+  # -- Failure-domain key the replicas of ONE database spread across whenever
+  # instances > 1, e.g. kubernetes.io/hostname on a site with a single zone.
   # Provider config database.scheduling.zoneKey.
   zoneKey: topology.kubernetes.io/zone
+  # -- From chart 0.6.2. required: no two instances share a failure domain, and
+  # with fewer domains than instances the surplus pod stays Pending. preferred:
+  # instances share a domain when there is no other, so all three can run on one
+  # machine and stop with it. Provider config database.scheduling.antiAffinity.
+  # CloudNativePG and the other operators replace the pods, one after the other,
+  # when this or zoneKey changes on a running database.
+  antiAffinity: required
   # -- Node labels a database pod must match, e.g. {node-role: database}.
   nodeSelector: {}
   # -- Tolerations for the taints on those nodes, in the standard k8s shape:

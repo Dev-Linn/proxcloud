@@ -7,7 +7,7 @@ set -euo pipefail
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
 : "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
-: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${BARMAN_PLUGIN_VERSION:?}"
+: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${BARMAN_PLUGIN_VERSION:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
 
@@ -93,8 +93,15 @@ esac
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace
 # kamaji-etcd and kamaji get the values of the platform BOM (deploy/platform/platform-bom.yaml says why; bom_test.go).
+# A new cluster gets three members, with the memory and the spread a platform run gives them (etcdValues of
+# internal/platformlife). A store with one member stays as it is (KAMAJI_ETCD_HOLD, stage 50): its restart stops the API of
+# every tenant cluster, and nothing here grows it. A later etcd image on three members needs a check of their health
+# between two of them, which helm does not make.
+[ "$KAMAJI_ETCD_HOLD" != no ] ||
 up kamaji-etcd kamaji-etcd --repo https://clastix.github.io/charts --version "$KAMAJI_ETCD_VERSION" \
-  -n kamaji-system --set replicas=1 --set datastore.enabled=true --set datastore.name=default \
+  -n kamaji-system --set replicas=3 --set resources.requests.memory=256Mi \
+  --set-json 'topologySpreadConstraints=[{"labelSelector":{"matchLabels":{"app.kubernetes.io/instance":"kamaji-etcd","app.kubernetes.io/name":"kamaji-etcd"}},"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway"}]' \
+  --set datastore.enabled=true --set datastore.name=default \
   --set image.repository=quay.io/coreos/etcd --set image.tag="$KAMAJI_ETCD_IMAGE_TAG" \
   --set 'datastore.defragmentation.schedule=0 3 * * 0' --set datastore.defragmentation.timeZone=Etc/UTC \
   --set 'datastore.defragmentation.rule=dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9' \
@@ -110,9 +117,8 @@ up argocd oci://ghcr.io/argoproj/argo-helm/argo-cd --version "$ARGOCD_VERSION" -
   --set 'configs.params.server\.insecure=true'
 
 log database operators
-# A new operator or backup plugin restarts every PostgreSQL and FerretDB database. A database of a chart before 0.6.1 has
-# CloudNativePG's default smartShutdownTimeout: 180 seconds without a new connection while open ones are waited for. This
-# restarts nothing. An operator that is down refuses it, and the upgrade below may be what repairs that.
+# A database of a chart before 0.6.1 has CloudNativePG's default smartShutdownTimeout: at its next restart it takes no new
+# connection for 180 seconds while open ones are waited for. This restarts nothing. An operator that is down refuses it, and the upgrade below may be what repairs that.
 if kubectl get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
   kubectl get clusters.postgresql.cnpg.io -A -l app.kubernetes.io/managed-by=proxcloud \
     -o jsonpath='{range .items[?(@.spec.smartShutdownTimeout==180)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' |
@@ -121,7 +127,10 @@ if kubectl get crd clusters.postgresql.cnpg.io >/dev/null 2>&1; then
         echo "WARNING: database $ns/$name can be away for over three minutes when it restarts"
     done
 fi
-up cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_VERSION" -n cnpg-system --create-namespace
+# In-place updates: a new operator replaces its instance manager inside the running database pods and restarts none. The
+# value must be a string: a boolean in the ConfigMap is refused, and the operator then restarts every database.
+up cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts --version "$CNPG_VERSION" -n cnpg-system --create-namespace \
+  --set-string config.data.ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES=true
 kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/$BARMAN_PLUGIN_VERSION/manifest.yaml"
 
 log registry and charts

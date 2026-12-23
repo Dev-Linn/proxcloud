@@ -626,6 +626,11 @@ func (c *Client) rawLimit(ctx context.Context, path string, limit int64) ([]byte
 	return body, nil
 }
 
+// PodProxy GETs path from a plain HTTP port of a pod through the API server, as text.
+func (c *Client) PodProxy(ctx context.Context, ns, pod string, port int, path string) ([]byte, error) {
+	return c.raw(ctx, fmt.Sprintf("/api/v1/namespaces/%s/pods/http:%s:%d/proxy/%s", ns, pod, port, path))
+}
+
 // Readyz asks the API server's /readyz (plain text, not JSON): nil when it answers 2xx.
 func (c *Client) Readyz(ctx context.Context) error {
 	_, err := c.rawLimit(ctx, "/readyz", 4<<10)

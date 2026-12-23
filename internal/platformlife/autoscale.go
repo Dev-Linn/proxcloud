@@ -620,8 +620,9 @@ func ReadAutoscale(ctx context.Context, in *Installation, seed, wl *kamajik8s.Cl
 
 // kamajiRoom is why the hosted control planes, once they state what they need, do not fit the kamaji group at its
 // maximum ("": they do). Counted are their pods and, because Kamaji starts a second set before it stops the first,
-// the pods of the largest once more (requestsAtOnce), machine by machine, in nine tenths of a machine's memory.
-func kamajiRoom(g NodeGroup, replicas []int) string {
+// the pods of the largest once more (requestsAtOnce), machine by machine, in nine tenths of a machine's memory. etcd is the
+// number of members of the tenants' etcd beside them; one alone requests nothing.
+func kamajiRoom(g NodeGroup, replicas []int, etcd int) string {
 	replicas = slices.Clone(replicas)
 	slices.SortFunc(replicas, func(a, b int) int { return b - a })
 	pods := 0
@@ -635,6 +636,11 @@ func kamajiRoom(g NodeGroup, replicas []int) string {
 			pods += n
 		}
 	}
+	planes, beside := pods, ""
+	if etcd > 1 { // in control planes, rounded up
+		pods += (etcd*etcdMemberMiB + controlPlaneMiB - 1) / controlPlaneMiB
+		beside = fmt.Sprintf(" and %d etcd members", etcd)
+	}
 	memory := g.MemoryMiB * 9 / 10 / controlPlaneMiB
 	cpu := g.Cores * 1000 / controlPlaneCPU
 	holds := g.ceiling() * min(memory, cpu)
@@ -645,7 +651,14 @@ func kamajiRoom(g NodeGroup, replicas []int) string {
 	if cpu < memory {
 		need, have = fmt.Sprintf("%.1f CPU cores", float64(pods*controlPlaneCPU)/1000), fmt.Sprintf("%.1f", float64(holds*controlPlaneCPU)/1000)
 	}
-	return fmt.Sprintf("%d control planes need %s and the group holds %s at its maximum. Raise the maximum or use larger machines.", pods, need, have)
+	most, more, gap := "", "Add machines to the group", ""
+	if scaled(g) {
+		most, more = " at its maximum", "Raise the maximum"
+	}
+	if g.floor() == 1 {
+		gap = ", and while the only one is replaced every tenant API server is away, for minutes"
+	}
+	return fmt.Sprintf("%d control planes%s need %s and the group holds %s%s. %s. Larger machines also help, but an apply replaces the ones that run%s.", planes, beside, need, have, most, more, gap)
 }
 
 // autoscaleChanges are the plan rows autoscale/<group> of an installed platform: the groups whose settings differ from
@@ -656,6 +669,8 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 		return nil
 	}
 	built, own := in.built(), in.Spec.sandboxMode() == SandboxSeparate
+	// The sandbox cluster takes the BOM's cluster chart for the first group that needs it (sandboxAccess's record).
+	moves := own && in.Status.Sandbox != nil && in.Status.Sandbox.ChartVersion != "" && !kamaji.ChartHasAutoscale(in.Status.Sandbox.ChartVersion)
 	var out []PlanChange
 	for _, g := range in.Spec.machineGroups() {
 		had, once := built[g.Name]
@@ -717,7 +732,7 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 		switch {
 		case g.Name == groupKamaji:
 			if pending {
-				c.Impact += " Each tenant API server is replaced once by one with a memory request, one after the other. The group can grow meanwhile and shrinks only when all are done."
+				c.Impact += " Each tenant API server is replaced once by one with a memory request, one after the other; the old one leaves the load balancer before it stops. The group can grow meanwhile and shrinks only when all are done."
 			}
 			c.Impact += " A machine is removed only when no tenant API server runs on it."
 			if r != nil && pending && changed && len(r.oldClusters) > 0 {
@@ -740,6 +755,11 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 		case sandbox:
 			c.Impact += " No sandbox runs on this group. A new machine takes pods after about 25 to 45 minutes."
 		}
+		if moves && (sandbox || g.Name == groupKamaji) {
+			moves = false // said once
+			c.Impact += " The cluster " + SandboxClusterName + " moves to the cluster chart of this release with it. That replaces the pods of its control plane once: requests to its API can fail for some seconds. " +
+				"None of its machines is replaced."
+		}
 		switch {
 		case r == nil || !in.rebounds(g):
 		case r.err != "":
@@ -751,7 +771,7 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 		default:
 			// Smaller machines hold fewer control planes, as a lower maximum does.
 			if g.Name == groupKamaji && (changed || g.MemoryMiB < had.MemoryMiB || g.Cores < had.Cores) {
-				if why := kamajiRoom(g, r.controlPlanes); why != "" {
+				if why := kamajiRoom(g, r.controlPlanes, in.Spec.etcdMembers()); why != "" {
 					blocking = append(blocking, why)
 				}
 			}
@@ -1123,11 +1143,12 @@ func (in *Installation) holdKamaji() bool {
 }
 
 // controlPlaneRequests gives every hosted control plane the requests a new cluster gets, by a merge patch of its
-// Application, at most requestsAtOnce of them rolling at a time. Each look reads all of them again: a write of the
-// portal that replaced the values meanwhile dropped the patch, and it is written again. It waits until every one runs
-// with them, and requestsStall at most for one that does not come up: that one is stuck and holds none of the others
-// back, or a customer whose API server crashes would keep the requests from everybody. left names the stuck ones and the
-// clusters on an older chart: no reason to fail a run that has built everything, and the group stays held.
+// Application, at most requestsAtOnce of them rolling at a time, each through switchControlPlane. Each look reads all of
+// them again: a write of the portal that replaced the values meanwhile dropped the patch, and it is written again. It waits
+// until every one runs with them, and requestsStall at most for one that does not come up: that one is stuck and holds none
+// of the others back, or a customer whose API server crashes would keep the requests from everybody. The run looks at it
+// for as long as it lasts, so a setting corrected meanwhile still counts. left names the stuck ones and the clusters on an
+// older chart: no reason to fail a run that has built everything, and the group stays held.
 func (x *acq) controlPlaneRequests(ctx context.Context, wl *kamajik8s.Client) (left string, err error) {
 	apps, err := wl.ListApplications(ctx, argoNamespace, tenantSelector)
 	if err != nil && !kamajik8s.NotFound(err) {
@@ -1139,32 +1160,78 @@ func (x *acq) controlPlaneRequests(ctx context.Context, wl *kamajik8s.Client) (l
 	}
 	deployments := map[string]map[string]any{}
 	for _, d := range list {
-		deployments[str(d, "metadata", "namespace")+"/"+str(d, "metadata", "name")] = d
+		deployments[nsName(d)] = d
+	}
+	tcps, err := wl.ListCRsAllNamespaces(ctx, kamajiGroup, kamajiVersion, "tenantcontrolplanes", "")
+	if err != nil && !kamajik8s.NotFound(err) {
+		return "", classify(CodeWorkloadUnreachable, err)
+	}
+	half := map[string]bool{}
+	for _, t := range tcps {
+		if deleting(t) && switching(t) { // deleted in the middle of it: Kamaji finishes no deletion of a paused one
+			if err := annotateTCP(ctx, wl, t, map[string]any{kamajiPaused: nil, etcdPausedMark: nil}); err != nil {
+				return "", err
+			}
+		}
+		half[nsName(t)] = switching(t)
+	}
+	if err := x.keepSwitching(ctx, func(key string) bool { return deployments[key] != nil }); err != nil {
+		return "", err
 	}
 	s := x.run.Stages[x.si]
 	wasStuck := func(name string) bool {
 		return slices.ContainsFunc(s.Items, func(i StageItem) bool { return i.ID == controlPlaneItem+name && i.State == "stuck" })
 	}
 	var old, rolling, stuck []string
-	var bare []map[string]any
+	var started, bare []map[string]any // to switch: half way or patched already, and not begun
 	for _, a := range apps {
 		name, source := str(a, "metadata", "name"), dig(a, "spec", "source")
 		if dig(source, "chart") != x.full.TenantCharts.Kubernetes.Name || dig(a, "metadata", "deletionTimestamp") != nil {
 			continue
 		}
 		version, _ := dig(source, "targetRevision").(string)
+		key := planeKey(a)
+		d := deployments[key]
 		switch {
 		case !kamaji.ChartHasAutoscale(version):
 			old = append(old, name)
-		case !sameJSON(dig(source, "helm", "valuesObject", "kamajiControlPlane", "resources"), kamaji.ControlPlaneRequests()):
+		case half[key]:
+			started = append(started, a)
+		case !requestsPatched(a):
 			bare = append(bare, a)
-		case !statesRequests(deployments[str(a, "spec", "destination", "namespace")+"/"+kamaji.ControlPlaneName(name)]):
+		case d != nil && !templateRequests(d):
+			started = append(started, a)
+		case !statesRequests(d):
 			rolling = append(rolling, name)
 		}
 	}
 	// The sandbox cluster's control plane: stage 9 rendered its requests.
 	if x.in.Spec.sandboxMode() == SandboxSeparate && !statesRequests(deployments[SandboxClusterName+"/"+kamaji.ControlPlaneName(SandboxClusterName)]) {
 		rolling = append(rolling, SandboxClusterName)
+	}
+	replace := func(a map[string]any) error {
+		name := str(a, "metadata", "name")
+		patched := requestsPatched(a)
+		err := x.switchControlPlane(ctx, wl, str(a, "spec", "destination", "namespace"), kamaji.ControlPlaneName(name), func(ctx context.Context) error {
+			if !patched {
+				if _, err := wl.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, name, map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{
+					"valuesObject": map[string]any{"kamajiControlPlane": map[string]any{"resources": kamaji.ControlPlaneRequests()}}}}}}); err != nil && !kamajik8s.NotFound(err) {
+					return classify(CodeWorkloadUnreachable, err)
+				}
+				patched = true
+			}
+			return nil
+		}, func(d map[string]any) bool { return patched && templateRequests(d) })
+		if err != nil && !isWait(err) {
+			return err
+		}
+		rolling = append(rolling, name)
+		return nil
+	}
+	for _, a := range started { // the stuck ones too
+		if err := replace(a); err != nil {
+			return "", err
+		}
 	}
 	if s.LastProgressAt != nil && time.Since(*s.LastProgressAt) > requestsStall && len(s.Items) > 0 {
 		rolling, stuck = nil, rolling
@@ -1174,30 +1241,26 @@ func (x *acq) controlPlaneRequests(ctx context.Context, wl *kamajik8s.Client) (l
 	}
 	var next []string
 	for _, a := range bare {
-		name := str(a, "metadata", "name")
-		if len(rolling) >= requestsAtOnce {
-			next = append(next, name)
+		// A Cancel that waits for the ones half way starts no other.
+		if len(rolling) >= requestsAtOnce || (x.run.CancelRequested && len(x.receipt().Switching) > 0) {
+			next = append(next, str(a, "metadata", "name"))
 			continue
 		}
-		if err := x.check(ctx); err != nil {
+		if err := replace(a); err != nil {
 			return "", err
 		}
-		if _, err := wl.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, name, map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{
-			"valuesObject": map[string]any{"kamajiControlPlane": map[string]any{"resources": kamaji.ControlPlaneRequests()}}}}}}); err != nil {
-			if kamajik8s.NotFound(err) {
-				continue
-			}
-			return "", classify(CodeWorkloadUnreachable, err)
-		}
-		rolling = append(rolling, name)
 	}
 	if len(stuck) > 0 {
-		left = fmt.Sprintf("%d tenant API servers did not come up with a memory request in %d minutes: %s.", len(stuck), int(requestsStall.Minutes()), clip(strings.Join(stuck, ", ")))
+		left = fmt.Sprintf("%d tenant API servers did not come up with a memory request in %d minutes: %s.", len(stuck), int(requestsStall.Minutes()), clip(strings.Join(stuck, ", "))) +
+			" The old ones serve, and no other change of them takes effect until an apply has replaced them: look at why the new pods do not start."
 	}
 	if len(old) > 0 {
 		left = strings.TrimSpace(left + " " + fmt.Sprintf("%d clusters run a cluster chart older than %s: %s.", len(old), kamaji.AutoscaleChartVersion, clip(strings.Join(old, ", "))))
 	}
 	if len(rolling) == 0 {
+		if len(next) > 0 {
+			left = strings.TrimSpace(left + " " + fmt.Sprintf("%d were not begun, because the run was cancelled: %s.", len(next), clip(strings.Join(next, ", "))))
+		}
 		return left, nil
 	}
 	var items []StageItem
@@ -1219,16 +1282,31 @@ func (x *acq) controlPlaneRequests(ctx context.Context, wl *kamajik8s.Client) (l
 	return "", waiting(CodeTenantsUnhealthy, "Tenant API servers are replaced by ones with a memory request, one after the other. On its way: %s. Waiting: %d.", clip(strings.Join(rolling, ", ")), len(next))
 }
 
+// planeKey is "<namespace>/<name>" of the control plane that the Application of a tenant cluster makes.
+func planeKey(app map[string]any) string {
+	return str(app, "spec", "destination", "namespace") + "/" + kamaji.ControlPlaneName(str(app, "metadata", "name"))
+}
+
+// requestsPatched reports that the Application of a tenant cluster asks for the requests of its control plane.
+func requestsPatched(app map[string]any) bool {
+	return sameJSON(dig(app, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "resources"), kamaji.ControlPlaneRequests())
+}
+
+// templateRequests reports that the Deployment of a hosted control plane asks for them.
+func templateRequests(d map[string]any) bool {
+	containers, _ := dig(d, "spec", "template", "spec", "containers").([]any)
+	return slices.ContainsFunc(containers, func(c any) bool {
+		return dig(c, "name") == "kube-apiserver" && dig(c, "resources", "requests", "memory") != nil
+	})
+}
+
 // statesRequests reports that a hosted control plane runs with memory requests: its Deployment asks for them and every
 // pod is of that revision and available. True without a Deployment: nothing runs that states none.
 func statesRequests(d map[string]any) bool {
 	if d == nil {
 		return true
 	}
-	containers, _ := dig(d, "spec", "template", "spec", "containers").([]any)
-	if !slices.ContainsFunc(containers, func(c any) bool {
-		return dig(c, "name") == "kube-apiserver" && dig(c, "resources", "requests", "memory") != nil
-	}) {
+	if !templateRequests(d) {
 		return false
 	}
 	n := func(path ...string) float64 { v, _ := dig(d, path...).(float64); return v }

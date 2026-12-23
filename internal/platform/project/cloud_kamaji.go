@@ -57,6 +57,12 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	if spec.HA {
+		if err := haRefusal(h.kamajiHA(r.Context(), es)); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	if err := kamajiCreateAllowed(ks, &spec); err != nil {
 		h.fail(w, err)
 		return
@@ -208,6 +214,7 @@ func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource,
 //     rolls first (Kamaji blue/green), node groups rotate off the same values change; guarded to
 //     one minor at a time, never backwards
 //   - SET_NODE_GROUPS {nodeGroups} → replaces the nodeGroups value (add/remove/resize/labels/taints)
+//   - SET_HA {ha: true}       → three control plane replicas instead of one, never back (cloud_kamaji_ha.go)
 //   - SET_OIDC {oidc}         → replaces the customer OIDC block; empty issuerUrl disables
 //   - REPLACE_MACHINE {machine, confirm} → deletes one worker Machine; Cluster API makes a new one. confirm is
 //     needed for the last Ready node of a group
@@ -335,6 +342,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj)
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
+		return true
+
+	case "SET_HA":
+		h.kamajiSetHA(w, r, es, ks, cr, data)
 		return true
 
 	case "SET_OIDC":

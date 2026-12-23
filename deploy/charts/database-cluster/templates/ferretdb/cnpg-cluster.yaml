@@ -31,6 +31,11 @@ spec:
   # without limit. Without the budget the drain evicts the pod and the database
   # restarts on another node of the group. More instances keep their budget.
   enablePDB: false
+  {{- else }}
+  # In a planned restart an updated replica takes over once the old primary has shut down: nobody can write in between.
+  # CloudNativePG's default restarts the primary where it is, and nobody can write until it is back. The operator reads a
+  # change of this field without a restart. With switchover it refuses a change of image and PostgreSQL parameters together.
+  primaryUpdateMethod: switchover
   {{- end }}
   # As in templates/postgresql/cluster.yaml. Here the frontend itself keeps a pool of connections.
   smartShutdownTimeout: 5
@@ -45,13 +50,13 @@ spec:
   postgresGID: 999
   {{- if or (gt (int .Values.instances) 1) .Values.scheduling.nodeSelector .Values.scheduling.tolerations }}
   # CNPG keeps pod placement under spec.affinity, not on a pod template. With
-  # more than one instance the replicas must spread across scheduling.zoneKey
-  # as a HARD rule (podAntiAffinityType: required).
+  # more than one instance the replicas spread across scheduling.zoneKey, as
+  # strictly as scheduling.antiAffinity says.
   affinity:
     {{- if gt (int .Values.instances) 1 }}
     enablePodAntiAffinity: true
     topologyKey: {{ .Values.scheduling.zoneKey | quote }}
-    podAntiAffinityType: required
+    podAntiAffinityType: {{ include "database-cluster.antiAffinity" . }}
     {{- end }}
     {{- with (include "database-cluster.podPlacement" .) }}
     {{- . | nindent 4 }}
@@ -69,6 +74,9 @@ spec:
   # the CNPG APP database (the one the frontend connects to, deployment.yaml),
   # not the image default of `postgres`. Order matters: pg_cron first.
   postgresql:
+    {{- with include "database-cluster.cnpgSynchronous" . }}
+    {{- . | nindent 4 }}
+    {{- end }}
     shared_preload_libraries:
       - pg_cron
       - pg_documentdb_core

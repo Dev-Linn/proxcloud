@@ -9,7 +9,7 @@
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
 // SET_INDEX_POLICIES.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   completedMySQLBackups, confirmRestoreSource, restoreIdentity, restoreSourcesFor,
   sameRestoreSource, type RestoreSource,
@@ -122,6 +122,12 @@ function dbSettled(d: Db): boolean {
   return s === "READY" || s === "DEGRADED" || s === "SUSPENDED" || s === "UNKNOWN"
 }
 
+// The instances that are ready, while they are fewer than the ones asked for; undefined otherwise, and when the row does
+// not say. The status can read READY meanwhile: ArgoCD reports the revision before the change for a while.
+function fewerReady(d: Db): number | undefined {
+  return d.replicas_ready != null && Number(d.replicas_ready) < Number(d.replicas) ? Number(d.replicas_ready) : undefined
+}
+
 function endpointOf(d: Db): string {
   const host = String(d.endpoint ?? "")
   if (!host) return ""
@@ -224,7 +230,7 @@ function useDatabasesData(pid: string) {
     queryFn: () =>
       apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER`, { method: "POST", cloud: dScope }),
     enabled: !!pid && !!dScope,
-    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r))) ? 15000 : false),
+    refetchInterval: (query) => ((query.state.data ?? []).some((r) => !dbSettled(database(r)) || fewerReady(database(r)) != null) ? 15000 : false),
   })
 
   const invalidate = useCallback(
@@ -467,6 +473,8 @@ function ProjectDatabases({ pid }: { pid: string }) {
           engines={createEngines}
           limits={createSvc?.databaseLimits}
           storageClasses={createSvc?.databaseStorageClasses}
+          maxReplicas={createSvc?.databaseMaxNewReplicas}
+          placementNote={createSvc?.databasePlacementNote}
           locations={dLocs}
           locKey={createLoc ? locKeyOf(createLoc) : ""}
           onLocKey={setCreateLocKey}
@@ -580,6 +588,7 @@ export function DatabaseClusterDetailPage() {
           resource={resource}
           engines={enginesFor(rowServiceId(resource))}
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
+          placementNote={serviceFor(rowServiceId(resource))?.databasePlacementNote}
           platformVersion={platformVersionFor(rowServiceId(resource))}
           backupService={backupService}
           backupScope={backupScope}
@@ -615,11 +624,14 @@ export function DatabaseClusterDetailPage() {
 const CLUSTER_DEFAULT_STORAGE = "__cluster-default__"
 
 function DatabaseFormDialog({
-  engines, limits, storageClasses, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
+  engines, limits, storageClasses, maxReplicas, placementNote, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   storageClasses?: string[]
+  maxReplicas?: number // databaseMaxNewReplicas
+  // What several instances do not survive at the location (databasePlacementNote).
+  placementNote?: string
   // The page supplies only unambiguous sources at the selected location.
   restoreSources: RestoreSource[]
   checkingRestore: boolean
@@ -661,7 +673,9 @@ function DatabaseFormDialog({
   const version = preferredVersion && versions.includes(preferredVersion)
     ? preferredVersion
     : offer.default && versions.includes(offer.default) ? offer.default : versions[0] ?? ""
-  const allowedReplicas = offer.replicas?.length ? offer.replicas : [1, 3]
+  const offered = offer.replicas?.length ? offer.replicas : [1, 3]
+  const fitting = offered.filter((n) => !maxReplicas || n <= maxReplicas)
+  const allowedReplicas = fitting.length ? fitting : offered // none fits: the API says why
   const [replicasSel, setReplicasSel] = useState("")
   const replicas = allowedReplicas.includes(Number(replicasSel)) ? Number(replicasSel) : allowedReplicas[0]
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
@@ -979,6 +993,7 @@ function DatabaseFormDialog({
               </Select>
             </div>
           </div>
+          {replicas > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
 
           {engine === "opensearch" ? (
             <div className="flex items-center justify-between border p-3">
@@ -1125,13 +1140,14 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, placementNote, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
   resource: CloudResource
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
+  placementNote?: string
   platformVersion: string
   backupService?: ProjectService
   backupScope?: CloudScope
@@ -1149,6 +1165,9 @@ function DatabaseDetail({
   const endpoint = endpointOf(d)
   const busy = !dbSettled(d)
   const allowedReplicas = engines[engine]?.replicas?.length ? engines[engine].replicas! : [1, 3]
+  const replicas = Number(d.replicas ?? 1)
+  const ready = fewerReady(d)
+  const growing = replicas > 1 && ready != null
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -1284,7 +1303,7 @@ function DatabaseDetail({
                   <p role="note" className="mb-4 text-sm text-warning-text">{d.notice}</p>
                 )}
                 <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-                  <DbRow k="Instances" v={String(d.replicas ?? 1)} />
+                  <DbRow k="Instances" v={ready != null ? `${ready} of ${replicas} ready` : String(replicas)} />
                   <DbRow k="Compute" v={computeOf(d) || "\u2014"} />
                   <DbRow k="Storage" v={diskOf(d) || "\u2014"} />
                   <DbRow k="Storage class" v={(d.storage_class as string) || "cluster default"} mono />
@@ -1297,6 +1316,13 @@ function DatabaseDetail({
             <Card>
               <CardHeader><CardTitle className="text-base">Size and lifecycle</CardTitle></CardHeader>
               <CardContent className="flex flex-wrap gap-2">
+                {(growing ? ready === 1 : replicas === 1 && allowedReplicas.some((n) => n > 1)) ? (
+                  <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
+                    This database has one instance{growing ? " that is ready" : ""}: it is away while it restarts, and while the machine that runs it does.{" "}
+                    {growing ? "This ends when the others are ready." : "For a database you depend on we recommend several instances (Scale replicas)."}{" "}
+                    <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
+                  </p>
+                ) : null}
                 <Button size="sm" variant="outline" onClick={() => setResizeOpen(true)}>Resize</Button>
                 {supports(engine, "RESIZE_STORAGE") && (
                   <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Resize storage</Button>
@@ -1522,7 +1548,11 @@ function DatabaseDetail({
       {replicasOpen && (
         <ScaleReplicasDialog
           current={Number(d.replicas) || 1}
-          allowed={allowedReplicas}
+          allowed={growing ? allowedReplicas.filter((n) => n <= replicas) : allowedReplicas}
+          placementNote={placementNote}
+          interruption={engine === "postgresql" || engine === "ferretdb"
+            ? closesConnections(d.shutdown_wait_seconds)
+            : "The database then takes no writes for some seconds."}
           onClose={() => setReplicasOpen(false)}
           onSubmit={async (replicas) => {
             await act("SCALE_REPLICAS", { replicas })
@@ -1971,14 +2001,18 @@ function UpgradeVersionDialog({
 }
 
 function ScaleReplicasDialog({
-  current, allowed, onClose, onSubmit,
+  current, allowed, placementNote, interruption, onClose, onSubmit,
 }: {
   current: number
   allowed: number[]
+  placementNote?: string
+  interruption: string
   onClose: () => void
   onSubmit: (replicas: number) => Promise<void>
 }) {
-  const [sel, setSel] = useState(String(current))
+  const [picked, setSel] = useState(String(current))
+  // The row is read again while the dialog is open: a choice it no longer offers is not sent.
+  const sel = allowed.includes(Number(picked)) ? picked : String(current)
   const [pending, setPending] = useState(false)
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -1987,7 +2021,8 @@ function ScaleReplicasDialog({
           <DialogTitle>Scale replicas</DialogTitle>
           <DialogDescription>
             Changes the number of database instances. Scaling to 1 removes the standby replicas —
-            the data itself is kept.
+            the data itself is kept. When you add instances, those that run can be replaced once after the new ones are
+            ready. {interruption} Your application must reconnect.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 py-2">
@@ -2004,6 +2039,7 @@ function ScaleReplicasDialog({
               ))}
             </SelectContent>
           </Select>
+          {Number(sel) > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

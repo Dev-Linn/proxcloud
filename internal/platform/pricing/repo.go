@@ -89,24 +89,33 @@ func (r *Repo) AllTaxRates(ctx context.Context) ([]TaxRate, error) {
 
 // PlanSource adapts the Repo to the pure PricePlanSource for SelectPricePlans. Query
 // errors collapse to not-found/empty (rating resilience — the per-profile job
-// catches failures); a caller that needs the error should use the Repo directly.
-func (r *Repo) PlanSource(ctx context.Context) PricePlanSource { return repoPlanSource{ctx: ctx, r: r} }
-
-type repoPlanSource struct {
-	ctx context.Context
-	r   *Repo
+// catches failures); a caller that needs the error reads Err after the selection.
+func (r *Repo) PlanSource(ctx context.Context) *RepoPlanSource {
+	return &RepoPlanSource{ctx: ctx, r: r}
 }
 
-func (s repoPlanSource) FindByID(id string) (PricePlan, bool) {
+type RepoPlanSource struct {
+	ctx context.Context
+	r   *Repo
+	Err error // the last read that failed
+}
+
+func (s *RepoPlanSource) FindByID(id string) (PricePlan, bool) {
 	pp, err := s.r.FindPricePlanByID(s.ctx, id)
+	if err != nil {
+		s.Err = err
+	}
 	if err != nil || pp == nil {
 		return PricePlan{}, false
 	}
 	return *pp, true
 }
 
-func (s repoPlanSource) PublicPricePlans() []PricePlan {
-	ps, _ := s.r.PublicPricePlans(s.ctx)
+func (s *RepoPlanSource) PublicPricePlans() []PricePlan {
+	ps, err := s.r.PublicPricePlans(s.ctx)
+	if err != nil {
+		s.Err = err
+	}
 	return ps
 }
 

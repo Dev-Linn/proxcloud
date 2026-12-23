@@ -167,7 +167,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     fetched on demand (secret + LB Service), never stored
 //   - RESIZE {cpu,memoryGiB}   → per-instance resources; the operator rolls the pods
 //   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values)
-//   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated
+//   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated; added instances get
+//     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
@@ -183,6 +184,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     backups (create-with-restore: see dbaasSpecFromData restoreFrom)
 //   - SET_INDEX_POLICIES {policies} → OpenSearch retention (ISM)
 //   - SET_CUSTOM_DOMAIN {domain,certPem,keyPem,caPem?} → opensearch BYO domain + certificate
+//
+// RESIZE, RESTART, SET_PARAMETERS and UPGRADE answer 409 while the database does not take them (dbaas/holds.go).
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
@@ -263,7 +266,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("memoryGiB", 1, cfg.Limits.MaxMemoryGiB)))
 			return true
 		}
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			values["resources"] = map[string]any{"cpu": cpu, "memoryGi": memory}
 			return nil
 		})
@@ -302,7 +305,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	case "SCALE_REPLICAS":
 		replicas := intAny(data["replicas"])
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.SetInstances(r.Context(), cr.ExternalID, replicas, func(values map[string]any) error {
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
 			current, _ := values["engine"].(string)
@@ -325,7 +328,6 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 				}
 				return httpx.BadRequest(err.Error())
 			}
-			values["instances"] = replicas
 			return nil
 		})
 		if err != nil {
@@ -347,7 +349,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		backedUp := false
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			// Upward-only, validated against the LIVE values, not the cache — a stale sync must
 			// not let a downgrade through (the kamaji UPGRADE rule). The chart resolves the new
 			// engine image from its version map and the operator performs its own rolling
@@ -372,7 +374,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	case "RESTART":
 		stamp := time.Now().UTC().Format(time.RFC3339)
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		err := ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			values["restartedAt"] = stamp
 			return nil
 		})

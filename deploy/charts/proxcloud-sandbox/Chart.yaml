@@ -20,4 +20,6 @@ type: application
 # and golang.org/x/net v0.64.0 (GO-2026-7051, GO-2026-7052).
 # 0.2.6: the warming deny-all carries one empty ingress/egress rule so Cilium accepts it (#857); the installer's
 # deploy/sandbox-cluster/network-policy.yaml changed the same way. The rendered policy differs only in those two blocks.
-version: 0.2.6
+# 0.2.7: the proxy image only (values.yaml images.proxy): a 404 that is not the portal's own is answered 503 with
+# Retry-After instead of being remembered as "not found" for 10 seconds (#1179).
+version: 0.2.7

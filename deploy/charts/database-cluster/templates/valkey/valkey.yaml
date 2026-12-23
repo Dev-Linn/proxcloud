@@ -91,7 +91,7 @@ spec:
     {{- include "database-cluster.resources" . | nindent 4 }}
   {{- if or (gt (int .Values.instances) 1) .Values.scheduling.nodeSelector .Values.scheduling.tolerations }}
   # valkey-operator groups placement under spec.scheduling. With more than one
-  # instance the nodes spread across scheduling.zoneKey as a HARD rule.
+  # instance the nodes spread across scheduling.zoneKey (scheduling.antiAffinity).
   scheduling:
     {{- with (include "database-cluster.podPlacement" .) }}
     {{- . | nindent 4 }}

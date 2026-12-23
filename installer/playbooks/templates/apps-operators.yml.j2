@@ -11,6 +11,9 @@ spec:
     targetRevision: {{ pc_ver.cnpg_chart }}
     helm:
       releaseName: cnpg
+      valuesObject:
+        # A new operator then restarts no database. A string: a boolean in this ConfigMap is refused.
+        config: {data: {ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"}}
   destination:
     server: https://kubernetes.default.svc
     namespace: cnpg-system

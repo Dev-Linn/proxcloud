@@ -126,6 +126,9 @@ type ClusterSpec struct {
 	MetalLBRange string      `json:"metallbRange"` // first-last, tenant-facing load balancers
 	ControlPlane Machine     `json:"controlPlane"`
 	NodeGroups   []NodeGroup `json:"nodeGroups"`
+	// EtcdMembers is 1 for a site that has no room for three members of the tenants' etcd; 0 and 3 mean three. It is refused
+	// once the store has more than one, and while a tenant cluster has several control planes.
+	EtcdMembers int `json:"etcdMembers,omitempty"`
 }
 
 // Machine is the control plane: the size of one of its machines, their count and their Proxmox node. Replicas is 1 or
@@ -182,8 +185,10 @@ type Status struct {
 	Seed              *SeedStatus       `json:"seed,omitempty"`
 	Clusters          []ClusterStatus   `json:"clusters,omitempty"`
 	Components        []ComponentStatus `json:"components,omitempty"`
-	Volumes           []Volume          `json:"volumes,omitempty"`
-	Providers         *ProviderIDs      `json:"providers,omitempty"`
+	// Etcd is the etcd that holds the state of all tenant clusters (etcd.go); nil until a run managed its members.
+	Etcd      *EtcdStatus  `json:"etcd,omitempty"`
+	Volumes   []Volume     `json:"volumes,omitempty"`
+	Providers *ProviderIDs `json:"providers,omitempty"`
 	// StoreClaims survives a failed run, even before a single volume exists.
 	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
 	// StoreBootstrapDone records that a run proved the portal reaches the internal store's admin frontend with the
@@ -300,6 +305,32 @@ type ComponentStatus struct {
 	Digest    string     `json:"digest,omitempty"`
 	AppliedAt *time.Time `json:"appliedAt,omitempty"`
 	Managed   bool       `json:"managed"`
+}
+
+// EtcdStatus is how far runs have grown the tenants' etcd (component kamaji-etcd). The ids are etcd's own, in hex: they do
+// not fit a JSON number.
+type EtcdStatus struct {
+	Members int `json:"members,omitempty"` // the largest member count a run asked for, written before it is applied
+	// Machines and Nodes are how many machines and Proxmox nodes the three members ran on when a run last ended the step: all
+	// vote, every tenant API server knows them, and clusters with several control planes may be made. 0: not ended yet.
+	Machines  int           `json:"machines,omitempty"`
+	Nodes     int           `json:"nodes,omitempty"`
+	Existing  bool          `json:"existing,omitempty"`  // members join a cluster that exists; never false again
+	Critical  bool          `json:"critical,omitempty"`  // a run stands between two members that vote and three
+	ClusterID string        `json:"clusterId,omitempty"` // what every member must report
+	MemberIDs []string      `json:"memberIds,omitempty"` // by ordinal
+	Snapshot  *EtcdSnapshot `json:"snapshot,omitempty"`  // the one taken before the growth, for disaster only
+	// Paused are the tenant control planes ("<namespace>/<name>") a run holds back until it replaces their API servers one
+	// cluster at a time. They serve, and cannot be changed or deleted. For the reader: a run finds them on the cluster.
+	Paused   []string   `json:"paused,omitempty"`
+	CertsEnd *time.Time `json:"certsEnd,omitempty"` // when the servers' certificates end
+}
+
+// EtcdSnapshot is a verified snapshot of the tenants' etcd: what etcdutl says of the file.
+type EtcdSnapshot struct {
+	TakenAt  time.Time `json:"takenAt"`
+	Revision int64     `json:"revision"`
+	Hash     string    `json:"hash"`
 }
 
 // Volume is a proxmox-csi volume of the platform's own PVCs, deleted by its exact handle at Remove.
@@ -666,6 +697,9 @@ func (in *Installation) validate(stored *Spec) error {
 			}
 		}
 
+		if n := c.EtcdMembers; n != 0 && n != 1 && n != etcdThree {
+			bad("%s.etcdMembers %d: 3, or 1 for a site without the room", f, n)
+		}
 		cp := c.ControlPlane
 		if !nodeRE.MatchString(cp.Node) {
 			bad("%s.controlPlane.node %q is not a node name", f, cp.Node)
@@ -922,6 +956,9 @@ func FixedChanges(old, next *Installation) []string {
 			return names
 		}
 		same(f+".nodeGroups", groups(c.NodeGroups), groups(n.NodeGroups))
+		if e := old.Status.Etcd; e != nil && e.Members > 1 && n.EtcdMembers == 1 { // members are never taken out
+			out = append(out, f+".etcdMembers")
+		}
 	}
 	return append(out, sandboxFixed(old, next)...)
 }
@@ -943,6 +980,9 @@ func KeepMachines(old, next *Spec) {
 		}
 		if len(c.NodeGroups) == 0 {
 			c.NodeGroups = slices.Clone(o.NodeGroups)
+		}
+		if c.EtcdMembers == 0 { // a console from before the field drops it: three is said
+			c.EtcdMembers = o.EtcdMembers
 		}
 	}
 }

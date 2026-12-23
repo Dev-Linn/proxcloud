@@ -73,6 +73,9 @@ type Upgrade struct {
 	// not started. When it is not ok, Blocking carries seed_backup_missing: the one reason the operator can answer
 	// (seedBackupTaken on the apply), so Allowed and Confirm stay as the BOMs decide them.
 	SeedBackup *Check `json:"seedBackup,omitempty"`
+	// Effects is what customers notice of the move, by service (effects.go). None on a move that replaces machines: its
+	// rows roll/<unit> say it per machine.
+	Effects []Effect `json:"effects,omitempty"`
 	// Parts are set on a move that replaces the platform cluster's machines: its two operator actions, "seed" then
 	// "platform". Allowed, Confirm and Blocking above are then those of the platform part (the apply without a part).
 	Parts []UpgradePart `json:"parts,omitempty"`
@@ -128,6 +131,37 @@ type Plan struct {
 	// Replacement is set next to an Upgrade in progress whose target is not this build's BOM: the move to this build's
 	// BOM in its place (the way out when the unfinished target cannot be reached). An apply that names its To starts it.
 	Replacement *Upgrade `json:"replacement,omitempty"`
+}
+
+// NeedRecord adds to p.Blocking why an apply without a target is refused on a platform that runs newer charts than its
+// record says (olderThanLive), as the run finds it before it writes a chart. The upgrade stays on offer: it is the way
+// out, unless the settings would take machines away (takesAway), which blocks every upgrade. A seed that does not answer
+// within five seconds adds nothing: the run asks again.
+func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets) {
+	b, ok := Lookup(p.Target.SHA256)
+	ctx, done := context.WithTimeout(ctx, 5*time.Second)
+	defer done()
+	seed, wl := RollClients(ctx, in, sec)
+	if !ok || seed == nil {
+		return
+	}
+	if why, err := olderThanLive(ctx, seed, in, b.BOM); err == nil && why != "" {
+		p.Blocking = append(p.Blocking, CodeRecordOutdated+": "+why)
+	}
+	if p.Upgrade == nil && p.Replacement == nil {
+		return
+	}
+	machines, _ := takesAway(ctx, seed, wl, in)
+	if why := takesAwayText(machines); why != "" {
+		if p.Upgrade != nil && p.Upgrade.InProgress { // the next apply continues it
+			p.Blocking = append(p.Blocking, CodeUnexpectedRollout+": "+why)
+		}
+		for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
+			if u != nil && !u.InProgress {
+				u.Blocking, u.Allowed, u.Confirm = append(u.Blocking, CodeUnexpectedRollout+": "+why), false, ""
+			}
+		}
+	}
 }
 
 // UpgradeRefused is the 409 of an apply that names a target this release does not move the platform to.
@@ -372,6 +406,7 @@ func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
 	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
 		if u != nil {
 			u.Changes = row(u.Changes, u.From, u.To, hasMachines(u.Changes))
+			u.Effects = in.effects(u.Changes)
 		}
 	}
 }
@@ -387,7 +422,7 @@ func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanC
 	}
 	leave := in.notToAnswer(answer, to, changed)
 	joins := slices.DeleteFunc(slices.Clone(to), func(g string) bool { return !slices.Contains(changed, g) })
-	early := in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
+	early := had == nil && in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
 	moves := !early && (len(leave) > 0 || (had != nil && !slices.Equal(had, to)))
 	if !moves && len(joins) == 0 && len(leave) == 0 {
 		return nil
@@ -409,7 +444,7 @@ func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanC
 	} else if len(leave) > 0 {
 		says = append(says, "The machines of "+strings.Join(leave, ", ")+" change before stage "+stageWorkloadPlatform+" brings the chart that names the machines which answer for the load "+
 			"balancer addresses: one that joins can disturb every address for some seconds. If the settings change these machines, make the upgrade first with the settings as they were, "+
-			"then change them.")
+			"then change them. Machines of kamaji that the row etcd.members asks for are the exception: add them before the upgrade, with an apply of their own at a quiet hour.")
 	}
 	if len(joins) > 0 {
 		says = append(says, "The machines of "+strings.Join(joins, ", ")+" answer for the load balancer addresses and change: one that joins can disturb every address for some seconds, "+
@@ -557,6 +592,7 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 	if machines && len(in.Spec.Clusters) > 0 {
 		u.setParts(in, from.BOM, to.BOM)
 	}
+	u.Effects = in.effects(u.Changes)
 	return to, u, nil
 }
 
@@ -763,29 +799,22 @@ const certManagerImpact = "cert-manager moves to the new chart version. ArgoCD a
 	"downgrade; its upgrade guide advises a backup of the cert-manager resources first (kubectl get certificates,issuers,clusterissuers -A -o yaml " +
 	"on the seed and on the platform cluster)."
 
-// cnpgPrimaryRestart is how CloudNativePG replaces the pods of one database, for the two rows that make it do so.
-const cnpgPrimaryRestart = "The run first sets on each database that a restart closes open connections after 5 seconds; without that a database " +
-	"with connected clients would be away for over three minutes. A database with one instance does not answer until its pod is back: 20 to 40 seconds " +
-	"on a test cluster, plus the pull of a new image and the time a volume takes. One with more instances replaces its replicas first, " +
-	"one at a time; then the primary's pod is deleted and created again in place, with NO switchover to a replica, and the database takes no writes until " +
-	"that pod is Ready. Meanwhile only the read-only endpoint of a PostgreSQL database still answers, from the replicas. Open connections are cut and " +
-	"applications must reconnect. "
-
 // thirdPartyRestarts is, by chart, what a move restarts and what stops meanwhile, as the release that pins it read it
 // (cert-manager's is in certManagerImpact). A chart without an entry names the release notes. Read in upstream's
 // documents and source, not on a lab:
-//   - cloudnative-pg: docs/src/installation_upgrade.md ("Upgrades") and rolling_update.md of v1.30: an operator update rolls
-//     every cluster at once, unless ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES is on, which the product does not set. The
-//     prose mentions a switchover, but the database chart sets no primaryUpdateMethod, so the default "restart" holds:
-//     updatePrimaryPod (internal/controller/cluster_upgrade.go, the same in v1.30.1 and v1.30.2) deletes the primary's pod and handleSwitchover
-//     elects no other primary until every instance is Ready. The plugin's sidecar takes the same path.
-//   - plugin-barman-cloud: the plugin's Deployment is Recreate (web/docs/installation.mdx). The operator compares each
-//     pod with what the plugin would inject now (checkPodSpecIsOutdated), and the sidecar's image is the plugin's version.
+//   - cloudnative-pg: docs/src/installation_upgrade.md ("Upgrades") of v1.30: an operator update rolls every cluster at
+//     once, unless ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES is on, which the render sets (cnpgInPlaceChart). The operator
+//     then ignores the image of a pod's bootstrap container alone (checkPodSpecIsOutdated): one that renders any other field
+//     of a pod differently still rolls every database, so a release tries its pair. 1.30.1 to 1.30.2 was run on a test
+//     cluster, with one and three instances, with backups on: no write of over 2,300 failed in either, and no pod changed.
+//   - plugin-barman-cloud: no release moves it (its BOM entry has no upgradeFrom). Its Deployment is Recreate
+//     (web/docs/installation.mdx). The operator compares each pod with what the plugin would inject now, and the sidecar's
+//     image is the plugin's version. In-place updates do not cover it.
 //   - kamaji: a changed control plane Deployment is rolled out blue/green (docs/content/guides/upgrade.md). 26.12.4-edge
 //     builds the one of 26.11.2-edge for a shared etcd (internal/builders/controlplane/deployment.go) and adds
 //     --keepalive-time to the konnectivity agent (internal/resources/konnectivity/agent.go), a DaemonSet in the tenant's
 //     cluster.
-//   - kamaji-etcd: one member (render.go), so a restart is a gap; the tenant API server's probes are Kamaji's
+//   - kamaji-etcd: three members (etcd.go), so a restart is no gap; with one member it is one, and the tenant API server's probes are Kamaji's
 //     defaultProbe (/livez every 10 seconds, three failures). etcd 3.6.12 to 3.6.18 on one data directory, with the
 //     chart's flags and etcd's users on, was run with the two released binaries on a workstation: data, revision, users
 //     and roles stay.
@@ -800,24 +829,27 @@ var thirdPartyRestarts = map[string]string{
 		"the path of its reads and writes. While the controller is replaced no volume is created, attached, detached, resized or deleted, and while a " +
 		"node's plugin is replaced none is mounted or unmounted there: a pod that needs it waits, and Kubernetes tries again. The StorageClass std does " +
 		"not change. Not tried on a lab.",
-	"cloudnative-pg": "The CloudNativePG operator restarts. A new operator version then RESTARTS EVERY PostgreSQL and FerretDB database of the " +
-		"tenants, all at about the same time: each database pod carries the operator's instance manager and is created again with the new one. " + cnpgPrimaryRestart +
-		"The data volumes stay. Tell the tenants before you start. " +
-		"The databases of other engines do not restart.",
+	"cloudnative-pg": "The CloudNativePG operator restarts; meanwhile no database is created, changed or failed over. The new operator then replaces its " +
+		"instance manager inside the running pods of the tenants' PostgreSQL and FerretDB databases: no pod is created again, PostgreSQL keeps " +
+		"running and open connections stay. On a test cluster, with one and with three instances and with backups turned on, no write failed. The " +
+		"pods go on showing the old operator's image. A backup or a restore that runs during the move can fail and must be started again. The run first sets " +
+		"on each database that a later restart closes open connections after 5 seconds and, with several instances, switches to a replica in " +
+		"place of restarting the primary: setting it restarts nothing. The databases of other engines are not touched.",
 	"plugin-barman-cloud": "The backup plugin's pod is stopped before the new one starts, so no backup starts for a moment. A new plugin version " +
 		"then RESTARTS EVERY PostgreSQL and FerretDB database with backups turned on: the plugin runs as a sidecar in each of their pods, and a pod with another " +
-		"sidecar image is created again. " + cnpgPrimaryRestart + "The data volumes and the stored backups stay. A database without " +
-		"backups does not restart for this row. When cnpg moves in the same upgrade, a database with backups restarts once or twice.",
+		"sidecar image is created again. A database with one instance does not answer until its pod is back; one with more takes no writes for seconds while " +
+		"a replica takes over. Open connections are cut and applications must reconnect. The data volumes and the stored backups stay. A database without " +
+		"backups does not restart for this row. Tell the tenants before you start.",
 	"kamaji-crds": "The Kamaji CRDs (DataStore, KubeconfigGenerator, TenantControlPlane) are updated in place, before the kamaji controller of the same " +
 		"version starts in a later wave; until then the installed controller runs with the new CRDs. The chart has no pod, so nothing restarts for this " +
 		"row. ArgoCD never prunes this component: a CRD the new chart no longer renders stays, with every object of its kind.",
-	"kamaji-etcd": "etcd restarts, and meanwhile the API server of EVERY tenant cluster fails: one etcd server holds the state of all of them. The old pod " +
-		"stops first and the node then pulls the new image, so the pull is part of the gap. In that time kubectl and every controller in the tenant clusters fail, and " +
-		"no tenant cluster is created, changed, scaled or deleted; pods that run there keep running. A tenant API server that does not reach etcd for about half " +
-		"a minute is restarted, with a growing back-off, so some answer again only minutes after etcd does: the run waits for them before the next wave. " +
-		"The data stays: the StatefulSet is updated in place and keeps its volume, its certificates and etcd's users, and etcd 3.6.18 opens what 3.6.12 wrote. " +
-		"The move also schedules a defragmentation, Sundays at 03:00 UTC: it does nothing unless at least 200 MiB can be won back, and while it does, the " +
-		"tenant API servers wait, for seconds on a small database. Not tried on a lab. Tell the tenants before you start.",
+	"kamaji-etcd": "etcd holds the state of every tenant cluster. A store of one member first grows to three (the row etcd.members); then its members are " +
+		"replaced one at a time, each only when all are healthy, and no tenant API server loses etcd. Pods that run in the tenant clusters are not touched. While " +
+		"the store grows, each tenant API server is replaced once, one cluster at a time: open connections are closed and must be made again, and a cluster " +
+		"that waits for its turn cannot be changed or deleted. On a site that keeps one member (etcdMembers: 1) the API server of EVERY tenant cluster fails while etcd restarts, " +
+		"for about 10 to 16 seconds, and some answer again only minutes later: tell the tenants before you start. " +
+		"The data stays: the StatefulSet is updated in place and keeps its volume and etcd's users; the certificates are issued again from the same CA. etcd 3.6.18 opens what 3.6.12 wrote. " +
+		"The move also schedules a defragmentation, Sundays at 03:00 UTC: it does nothing unless at least 200 MiB can be won back. Not tried on a lab.",
 	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in, with more CPU and memory than the chart gives " +
 		"it and with its reports to the vendor turned off. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
 		"keep serving. The new controller then reads every tenant control plane. It renders the API servers as before, so none restarts. It gives the konnectivity " +
@@ -987,11 +1019,10 @@ func Classify(from, to *BOM) []PlanChange {
 			pin(side.name+"."+p[0], p[1], p[2], ClassRefused, "the Cluster API providers are upgraded (clusterctl upgrade) only by a later release")
 		}
 	}
-	for _, tc := range [][3]string{{"tenantCharts.kubernetes", chart(from.TenantCharts.Kubernetes), chart(to.TenantCharts.Kubernetes)},
-		{"tenantCharts.database", chart(from.TenantCharts.Database), chart(to.TenantCharts.Database)}} {
-		pin(tc[0], tc[1], tc[2], ClassRecordOnly,
-			"The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade.")
-	}
+	const tenantChart = "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+	pin("tenantCharts.kubernetes", chart(from.TenantCharts.Kubernetes), chart(to.TenantCharts.Kubernetes), ClassRecordOnly, tenantChart)
+	pin("tenantCharts.database", chart(from.TenantCharts.Database), chart(to.TenantCharts.Database), ClassRecordOnly,
+		tenantChart+" Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too.")
 
 	find := func(b *BOM, cluster, name string) *Component {
 		for i := range b.Components {

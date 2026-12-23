@@ -103,6 +103,7 @@ func TestDbaasConfigNetworkBackupScheduling(t *testing.T) {
 				"lbAddressPool":  "dbaas-services",
 				"storageClasses": []any{"nvme", "capacity", "capacity-nfs", "ssd"},
 				"scheduling": map[string]any{
+					"antiAffinity": "preferred", "machines": float64(2),
 					"zoneKey":      "kubernetes.io/hostname",
 					"nodeSelector": map[string]any{"node-role": "database"},
 					"tolerations":  []any{map[string]any{"key": "dedicated", "operator": "Exists"}},
@@ -122,6 +123,9 @@ func TestDbaasConfigNetworkBackupScheduling(t *testing.T) {
 	}
 	if got := cfg.StorageClasses; len(got) != 2 || got[0] != "nvme" || got[1] != "ssd" {
 		t.Errorf("StorageClasses = %v, want the capacity tier filtered out", got)
+	}
+	if cfg.AntiAffinity != "preferred" || cfg.Machines != 2 {
+		t.Errorf("antiAffinity %q on %d machines", cfg.AntiAffinity, cfg.Machines)
 	}
 	if cfg.ZoneKey != "kubernetes.io/hostname" || cfg.NodeSelector["node-role"] != "database" || len(cfg.Tolerations) != 1 {
 		t.Errorf("scheduling = %q %v %v", cfg.ZoneKey, cfg.NodeSelector, cfg.Tolerations)

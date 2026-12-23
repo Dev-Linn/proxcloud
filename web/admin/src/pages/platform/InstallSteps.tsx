@@ -25,6 +25,7 @@ import {
 } from "./model"
 import { AttachChoice } from "./Tenants"
 import { ManagedS3Settings } from "./ManagedS3Settings"
+import { UpgradeEffects } from "./UpgradeEffects"
 import { specToManagedS3Form, validateManagedS3, serverS3Problems, siteDomainFromUrl } from "./managedS3Form"
 
 const base = (id: string) => `/admin/platform/installations/${id}`
@@ -1087,7 +1088,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
         </>
       ) : offered ? (
         <p>
-          This ProxCloud carries the platform release <span className="font-mono">{to.release}</span> and can move the platform to it. Tenant clusters and databases keep running.
+          This ProxCloud carries the platform release <span className="font-mono">{to.release}</span> and can move the platform to it.
           Apply this release does not upgrade: it runs with the installed release <span className="font-mono">{from.release}</span>.
         </p>
       ) : (
@@ -1099,6 +1100,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
           <ul aria-label="Why the upgrade is refused" className="list-disc pl-5">{upgrade.blocking.map((b) => <li key={b}>{b}</li>)}</ul>
         </>
       )}
+      {offered || twoPart || upgrade.inProgress ? <UpgradeEffects installation={installation} upgrade={upgrade} /> : null}
       {changes.length ? (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">

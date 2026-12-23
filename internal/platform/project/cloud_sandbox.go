@@ -58,7 +58,10 @@ func (h *Handler) sandboxBillingGate(ctx context.Context, proj *Project) error {
 	if h.billing == nil {
 		return nil
 	}
-	bpID := h.resolveBillingProfileID(ctx, proj)
+	bpID, err := h.resolveBillingProfileID(ctx, proj)
+	if err != nil {
+		return err
+	}
 	if bpID == "" {
 		return nil // billing not set up for this project: nothing to gate on (same as other resources)
 	}

@@ -65,6 +65,9 @@ on("POST /project/:pid/resource", ({ query }) => {
 type BillingResource = { resourceId?: string; resourceType?: string; values?: Record<string, any> }
 function mockPrice(r: BillingResource) {
   const v = r.values ?? {}
+  // __mockPriceErrors: a spec's stand-in for a rule that cannot rate a resource (by its resourceId).
+  const error = (globalThis as { __mockPriceErrors?: Record<string, string> }).__mockPriceErrors?.[r.resourceId ?? ""]
+  if (error) return { resourceId: r.resourceId, billingCycles: [], error }
   // __mockPrices: an e2e spec's stand-in for a plan that rates a resource (by its resourceId) at another monthly value.
   const month =
     (globalThis as { __mockPrices?: Record<string, number> }).__mockPrices?.[r.resourceId ?? ""] ??
@@ -302,6 +305,12 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
         return ok("UPDATING")
       case "RESTART": return ok()
     }
+  }
+
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "SET_HA") {
+    const next = { ...r, data: { ...r.data, cluster: { ...r.data?.cluster, cp_replicas: 3, cp_replicas_live: 1 } } }
+    db.cloud = db.cloud.map((x) => (x === r ? next : x))
+    return ok("UPDATING")
   }
 
   // Managed Kubernetes: a full replace of the node groups, with the API's refusals of an autoscaled one. A new row object,

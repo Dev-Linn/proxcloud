@@ -80,6 +80,9 @@ const (
 	CodeSeedLost = "seed_lost"
 	// CodeUpgradeRefused: an apply names a target BOM this release does not move the platform to (the 409 of a run).
 	CodeUpgradeRefused = "upgrade_refused"
+	// CodeRecordOutdated: the platform runs newer charts than the BOM an apply would write, as after a restore of a
+	// portal backup from before an upgrade. A line of the plan too (NeedRecord).
+	CodeRecordOutdated = "record_outdated"
 	// CodeUnexpectedRollout: on an upgrade run the cluster chart of the target BOM would replace machines.
 	CodeUnexpectedRollout = "unexpected_rollout"
 	// CodeTenantsUnhealthy: on an upgrade run a tenant that was healthy before a wave is not healthy after it.
@@ -104,6 +107,9 @@ const (
 	// CodeArgoCDAddressUnavailable: the Service of the platform cluster's ArgoCD asked MetalLB for the address of
 	// spec.access.argocd and was not given it before stage 9's deadline.
 	CodeArgoCDAddressUnavailable = "argocd_address_unavailable"
+	// CodeEtcdStopped: the step that gives the tenants' etcd three members, or replaces them, could not go on (etcd.go). The
+	// message says what it waited for; no member was taken away.
+	CodeEtcdStopped = "etcd_stopped"
 	// CodeBadPart: POST …/runs names a part that is neither "seed" nor empty (400).
 	CodeBadPart = "bad_part"
 )
@@ -236,6 +242,15 @@ type StageReceipt struct {
 	BoundsWritten bool `json:"boundsWritten,omitempty"`
 	// MemoryHeld: the memory of the groups that autoscale was found free and held on the provider (holdMemory).
 	MemoryHeld bool `json:"memoryHeld,omitempty"`
+	// EtcdSteps are the finished parts of the etcd step, each of which started the stage's deadline again; "done" is the
+	// last one, after which the run does not look at etcd again (etcd.go).
+	EtcdSteps []string `json:"etcdSteps,omitempty"`
+	// Switching are the tenant control planes ("<namespace>/<name>") whose API servers are being replaced right now. A
+	// Cancel waits for them (switchControlPlane).
+	Switching []string `json:"switching,omitempty"`
+	// AnnouncersKept: stage 9 found the machines that answer for the load balancer addresses named on the platform and not
+	// in the record, and renders and records them as they are (keepAnnouncers).
+	AnnouncersKept bool `json:"announcersKept,omitempty"`
 }
 
 // Terminal reports a run state that will not change any more.

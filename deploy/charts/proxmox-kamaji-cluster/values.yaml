@@ -19,6 +19,9 @@ nodeDeletionTimeoutSeconds: 1800
 cloudCredentialsSecretName: example-cloud-config
 
 kamajiControlPlane:
+  # -- API server pods. From chart 0.2.0 more than one gets a hostname spread (ScheduleAnyway) and a disruption budget
+  # that lets a drain take one at a time. Every API server serves for 10 seconds after it was told to stop
+  # (--shutdown-delay-duration). A change of the count replaces the pods once: the new ones start beside the old ones.
   replicas: 1
   dataStoreName: default
   # -- kube-apiserver admission plugins: Kamaji's default list plus NodeRestriction, which Kamaji leaves out. Without it
@@ -50,7 +53,7 @@ kamajiControlPlane:
   # -- From chart 0.2.0. ResourceRequirements of the control plane's containers, {apiServer, controllerManager,
   # scheduler}. Kamaji sets none: the pods then request nothing, and the node group they run on never grows and always
   # looks unused to an autoscaler. With it the pods also keep their machine from being removed by an autoscaler
-  # (safe-to-evict "false"), and a control plane of more than one replica gets a hostname spread (ScheduleAnyway).
+  # (safe-to-evict "false").
   # Setting or changing it replaces the control plane's pods once.
   resources: {}
 

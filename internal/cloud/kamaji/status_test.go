@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -87,6 +90,30 @@ func TestClusterReadyPastResourceSet(t *testing.T) {
 		}
 		if got := rows[0].Data["cluster"].(map[string]any)["status"]; got != tc.want {
 			t.Errorf("%s: status = %v, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// SET_HA is paid for once the replicas exist, not when it was asked for: the bill of a cluster whose change never
+// arrived stays the one of one replica. During an update Kamaji runs the new pods beside the old ones.
+func TestBilledControlPlaneReplicas(t *testing.T) {
+	for _, tc := range []struct{ asked, given, live, want any }{
+		{3, float64(3), float64(1), float64(1)}, {float64(3), float64(3), float64(4), float64(3)}, {3, float64(3), float64(3), float64(3)},
+		{1, float64(1), float64(2), float64(1)}, {3, float64(3), nil, float64(1)}, {3, nil, nil, float64(1)},
+		{3, float64(1), float64(2), float64(1)}, // asked for, not on the control plane, whose one pod is being replaced
+	} {
+		app := map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{
+			"kamajiControlPlane": map[string]any{"replicas": tc.asked}}}}}, "status": map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "OutOfSync"}}}
+		tcp := map[string]any{"spec": map[string]any{"controlPlane": map[string]any{"deployment": map[string]any{"replicas": tc.given}}},
+			"status": map[string]any{"controlPlaneEndpoint": "10.0.0.5:6443",
+				"kubernetesResources": map[string]any{"deployment": map[string]any{"replicas": tc.live}}}}
+		data := clusterData(app, tcp, nil)
+		if got := data["cluster"].(map[string]any)["cp_replicas"]; got != tc.asked {
+			t.Errorf("cp_replicas = %v, want what was asked for, %v", got, tc.asked)
+		}
+		brs, err := billingresource.NewKubernetesClusterProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{}, &cloud.CloudResource{Data: data})
+		if err != nil || brs[0].NotEligibleForBilling || brs[0].Values["cp_replicas"] != tc.want {
+			t.Errorf("asked %v, given %v, live %v: billed %v (%v), want %v", tc.asked, tc.given, tc.live, brs[0].Values["cp_replicas"], err, tc.want)
 		}
 	}
 }

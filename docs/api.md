@@ -871,6 +871,13 @@ operator's (`…/block-volumes` below). `existing` is true when any Proxmox prov
 profile that can be a class, whatever chart new clusters get: a cluster without block volumes may then get them with
 `ENABLE_BLOCK_VOLUMES`, which looks at the provider and the chart the cluster runs on. It is always false where the
 Kubernetes provider runs shared workers: that action is refused there.
+It also carries `kubernetesHA: {"available": bool, "message": string}` (from v0.17.0): whether a cluster there may have
+three control plane replicas. `message` says why not: the shared etcd does not have three members in service, or
+all of them are on one machine. Beside `available: true` it says that the portal cannot tell how many members there are, or that they are on fewer than
+three physical nodes. Each database entry carries `databasePlacementNote` (from v0.17.0) where several
+instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
+`databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
+engine offers. An existing one is not held to it: `SCALE_REPLICAS` moves a postgresql or ferretdb database to the provider's chart where that is needed.
 
 **Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
 node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
@@ -1146,7 +1153,26 @@ cluster: a create or an edit whose `max` does not fit is refused, and so is a se
 | 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
 | 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
 
-From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+From v0.17.0 `{"action": "SET_HA", "data": {"ha": true}}` gives an existing cluster three control plane replicas. It
+answers `{"result": "UPDATING"}`, with a `warning` when the portal does not know how many members the shared etcd has.
+There is no way back ([managed-k8s.md](managed-k8s.md#high-availability-of-the-control-plane)). Answers:
+
+| HTTP | Text |
+|---|---|
+| 400 | `ha must be true: high availability cannot be turned off again` |
+| 409 | `This cluster's control plane has three replicas already` |
+| 409 | `High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members, so the API would still stop with one machine. Ask your platform operator.` (a create with `ha: true` too) |
+
+From v0.17.0 some actions of a managed database answer `409` and change nothing
+([managed-dbaas.md](managed-dbaas.md#actions-a-database-does-not-take-now)):
+
+| Action | When |
+|---|---|
+| `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
+| `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
 controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).
@@ -1585,7 +1611,7 @@ are several, `errors.details.problems`.
   `routed`, where `bridge` names a vnet the install makes and every machine is on one node; `vlan`: 1 to 4094, mode
   `bridge` only, and only with a BOM whose cluster chart is 0.1.14 or newer), `seed {mode, pool, node, address,
   cores, memoryMiB, diskGiB, sshKeys[], apiSources[]}`, one cluster `{name,
-  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[]}` with
+  roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[], etcdMembers?}` with
   exactly the groups `system`, `kamaji` and `dbaas` (each `{name, nodes[], count, cores, memoryMiB, diskGiB,
   autoscale}`), `nodeImage {mode,
   templates}`, and from v0.9.0 the optional `tenants {attach}`: who gets the two providers, `all` (the projects that
@@ -1609,6 +1635,13 @@ are several, `errors.details.problems`.
   run named them; absent: every machine. A plan has one row
   `autoscale/<group>` per change, with `blocking` when the site does not allow it (more machines run on a node than its
   share of the new maximum, customer clusters on an older chart, a `kamaji` group too small for its control planes).
+  From v0.17.0 `etcdMembers` (`3`, also when it is left out of a new installation, or `1`) is the number of members of the etcd that holds the
+  state of the tenant clusters ([managed-services.md](managed-services.md#three-members-of-etcd)). A PUT that leaves it
+  out keeps the stored value. `1` is a `409 fixed_fields` once the store has more. `status.etcd` is what runs built:
+  `{members, machines, nodes, existing, critical, clusterId, memberIds[], snapshot {takenAt, revision, hash}, paused[], certsEnd}`. `members` is what a run asked for, written before
+  they are there; `machines` and `nodes` are on how many machines and Proxmox nodes three members ran when a run last ended the step, and are absent before that. `critical`: a
+  run stands between two voting members and three. `paused` are the tenant control planes (`<namespace>/<name>`) that a
+  stopped run left unchangeable until a Retry, and the one it was at, whose settings can be corrected. `certsEnd` is when etcd's certificates end.
   `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not
   hold it.
   The optional `access {argocd {address, sources[]}}` gives the platform cluster's ArgoCD (never the seed's) an
@@ -1933,7 +1966,10 @@ are several, `errors.details.problems`.
   open|refused|none}`; `left[]` names what the cleanup could not remove, with the command. One probe tests one node
   ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)). Not verified on a lab.
 - `GET /installations/{id}/plan[?target=<sha256>]`: what an apply does
-  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `target` is
+  (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
+  `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
+  says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
+  `upgrade.changes` it has a line for the addresses of clusters and databases. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an
@@ -1943,7 +1979,14 @@ are several, `errors.details.problems`.
   and when the node has no room for them `blocking` holds the message of the
   Check row `capacity`, with the numbers. The route reads the nodes with the CAPI
   token for that case alone; when they cannot be read nothing is added, and stage
-  1 of the apply, which runs the same row, decides (`preflight_failed`). It holds
+  1 of the apply, which runs the same row, decides (`preflight_failed`). `blocking` also holds `record_outdated: ...`
+  when the platform runs newer charts than the record's release has (a restored portal database): an apply without a
+  target ends with that code and writes nothing, and `upgrade` is the way out. `unexpected_rollout: ...` blocks an upgrade
+  whose settings have fewer machines than serve now, as those of a restored record can
+  ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)). `changes`, or `upgrade.changes`
+  when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
+  stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `changes` holds
   `{cluster: "pc-platform", name: "access.argocd", from, to, class: "chart", stage: "workload-platform", impact}`
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says
@@ -2159,7 +2202,7 @@ are several, `errors.details.problems`.
   refuses the pool, the ACL row or the token of the sandbox machines; nothing of the cluster was changed in either
   case.
   An upgrade run has `fromBom`; its codes `unexpected_rollout`, `capacity_short` and `rollout_stalled` (stage 7) and
-  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines) are in
+  `tenants_unhealthy` (stage 9, and stage 7 between two units of a replacement of machines), and `etcd_stopped` of any apply (stage 9), are in
   [managed-services.md](managed-services.md#upgrade-between-boms).
   A Kubernetes `401` or `403` from the seed or the platform cluster is counted
   in `retries` and tried again, because an API server answers so while it
@@ -2167,7 +2210,8 @@ are several, `errors.details.problems`.
   the fifth fails the stage with its code and the server's text.
 - `POST /installations/{id}/runs/{runId}/cancel`: the runner stops at its next
   claim or write; the run ends `cancelled` and the installation `failed`.
-  Nothing is deleted.
+  Nothing is deleted. In stage 9 it waits a minute or two while etcd stands between two voting members and three, and while the API servers
+  of a tenant cluster are being replaced (stage 11 too).
 
 - `GET /installations/{id}/seed-kubeconfig` (`admin:service:manage`, although
   a GET): `{kubeconfig, expiresAt}`, a kubeconfig of the seed with a one-hour
@@ -2233,9 +2277,11 @@ providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
 `config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
 control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
-`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider), `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
-`config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
-spans fewer than three PVE nodes), the kubeconfig, the object store's
+`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
+`config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
+`config.database.engines.postgresql.replicas` (`[1, 3]`; before v0.17.0 `[1]` when the dbaas group
+spans fewer than three PVE nodes), `config.database.scheduling.{zoneKey,antiAffinity,machines}` (from v0.17.0, by the
+Proxmox nodes and machines of that group; the block's other keys stay), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's
 `secret.backupAccessKey` and `secret.backupSecretKey` when the body carries them
 (sealed; a re-apply after a Remove mints new keys), and leaves the name,

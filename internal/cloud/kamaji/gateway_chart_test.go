@@ -192,8 +192,8 @@ func TestGatewayChartSchemaCarrierSyncModes(t *testing.T) {
 			spec.Addons = map[string]bool{GatewayFabricAddon: tc.gateway, "certManager": tc.cert}
 			docs := gatewayChartDocuments(t, renderChart(t, spec))
 			cp := gatewayFindChartDocument(t, docs, "KamajiControlPlane", spec.ID+"-kamaji-cp")
-			if konnectivity, ok := dig(cp, "spec", "addons", "konnectivity").(map[string]any); !ok || len(konnectivity) != 0 {
-				t.Error("optional add-ons must not change the default Konnectivity declaration")
+			if got := dig(cp, "spec", "addons", "konnectivity"); !reflect.DeepEqual(got, konnectivityKeepalive) {
+				t.Errorf("optional add-ons must not change the Konnectivity declaration: %v", got)
 			}
 			var gateway, cert, oversizedHTTPRoute bool
 			carriers := 0

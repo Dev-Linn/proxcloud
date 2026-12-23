@@ -89,10 +89,11 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 		}
 
 		changed := false
-		perr := s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+		perr := s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+			values := appValues(app)
 			auto, _ := values["autoscale"].(map[string]any)
 			res, _ := values["resources"].(map[string]any)
-			if res != nil {
+			if res != nil && !mariaDBHeld(app) {
 				curCPU, curMem := intAt(res, "cpu"), intAt(res, "memoryGi")
 				// Clamp into [current, max]: the tick only ever moves UP, and never past the
 				// customer's ceiling nor the provider's limit. Bounds are read from the LIVE values,

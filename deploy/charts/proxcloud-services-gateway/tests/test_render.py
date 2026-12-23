@@ -386,6 +386,13 @@ class GatewayTest(unittest.TestCase):
             return objects["Deployment"]["spec"]["template"]["metadata"]["annotations"]["checksum/config"]
         self.assertNotEqual(checksum(self.objects), checksum(updated))
 
+    def test_a_stopping_pod_drains(self):
+        # 5 s for the address to move away, then the image's SIGUSR1 (test_runtime.py) and time for the uploads.
+        spec = self.objects["Deployment"]["spec"]["template"]["spec"]
+        self.assertEqual(spec["terminationGracePeriodSeconds"], 300)
+        haproxy = next(c for c in spec["containers"] if c["name"] == "haproxy")
+        self.assertEqual(haproxy["lifecycle"], {"preStop": {"sleep": {"seconds": 5}}})
+
     def test_refusals_are_s3_errors(self):
         errors = {}
         for line in self.cfg.split("\nfrontend ")[0].splitlines():

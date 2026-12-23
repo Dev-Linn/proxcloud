@@ -99,21 +99,34 @@ pods wait, and DNS through Cilium's proxy fails on that node. Mounted volumes st
 mounted. [managed-services.md](managed-services.md#a-cilium-move) has what upstream
 changed and the pre-flight check to make first. **No drill covers this path.**
 
-**Kamaji 26.12.4-edge, etcd v3.6.18 and plugin-barman-cloud v0.16.0** (`kamaji_image`, `kamaji_etcd_chart`,
-`kamaji_etcd_image_tag`, `barman_plugin`) are on the services cluster only and move at the next `make install` too.
-etcd is one server there: while it restarts, the API of every tenant cluster fails, and some tenant API servers
-answer again only minutes later. A new plugin restarts every PostgreSQL and FerretDB database with backups.
-Stage 50 gives both Kamaji charts the values of the platform BOM: more CPU and memory for the
-controller, no reports to the vendor, and a defragmentation of etcd on Sundays
-([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)). **No drill covers this path.**
+**Kamaji 26.12.4-edge and etcd v3.6.18** are on the services cluster only.
 
-**CloudNativePG 0.29.2** (`cnpg_chart`) is on both clusters. `make upgrade` moves it on the management cluster, where
-the new operator restarts the portal's own database; the next `make install` moves it on the services cluster,
-where it restarts every PostgreSQL and FerretDB database of the tenants
-([managed-services.md](managed-services.md#a-database-operator-move)). Stages 40 and 50 first shorten the shutdown of
-each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a restart), so each is away for about half a minute
-and not for over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
-`WARNING`. Run each in a quiet hour. **No drill covers this path.**
+- **Kamaji** (`kamaji_image`) moves at the next `make install`, with more CPU and memory for the controller and no reports to
+  the vendor ([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)).
+- **A new services cluster gets an etcd of three members** (`kamaji_etcd_chart`, `kamaji_etcd_image_tag`): 8 GiB of
+  storage and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
+- **An etcd with one member stays as it is**, at the chart and the image it has, and stage 50 says so. Its
+  restart would stop the API of every tenant cluster, some for minutes, and the installer does not grow it. Tenant
+  clusters with three control planes go on as before. What such a site misses:
+  - the two fixes in etcd's permission check, which keeps the tenants' data apart
+    ([which](managed-services.md#a-kamaji-and-etcd-move)), and the defragmentation;
+  - high availability: three API servers of a tenant cluster still stop with that one member. The portal does not know how many
+    members there are on such a site. It takes `SET_HA` and says so.
+- **The installer does not renew etcd's certificates**, with one member or three. The chart signs them for one year, and when
+  they end every tenant API stops. See the date with
+  `kubectl -n kamaji-system get secret kamaji-etcd-certs -o jsonpath='{.data.server\.pem}' | base64 -d | openssl x509 -noout -enddate`.
+- When the StatefulSet `kamaji-etcd` is gone and its volume is still there, stage 50 stops: a new etcd would not start on it.
+
+`barman_plugin` stays at v0.15.1: a new plugin restarts every PostgreSQL and FerretDB database with backups.
+**No drill covers this path.**
+
+**CloudNativePG 0.29.2** (`cnpg_chart`) is on both clusters. `make upgrade` moves it on the management cluster, the next
+`make install` on the services cluster. The new operator replaces its instance manager inside the running database pods,
+so neither the portal's own database nor a tenant's restarts
+([managed-services.md](managed-services.md#a-database-operator-move)). Stages 40 and 50 also shorten the shutdown of
+each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a restart), so that a later restart takes about half a
+minute and not over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
+`WARNING`. **No drill covers this path.**
 
 ## Options
 

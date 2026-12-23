@@ -19,7 +19,8 @@ export class ApiError extends Error {
   // The answer's headers, when it came from the API (the Retry-After of a 409).
   headers?: Headers
   constructor(status: number, code: number, message: string, details?: unknown, headers?: Headers) {
-    super(message)
+    // Never empty: pages show it, and an answer without a body has no text of its own (HTTP/2 has no status text).
+    super(message || `HTTP ${status}`)
     this.status = status
     this.code = code
     this.details = details

@@ -735,8 +735,12 @@ digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`
 `0.2.3` and `0.2.4`) and is pinned by the platform BOMs of `v0.15.0-rc.2` to `v0.15.3`. All three runs succeeded on their first attempt.
 `proxcloud-sandbox` `0.2.6` (the warming deny-all rules Cilium accepts, #857) is published from the tag
 `proxcloud-sandbox-v0.2.6` (digest `sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`,
-`upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOM of `main`
-and by those of the candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
+`upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOMs of the
+candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
+
+Five versions the BOM of `main` names are `pending`, and a release needs each tag first: `proxmox-kamaji-cluster` `0.2.0`,
+`database-cluster` `0.6.2`, `proxcloud-platform` `0.1.5` (`upgradeFrom` `0.1.2` to `0.1.4`), `proxcloud-services-gateway` `0.3.3` (`upgradeFrom` `0.3.1` and `0.3.2`) and
+`proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`).
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -3090,7 +3094,9 @@ What a release must do when it changes a pin, before its tag:
    `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster) moves in an upgrade.
    `kamaji` and `kamaji-crds` move together, at one version (`BOM.Validate`). Read upstream's upgrade notes
    for the pair, add it to `thirdPartyReads` in `upgrade_chart_test.go`, list the old version in its `upgradeFrom`,
-   and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value; a release that also
+   and add its sanctioned values delta to `thirdPartyDeltas` when the move changes a value. For `cnpg`, also try the pair on
+   a cluster with databases that write: an operator that renders a pod differently restarts them all in spite of in-place
+   updates. `barman-cloud` gets no `upgradeFrom` until its databases keep taking writes through the move. A release that also
    moves k3s, Kubernetes or the node image refuses it like cert-manager. A third-party chart not on the allow-list,
    and any other pin (an image, a provider): every platform of an earlier release is refused the move. Say so in
    the release notes; the platforms keep working on their BOM.
@@ -3104,13 +3110,18 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 `a781b1f7`, not the published images.
 
 The pairs of the BOM of `main` with cert-manager v1.21.4, `cilium` 1.19.12, `proxmox-csi` 0.5.17, `cnpg` 0.29.2,
-`barman-cloud` 0.9.0, `kamaji-crds` and `kamaji` 26.12.4-edge and `kamaji-etcd` 0.19.0 (the digests of
+`kamaji-crds` and `kamaji` 26.12.4-edge and `kamaji-etcd` 0.19.0 (the digests of
 `charts-mirror-v5`), each with the version of the 0.16.0 BOM in `upgradeFrom`. Its k3s, Kubernetes, node image and
-kube-vip are those of 0.16.0, so each pair from 0.16.0-rc.1, 0.16.0 and 0.16.1 has eleven
-changes: the release (record only), the nine chart rows and `workload/mariadb-operator` (added), no seed
+kube-vip are those of 0.16.0, so each pair from 0.16.0-rc.1, 0.16.0 and 0.16.1 has twenty
+changes: the release and the two tenant charts (record only), `images.clusterctl` and `images.capmox` (the provider build
+`-pc.2`), the eight third-party chart rows, `seed/pc-platform`,
+`seed/capi`, `workload/capi-tenant` and `workload/platform` (`proxcloud-platform` 0.1.4 to 0.1.5),
+`workload/services-gateway` (0.3.1 to 0.3.3), `workload/sandbox` (0.2.6 to 0.2.7) and `workload/mariadb-operator` (added), no seed
 part and no machine replaced. Two of the rows change values, by their rows in `thirdPartyDeltas`: `kamaji` (resources and
 telemetry) and `kamaji-etcd` (the etcd image and the defragmentation). The other 44 kept BOMs have no `barman-cloud`, which
-is added, and are refused on exactly the other eight chart rows. The 32 that pin
+is added, and are refused on exactly the eight third-party rows. `barman-cloud` stays at 0.8.1 with no `upgradeFrom`, on
+purpose: a new plugin restarts every database with backups ([A database operator
+move](managed-services.md#a-database-operator-move)). The 32 that pin
 cert-manager v1.21.3 get the pair gate's sentence on all eight. The 12 that pin v1.20.2 get it on the six that are not
 cert-manager's, and "version v1.20.2 is not in upgradeFrom of v1.21.4" on the two cert-manager rows. All of them reach
 this BOM through 0.16.0 (`TestRefusedPreviousBOMsReachThisBOMThrough0160`), the 12 through 0.15.3 first.
@@ -4172,8 +4183,8 @@ anonymously, on 2026-11-21.
 The tag `charts-mirror-v5` published eight new versions on 2026-12-22:
 cert-manager v1.21.4, cilium 1.19.12, proxmox-csi-plugin 0.5.17, cloudnative-pg
 0.29.2, plugin-barman-cloud 0.9.0, kamaji-etcd 0.19.0, and kamaji and
-kamaji-crds 26.12.4-edge. The BOM pins all of them, so the manifest and the BOM
-are equal; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
+kamaji-crds 26.12.4-edge. The BOM pins all of them but plugin-barman-cloud, which
+stays at 0.8.1, so the manifest is ahead of the BOM for that chart; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that

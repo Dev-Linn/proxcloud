@@ -48,7 +48,7 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	// Pod placement (chart `scheduling`): the zone spread key plus the optional dedicated node
 	// pool. Omitted when the provider configures none, so the chart defaults stand
 	// (zoneKey topology.kubernetes.io/zone, schedule anywhere).
-	if placement := placementValues(cfg.ZoneKey, cfg.NodeSelector, cfg.Tolerations); placement != nil {
+	if placement := placementValues(cfg, cfg.ChartVersion); placement != nil {
 		values["scheduling"] = placement
 	}
 	// Emitted for opensearch only, and only the keys that are on: the chart defaults everything
@@ -355,24 +355,22 @@ func usersValues(dbs []DBDatabase, users []DBUser) []any {
 	return out
 }
 
-// placementValues renders the chart's `scheduling` block (zoneKey + nodeSelector + tolerations)
+// placementValues renders the chart's `scheduling` block (spreadValues + nodeSelector + tolerations)
 // from the provider config. nil when none is configured, so the key stays off the values and
 // the chart's defaults stand (zoneKey topology.kubernetes.io/zone, schedule anywhere).
-func placementValues(zoneKey string, nodeSelector map[string]string, tolerations []map[string]any) map[string]any {
+func placementValues(cfg Config, chartVersion string) map[string]any {
 	out := map[string]any{}
-	if zoneKey != "" {
-		out["zoneKey"] = zoneKey
-	}
-	if len(nodeSelector) > 0 {
+	spreadValues(cfg, chartVersion, out)
+	if len(cfg.NodeSelector) > 0 {
 		sel := map[string]any{}
-		for k, v := range nodeSelector {
+		for k, v := range cfg.NodeSelector {
 			sel[k] = v
 		}
 		out["nodeSelector"] = sel
 	}
-	if len(tolerations) > 0 {
-		list := make([]any, 0, len(tolerations))
-		for _, t := range tolerations {
+	if len(cfg.Tolerations) > 0 {
+		list := make([]any, 0, len(cfg.Tolerations))
+		for _, t := range cfg.Tolerations {
 			list = append(list, t)
 		}
 		out["tolerations"] = list

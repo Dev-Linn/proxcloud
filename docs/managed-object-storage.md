@@ -10,7 +10,7 @@ it from a release without it, and what the research read at the pinned RustFS.
 store components: `objectstore` and `objectstore-internal` (the `rustfs` chart 1.0.7, pinned to its upstream
 repository and index digest and listed in `deploy/platform/charts-mirror.yaml`, with the RustFS server image
 `ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c` pinned by
-`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.2). They belong to the `objectstore`
+`images.rustfs`) and `services-gateway` (`proxcloud-services-gateway` 0.3.3). They belong to the `objectstore`
 feature, so a platform whose settings do not enable `spec.objectStore` renders none of them. Nothing here has run
 on a lab yet; what was verified is unit, render and runner tests only.
 

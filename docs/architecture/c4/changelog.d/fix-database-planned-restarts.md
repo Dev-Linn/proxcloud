@@ -8,7 +8,7 @@ database to the provider's chart. The sync reads each project's `Cluster` object
 installer's stages 40 and 50 do so before they move CloudNativePG, and the app chart sets it on the portal's database.
 
 **Why:** the operator's default waits 180 seconds for open connections and refuses new ones, and pooled connections
-never end, so every restart took over three minutes; an operator move restarts all databases. A direct patch and not a
+never end, so every restart took over three minutes. A direct patch and not a
 chart bump: a bump would break the rule that a database keeps its chart pin, and can restart other engines. The wave
 holds the first backup until the instances have the backup sidecar. ArgoCD reads no newer spec while a sync waits for a wave, and
 starts no delete, so without the end of that sync a database that cannot start could be neither repaired by a smaller size

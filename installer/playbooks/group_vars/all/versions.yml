@@ -35,11 +35,11 @@ pc_versions:
   cilium_chart: 1.19.12
   metallb_chart: 0.16.2        # https://metallb.github.io/metallb
   proxmox_csi_chart: 0.5.17    # oci://ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
-  kamaji_etcd_chart: 0.19.0    # https://clastix.github.io/charts
+  kamaji_etcd_chart: 0.19.0    # https://clastix.github.io/charts; this and the image are for a new services cluster: stage 50 does not touch an etcd with one member
   kamaji_etcd_image_tag: v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f   # quay.io/coreos/etcd, newer than the chart's 3.6.12
   etcd_defrag_image: ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5
   kamaji_image: 26.12.4-edge   # clastix/kamaji; stage 50 installs chart 0.0.0+latest with this image, the BOM the mirrored chart of this version
-  barman_plugin: v0.16.0       # github.com/cloudnative-pg/plugin-barman-cloud
+  barman_plugin: v0.15.1       # github.com/cloudnative-pg/plugin-barman-cloud; the BOM's chart 0.8.1. A new version restarts every database with backups
   packer: 1.16.2
   packer_plugin_proxmox: 1.2.4
   helm: v3.20.2                # mgmt host, only with images.build

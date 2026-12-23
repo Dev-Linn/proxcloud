@@ -20,6 +20,11 @@ metadata:
     app.kubernetes.io/name: mariadb-haproxy
   annotations:
     {{- include "database-cluster.annotations" . | nindent 4 }}
+    {{- if gt (int .Values.instances) 1 }}
+    # After the grant of superuser-grant.yaml (wave 1). A connection keeps the privileges it was opened with, and
+    # replacing the proxies ends them all: an update from chart 0.6.1 leaves none that writes on a read-only server.
+    argocd.argoproj.io/sync-wave: "2"
+    {{- end }}
 spec:
   replicas: {{ $replicas }}
   selector:
@@ -71,4 +76,19 @@ spec:
         - name: config
           configMap:
             name: {{ $name }}-haproxy
+{{- if gt (int .Values.instances) 1 }}
+---
+# Nothing reads this. ArgoCD waits until a wave is healthy before it applies the next one, but not for the last one: with
+# this after the proxies, a sync succeeds only once they are replaced. The portal restarts no replicated database before
+# such a sync (dbaas.mariaDBHeld).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-haproxy-replaced
+  labels:
+    {{- include "database-cluster.labels" . | nindent 4 }}
+  annotations:
+    {{- include "database-cluster.annotations" . | nindent 4 }}
+    argocd.argoproj.io/sync-wave: "3"
+{{- end }}
 {{- end }}

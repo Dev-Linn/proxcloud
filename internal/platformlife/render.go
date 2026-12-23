@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
@@ -61,6 +62,15 @@ type RenderInput struct {
 	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
 	// Never the credential itself.
 	StoreRootSums map[string]string
+	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
+	Etcd RenderEtcd
+}
+
+// RenderEtcd is the member count of the tenants' etcd, whether new members join a cluster that exists, and whether the
+// DataStore is in the render: Kamaji then gives every tenant API server the addresses of Members members.
+type RenderEtcd struct {
+	Members             int
+	Existing, Endpoints bool
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
@@ -92,6 +102,9 @@ type RenderCluster struct {
 	// EveryAnnounces: no run has named the machines that answer for the load balancer addresses yet
 	// (Installation.everyAnnounces), so none is named and every machine goes on answering.
 	EveryAnnounces bool
+	// Announcers are rendered in place of the settings' choice: what the live platform names without a record of it
+	// (acq.keepAnnouncers).
+	Announcers []string
 }
 
 // Roll is one step of a roll. The units up to Step (rollOrder; 1 is the control plane) render at the BOM's Kubernetes
@@ -272,6 +285,22 @@ func namedAnnouncers(app map[string]any) (groups []string) {
 		}
 	}
 	return groups
+}
+
+// mayAnnounce are the groups whose machines can answer for the load balancer addresses now: those the live Application
+// names, those recorded, and those its last sync left, because what it names may not be synced yet and the record can be
+// older than both (a restored portal database). With no record and no sync to go by it is every group.
+func mayAnnounce(live map[string]any, recorded []string) []string {
+	named, left := namedAnnouncers(live), recorded
+	if str(live, "status", "operationState", "phase") == "Succeeded" {
+		left = namedAnnouncers(map[string]any{"spec": map[string]any{"source": dig(live, "status", "operationState", "syncResult", "source")}})
+	}
+	if len(named) == 0 || len(left) == 0 {
+		return speakerGroups
+	}
+	return slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool {
+		return !slices.Contains(named, g) && !slices.Contains(recorded, g) && !slices.Contains(left, g)
+	})
 }
 
 // ClusterValues are the proxmox-kamaji-cluster values of the workload cluster: controlPlane.kind kubeadm, its control
@@ -554,14 +583,18 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	if p.ignore != nil {
 		spec["ignoreDifferences"] = p.ignore
 	}
-	name := c.Name
-	if c.Cluster == ClusterWorkload {
-		name = ClusterName + "-" + c.Name
-	}
-	app := object("argoproj.io/v1alpha1", "Application", argoNamespace, name)
+	app := object("argoproj.io/v1alpha1", "Application", argoNamespace, applicationName(c))
 	app["metadata"].(map[string]any)["labels"] = labels(b, in, c.Name)
 	app["spec"] = spec
 	return app, nil
+}
+
+// applicationName is the name of a component's Application on the seed.
+func applicationName(c Component) string {
+	if c.Cluster == ClusterWorkload {
+		return ClusterName + "-" + c.Name
+	}
+	return c.Name
 }
 
 func destination(cluster string, in RenderInput) string {
@@ -595,6 +628,12 @@ type part struct {
 	skipCRDs bool
 	noPrune  bool
 }
+
+// cnpgInPlaceChart is the cloudnative-pg chart from which on the operator is told to replace its instance manager inside
+// the running database pods, so that a new operator restarts no database. The setting is the STRING "true": the chart writes it
+// into a ConfigMap, and the API server refuses one with a boolean while the new operator starts all the same and
+// restarts every database. Turning it off later restarts them too.
+const cnpgInPlaceChart = "0.29.2"
 
 // componentPart holds what each chart needs from a site, after services-platform.sh (installer stage 50). A component
 // the BOM gains is an error here until it is given its part.
@@ -649,7 +688,13 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 				"annotations": map[string]any{argoAddressAnnotation: a.Address}, "loadBalancerSourceRanges": sources}}
 		}
 		return part{values: v, pin: group}, nil
-	case "workload/cnpg", "workload/barman-cloud":
+	case "workload/cnpg":
+		p := part{pin: group}
+		if versionAtLeast(c.Chart.Version, cnpgInPlaceChart) { // an apply of an older BOM renders as it did
+			p.values = map[string]any{"config": map[string]any{"data": map[string]any{"ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES": "true"}}}
+		}
+		return p, nil
+	case "workload/barman-cloud":
 		return part{pin: group}, nil
 	case "workload/mariadb-operator":
 		// The controller and its webhook; the webhook's certificate is cert-manager's, which leaves out a third Deployment
@@ -702,9 +747,15 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 			datastore["defragmentation"] = placementValues(group)
 		}
 		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
-		// Its one member keeps its machine from an autoscaler. Written whether one runs or not, so that turning it on
-		// restarts nothing, and from this chart on, whose move replaces the pod anyway: an apply of an older release does not.
-		if versionAtLeast(c.Chart.Version, "0.19.0") {
+		if versionAtLeast(c.Chart.Version, etcdChart) { // an apply of an older BOM renders as it did
+			members, err := etcdValues(in.Etcd)
+			if err != nil {
+				return part{}, err
+			}
+			maps.Copy(v, members)
+			datastore["enabled"] = in.Etcd.Endpoints
+			// Every member keeps its machine from an autoscaler. Written whether one runs or not, so that turning it on
+			// restarts nothing, and from this chart on, whose move replaces the pods anyway.
 			v["podAnnotations"] = map[string]any{safeToEvict: "false"}
 		}
 		return part{values: v, pin: group}, nil
@@ -728,7 +779,9 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 	case "workload/" + platformComponent:
 		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
 		// Never sent to a chart that would drop it without a word.
-		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && !in.Cluster.EveryAnnounces {
+		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && len(in.Cluster.Announcers) > 0 {
+			metallb["nodeSelectors"] = announcerSelectors(in.Cluster.Announcers)
+		} else if groups != nil && !in.Cluster.EveryAnnounces {
 			metallb["nodeSelectors"] = announcerSelectors(groups)
 		}
 		return part{
@@ -853,25 +906,25 @@ func storeInternalService(namespace string) string {
 // none otherwise), namespace placement on the group, the database egress
 // fence, the platform's internal backup store when spec.objectStore is enabled and the run has the limited
 // internal store's root credential (in.StoreBackupAdmin; sealed in the row secret for the portal to create each
-// project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL replicas 3 only
-// with three dbaas nodes, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
+// project's limited user; never in config or any answer), no backup store otherwise, PostgreSQL with one instance or
+// three, placed by the machines of the dbaas group, held back from new projects, and the marker that adopts a row at the next run. kubeconfig
 // is the workload's proxcloud service account (provider secret).
 func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, database map[string]any) {
 	regions := map[string]any{in.Region: map[string]any{"displayName": in.RegionName}}
 	argo := func(project string, c Chart) map[string]any {
 		return map[string]any{"namespace": argoNamespace, "project": project, "chartRepo": c.Repo, "chartName": c.Name, "chartVersion": c.Version}
 	}
-	dbNodes := map[string]bool{}
+	// Where the instances of a database go: each on a Proxmox node of its own where three have database machines, else on a
+	// machine of its own where one is free. machines are those that exist for certain, of a group that autoscales its minimum:
+	// the portal holds a new database to them on a chart that cannot share a machine (dbaas.Config.PlacementLimit).
+	scheduling := map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": dbaas.AntiAffinityPreferred, "machines": 0}
 	for _, g := range in.Cluster.NodeGroups {
-		if g.Name == "dbaas" {
-			for _, n := range g.Nodes {
-				dbNodes[n] = true
+		if g.Name == GroupDBaaS {
+			scheduling["machines"] = g.Count
+			if len(g.Nodes) >= 3 {
+				scheduling["zoneKey"], scheduling["antiAffinity"] = "topology.kubernetes.io/zone", dbaas.AntiAffinityRequired
 			}
 		}
-	}
-	replicas := []any{1}
-	if len(dbNodes) >= 3 {
-		replicas = []any{1, 3}
 	}
 	versions := map[string]any{}
 	if in.NodeImageLine != "" {
@@ -900,8 +953,8 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 		"secret": map[string]any{"kubeconfig": kubeconfig},
 	}
 	databaseConfig := map[string]any{
-		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true,
-		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": replicas}},
+		"lbAddressPool": "services", "storageClasses": []any{"std"}, "egressFence": true, "scheduling": scheduling,
+		"engines": map[string]any{"postgresql": map[string]any{"versions": []any{"17", "18"}, "default": "18", "replicas": []any{1, 3}}},
 	}
 	dbSecret := map[string]any{"kubeconfig": kubeconfig}
 	// The platform's internal store, when the run holds its root credential and the BOM names the store. Without

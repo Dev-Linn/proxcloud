@@ -298,7 +298,7 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
             <Button variant="outline" disabled={!canManage || cancel.isPending || run.state === "cancelling"} onClick={() => cancel.mutate()}>
               {run.state === "cancelling" ? (roll ? "Pausing…" : "Cancelling…") : roll ? "Pause" : "Cancel the run"}
             </Button>
-            <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first.</span>
+            <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first. While the etcd of the tenant clusters gets its third member, or the API servers of a tenant cluster are being replaced, it waits a minute or two for that, and up to 20 minutes when new API servers do not start.</span>
           </>
         ) : null}
         {ended && !remove ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}

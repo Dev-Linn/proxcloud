@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -117,6 +118,8 @@ type Runner struct {
 	// placement (SandboxProviderOff), once the last sandbox machine is gone: an off, a Remove, and the off that cleans
 	// a failed build. The admin handler implements it. Nil in tests: no row is written.
 	SandboxOff func(ctx context.Context, installationID string, at time.Time) error
+	// EtcdExec runs etcdctl or etcdutl beside the tenants' etcd (nil: in the tool pod, etcd.go). Tests replace it.
+	EtcdExec func(ctx context.Context, cmd []string) (*kamajik8s.ExecResult, error)
 	// Attach applies an attach choice (AttachAll, AttachNew, AttachNone) to one provider of the installation: the
 	// attach policy, and for AttachAll a bulk attach of every project. done=false with a note when it could not be
 	// applied yet (the provider is disabled); the register stage then tries again at the next apply. Nil: no choice is
@@ -295,6 +298,7 @@ type acq struct {
 	full         *BOM     // the run's BOM with every component: the sandbox chart also when no Application of it is rendered
 	from         *BOM     // on an upgrade run, the BOM the platform is moved from
 	rolls        bool     // the move from from to bom replaces the platform cluster's machines (roll.go)
+	announcers   []string // stage 9 renders these in place of the settings' choice (keepAnnouncers)
 	portal, capi *pve.Client
 	si           int // the stage being run
 	// doneNote is what the stage being run leaves as its message when it ends done (a finished stage has none otherwise).
@@ -380,7 +384,7 @@ func (x *acq) execute(ctx context.Context) end {
 	if x.si = slices.IndexFunc(run.Stages, func(s Stage) bool { return s.State != StageDone && s.State != StageSkipped }); x.si < 0 {
 		x.si = len(run.Stages)
 	}
-	if run.CancelRequested {
+	if run.CancelRequested && !holdsCancel(run, in, x.si) {
 		return x.finish(ctx, RunCancelled, "", "")
 	}
 	// This build cannot establish that both stores are empty or manage their
@@ -567,6 +571,14 @@ func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 		msg = strings.TrimSpace(msg + " " + x.autoscalerAfter(ctx, code))
 	}
 	err := x.record(ctx, func(run *Run, in *Installation, _ *Secrets) {
+		msg := msg
+		if state != RunSucceeded {
+			var inHand []string
+			if x.si < len(run.Stages) && run.Stages[x.si].Receipt != nil {
+				inHand = run.Stages[x.si].Receipt.Switching
+			}
+			msg = strings.TrimSpace(msg + " " + in.pausedNote(inHand))
+		}
 		run.State, run.Code, run.Message, run.FinishedAt = state, code, msg, &now
 		if state == RunFailed && x.si < len(run.Stages) {
 			if st := &run.Stages[x.si]; st.StartedAt != nil && st.State != StageDone && st.State != StageSkipped {
@@ -622,7 +634,7 @@ func (x *acq) write(ctx context.Context, honourCancel bool, fn func(*Run, *Insta
 	}
 	err := x.r.Jobs.Checkpoint(context.WithoutCancel(ctx), x.j, func(tc context.Context) error {
 		return x.r.State.Mutate(tc, x.runID, func(run *Run, in *Installation, sec *Secrets) error {
-			if run.CancelRequested && honourCancel {
+			if run.CancelRequested && honourCancel && !holdsCancel(run, in, x.si) {
 				return errCancelled
 			}
 			fn(run, in, sec)

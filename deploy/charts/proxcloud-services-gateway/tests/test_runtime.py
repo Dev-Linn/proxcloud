@@ -1,7 +1,7 @@
 """The rendered gateway in front of the store: the pinned HAProxy image, the pinned RustFS image, a current AWS
 client on its default settings, and raw sockets for what no client sends.
 
-Needs Docker, helm, openssl, PyYAML and boto3. Takes about 70 s (one test waits for the gateway's idle timeout).
+Needs Docker, helm, openssl, PyYAML and boto3. Takes about 90 s (one test waits for the gateway's idle timeout).
 """
 
 import base64
@@ -89,7 +89,7 @@ def setUpModule():
     Path(f"{CA}.key").chmod(0o644)
     docker("network", "create", NAME)
     unittest.addModuleCleanup(docker, "network", "rm", NAME, check=False)
-    unittest.addModuleCleanup(docker, "rm", "-f", "-v", *(f"{NAME}-{n}" for n in ("store", "gateway", "limited")), check=False)
+    unittest.addModuleCleanup(docker, "rm", "-f", "-v", *(f"{NAME}-{n}" for n in ("store", "gateway", "limited", "stopping")), check=False)
     docker("run", "-d", "--rm", "--name", f"{NAME}-store", "--network", NAME,
            *(a for ns in ("objectstore-svc.tenant-store", "objectstore-internal-svc.private-store")
              for a in ("--network-alias", f"{ns}.svc.cluster.local")),
@@ -446,6 +446,48 @@ class Unavailable(unittest.TestCase):
             if len(seen) == 2:
                 break
         self.assertEqual(seen, {503: "ServiceUnavailable", 429: "SlowDown"})
+
+
+class SlowBody(io.BytesIO):
+    """A client on a slow line: half a second for each read."""
+    def read(self, *args):
+        time.sleep(0.5)
+        return super().read(*args)
+
+
+class Stopping(unittest.TestCase):
+    def test_a_stopping_gateway_finishes_the_upload_it_holds(self):
+        # A pod is stopped with the image's own signal, as `docker stop` does it. SIGTERM would cut the upload at once.
+        start_gateway("stopping", "tenant-store")
+        s3, data, failed = client("stopping"), os.urandom(12 * MiB), []
+        for _ in range(50):
+            try:
+                s3.list_objects_v2(Bucket="bucket", MaxKeys=1)
+                break
+            except (BotoCoreError, ClientError):  # not started yet
+                time.sleep(0.2)
+
+        def upload():
+            try:
+                s3.put_object(Bucket="bucket", Key="held", Body=SlowBody(data))
+            except (BotoCoreError, ClientError) as error:
+                failed.append(error)
+        held = Thread(target=upload)
+        held.start()
+        time.sleep(2)
+        stop = Thread(target=docker, args=("stop", "-t", "300", f"{NAME}-stopping"))
+        stop.start()
+        time.sleep(1)
+        self.assertTrue(held.is_alive(), "the upload ended before the gateway was told to stop")
+        with self.assertRaises(OSError):  # its listeners are closed: the pod must have left the Service by now
+            with socket.create_connection(("127.0.0.1", PORTS["stopping"]), timeout=5) as raw:
+                ssl.create_default_context(cafile=str(CA)).wrap_socket(raw, server_hostname=HOST).close()
+        held.join()
+        ended = time.monotonic()
+        stop.join()
+        self.assertEqual(failed, [])
+        self.assertLess(time.monotonic() - ended, 30)  # it stops with its last request, not when the time is over
+        self.assertEqual(client().get_object(Bucket="bucket", Key="held")["Body"].read(), data)
 
 
 if __name__ == "__main__":

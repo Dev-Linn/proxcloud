@@ -236,12 +236,25 @@ spec:
   addons:
     coreDNS: {}
     kubeProxy: {}
-    konnectivity: {}
+    # From chart 0.2.0. Each end asks after 60 silent seconds whether the other is there, and drops the connection when no
+    # answer comes within 20 more; the default is one hour. The agent's must stay above 30s: the server cuts an agent that
+    # asks more often. Kamaji adds both lists to its own arguments, so none of those is repeated here, but for the
+    # agent's 60s, which it sets itself from 26.12.4-edge. The port has no default once a server is given.
+    # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
+    # platform run that replaces the API servers writes the same argument on a cluster that names none.
+    konnectivity:
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
+      agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
   kubelet:
     cgroupfs: systemd
     preferredAddressTypes: [InternalIP, Hostname]
   network:
     serviceType: LoadBalancer
+  apiServer:
+    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
+    extraArgs:
+      # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
+      - --shutdown-delay-duration=10s
 ---
 # Source: proxmox-kamaji-cluster/templates/node-groups.yaml
 apiVersion: bootstrap.cluster.x-k8s.io/v1beta2

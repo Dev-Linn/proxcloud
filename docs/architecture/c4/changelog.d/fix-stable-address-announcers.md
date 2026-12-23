@@ -10,7 +10,8 @@
   the seed ArgoCD's token for the platform cluster first, as stage 8 does, because that sync needs it.
 - Stage 7 reads the speaker pods of the platform cluster. It deletes the last `system` machines with a ready MetalLB
   speaker only when a new one has it, and takes no group off while no `system` machine has one.
-- New record: `status.clusters[].announcers`. New plan row: `announcers`; the plan reads the Application `pc-platform` on the
+- New record: `status.clusters[].announcers`. When a restored portal database lacks it, stage 9 renders and records
+  what the seed's Application names, and stage 7 waits for the sync of that before it changes machines. New plan row: `announcers`; the plan reads the Application `pc-platform` on the
   seed for it.
 
 **Why**

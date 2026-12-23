@@ -145,11 +145,14 @@ const chart0119TenantRender = "1e999008762bb6fbff4c511ff70b9633e981a7f02509f261d
 
 // A tenant cluster, which sets none of the values chart 0.1.20 adds (ciliumOperatorTolerations,
 // ciliumOperatorNodeSelector, proxmox.metallb.controllerNodeSelector and controllerTolerations), is rendered by this
-// chart byte for byte as chart 0.1.19 rendered it: a cluster that moves to the new chart has no add-on value changed,
-// so the add-on controller upgrades no release and no pod of Cilium or MetalLB is replaced. A chart change that is
-// meant to move a tenant cluster's render moves this constant with it, and its notes then say what rolls.
+// chart byte for byte as chart 0.1.19 rendered it, but for the API server's shutdown delay and the konnectivity keepalive
+// of 0.2.0: a cluster that moves to the new chart has no add-on value changed, so the add-on controller upgrades no
+// release and no pod of Cilium or MetalLB is replaced. The two replace the pods of its hosted control plane once, and the
+// konnectivity agents where no platform run has given them their arguments yet. A chart change that is meant
+// to move a tenant cluster's render moves this test with it, and its notes then say what rolls.
 func TestChartRendersATenantClusterAsChart0119(t *testing.T) {
-	got := helmTemplate(t, "pc-c-abcd1234", "pc-p1", "{}\n")
+	got := without(t, helmTemplate(t, "pc-c-abcd1234", "pc-p1", "{}\n"), "  apiServer:\n"+shutdownDelay)
+	got = strings.Replace(got, tunnelKeepalive, "    konnectivity: {}\n", 1)
 	if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(got))); sum != chart0119TenantRender {
 		t.Errorf("with default values the chart renders sha256 %s, chart 0.1.19 rendered %s: a tenant cluster's objects or add-on values change\n%s", sum, chart0119TenantRender, got)
 	}

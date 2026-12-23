@@ -609,12 +609,12 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			"replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are " +
 			"replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty " +
 			"egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
-		// 0.2.5 to 0.2.6 changes that policy alone: the move restarts nothing.
-		const warming = " This move changes only the CiliumNetworkPolicy sandbox-warming-deny-all, which gains one empty ingress and one empty egress rule so " +
-			"Cilium accepts it: the policy is updated in place, no pod is restarted. Running sandboxes stay, and no machine is replaced."
+		// 0.2.6 to 0.2.7 changes the proxy's image alone.
+		const proxyOnly = " This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a " +
+			"sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
 		after := proxy
-		if row.From == "0.2.5" {
-			after = warming
+		if row.From == "0.2.6" {
+			after = proxyOnly
 		}
 		switch mode {
 		case SandboxShared:

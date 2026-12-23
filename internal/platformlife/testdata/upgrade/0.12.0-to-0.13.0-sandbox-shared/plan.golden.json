@@ -20,7 +20,7 @@
     {
       "name": "images.clusterctl",
       "from": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-1@sha256:4658fe52b66e5e402f0ae9d8db6e7e89378055fea584799fa14788fecc3e2c96",
-      "to": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-3@pending",
+      "to": "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-3@sha256:bd48a4a6954c0f5c9a91a870dcbc021ef4e63b6ddbb0e56f01c2b5fb33601dce",
       "class": "provider image",
       "impact": "The clusterctl hook Job of the chart proxcloud-platform runs with this image the next time ArgoCD runs it, on the seed and on the platform cluster. It finds every provider at its version and installs nothing: the provider versions do not change. No provider pod and no pod of a tenant restarts for it."
     },
@@ -43,7 +43,7 @@
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.2@sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c",
       "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@pending",
       "class": "record only",
-      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+      "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
     },
     {
       "cluster": "seed",
@@ -68,11 +68,11 @@
     {
       "cluster": "workload",
       "name": "barman-cloud",
-      "to": "0.9.0",
+      "to": "0.8.1",
       "class": "added",
       "stage": "workload-platform",
       "wave": 1,
-      "impact": "New in this release: the CloudNativePG barman-cloud backup plugin (plugin-barman-cloud 0.9.0) is applied in cnpg-system in its wave, with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."
+      "impact": "New in this release: the CloudNativePG barman-cloud backup plugin (plugin-barman-cloud 0.8.1) is applied in cnpg-system in its wave, with its barmancloud.cnpg.io CRDs and its controller. No engine pod of a database restarts and no machine is replaced."
     },
     {
       "cluster": "workload",
@@ -115,7 +115,7 @@
     {
       "cluster": "workload",
       "name": "services-gateway",
-      "to": "0.3.2",
+      "to": "0.3.3",
       "class": "added",
       "stage": "workload-platform",
       "wave": 3,
@@ -134,12 +134,29 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.1.0",
-      "to": "0.2.6",
+      "to": "0.2.7",
       "class": "chart",
       "stage": "workload-platform",
       "wave": 4,
       "impact": "The Application pc-platform-sandbox moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
     }
   ],
-  "blocking": []
+  "blocking": [],
+  "effects": [
+    {
+      "service": "Kubernetes clusters",
+      "interrupts": false,
+      "what": "No interruption expected: no API server is replaced. Nodes and workloads are not touched."
+    },
+    {
+      "service": "Databases",
+      "interrupts": false,
+      "what": "No interruption expected, with one instance or several: no database restarts."
+    },
+    {
+      "service": "Sandboxes and functions",
+      "interrupts": true,
+      "what": "Running sandboxes stay. A connection to a sandbox or a function that is still open two minutes after its proxy was replaced is cut once."
+    }
+  ]
 }

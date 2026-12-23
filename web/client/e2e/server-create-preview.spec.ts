@@ -44,6 +44,74 @@ test("a flavor the plans rate at zero shows no price, not $0.00", async ({ page 
   await expect(medium).not.toContainText("/mo")
 })
 
+// The page asks for the flavors in one price request and for the volumes of the selection in another. A total without
+// one of them would read as the whole price, and a failed read as "no price".
+test("a failed price request shows the error and no total, and Try again reads it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const hooks = globalThis as { __pricesDown?: boolean; __mockFail?: (call: string) => number | undefined }
+    hooks.__pricesDown = true
+    hooks.__mockFail = (call) => (hooks.__pricesDown && call.startsWith("POST /pricing/") ? 500 : undefined)
+  })
+  const up = (on: boolean) => page.evaluate((v) => void Object.assign(globalThis, { __pricesDown: !v }), on)
+  await page.goto("/p/prj-aurora/servers/new")
+  const price = page.getByTestId("create-price")
+  let failed = price.getByRole("alert").filter({ hasText: "The price could not be read: Mock failure" })
+
+  // The flavors' request fails.
+  await page.getByRole("button", { name: /m1\.small/ }).waitFor()
+  await expect(failed).toBeVisible()
+  await page.getByRole("button", { name: /m1\.small/ }).click()
+  await expect(failed).toBeVisible()
+  await expect(price).not.toContainText("$")
+  await up(true)
+  await price.getByRole("button", { name: "Try again" }).click()
+  await expect(price).toContainText("Per month")
+  await expect(failed).toHaveCount(0)
+
+  // The volumes' request fails: the flavor's price alone is not the total. It fails without a text, as an empty 502 over
+  // HTTP/2 does, and that is a failure too.
+  await page.evaluate(() => void Object.assign(globalThis, { __mockFailMessage: "" }))
+  failed = price.getByRole("alert").filter({ hasText: "The price could not be read: HTTP 500" })
+  await up(false)
+  await page.getByRole("button", { name: /Ubuntu 24\.04/ }).click()
+  await page.getByLabel("Boot volume storage type").click()
+  await page.getByRole("option").first().click()
+  await expect(failed).toBeVisible()
+  await expect(price).not.toContainText("$")
+  await up(true)
+  await price.getByRole("button", { name: "Try again" }).click()
+  await expect(failed).toHaveCount(0)
+  await expect(price).toContainText(/Per month\$1[2-9]\./) // 11.00 for the flavor, and the volume
+
+  // A larger volume whose price fails and is read again: until that answer is there, the smaller one's price is not shown.
+  await up(false)
+  await page.getByLabel("Size (GiB)").first().fill("500")
+  await expect(failed).toBeVisible()
+  await up(true)
+  await page.evaluate(() => void Object.assign(globalThis, { __mockLatency: (call: string) => (call.startsWith("POST /pricing/") ? 2000 : undefined) }))
+  await price.getByRole("button", { name: "Try again" }).click()
+  await expect(failed).toHaveCount(0)
+  expect(await price.textContent()).not.toMatch(/Per month\$/)
+  await expect(price).toContainText(/Per month\$[2-9]\d\./)
+})
+
+test("a flavor a rule cannot rate says so and leaves the other flavors their price", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(globalThis, { __mockPriceErrors: { "flavor:flv-medium": "The price plan cannot rate this resource" } }))
+  await page.goto("/p/prj-aurora/servers/new")
+  await page.getByRole("button", { name: /Ubuntu 24\.04/ }).click()
+  const price = page.getByTestId("create-price")
+  const medium = page.getByRole("button", { name: /m1\.medium/ })
+  await expect(page.getByRole("button", { name: /m1\.small/ })).toContainText("$11.00 /mo")
+  await expect(medium).toContainText("Price could not be read")
+
+  await medium.click()
+  await expect(price.getByRole("alert")).toContainText("The price could not be read: The price plan cannot rate this resource")
+  await expect(price).not.toContainText("$")
+  await page.getByRole("button", { name: /m1\.small/ }).click()
+  await expect(price).toContainText("Per month")
+  await expect(price.getByRole("alert")).toHaveCount(0)
+})
+
 test("password create warns for root and clears the warning for a normal username", async ({ page }) => {
   await page.goto("/docs")
   await page.getByRole("heading").first().waitFor()

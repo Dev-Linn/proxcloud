@@ -577,7 +577,7 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM pins 0.1.4, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them (the platform BOM names 0.1.5, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -600,6 +600,59 @@ portal's code confines it: it deletes a Machine only in the namespace of a proje
 carries this provider's label, with that cluster's name label and a node group label, which control-plane Machines
 do not have. A deleted worker Machine is made again by its MachineSet, so the action does not lower a node group's
 count; it does take a node away until the new one is Ready.
+
+### High availability of the control plane
+
+A cluster's API server runs on the platform's machines, with one replica or three. `ha: true` at create gives three.
+From v0.17.0 an existing cluster gets them with the action `SET_HA`:
+
+```json
+{"action": "SET_HA", "data": {"ha": true}}
+```
+
+What each number of replicas survives ([numbers and where they were measured](managed-services.md#what-stops-and-for-how-long)):
+
+| | One replica | Three replicas |
+|---|---|---|
+| Upgrade of a managed-services platform with three members of etcd | No interruption expected; an open connection is closed once | The same |
+| The same with one member of etcd | About 10 to 16 seconds, for some clusters minutes | Not offered there |
+| Platform update or new Kubernetes version of the cluster | Requests can fail for some seconds | The same |
+| The machine that runs the API server stops | Away until Kubernetes starts it on another machine, or the machine is back | The others answer, when they are on other machines and two members of etcd run |
+| The only Proxmox node, or the only `kamaji` machine, stops | Away until it is back | The same |
+
+The cluster's nodes and workloads are not affected by any of these, unless they are on the Proxmox node that stops. The cluster's page
+recommends the change while the cluster has one replica.
+
+- **Up only.** `ha` must be `true` (`400` otherwise), and a cluster that has three replicas answers `409`. There is no
+  way back to one.
+- **It needs three members of the etcd that the clusters share.** On an etcd of one member, three API servers
+  still stop with that member, and with three members on one machine they stop with that machine. The portal reads what a platform run recorded
+  (`status.etcd` of the managed-services installation that registered the Kubernetes provider):
+
+  | Members of etcd | `SET_HA`, and create with `ha: true` | `kubernetesHA` in the project's service list |
+  |---|---|---|
+  | 3 in service, on 3 physical nodes | taken | `{"available": true}` |
+  | 3 in service, on several machines of fewer nodes | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
+  | 3 on one machine, fewer than 3, or a run that has not ended the growth | `409`, "High availability is not offered at this location yet: …" | `{"available": false, "message": …}` |
+  | not known | taken; `SET_HA` answers a `warning` beside `result` | `{"available": true, "message": …}` |
+
+  "Not known" is a provider that no installation registered (a services cluster the installer built), or one whose platform
+  runs have not recorded the number: the first apply or upgrade with a BOM that has `kamaji-etcd` 0.19.0 does, also when the site keeps one member.
+  Check it yourself there: `kubectl -n kamaji-system get statefulset`.
+- **While it is applied** the replica that runs is replaced once: Kamaji writes the number of replicas into the
+  arguments of the konnectivity server beside the API server (read in the source of Kamaji 26.12.4). API requests can
+  fail for some seconds. Nodes and workloads keep running.
+- **Quota and price.** No quota entry counts control planes, at create as here: they run on the platform's machines and
+  not as servers of the project. The price follows the plan's rules on `cp_replicas` ([Billing](#4-billing)). The
+  console shows the price before and after, and sends nothing while it could not read it. "No price is published" means
+  that the portal read the price plans and found none for the project.
+- **Is it there yet?** The cluster's page shows "1 of 3 replicas" until the new ones exist, and reads the cluster again
+  at least once a minute. While it stays so, the API still stops with one machine: look at the sync state.
+- **Platform update first?** Not needed. From cluster chart 0.2.0 the replicas are also spread over the machines
+  where possible, and a budget keeps two of the three through a drain.
+
+In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
+`enable_kubernetes_ha`. Not run on a lab yet.
 
 ### Autoscaling a node group
 
@@ -800,7 +853,7 @@ templates and its MachineHealthCheck, which select nothing and go with the clust
 
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
-the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`,
+the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
 for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
@@ -838,7 +891,11 @@ lab yet.
 - `kubernetes_cluster` — the flat control-plane fee: a price-plan rule on
   attribute `existence` (e.g. `0.10`/hour), charged once the API endpoint exists
   (`internal/cloud/billingresource/kubernetescluster.go`). Worker VMs bill through
-  the ordinary instance rules; never add k8s rules for them.
+  the ordinary instance rules; never add k8s rules for them. A rule on attribute
+  `cp_replicas` (1 or 3) charges more for a control plane with high availability; with
+  the flat rule alone `SET_HA` changes no price. It counts the replicas that exist, at most those the hosted control
+  plane was given, not the ones asked for (`cp_replicas_live` in the cluster's row): a `SET_HA` that does not reach the
+  control plane costs nothing, also while an update runs a second pod beside the first.
 - Example rules live in `deploy/seed/price-plan-seed.json`.
 
 ## 5. Troubleshooting
@@ -863,6 +920,7 @@ kubectl get application <cluster-id> -n argocd -o jsonpath='{.status.health}{"\n
 | Application `OutOfSync` / `SyncFailed` | `argocd app get <cluster-id>` sync error. "not permitted in project proxcloud-k8s" → the chart needs a cluster-scoped resource; add exactly that group/kind to `deploy/mgmt-cluster/appproject.yaml`. Chart pull errors → registry or pin problem (§1.4). |
 | Application Healthy but cluster unusable | Health checks not loaded or wrong: verify the `argocd-health.yaml` keys exist in `argocd-cm` and the application controller was restarted. |
 | Cluster shows **Needs attention** | The reason is on the cluster page per node group; the table under "Provisioning status" in §3 has every code. The operator's detail is **Machines** on the provider page. `not_joined` on the lab of 2026-11-17 was a cluster network without a router: the VM ran, and its kubelet never reached the API endpoint. |
+| `kubectl logs` and `exec` fail with `No agent available`, webhooks time out, nodes are Ready | The tunnel to the workers. From cluster chart 0.2.0, or on a platform with Kamaji 26.12.4-edge or newer, it heals by itself in about 80 seconds, some more with three API servers; otherwise restart the agents ("The tunnel back to the workers" in §9). |
 | Cluster stuck `PROGRESSING`, no endpoint | `kubectl get tcp -n pc-<projectId>` → TenantControlPlane status. Pending CP pods → management-cluster capacity or DataStore. |
 | Delete hangs | The Application keeps its finalizer while the cascade runs; inspect what is left in the tree (`argocd app get`). Remove the finalizer by hand only if you accept orphaning the rendered objects, then clean up per §3. |
 | Orphaned namespaces/secrets | §3 orphan-finalization check. |
@@ -1060,6 +1118,35 @@ Proxmox holds no gateway and does no DHCP or SNAT: the network is a bare VLAN (t
 Without that router a worker boots, never reaches its control plane, and the cluster stays `PROGRESSING` with
 no ready node. Nothing in a
 tenant reaches the PVE API: proxmox-csi's controller runs on the services cluster and calls the CSI gateway.
+
+**The tunnel back to the workers (konnectivity).** The API server cannot dial a worker. The konnectivity agent, a pod on
+each worker, opens a connection to port 8132 of the cluster's API address, and the API server uses it for `kubectl logs`,
+`exec`, admission webhooks and the metrics API. When the path of that connection dies without a word, for example because
+the address moved to another machine, the agent has to notice: it holds one connection per API server and opens no second
+one. By default it checks once an hour. The agent's own health check stays green meanwhile, so Kubernetes does not restart
+it.
+
+From cluster chart 0.2.0 both ends check after 60 silent seconds and wait 20 seconds for the answer. Measured with the
+konnectivity server and agent v0.36.0 and v0.35.0 in containers, one agent, one request a second, all packets of the live
+connection dropped:
+
+| `--keepalive-time` | Rounds | Requests failed for |
+|---|---|---|
+| default (1h) | 3 | more than 400 s, the end of the test |
+| 60s, requests until the fault | 10 | 80 to 82 s |
+| 60s, tunnel idle 9 to 53 s before the fault | 10 | 27 to 71 s |
+
+- **What the platform update of an existing cluster restarts for it:** the pods of the hosted control plane, once, which
+  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, which the platform BOM pins, as
+  soon as the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
+  so new ones have a tunnel before the old ones stop. A platform upgrade that replaced the cluster's API servers has written
+  it already; otherwise the update also replaces the agents, once.
+- **How the agents are replaced:** one worker at a time. An agent that is told to stop goes on serving for the 30 seconds
+  Kubernetes gives it, and with other workers the server sends new requests to their agents. A cluster with ONE worker has no
+  tunnel between the end of the old agent and the start of the new one: 2 to 3 s in five rounds with containers, plus the
+  time the kubelet needs to start a pod. A `logs -f` or `exec` that runs through the old agent ends with it.
+- **A cluster below chart 0.2.0 on an older Kamaji whose tunnel is dead:** `kubectl -n kube-system rollout restart daemonset konnectivity-agent`.
+  Nodes stay Ready in this fault, because the kubelet dials the API server itself.
 
 Earlier releases gave tenant workers a `pve-api` Service on the services subnet that forwarded to the PVE nodes
 (`config.cluster.pveCsiUrl`), for a proxmox-csi controller inside the tenant. Stage 60 (`make upgrade` runs it)

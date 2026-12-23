@@ -1,9 +1,5 @@
 ### Upgrade notes
 
-- **Upgrade the platform soon after the portal.** Until then a PostgreSQL or FerretDB database with clients connected is
-  still away for over three minutes when it restarts, also when its owner turns backups on or restarts it in the console,
-  which says so before the click. The platform upgrade gives every such database the short shutdown first, without a
-  restart, and then moves the operator.
 - **On a database cluster you run yourself**, set `smartShutdownTimeout: 5` on each `Cluster` before you move
   CloudNativePG ([command](docs/managed-dbaas.md#planned-restarts)), or bump the databases to `database-cluster` 0.6.1.
   The patch restarts nothing. The bump restarted no PostgreSQL database from 0.5.3; other engines can restart, and so

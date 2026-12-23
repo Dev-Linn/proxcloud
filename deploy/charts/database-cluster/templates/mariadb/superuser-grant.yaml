@@ -7,8 +7,16 @@ database only — a scoped account. That is not what a managed database sells: t
 cannot create another database, add a user, or grant anything, which is most of what they
 open a ticket about.
 
-This Grant lifts the same account to root-equivalent: ALL PRIVILEGES on *.* WITH GRANT
-OPTION is exactly the privilege set root@localhost holds in MariaDB.
+This Grant gives the same account every global privilege WITH GRANT OPTION, except the one
+that lets it write on a server with read_only set: READ ONLY ADMIN, and on 10.6 also SUPER,
+which contains it there (SUPER lost it in 10.11). The operator sets read_only on every
+replica and on a primary it demotes. Up to chart 0.6.1 the account had ALL PRIVILEGES: its
+connections went on writing on the old primary during a switchover, and those writes were
+lost. The privileges are listed because MariaDB has no "all but".
+
+The operator revokes ALL PRIVILEGES and grants the list. A connection that was open before
+keeps its old privileges until it ends: with several instances the proxies, which every
+client goes through, are replaced after this (haproxy-deployment.yaml).
 
 Why not hand over the operator's root Secret (<id>-root) instead: mariadb-operator sets that
 password at bootstrap and uses root for its own reconciliation, so rotating it through
@@ -38,7 +46,49 @@ spec:
   database: "*"
   table: "*"
   grantOption: true
+  {{- $version := .Values.engineVersion | toString }}
   privileges:
-    - "ALL PRIVILEGES"
+    - SELECT
+    - INSERT
+    - UPDATE
+    - DELETE
+    - DELETE HISTORY
+    - CREATE
+    - DROP
+    - REFERENCES
+    - INDEX
+    - ALTER
+    - CREATE TEMPORARY TABLES
+    - LOCK TABLES
+    - EXECUTE
+    - CREATE VIEW
+    - SHOW VIEW
+    - CREATE ROUTINE
+    - ALTER ROUTINE
+    - EVENT
+    - TRIGGER
+    - CREATE USER
+    - CREATE TABLESPACE
+    - FILE
+    - PROCESS
+    - RELOAD
+    - SHOW DATABASES
+    - SHUTDOWN
+    - SET USER
+    - CONNECTION ADMIN
+    - FEDERATED ADMIN
+    - BINLOG ADMIN
+    - BINLOG MONITOR
+    - BINLOG REPLAY
+    - REPLICATION SLAVE
+    - REPLICATION SLAVE ADMIN
+    - REPLICATION MASTER ADMIN
+    - SLAVE MONITOR
+    {{- if semverCompare ">=10.11" $version }}
+    - SUPER
+    {{- end }}
+    {{- if semverCompare ">=11.3" $version }}
+    - SHOW CREATE ROUTINE
+    {{- end }}
   cleanupPolicy: Delete
 {{- end }}

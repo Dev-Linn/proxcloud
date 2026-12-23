@@ -124,10 +124,17 @@ type Config struct {
 	// services subnet tenants reach over their normal egress. Empty = no annotation, MetalLB
 	// picks from any auto-assign pool.
 	LBAddressPool string
-	// ZoneKey is the topology key the replicas of one database spread across as a hard
-	// anti-affinity (chart scheduling.zoneKey). Empty = the chart default,
-	// topology.kubernetes.io/zone; a site with a single node or zone overrides it.
+	// ZoneKey is the topology key the replicas of one database spread across (chart
+	// scheduling.zoneKey). Empty = the chart default, topology.kubernetes.io/zone; a site with
+	// a single node or zone overrides it.
 	ZoneKey string
+	// AntiAffinity is how strict that spread is (chart scheduling.antiAffinity, from chart 0.6.2):
+	// required (also the chart default for "") or preferred, which lets instances share a
+	// machine when there are fewer machines than instances. An older chart only knows required.
+	AntiAffinity string
+	// Machines is how many database machines the location has for certain; 0 = not known. Read
+	// only with AntiAffinity preferred (placementRefusal).
+	Machines int
 	// Backup is the operator-supplied S3 object store every database's backups land in (RustFS,
 	// RGW, any S3 endpoint). Empty Bucket/Endpoint = the whole backup surface is off (no
 	// capability, no UI, no CRs).
@@ -183,6 +190,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("dbaas provider: config.argocd.chartRepo is required")
 	case c.ChartVersion == "":
 		return fmt.Errorf("dbaas provider: config.argocd.chartVersion is required (never latest)")
+	}
+	if c.AntiAffinity != "" && c.AntiAffinity != AntiAffinityRequired && c.AntiAffinity != AntiAffinityPreferred {
+		return fmt.Errorf("dbaas provider: config.database.scheduling.antiAffinity must be %s or %s", AntiAffinityRequired, AntiAffinityPreferred)
 	}
 	if err := c.NamespacePlacement.Validate(); err != nil {
 		return fmt.Errorf("dbaas provider: config.namespacePlacement: %w", err)
@@ -277,6 +287,9 @@ func (s DatabaseSpec) Validate(c Config) error {
 	}
 	if replicas := offer.ReplicaChoices(); !slices.Contains(replicas, s.Replicas) {
 		return fmt.Errorf("database: engine %s offers %v replicas, not %d", s.Engine, replicas, s.Replicas)
+	}
+	if err := c.placementRefusal(c.ChartVersion, s.Replicas); err != nil {
+		return fmt.Errorf("database: %w", err)
 	}
 	if s.DashboardsEnabled && s.Engine != EngineOpenSearch {
 		return fmt.Errorf("database: dashboards are an opensearch feature")

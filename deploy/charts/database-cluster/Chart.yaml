@@ -50,7 +50,8 @@ type: application
 #   * the postgresql read-only LB (<id>-ro-lb) and the shared-proxy read port (3307)
 #     for mysql / mariadb.
 #   * postgresql runs with enableSuperuserAccess (the connection panel serves
-#     <id>-superuser) and mariadb's `app` user is granted ALL PRIVILEGES.
+#     <id>-superuser) and mariadb's `app` user is granted ALL PRIVILEGES
+#     (until 0.6.2).
 #   * scheduling.nodeSelector / tolerations for a dedicated database node pool.
 #   * valkey is 9.x only (valkey-operator v0.4 writes a 9.0+ directive into every
 #     config); valkey and opensearch pod selectors use the labels the operators
@@ -80,4 +81,12 @@ type: application
 # existing database takes it by a chart bump, which restarts the pods of every
 # engine but the CloudNativePG ones (postgresql, ferretdb). The bump also restarts
 # the HAProxy of every mariadb: its checksum/config follows the chart version.
+# It also sets primaryUpdateMethod: switchover on a CloudNativePG Cluster of several
+# instances (nothing restarts for it), reads scheduling.antiAffinity (required, the
+# default, renders what 0.6.1 did) and takes READ ONLY ADMIN from mariadb's `app`
+# (on 10.6 SUPER too), so that it no longer writes on a read-only server.
+# A CloudNativePG Cluster of three or more instances confirms a write once a replica
+# has it (spec.postgresql.synchronous: any 1, preferred). A running database takes it
+# with a reload; each write then waits for the network and the disk of a replica. Two
+# instances stay as they were: _helpers.tpl, database-cluster.cnpgSynchronous.
 version: 0.6.2

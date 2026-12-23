@@ -400,7 +400,7 @@ func (b *BOM) Validate() error {
 		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
 			gateway = &b.Components[i]
 			if c.Name != servicesGateway || c.Chart.Name != servicesGatewayChart || c.Chart.Repo != ownRepo+"charts" ||
-				movingZero.MatchString(c.Chart.Version) || !sha256Digest.MatchString(c.Chart.Digest) {
+				movingZero.MatchString(c.Chart.Version) {
 				bad("%s: requires the pinned %s chart from our chart repository", field, servicesGatewayChart)
 			}
 			if !workloadApp || c.Group != GroupSystem || c.Stateful || c.Feature != "" || len(c.Values) != 0 {

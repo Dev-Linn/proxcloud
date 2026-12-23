@@ -1,7 +1,6 @@
 package dbaas
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -51,8 +50,8 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		return nil, err
 	}
 	ns := NamespaceFor(p.projectID)
-	var pods []map[string]any // the namespace's, read when the first database is not ready
-	var waits map[string]any  // smartShutdownTimeout by Cluster, read when the first database is on CloudNativePG
+	var pods []map[string]any              // the namespace's, read when the first database is not ready
+	var clusters map[string]map[string]any // by name, read when the first database is on CloudNativePG
 	out := make([]cloud.CloudResource, 0, len(apps))
 	for _, app := range apps {
 		id := digStr(app, "metadata", "name")
@@ -94,18 +93,28 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				d["status_message"] = msg
 			}
 		}
-		// How long a planned restart waits for open connections: the live value, because a platform upgrade sets it
-		// without a new chart. Best effort, once per project: absent means not known, and the console says 180.
+		// From the live Cluster: how long a planned restart waits for open connections (a platform upgrade sets it without
+		// a new chart; absent, the console says 180), and how many instances are ready beside `replicas`, the ones asked
+		// for. Best effort, once per project: absent means not known.
 		if engine == EnginePostgreSQL || engine == EngineFerretDB {
-			if waits == nil {
-				waits = map[string]any{}
-				clusters, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
-				for _, c := range clusters {
-					waits[digStr(c, "metadata", "name")] = dig(c, "spec", "smartShutdownTimeout")
+			if clusters == nil {
+				clusters = map[string]map[string]any{}
+				list, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
+				for _, c := range list {
+					clusters[digStr(c, "metadata", "name")] = c
 				}
 			}
-			if v := cmp.Or(waits[id], waits[id+"-pg"]); v != nil { // ferretdb's Cluster is <id>-pg
-				data["database"].(map[string]any)["shutdown_wait_seconds"] = v
+			c := clusters[id]
+			if c == nil {
+				c = clusters[id+"-pg"] // ferretdb's
+			}
+			if c != nil {
+				d := data["database"].(map[string]any)
+				if v := dig(c, "spec", "smartShutdownTimeout"); v != nil {
+					d["shutdown_wait_seconds"] = v
+				}
+				ready, _ := dig(c, "status", "readyInstances").(float64) // left out while it is 0
+				d["replicas_ready"] = ready
 			}
 		}
 		out = append(out, cloud.CloudResource{

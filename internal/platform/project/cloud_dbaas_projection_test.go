@@ -66,6 +66,20 @@ func TestDatabaseBackupPolicyNoRawOptIn(t *testing.T) {
 		},
 	}}
 	dto := externalServiceDto(es)
+	if _, ok := dto["databasePlacementNote"]; ok {
+		t.Error("a location without a placement says something about one")
+	}
+	es.Config["database"].(map[string]any)["scheduling"] = map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": "preferred", "machines": float64(1)}
+	if note, _ := externalServiceDto(es)["databasePlacementNote"].(string); !strings.Contains(note, "stop together") {
+		t.Errorf("databasePlacementNote = %q", note)
+	}
+	// Only an older chart limits a new database, and what the engine offers stays: a database on a newer chart may scale.
+	for chart, want := range map[string]any{"0.6.1": 1, "0.6.2": nil} {
+		es.Config["argocd"] = map[string]any{"chartVersion": chart}
+		if got := externalServiceDto(es)["databaseMaxNewReplicas"]; got != want {
+			t.Errorf("databaseMaxNewReplicas on chart %s = %v, want %v", chart, got, want)
+		}
+	}
 	if _, ok := dto["databaseBackupPolicy"]; ok || dto["databaseBackupConfigured"] != true {
 		t.Fatal("raw configuration opted into the managed policy or disabled a legacy store")
 	}

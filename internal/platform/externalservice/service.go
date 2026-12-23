@@ -51,6 +51,12 @@ func (s *Service) Get(ctx context.Context, id string) (*ExternalService, error) 
 	return s.decrypt(es), nil
 }
 
+// SharedEtcd is what runs recorded of the etcd that the Kubernetes clusters of provider es share. Zero = not known: a
+// provider no managed-services installation registered, or one whose runs have not recorded it.
+func (s *Service) SharedEtcd(ctx context.Context, es *ExternalService) (SharedEtcd, error) {
+	return s.repo.PlatformEtcd(ctx, str(es.Config["platformInstallationId"]))
+}
+
 // SetTemplateImage is Repo.SetTemplateImage (image adoption of a sandbox provider's built-in template).
 func (s *Service) SetTemplateImage(ctx context.Context, id, tmpl, from, to string) (bool, error) {
 	return s.repo.SetTemplateImage(ctx, id, tmpl, from, to)

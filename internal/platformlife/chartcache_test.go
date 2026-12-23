@@ -185,9 +185,17 @@ func chartOrSkip(t *testing.T, what, path string, err error) string {
 }
 
 // pinnedChart is the archive of a chart as a BOM pins it, by the BOM's digest: the manifest digest in a registry, the
-// index digest (the sha256 of the archive) in an https:// repository.
+// index digest (the sha256 of the archive) in an https:// repository. Until our own chart's tag has published it
+// (digest pending) it is the chart in this tree, which must have that version.
 func pinnedChart(t *testing.T, c Chart) string {
 	t.Helper()
+	if c.Digest == pendingDigest {
+		tree := "../../deploy/charts/" + c.Name
+		if raw, err := os.ReadFile(tree + "/Chart.yaml"); err != nil || !strings.Contains(string(raw), "\nversion: "+c.Version+"\n") {
+			t.Fatalf("the BOM pins %s %s as pending, and the tree does not have that version: %v", c.Name, c.Version, err)
+		}
+		return tree
+	}
 	if strings.HasPrefix(c.Repo, "https://") {
 		return upstreamChart(t, c)
 	}

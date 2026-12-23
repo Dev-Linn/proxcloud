@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.3.2 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.3.3 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -95,6 +95,16 @@ checks its listener, not S3 availability.
   per stream. JSON access logs to stdout record the validated host, bucket, method, status and bytes sent, never the
   object key, query or authorization headers. These are not billing records.
 
+## Stopping a pod
+
+From chart 0.3.3 a replaced pod finishes what it holds. It takes new connections for 5 more seconds (`preStop`), while the
+address moves to the other pod. Then Kubernetes sends the image's stop signal, `SIGUSR1`: HAProxy closes its listeners
+and ends with its last request. What still runs 300 seconds after the pod was told to stop is cut
+(`terminationGracePeriodSeconds`); up to 0.3.2 that was 30 seconds, and new connections could be refused. The pod exits as
+soon as it holds nothing, so only a long upload makes a rollout or a drain wait. `preStop.sleep` is on by default from
+Kubernetes 1.30; the platform runs a newer one. The pod that an update replaces stops by the rules of its own chart:
+the move from 0.3.2 to 0.3.3 is the last one that cuts after 30 seconds.
+
 ## Chunked uploads
 
 A chunked body has no length in its header, and HAProxy has no setting that counts one. So the limit has two halves:
@@ -128,7 +138,7 @@ helm lint --strict deploy/charts/proxcloud-services-gateway
 helm template review deploy/charts/proxcloud-services-gateway  # no manifests
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_render.py -v
 go test ./internal/platformlife -run '^TestServicesGateway'
-# With Docker and boto3: the rendered config on the pinned images, about 80 s.
+# With Docker and boto3: the rendered config on the pinned images, about 95 s.
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_runtime.py -v
 ```
 
@@ -140,7 +150,7 @@ and the reload sidecar. They pull no image and send no request.
 `test_runtime.py` starts the rendered config on the chart's HAProxy image in front of the RustFS image of the platform
 BOM. It uploads with boto3 on its default settings (single, multipart, a pipe, zero bytes, the largest request), and
 sends over raw sockets what no client does: ambiguous framing, wrong sizes, endless bodies and checksums that do not
-match. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
+match. It also stops a gateway in the middle of a slow upload, which must finish. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
 same checks.
 
 ## Image pin

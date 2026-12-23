@@ -2,9 +2,12 @@ package kamaji
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // values.go is the SINGLE place the kamaji cluster chart values contract lives. Node groups use
@@ -23,7 +26,7 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		"replicas": 1,
 	}
 	if spec.HA {
-		cp["replicas"] = 3
+		cp["replicas"] = haReplicas
 	}
 	if d.DataStoreName != "" {
 		cp["dataStoreName"] = d.DataStoreName
@@ -84,6 +87,26 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		values["addons"] = addons
 	}
 	return values
+}
+
+// haReplicas is how many API server pods a hosted control plane with high availability has.
+const haReplicas = 3
+
+// ErrHasHA refuses SET_HA on a cluster that has it.
+var ErrHasHA = httpx.NewError(http.StatusConflict, http.StatusConflict, "This cluster's control plane has three replicas already")
+
+// SetHA gives the control plane of values three replicas. There is no way back: nothing asks for one, and taking
+// replicas away cuts the requests they serve.
+func SetHA(values map[string]any) error {
+	cp, _ := values["kamajiControlPlane"].(map[string]any)
+	if cp == nil {
+		return fmt.Errorf("kamaji: the cluster's values carry no control plane")
+	}
+	if n, _ := intAt(cp, "replicas"); n >= haReplicas {
+		return ErrHasHA
+	}
+	cp["replicas"] = haReplicas
+	return nil
 }
 
 // infraValues renders the chart's proxmox block. Secrets stay out: the two names point at Secrets

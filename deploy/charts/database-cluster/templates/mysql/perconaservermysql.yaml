@@ -122,7 +122,7 @@ spec:
     {{- include "database-cluster.podPlacement" . | nindent 4 }}
     {{- if gt (int .Values.instances) 1 }}
     # `advanced` carries a plain Kubernetes affinity: the group-replication
-    # members spread across scheduling.zoneKey as a HARD rule.
+    # members spread across scheduling.zoneKey (scheduling.antiAffinity).
     affinity:
       advanced:
         {{- include "database-cluster.zoneAntiAffinity" (dict "root" . "labels" (dict "app.kubernetes.io/instance" $name "app.kubernetes.io/component" "database")) | nindent 8 }}

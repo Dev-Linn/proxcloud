@@ -54,7 +54,7 @@ func TestStoreGatewayDeclarations(t *testing.T) {
 		"chart under alias": func(c *Component) { c.Name = "edge" },
 		"other chart":       func(c *Component) { c.Chart.Name = "other" },
 		"other repository":  func(c *Component) { c.Chart.Repo = mirrorRepo },
-		"pending pin":       func(c *Component) { c.Chart.Digest = pendingDigest },
+		"no digest":         func(c *Component) { c.Chart.Digest = "" },
 		"moving version":    func(c *Component) { c.Chart.Version = "0.0.0+latest" },
 		"unrelated feature": func(c *Component) { c.Feature, c.Group = FeatureSandbox, "" },
 		"seed":              func(c *Component) { c.Cluster, c.Group = ClusterSeed, "" },
@@ -89,6 +89,16 @@ func TestStoreGatewayDeclarations(t *testing.T) {
 	b.Components = slices.Delete(b.Components, n-3, n-1)
 	if err := b.Validate(); err == nil {
 		t.Fatal("an S3 gateway with no stores was accepted")
+	}
+	// Pending like our other charts: until its tag has published it, in a -dev BOM alone.
+	b = withStoreGateway(t, embedded(t))
+	b.Components[len(b.Components)-1].Chart.Digest = pendingDigest
+	if err := b.Validate(); err != nil {
+		t.Errorf("pending in %s: %v", b.Release, err)
+	}
+	b.Release = "0.17.0"
+	if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "services-gateway: digest pending is allowed only in a -dev release") {
+		t.Errorf("pending in a release: %v", err)
 	}
 }
 

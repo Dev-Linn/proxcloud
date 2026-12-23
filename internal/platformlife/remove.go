@@ -219,7 +219,9 @@ func (x *acq) clusterRemoved(ctx context.Context) error {
 			return err
 		}
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Clusters, in.Status.Volumes = nil, nil })
+	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+		in.Status.Clusters, in.Status.Volumes, in.Status.Etcd = nil, nil, nil
+	})
 }
 
 // tenantsGone refuses the remove while tenant Applications exist on the workload, and answers the workload's client
@@ -231,6 +233,9 @@ func (x *acq) tenantsGone(ctx context.Context, seed *kamajik8s.Client, empty boo
 		return nil, err
 	}
 	apps, err := wl.ListApplications(ctx, argoNamespace, tenantSelector)
+	if err == nil {
+		_, _ = x.pausedControlPlanes(ctx, wl) // a tenant cluster in deletion that a stopped upgrade left paused goes now
+	}
 	switch {
 	case kamajik8s.NotFound(err): // no ArgoCD on the workload yet: no provider ever created anything
 		return wl, nil

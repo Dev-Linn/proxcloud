@@ -70,9 +70,14 @@ var postgresOSBaseChart = []int{0, 6}
 // chartReadsOSBase reports whether a chart version reads the key. The key must never sit in the values of an older
 // chart: that chart renders the Debian 11 image, and the next chart bump would then move the database.
 func chartReadsOSBase(chartVersion string) bool {
-	release, _, _ := strings.Cut(strings.TrimPrefix(chartVersion, "v"), "-")
-	v, err := parseVersion(release)
-	return err == nil && slices.Compare(v, postgresOSBaseChart) >= 0
+	return chartAtLeast(chartVersion, postgresOSBaseChart)
+}
+
+// chartAtLeast compares a chart version with a release; one that cannot be read is older than any.
+func chartAtLeast(chartVersion string, release []int) bool {
+	numbers, _, _ := strings.Cut(strings.TrimPrefix(chartVersion, "v"), "-")
+	v, err := parseVersion(numbers)
+	return err == nil && slices.Compare(v, release) >= 0
 }
 
 // postgresOSBase is the Debian release a database's Application renders; "" is Debian 11.

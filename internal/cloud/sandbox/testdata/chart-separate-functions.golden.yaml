@@ -517,7 +517,7 @@ spec:
       securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: proxy
-          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-a87bff3@sha256:d2d51b4d928605c5150a3569767f028541dc0cbc61fd32b6e9365400b81ff05b
+          image: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-29fc9e8@sha256:cdbb5f3c788d81bdf82c6240fbcd24da92c4d27038370b1af86efde773bdc3f4
           env:
             - {name: SANDBOX_TLS_DIR, value: /etc/sandbox-proxy/tls}
             - {name: DRAIN_TIMEOUT, value: "120s"}

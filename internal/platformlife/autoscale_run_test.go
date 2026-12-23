@@ -476,7 +476,7 @@ func TestRunGoesPastAControlPlaneThatStays(t *testing.T) {
 	}
 	p.rolled("pc-c-3", true, 1)
 	end, s := p.once(), p.stage(stageDone)
-	if _, in, _ := p.state.snapshot(); end != "complete" || in.Status.Clusters[0].Autoscale[groupKamaji].Ready || !strings.Contains(s.Message, "in 30 minutes: pc-c-1. The next apply tries them again.") {
+	if _, in, _ := p.state.snapshot(); end != "complete" || in.Status.Clusters[0].Autoscale[groupKamaji].Ready || !strings.Contains(s.Message, "in 30 minutes: pc-c-1. The old ones serve") || !strings.HasSuffix(s.Message, " The next apply tries them again.") {
 		t.Fatalf("end %s: %+v", end, s)
 	}
 }

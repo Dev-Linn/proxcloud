@@ -453,6 +453,21 @@ func TestAutoscalePlanRows(t *testing.T) {
 				t.Errorf("the system group switched off: %+v", row)
 			}
 			in.Status.Sandbox.Autoscale, sb.System.Autoscale = nil, nil
+			// Built with a chart before 0.2.0 the cluster moves to this BOM's, and the first row that asks for it says so.
+			const moved = " The cluster pc-sandbox moves to the cluster chart of this release with it. That replaces the pods of its control plane once: requests to its API can fail for some seconds. " +
+				"None of its machines is replaced."
+			for chart, want := range map[string]bool{"0.1.21": true, kamaji.AutoscaleChartVersion: false} {
+				in.Status.Sandbox.ChartVersion = chart
+				if row, _ := planRow(t, in, nil, SandboxGroup); row == nil || strings.HasSuffix(row.Impact, moved) != want {
+					t.Errorf("a sandbox cluster on chart %s: %+v", chart, row)
+				}
+			}
+			in.Status.Sandbox.ChartVersion, in.group(groupKamaji).Autoscale = "0.1.21", scale(1, 3)
+			k, _ := planRow(t, in, nil, groupKamaji)
+			if s, _ := planRow(t, in, nil, SandboxGroup); k == nil || !strings.HasSuffix(k.Impact, moved) || strings.Contains(s.Impact, moved) {
+				t.Errorf("with the kamaji group in the same apply: %+v, %+v", k, s)
+			}
+			in.Status.Sandbox.ChartVersion, in.group(groupKamaji).Autoscale = "", nil
 		}
 		// Nothing of the sandboxes is built for it: no rows of the pool, the access and the machines.
 		if slices.ContainsFunc(p.Changes, func(c PlanChange) bool { return c.Name == "sandbox" || c.Name == "sandbox-pool" }) {
@@ -482,7 +497,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 	in.group("kamaji").Autoscale = scale(1, 3)
 	r := &AutoscaleRead{groups: map[string]groupLive{"kamaji": live("pve2", 1)}, controlPlanes: []int{1, 1, 1}, oldClusters: []string{"pc-c-1", "pc-c-2"}}
 	const only = " A machine is removed only when no tenant API server runs on it."
-	const replaced = " Each tenant API server is replaced once by one with a memory request, one after the other. The group can grow meanwhile and shrinks only when all are done." + only
+	const replaced = " Each tenant API server is replaced once by one with a memory request, one after the other; the old one leaves the load balancer before it stops. The group can grow meanwhile and shrinks only when all are done." + only
 	row, p := planRow(t, in, r, "kamaji")
 	if row == nil || !strings.HasSuffix(row.Impact, "customers' servers and clusters."+replaced) || len(p.Blocking) != 1 ||
 		p.Blocking[0] != "autoscale/kamaji: 2 clusters run a cluster chart older than 0.2.0, whose control planes cannot state the memory they need: pc-c-1, pc-c-2. Update them first." {
@@ -496,7 +511,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 		want                     string
 	}{
 		{14, 0, 3, 2, ""},
-		{15, 0, 3, 2, "16 control planes need 10 GiB and the group holds 9.4 GiB at its maximum. Raise the maximum or use larger machines."},
+		{15, 0, 3, 2, "16 control planes need 10 GiB and the group holds 9.4 GiB at its maximum. Raise the maximum. Larger machines also help, but an apply replaces the ones that run, and while the only one is replaced every tenant API server is away, for minutes."},
 		{15, 0, 4, 2, ""},
 		{0, 0, 3, 2, ""},
 		{0, 4, 3, 2, ""}, // four of three replicas: 12 pods, 3 more while one of them is replaced
@@ -510,13 +525,20 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 			r.controlPlanes = append(r.controlPlanes, 3)
 		}
 		g.Autoscale, g.Cores = scale(1, c.max), c.cores
-		got := kamajiRoom(*g, r.controlPlanes)
+		got := kamajiRoom(*g, r.controlPlanes, 1)
 		if (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) {
 			t.Errorf("%d clusters and %d of three replicas on %d machines: %q, want %q", c.clusters, c.ha, c.max, got, c.want)
 		}
 	}
+	// Three etcd members take two of the fifteen places.
+	g.Autoscale, g.Cores = scale(1, 3), 2
+	for clusters, want := range map[int]string{12: "", 13: "14 control planes and 3 etcd members need 10 GiB and the group holds 9.4 GiB"} {
+		if got := kamajiRoom(*g, slices.Repeat([]int{1}, clusters), etcdThree); (want == "") != (got == "") || !strings.HasPrefix(got, want) {
+			t.Errorf("%d clusters beside etcd: %q, want %q", clusters, got, want)
+		}
+	}
 	// 32 GiB with 2 cores: the cores are what is short (14 of 135 thousandths each).
-	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14)); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9 at its maximum.") {
+	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9. Add machines to the group. ") {
 		t.Errorf("many small cores: %q", got)
 	}
 	// What one asks for is the constant the plan counts with.
@@ -541,7 +563,7 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 		t.Fatalf("not ready: %+v %q", row, p.Blocking)
 	}
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 9, Ready: true, Nodes: "pve2"}
-	if row, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes need") || strings.Contains(row.Impact, "replaced once") || !strings.HasSuffix(row.Impact, only) {
+	if row, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need") || strings.Contains(row.Impact, "replaced once") || !strings.HasSuffix(row.Impact, only) {
 		t.Fatalf("a lower maximum that does not hold them: %q", p.Blocking)
 	}
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 3, Ready: true, Nodes: "pve2"}
@@ -551,14 +573,14 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 	// Smaller machines at the same maximum hold fewer control planes: by their memory, or by their cores.
 	for what, size := range map[string][3]int{"memory": {8192, 2, 1}, "cores": {4096, 4, 1}, "larger now": {2048, 1, 0}} {
 		in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 1, Max: 3, Ready: true, Nodes: "pve2", MemoryMiB: size[0], Cores: size[1]}
-		if row, p = planRow(t, in, r, "kamaji"); row == nil || len(p.Blocking) != size[2] || (size[2] == 1 && !strings.Contains(p.Blocking[0], "41 control planes need")) {
+		if row, p = planRow(t, in, r, "kamaji"); row == nil || len(p.Blocking) != size[2] || (size[2] == 1 && !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need")) {
 			t.Errorf("%s: %+v, blocking %q", what, row, p.Blocking)
 		}
 	}
 	// Turned on again at the count it was fixed at: nothing has checked it for that many control planes.
 	in.Status.Clusters[0].Autoscale["kamaji"] = AutoscaleStatus{Min: 3, Max: 3}
 	r.oldClusters = nil
-	if _, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes need") {
+	if _, p = planRow(t, in, r, "kamaji"); len(p.Blocking) != 1 || !strings.Contains(p.Blocking[0], "41 control planes and 3 etcd members need") {
 		t.Errorf("fixed at 3 to 1-3: %q", p.Blocking)
 	}
 }
@@ -790,7 +812,8 @@ func publishedClusterChart(t *testing.T, version string) string {
 
 // The separate sandbox cluster is pinned to the chart it was built with, and the pin moves to the BOM's when a group of
 // it is set to autoscale. That move replaces no machine: every machine and bootstrap template and every
-// MachineDeployment's machine template is the one the old chart rendered, and so is the control plane.
+// MachineDeployment's machine template is the one the old chart rendered, and so is the control plane but for the
+// arguments of its API server and of konnectivity (0.2.0), which replace the control plane's pods and the agents once.
 func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	facts := func(chart string, in RenderInput) map[string]any {
 		v, err := SandboxClusterValues(embedded(t), in)
@@ -801,7 +824,10 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 		for _, o := range helmObjects(t, SandboxClusterName, chart, v) {
 			key := fmt.Sprintf("%s %s", o["kind"], str(o, "metadata", "name"))
 			switch o["kind"] {
-			case "KamajiControlPlane", "ProxmoxMachineTemplate", "KubeadmConfigTemplate", "ProxmoxCluster", "InClusterIPPool":
+			case "KamajiControlPlane":
+				withoutPlaneArgs(o)
+				out[key] = o
+			case "ProxmoxMachineTemplate", "KubeadmConfigTemplate", "ProxmoxCluster", "InClusterIPPool":
 				out[key] = o
 			case "MachineDeployment":
 				out[key] = dig(o, "spec", "template")
@@ -817,5 +843,18 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 		if now := facts("", in); len(old) < 8 || !reflect.DeepEqual(old, now) {
 			t.Errorf("the move from chart %s renders other machines or another control plane:\n%s\n%s", v, jsonOf(old), jsonOf(now))
 		}
+	}
+}
+
+// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster chart 0.2.0 adds to one without sign-in. The run
+// writes shutdownFlag and agentFlag on a cluster of an older chart (controlPlaneArgs), so the chart must have both.
+func withoutPlaneArgs(kcp map[string]any) {
+	spec, _ := kcp["spec"].(map[string]any)
+	if sameJSON(spec["apiServer"], map[string]any{"extraArgs": []any{shutdownFlag}}) {
+		delete(spec, "apiServer")
+	}
+	if addons, _ := spec["addons"].(map[string]any); sameJSON(addons["konnectivity"], map[string]any{
+		"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}}, "agent": map[string]any{"extraArgs": []any{agentFlag, "--keepalive-time=60s"}}}) {
+		addons["konnectivity"] = map[string]any{}
 	}
 }

@@ -183,6 +183,9 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	if meta["creationTimestamp"] == nil {
 		meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	}
+	if old := f.apps[key(ns, name)]; app["status"] == nil && old["status"] != nil {
+		app["status"] = old["status"] // ArgoCD's: an apply does not touch it
+	}
 	f.apps[key(ns, name)] = app
 	return nil
 }
@@ -1207,7 +1210,8 @@ func TestDeleteEndsTheRunningSync(t *testing.T) {
 	}
 }
 
-// The row carries the live wait of a planned restart: a platform upgrade sets it on a database that keeps its chart.
+// The row carries the live wait of a planned restart, which a platform upgrade sets on a database that keeps its chart, and
+// how many instances are ready beside the number asked for: a scale-up that is not there yet is no high availability.
 func TestSyncProviderShutdownWait(t *testing.T) {
 	for engine, cluster := range map[string]string{EnginePostgreSQL: "", EngineFerretDB: "-pg", EngineMySQL: ""} {
 		api := newFakeAPI()
@@ -1216,21 +1220,31 @@ func TestSyncProviderShutdownWait(t *testing.T) {
 		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
 			t.Fatal(err)
 		}
-		wait := func() any {
+		read := func(field string) any {
 			rows, err := s.SyncProvider("RegionOne", "p1").List(t.Context())
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("rows %v, %v", rows, err)
 			}
-			return rows[0].Data["database"].(map[string]any)["shutdown_wait_seconds"]
+			return rows[0].Data["database"].(map[string]any)[field]
 		}
-		if got := wait(); got != nil {
-			t.Errorf("%s, no Cluster read: %v", engine, got)
+		if wait, ready := read("shutdown_wait_seconds"), read("replicas_ready"); wait != nil || ready != nil {
+			t.Errorf("%s, no Cluster read: %v, %v ready", engine, wait, ready)
 		}
 		name := spec.ID + cluster
 		api.crs["clusters"] = map[string]map[string]any{key("pc-db-p1", name): {
 			"metadata": map[string]any{"name": name}, "spec": map[string]any{"smartShutdownTimeout": 180.0}}}
-		if got := wait(); (engine == EngineMySQL && got != nil) || (engine != EngineMySQL && got != 180.0) {
-			t.Errorf("%s: %v", engine, got)
+		cluster := api.crs["clusters"][key("pc-db-p1", name)]
+		for _, ready := range []float64{0, 1} {
+			if ready > 0 {
+				cluster["status"] = map[string]any{"readyInstances": ready}
+			}
+			wait, got := read("shutdown_wait_seconds"), read("replicas_ready")
+			if engine == EngineMySQL && (wait != nil || got != nil) || engine != EngineMySQL && (wait != 180.0 || got != ready) {
+				t.Errorf("%s: wait %v, %v ready, want %v", engine, wait, got, ready)
+			}
+		}
+		if got := read("replicas"); got != spec.Replicas {
+			t.Errorf("%s: %v replicas asked for, want %d", engine, got, spec.Replicas)
 		}
 	}
 }

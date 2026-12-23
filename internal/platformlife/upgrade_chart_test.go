@@ -231,16 +231,14 @@ var thirdPartyReads = []thirdPartyRead{
 	// Datastore.Audit on it (ProxCloudCSI has it). The render differs in two images and the version labels; the
 	// sidecars and the StorageClass stay.
 	{ClusterWorkload, "proxmox-csi", "proxmox-csi-plugin", "0.5.15", "0.5.17", nil, nil},
+	// barman-cloud has no row, and must not get one before its databases keep taking writes through the move (plan.go,
+	// thirdPartyRestarts).
 	// docs/src/release_notes/v1.30.md at v1.30.2. The render differs in the operator's image, the CRDs (new optional
 	// fields), one verb (delete on leases) and the version labels. The operator's new defaults meet no database: its
 	// PostgreSQL image is for a cluster without imageName (the database chart always sets one), its PgBouncer image for a
 	// Pooler (the chart renders none). Upstream drops support of PostgreSQL 14, which the database chart still offers: the
 	// operator's webhook does not refuse it.
 	{ClusterWorkload, "cnpg", "cloudnative-pg", "0.29.1", "0.29.2", nil, nil},
-	// CHANGELOG.md of the plugin at v0.16.0: zstd, s3AddressingStyle and SSE-C are new optional ObjectStore fields;
-	// restoreAdditionalCommandArgs, which the database chart sets, stays. The render differs in the two images, the CRD
-	// and the version labels.
-	{ClusterWorkload, barmanCloud, "plugin-barman-cloud", "0.8.1", "0.9.0", nil, nil},
 	// The releases 26.11.3-edge to 26.12.4-edge. The CRDs gain DataStore.spec.defragmentation, .migration and .exclusive
 	// and TenantControlPlane.status.conditions; no field goes, and the one new default (networkProfile {}) meets no
 	// object: the provider always writes the field.
@@ -363,6 +361,9 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 		}
 		slices.Sort(removed)
 		slices.Sort(added)
+		if data, _ := now["v1 ConfigMap cnpg-system/cnpg-controller-manager-config"]["data"].(map[string]any); m.component == "cnpg" && data["ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES"] != "true" {
+			t.Errorf("the operator's ConfigMap has %#v: without the string \"true\" the move restarts every database", data)
+		}
 		// ArgoCD prunes what a chart stops rendering, helm.sh/resource-policy: keep or not (it reads that as Delete=false
 		// alone), and deleting a CRD deletes every object of its kind. No read sanctions that.
 		for _, k := range removed {

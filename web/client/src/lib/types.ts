@@ -123,6 +123,9 @@ export type ProjectService = {
   // Whether new clusters of this location get block volumes; message says what that means for a claim when they do not.
   // existing: a cluster without them may get them, which ENABLE_BLOCK_VOLUMES decides on the cluster's own provider.
   kubernetesBlockVolumes?: { available: boolean; existing: boolean; message?: string }
+  // Whether a cluster of this location may have three control plane replicas (SET_HA, and ha at create). message says why
+  // not, or, when it is available, that the portal cannot tell what they protect from.
+  kubernetesHA?: { available: boolean; message?: string }
   // Managed-database (dbaas) services only: the curated per-engine catalog the create
   // wizard offers, the provider's pinned platform (chart) version, the size limits the
   // create form validates against (0/absent = unbounded), and the optional StorageClass
@@ -131,6 +134,11 @@ export type ProjectService = {
   databasePlatformVersion?: string
   databaseLimits?: DatabaseLimits
   databaseStorageClasses?: string[]
+  // The most instances a new database can have here, below what databaseEngines offers; absent = no such limit. An
+  // existing one is not held to it: it may be on a newer chart, and the API decides.
+  databaseMaxNewReplicas?: number
+  // What several instances of a database do not survive at this location; absent when each has a zone of its own.
+  databasePlacementNote?: string
   // Whether the location has an S3 backup store (the whole backup surface hides otherwise) and
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean

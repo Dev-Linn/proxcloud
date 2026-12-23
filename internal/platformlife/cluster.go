@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -189,7 +191,7 @@ func (x *acq) renderInput() RenderInput {
 		store = sp.ObjectStore.clone()
 		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
-	in := RenderInput{ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	in := RenderInput{Etcd: x.in.renderEtcd(), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
@@ -202,7 +204,7 @@ func (x *acq) renderInput() RenderInput {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, renderGroup(g))
 	}
 	in.Cluster.Autoscaler = x.in.autoscaler() || autoscales(c.NodeGroups)
-	in.Cluster.EveryAnnounces = x.in.everyAnnounces()
+	in.Cluster.EveryAnnounces, in.Cluster.Announcers = x.in.everyAnnounces(), x.announcers
 	in.Cluster.Paused, in.Cluster.HoldKamaji = x.rolls, x.in.holdKamaji()
 	for _, name := range NodeGroupNames {
 		if x.in.autoscaledOnce(name) {
@@ -538,14 +540,17 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 			if a.c.Wave != w {
 				continue
 			}
+			if etcd := etcdComponent(x.bom); etcd != nil && a.c.Cluster == ClusterWorkload && a.c.Name == etcd.Name {
+				// The render made before the loop says nothing of the members there are: it is never applied.
+				var err error
+				if a, err = x.etcd(ctx, seed, target, a.c); err != nil {
+					return err
+				}
+			}
 			if err := seed.ApplyApplication(ctx, a.obj); err != nil {
 				return classify(CodeComponentUnhealthy, err)
 			}
-			live, err := seed.GetApplication(ctx, argoNamespace, a.name())
-			if err != nil {
-				return classify(CodeComponentUnhealthy, err)
-			}
-			live, state, detail, ok, err := x.landed(ctx, seed, a, live)
+			live, state, detail, ok, err := x.settled(ctx, seed, a)
 			if err != nil {
 				return err
 			}
@@ -569,7 +574,7 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				msg, err := x.resync(ctx, seed, a, live, hook, appCode, detail)
 				if err != nil { // the item first: it names what the sync failed on
 					items = append(items, StageItem{ID: a.name(), State: state, Message: clip(detail)})
-					all := append(deletedNodes(x.run.Stages[x.si].Items), items...)
+					all := append(keptItems(x.run.Stages[x.si].Items), items...)
 					if serr := x.saveStage(ctx, func(s *Stage) { s.Items = all }); serr != nil {
 						return serr
 					}
@@ -595,7 +600,7 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 		progress := fmt.Sprintf("step %d of %d, wave %d", i+1, len(order), w)
 		// Written where the run stands: a new wave, the stored one, or an earlier one that is pending again.
 		// The Nodes the run deleted (nodes, called between two waves) stay on the stage whatever is written after.
-		all := append(deletedNodes(x.run.Stages[x.si].Items), items...)
+		all := append(keptItems(x.run.Stages[x.si].Items), items...)
 		if reached := i+1 > seen; reached || ((len(pending) > 0 || i+1 == seen) && !slices.Equal(x.run.Stages[x.si].Items, all)) {
 			if err := x.saveStage(ctx, func(s *Stage) {
 				if reached {
@@ -631,19 +636,22 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 	return nil
 }
 
-// landed is appState of a's Application as read (live), and no ok for one that is Synced while its last sync was of
-// another source before a new comparison (compareAgain). The Application it returns is nil while that has no answer.
-func (x *acq) landed(ctx context.Context, seed *kamajik8s.Client, a appOf, live map[string]any) (_ map[string]any, state, detail string, ok bool, err error) {
-	if state, detail, ok = appState(live); !ok || lastSyncIsCurrent(live) {
-		return live, state, detail, ok, nil
-	}
-	if live, err = x.compareAgain(ctx, seed, a, live); err != nil {
-		return nil, "", "", false, err
-	}
-	if live == nil {
-		return nil, state, "ArgoCD reports it Synced, but its last sync was of another version or of other values: it is asked to compare again and has not answered yet", false, nil
+// settled reads the Application of a and reports whether it is in: Synced and Healthy with its sync Succeeded, of the
+// source it has now (appState), and compared anew when its last sync was of another one (compareAgain).
+func (x *acq) settled(ctx context.Context, seed *kamajik8s.Client, a appOf) (live map[string]any, state, detail string, ok bool, err error) {
+	if live, err = seed.GetApplication(ctx, argoNamespace, a.name()); err != nil {
+		return nil, "", "", false, classify(CodeComponentUnhealthy, err)
 	}
 	state, detail, ok = appState(live)
+	if ok && !lastSyncIsCurrent(live) {
+		if live, err = x.compareAgain(ctx, seed, a, live); err != nil {
+			return nil, "", "", false, err
+		}
+		if live == nil {
+			return nil, state, "ArgoCD reports it Synced, but its last sync was of another version or of other values: it is asked to compare again and has not answered yet", false, nil
+		}
+		state, detail, ok = appState(live)
+	}
 	return live, state, detail, ok, nil
 }
 
@@ -1021,11 +1029,155 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 	return nil
 }
 
+// olderThanLive is why b is not applied to an installation that runs newer charts than b pins ("" when none is newer).
+// That is a portal database restored from a backup of before an upgrade: its record names the release the platform
+// left, and an apply would put every chart back, etcd's included. What runs is read from the seed's Applications, so a
+// record cannot hide it. The upgrade to this build's BOM, which pins what runs, is the way out.
+func olderThanLive(ctx context.Context, seed *kamajik8s.Client, in *Installation, b *BOM) (string, error) {
+	live, err := seed.ListApplications(ctx, argoNamespace, "proxcloud.io/platform-installation="+in.ID)
+	if err != nil && !kamajik8s.NotFound(err) { // 404: the seed has no ArgoCD yet
+		return "", classify(CodeSeedAPIUnreachable, err)
+	}
+	cur, err := Current()
+	if err != nil {
+		return "", err
+	}
+	// newer lists the live charts above those of b, and the release that applied one of them.
+	newer := func(b *BOM) (charts []string, release string) {
+		for _, c := range b.Components {
+			for _, a := range live {
+				v := str(a, "spec", "source", "targetRevision")
+				if c.Install == InstallApplication && str(a, "metadata", "name") == applicationName(c) &&
+					semver.Compare("v"+strings.TrimPrefix(v, "v"), "v"+strings.TrimPrefix(c.Chart.Version, "v")) > 0 {
+					charts = append(charts, fmt.Sprintf("%s %s (not %s)", applicationName(c), v, c.Chart.Version))
+					release = str(a, "metadata", "labels", "proxcloud.io/bom-release")
+				}
+			}
+		}
+		return charts, release
+	}
+	charts, _ := newer(b)
+	if len(charts) == 0 {
+		return "", nil
+	}
+	advice := fmt.Sprintf("This portal's record is older than the platform. First compare step 1 with what runs and save the differences, because the upgrade applies the recorded settings. Then start the upgrade to %s again: it finds the charts in place and corrects the record.", cur.Release)
+	if above, release := newer(cur.BOM); len(above) > 0 {
+		advice = fmt.Sprintf("This ProxCloud is older than the platform. Install the ProxCloud release that carries %s, or a newer one, then start the upgrade to it.", release)
+	}
+	return fmt.Sprintf("The platform runs newer charts than release %s has, and none is put back: %s. %s", b.Release, clip(strings.Join(charts, ", ")), advice), nil
+}
+
+// notOlder ends a run before the first write of a stage that applies charts when its BOM is older than what runs. All
+// three stages ask: a restored database may hold a run that stood in the middle of one.
+func (x *acq) notOlder(ctx context.Context, seed *kamajik8s.Client) error {
+	why, err := olderThanLive(ctx, seed, x.in, x.full)
+	if err == nil && why != "" {
+		err = permanent(CodeRecordOutdated, "%s", why)
+	}
+	return err
+}
+
+// takesAway names the serving machines that an apply of these settings would delete: of a MachineDeployment or a control plane
+// that is larger than the settings say, or that they no longer have. The platform cluster's are on the seed, and those of a
+// separate sandbox cluster on the platform cluster (wl, nil: not read). The maximum of a group that autoscales is maxFits'
+// affair, and the group of sandboxes a run built is taken away by their own switch. With an error it names what it had found.
+func takesAway(ctx context.Context, seed, wl *kamajik8s.Client, in *Installation) ([]string, error) {
+	if len(in.Spec.Clusters) == 0 {
+		return nil, nil
+	}
+	mds, err := seed.ListMachineDeployments(ctx, ClusterName, clusterSelector+","+nodeGroupLabel)
+	if err != nil && !kamajik8s.NotFound(err) {
+		return nil, classify(CodeSeedAPIUnreachable, err)
+	}
+	kcps, err := seed.ListCRs(ctx, kcpGroup, capiVersion, "kubeadmcontrolplanes", ClusterName, "")
+	if err != nil && !kamajik8s.NotFound(err) {
+		return nil, classify(CodeSeedAPIUnreachable, err)
+	}
+	c := in.Spec.platformCluster()
+	want, autoscaled := map[string]int{ClusterName + "-cp": c.ControlPlane.Count()}, map[string]bool{}
+	size := func(cluster string, groups []NodeGroup) {
+		for _, g := range groups {
+			for i, n := range g.Nodes {
+				name := cluster + "-" + g.Name + "-" + n
+				want[name], autoscaled[name] = evenShare(g.Count, len(g.Nodes), i), scaled(g)
+			}
+		}
+	}
+	size(ClusterName, c.NodeGroups)
+	live, err := append(mds, kcps...), nil
+	if wl != nil && in.Spec.sandboxMode() == SandboxSeparate {
+		size(SandboxClusterName, in.Spec.sandboxGroups())
+		var sandbox []map[string]any
+		if sandbox, err = wl.ListMachineDeployments(ctx, SandboxClusterName, nodeGroupLabel); err != nil && !kamajik8s.NotFound(err) {
+			err = classify(CodeWorkloadUnreachable, err)
+		} else {
+			live, err = append(live, sandbox...), nil
+		}
+	}
+	var out []string
+	for _, o := range live {
+		name := str(o, "metadata", "name")
+		have, _ := dig(o, "spec", "replicas").(float64)
+		ready, _ := dig(o, "status", "readyReplicas").(float64)
+		switchedOff := str(o, "metadata", "labels", nodeGroupLabel) == SandboxGroup && in.Spec.sandboxMode() == "" && in.Status.Sandbox != nil
+		if ready > 0 && int(have) > want[name] && !autoscaled[name] && !switchedOff {
+			out = append(out, fmt.Sprintf("%s (runs %d, the settings say %d)", name, int(have), want[name]))
+		}
+	}
+	return out, err
+}
+
+// takesAwayText is why an upgrade does not go on with them ("": nothing is taken away). The settings of a restored record
+// are older than the platform, and the machines hold members of etcd, API servers and databases.
+func takesAwayText(machines []string) string {
+	if len(machines) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The settings are smaller than the platform, and the upgrade would delete machines that serve: %s. An upgrade takes no machine away. Set the node groups, the control "+
+		"plane and the sandbox machines of step 1 to what runs, save, then start the upgrade again. A record from before an upgrade takes no autoscaling: set a fixed count that gives each node at "+
+		"least what it runs, and turn autoscaling on again afterwards. To make a group smaller, use an apply of its own, before the upgrade or after it.", clip(strings.Join(machines, ", ")))
+}
+
+// keepsMachines ends an upgrade that would (takesAway): in stage 1, and right before stages 7 and 9 write the sizes, because
+// the autoscaler of a platform whose record knows none may have added one since.
+func (x *acq) keepsMachines(ctx context.Context) error {
+	if x.from == nil || x.run.Part != "" {
+		return nil
+	}
+	seed, err := x.seed()
+	if err != nil {
+		return err
+	}
+	wl, err := x.workload(ctx, seed)
+	if err != nil {
+		return err
+	}
+	if x.rolls { // first: in the middle of a roll the way out is another one than takesAway's
+		if err := x.noneLeftBehind(ctx, seed); err != nil {
+			return err
+		}
+	}
+	machines, err := takesAway(ctx, seed, wl, x.in)
+	if x.rolls {
+		err = apiAway(err)
+	}
+	if err != nil {
+		return err
+	}
+	if why := takesAwayText(machines); why != "" {
+		return permanent(CodeUnexpectedRollout, "%s No machine was changed.", why)
+	}
+	return nil
+}
+
 // seedPlatform is stage 6: the seed's ArgoCD (a k3s HelmChart created through the API), its project and repositories,
 // then the seed's components but the workload cluster, done when the clusterctl inventory equals the BOM.
 func (x *acq) seedPlatform(ctx context.Context) error {
 	seed, err := x.seed()
 	if err != nil {
+		return err
+	}
+	if err := x.notOlder(ctx, seed); err != nil {
 		return err
 	}
 	in := x.renderInput()
@@ -1109,6 +1261,12 @@ func (x *acq) cluster(ctx context.Context) error {
 	}
 	seed, err := x.seed()
 	if err != nil {
+		return err
+	}
+	if err := x.notOlder(ctx, seed); err != nil {
+		return err
+	}
+	if err := x.keepsMachines(ctx); err != nil {
 		return err
 	}
 	// Before anything of this stage can delete a machine: the provider that deletes it.
@@ -1785,8 +1943,21 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := x.notOlder(ctx, seed); err != nil {
+		return err
+	}
+	// Before anything else of the stage can wait: a store left between two voting members and three.
+	if err := x.etcdFinishVote(ctx, seed, wl); err != nil {
+		return err
+	}
+	if err := x.finishSwitches(ctx, wl); err != nil {
+		return err
+	}
 	// The stores' root credentials before the Applications render: their sums roll a store's pod when they change.
 	if err := x.storeMintRoots(ctx); err != nil {
+		return err
+	}
+	if err := x.keepAnnouncers(ctx, seed); err != nil {
 		return err
 	}
 	apps, err := x.apps(ClusterWorkload)
@@ -1798,11 +1969,14 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err := x.ensureCAPMOXImage(ctx, wl, "the platform cluster", CodeWorkloadUnreachable, false); err != nil {
 		return err
 	}
-	stateful, first, argo, pool := -1, apps[0].c.Wave, -1, -1 // the CNI's wave is the lowest, wherever the BOM lists it
+	stateful, first, argo, cnpg, pool := -1, apps[0].c.Wave, -1, -1, -1 // the CNI's wave is the lowest, wherever the BOM lists it
 	for _, a := range apps {
 		first = min(first, a.c.Wave)
 		if a.c.Name == argoNamespace {
 			argo = a.c.Wave
+		}
+		if a.c.Name == "cnpg" {
+			cnpg = a.c.Wave
 		}
 		if a.c.Name == platformComponent {
 			pool = a.c.Wave
@@ -1824,7 +1998,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		return err
 	}
 	if x.from != nil {
-		if err := x.shortDatabaseStops(ctx, wl); err != nil {
+		if err := x.shortDatabaseStops(ctx, wl, x.databaseOperatorDown()); err != nil {
 			return err
 		}
 	}
@@ -1889,6 +2063,11 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 				return err
 			}
 		}
+		if wave == cnpg && x.from != nil && x.databaseOperatorDown() { // it is up now, and may have refused before the waves
+			if err := x.shortDatabaseStops(ctx, wl, false); err != nil {
+				return err
+			}
+		}
 		if wave == argo {
 			if err := x.argoAddress(ctx, wl, true); err != nil {
 				return err
@@ -1934,9 +2113,34 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	return err
 }
 
+// keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
+// them, when no run recorded them: the portal database came back from before a run named them. Rendered from that record
+// every machine would answer again, and rendered from the settings addresses could move that no plan announced. The next
+// run has the record, and its plan says when another choice is due. Read here and not in stage 7, which a restored run
+// may have passed.
+func (x *acq) keepAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
+	if !x.in.everyAnnounces() && !x.receipt().AnnouncersKept {
+		return nil
+	}
+	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName+"-"+platformComponent)
+	if err != nil {
+		return classify(CodeSeedAPIUnreachable, err)
+	}
+	x.announcers = namedAnnouncers(live)
+	return nil
+}
+
 // recordAnnouncers writes the node groups whose machines answer for the load balancer addresses, once the wave of the
 // platform chart is Synced. Nothing while none are named.
 func (x *acq) recordAnnouncers(ctx context.Context) error {
+	if len(x.announcers) > 0 {
+		if x.receipt().AnnouncersKept || len(x.in.Status.Clusters) == 0 {
+			return nil
+		}
+		return x.recordReceipt(ctx, func(r *StageReceipt, in *Installation, _ *Secrets) {
+			r.AnnouncersKept, in.Status.Clusters[0].Announcers = true, x.announcers
+		})
+	}
 	if x.in.everyAnnounces() {
 		return nil
 	}
@@ -1957,7 +2161,8 @@ func (x *acq) writeAnnouncers(ctx context.Context, groups []string) error {
 // before the chart could: an upgrade that changes no machine moves no address. Read from the live Application, which a
 // run that ended early may have left ahead of the record; patched and not rendered, because on an upgrade the chart
 // itself moves in stage 9. Groups are only taken off here: one that is to answer from now on is added in stage 9, when
-// its new machines have joined. The sync needs the registration that stage 8 renews: it is renewed here first. Without a
+// its new machines have joined. When none leaves, and no run recorded what the platform names, the record stays empty here
+// (keepAnnouncers). The sync needs the registration that stage 8 renews: it is renewed here first. Without a
 // ready speaker on a machine of system, which is in every choice, the run goes on without it: the others are what still
 // answers, and with no machine of system the sync could not succeed (the webhook of MetalLB's controller runs there),
 // while this stage is what builds one.
@@ -1980,11 +2185,10 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if !versionAtLeast(str(live, "spec", "source", "targetRevision"), announcersChart) {
 		return nil
 	}
-	named, recorded := namedAnnouncers(live), x.in.Status.Clusters[0].Announcers
+	named, answer := namedAnnouncers(live), mayAnnounce(live, x.in.Status.Clusters[0].Announcers)
 	if len(named) == 0 {
 		named = speakerGroups
 	}
-	answer := slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool { return !slices.Contains(named, g) && !slices.Contains(recorded, g) })
 	kept := slices.DeleteFunc(slices.Clone(named), func(g string) bool { return !slices.Contains(to, g) })
 	changed := speakerGroups
 	if !x.rolls {
@@ -2014,14 +2218,14 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if err := x.argoRegistration(ctx, seed, wl); err != nil {
 		return err
 	}
+	if err := x.check(ctx); err != nil { // before the record: a cancel between the two would leave one that names every group
+		return err
+	}
+	// The record first: until the sync these machines may answer, and a later look or run sees it from the record alone.
+	if err := x.writeAnnouncers(ctx, answer); err != nil {
+		return err
+	}
 	if !slices.Equal(named, kept) {
-		if err := x.check(ctx); err != nil { // before the record: a cancel between the two would leave one that names every group
-			return err
-		}
-		// The record first: until the sync these machines may answer, and a later look or run sees it from the record alone.
-		if err := x.writeAnnouncers(ctx, answer); err != nil {
-			return err
-		}
 		patch := map[string]any{"platform": map[string]any{"metallb": map[string]any{"nodeSelectors": announcerSelectors(kept)}}}
 		if live, err = seed.MergePatchCR(ctx, argoGroup, argoVersion, "applications", argoNamespace, a.name(),
 			map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": patch}}}}); err != nil {
@@ -2029,7 +2233,7 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 		}
 	}
 	a.c.Chart.Version = str(live, "spec", "source", "targetRevision") // what a sync started again is of
-	live, state, detail, ok, err := x.landed(ctx, seed, a, live)
+	live, state, detail, ok, err := x.settled(ctx, seed, a)
 	if err != nil {
 		return err
 	}
@@ -2668,7 +2872,9 @@ func DisableProvider(row map[string]any) bool {
 // row naming one sandbox-proxy no longer serves.
 var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"cluster", "controlPlaneRequests"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
 	{"database", "egressFence"}, {"database", "backup"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
-	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
+	{"database", "engines", "postgresql", "replicas"}, // [1] before 0.17 where the dbaas group spans fewer than three PVE nodes
+	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
+	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
 	{"sandbox", "mode"}, {"sandbox", "domain"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's

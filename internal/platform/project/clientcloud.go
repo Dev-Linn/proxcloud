@@ -184,6 +184,7 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		}
 		if es.IsKamaji() {
 			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
+			dto["kubernetesHA"] = h.kamajiHA(r.Context(), es)
 		}
 		out = append(out, dto)
 	}
@@ -785,6 +786,13 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		}
 		if len(dcfg.StorageClasses) > 0 {
 			dto["databaseStorageClasses"] = dcfg.StorageClasses
+		}
+		// databaseEngines is also what an existing database may be scaled to, on its own chart; a new one gets the provider's.
+		if limit := dcfg.PlacementLimit(dcfg.ChartVersion); limit > 0 {
+			dto["databaseMaxNewReplicas"] = limit
+		}
+		if note := dcfg.PlacementNote(); note != "" {
+			dto["databasePlacementNote"] = note
 		}
 		projectDatabaseBackup(dto, dcfg)
 		// The tunable catalog per engine — the client renders the form from this rather than

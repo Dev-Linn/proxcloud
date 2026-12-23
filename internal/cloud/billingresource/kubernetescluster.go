@@ -25,6 +25,9 @@ func (p *KubernetesClusterProvider) GetBillingInformation(_ context.Context, _ b
 		values["version"] = c["version"]
 		values["status"] = c["status"]
 		values["cp_replicas"] = c["cp_replicas"]
+		if live, ok := c["cp_replicas_live"]; ok { // absent until the cluster was read with it
+			values["cp_replicas"] = live
+		}
 		if groups, ok := c["node_groups"].([]any); ok {
 			values["node_groups"] = len(groups)
 		}

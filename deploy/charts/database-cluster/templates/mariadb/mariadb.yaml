@@ -90,7 +90,7 @@ spec:
   {{- include "database-cluster.podPlacement" . | nindent 2 }}
   {{- if gt (int .Values.instances) 1 }}
   # mariadb-operator's affinity embeds a plain Kubernetes affinity: the replicas
-  # spread across scheduling.zoneKey as a HARD rule.
+  # spread across scheduling.zoneKey (scheduling.antiAffinity).
   affinity:
     {{- include "database-cluster.zoneAntiAffinity" (dict "root" . "labels" (dict "app.kubernetes.io/name" "mariadb" "app.kubernetes.io/instance" $name)) | nindent 4 }}
   {{- end }}

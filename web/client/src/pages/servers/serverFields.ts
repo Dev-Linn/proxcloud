@@ -1,6 +1,8 @@
 // Field readers for a SERVER cloud resource, shared by the server pages and the pages that list
 // servers (Kubernetes nodes, server detail). Kept out of the page modules: a module that exports
 // both components and plain functions cannot be React Fast Refreshed in place.
+import { useQuery } from "@tanstack/react-query"
+import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtMiB } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
 
@@ -59,6 +61,7 @@ export type PricePreview = {
   resourceId?: string
   currency?: string
   billingCycles?: Array<{ type?: string; value?: number | string }>
+  error?: string // a rule cannot rate this resource: that is not "no price"
 }
 export function monthlyPrice(p: PricePreview | undefined | null): number | undefined {
   const v = Number(p?.billingCycles?.find((c) => c.type === "month")?.value)
@@ -67,6 +70,38 @@ export function monthlyPrice(p: PricePreview | undefined | null): number | undef
 // The preview rates by the month; an hour of it, on the 720-hour month the API uses unless an
 // operator changed it, so it is shown as an approximation.
 export const HOURS_PER_MONTH = 720
+
+// The price preview (POST /pricing/{pid}/service/{serviceId}/types) rates billing resources against
+// the project's price plans, by the attributes billing itself reads off a server, a volume and a
+// cluster's control plane (internal/cloud/billingresource): nothing here knows a price.
+export type BillingResource = {
+  resourceId: string; resourceType: "instance" | "volume" | "kubernetes_cluster"; values: Record<string, unknown>
+}
+
+export function usePricePreview(pid: string, scope: CloudScope | undefined, resources: BillingResource[]) {
+  return useQuery({
+    queryKey: ["price-preview", pid, scope?.serviceId, resources],
+    queryFn: () =>
+      apiFetch<PricePreview[]>(`/pricing/${pid}/service/${scope!.serviceId}/types`, {
+        method: "POST",
+        body: { billingResources: resources },
+      }),
+    enabled: !!pid && !!scope && resources.length > 0,
+    staleTime: 60_000,
+    retry: false,
+    select: (rows) => new Map((rows ?? []).map((r) => [r.resourceId ?? "", r])),
+  })
+}
+
+// Why the price of these resources is not known: the request failed, or a rule cannot rate one of them.
+export function priceError(prices: ReturnType<typeof usePricePreview>, ids: string[]): string | undefined {
+  return prices.isError ? prices.error.message : ids.map((id) => prices.data?.get(id)?.error).find(Boolean)
+}
+// No answer yet for these resources. The answer for another selection is never shown in its place: a volume keeps its
+// id when its size changes, so the smaller size's price would read as this one's.
+export function pricesPending(prices: ReturnType<typeof usePricePreview>, ids: string[]): boolean {
+  return prices.isPending && ids.length > 0
+}
 
 // The project's own images (made from a server or imported) in the shape of the public catalog's entries: a server is
 // created from one, and rebuilt from one, by its template id. Create and Rebuild offer the same images through this.

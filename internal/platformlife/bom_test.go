@@ -410,9 +410,11 @@ func TestValidate(t *testing.T) {
 				// Each case states its own pending pins, and the build of the provider when it is about it.
 				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
 				b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@" + sha
-				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart,
-					&comp(t, b, "seed", "capi").Chart, &comp(t, b, "workload", "capi-tenant").Chart, &comp(t, b, "workload", platformComponent).Chart} {
-					c.Digest = sha
+				b.TenantCharts.Kubernetes.Digest, b.TenantCharts.Database.Digest = sha, sha
+				for i := range b.Components {
+					if c := &b.Components[i].Chart; c.Digest == pendingDigest {
+						c.Digest = sha
+					}
 				}
 			}
 			tc.mutate(t, b)
@@ -452,9 +454,10 @@ func readYAML(t *testing.T, path string, out any) {
 // API roll the services and sandbox clusters, with none of the upgrade's gates, so the installer path takes a minor
 // step in a release of its own. The kubectl in the clusterctl image follows pc_defaults.services.k8s_version
 // (deploy/tests/test_clusterctl_image.py) and is supported one minor from the API server, which is the bound here.
-// barman_plugin is not compared: it is the plugin's release (v0.16.0), and the BOM names the chart that packs it (0.9.0).
+// barman_plugin is the plugin's release, and the BOM names the chart that packs it: barmanPluginOf has the pair.
 func TestBOMMatchesInstallerVersions(t *testing.T) {
 	b := embedded(t)
+	barmanPluginOf := map[string]string{"0.8.1": "v0.15.1"} // plugin-barman-cloud's chart version: its appVersion
 	var vf struct {
 		V map[string]any `yaml:"pc_versions"`
 	}
@@ -498,6 +501,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		// chart default, TestChartKubeadmControlPlaneMatchesTheInstaller), and the platform's images.kubeVip moves
 		// only with the console's upgrade, whose render passes the BOM's image to the chart (v1.3.2 since the
 		// Kubernetes 1.36.8 BOM move, the installer at v0.8.9).
+		{"barman_plugin", "workload barman-cloud", barmanPluginOf[chart(ClusterWorkload, barmanCloud)]},
 		{"cilium_chart", "workload cilium", chart(ClusterWorkload, "cilium")},
 		{"metallb_chart", "workload metallb", chart(ClusterWorkload, "metallb")},
 		{"proxmox_csi_chart", "workload proxmox-csi", chart(ClusterWorkload, "proxmox-csi")},
@@ -524,6 +528,10 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		flags = strings.ReplaceAll(flags, "\n", " ") + " "
 		var walk func(path string, v any)
 		walk = func(path string, v any) {
+			if l, isList := v.([]any); isList { // a --set-json, without its quotes
+				raw, _ := json.Marshal(l)
+				v = strings.ReplaceAll(string(raw), `"`, "")
+			}
 			if m, isMap := v.(map[string]any); isMap {
 				for k, v := range m {
 					walk(path+"."+k, v)
@@ -536,6 +544,13 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 			}
 		}
 		walk("", comp(t, b, ClusterWorkload, name).Values)
+		if name == kamajiEtcd { // a new store is the one a run makes on a new platform
+			three, err := etcdValues(RenderEtcd{Members: etcdThree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			walk("", three)
+		}
 	}
 	etcd := comp(t, b, ClusterWorkload, "kamaji-etcd").Values
 	for _, image := range []any{dig(etcd, "image", "tag"), dig(etcd, "datastore", "defragmentation", "image")} {

@@ -37,6 +37,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       shareProcessNamespace: true
+      # A pod that stops takes new connections for 5 more seconds, while its address moves to the other one. Then the
+      # image's stop signal (SIGUSR1) closes HAProxy's listeners and it ends with its last request, or when this is over.
+      terminationGracePeriodSeconds: 300
       nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
       topologySpreadConstraints:
         - maxSkew: 1
@@ -62,6 +65,7 @@ spec:
             - {name: admin-tenant, containerPort: 8444}
             - {name: admin-internal, containerPort: 8445}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 256Mi}

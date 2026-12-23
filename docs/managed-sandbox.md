@@ -850,7 +850,8 @@ from before 2026-11-08. 0.2.5 pins the build of `a87bff35`, the same runtime bui
 0.2.4 does (§4.1, the move to 0.2.5). 0.2.5 is published (the tag `proxcloud-sandbox-v0.2.5` on `main`, 2026-12-11)
 and pinned by the platform BOMs of 0.15.0-rc.2 to 0.15.3 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4). 0.2.6
 pins the same builds; it changes only the warming deny-all policy (§4.1, the move to 0.2.6) and is pinned by the
-platform BOM of `main` (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 and 0.2.5).
+platform BOMs of 0.16.0-rc.1 to 0.16.1 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 and 0.2.5). 0.2.7 pins the same
+runtime and is named by the BOM of `main`.
 
 ### 3.2 Billing
 
@@ -1065,10 +1066,18 @@ lists ("rule must have at least one of Ingress, IngressDeny, Egress, EgressDeny"
 and the warming pods were not fenced (#857); with the rule Cilium accepts the policy selects the warming pods
 (`proxcloud.io/sandbox-warm: "true"`) into default-deny and admits no pod-network traffic. No image, script, mount or
 other object moved. The apply of a BOM that pins it updates the policy in place: no pod is restarted, no sandbox
-ends, and no machine is replaced. The platform BOM of `main` pins 0.2.6 (tag `proxcloud-sandbox-v0.2.6`, digest
+ends, and no machine is replaced. The platform BOMs of 0.16.0-rc.1 to 0.16.1 pin 0.2.6 (tag `proxcloud-sandbox-v0.2.6`, digest
 `sha256:159131c6acf9e533e7ce28a246ee189efae63530d45bf34ef98e0edfe23f928a`); from 0.2.5 the move changes the policy
-alone (`TestSandboxChartMoveFrom025ChangesOnlyTheWarmingPolicy`, the charts as published), and from 0.2.2, 0.2.3 and
+alone, and from 0.2.2, 0.2.3 and
 0.2.4 it also changes the proxy and runtime images as the move to 0.2.5 does. Not run on a cluster.
+
+**The move to chart 0.2.7.** 0.2.7 changes the proxy image and nothing else ([§4.4](#44-wake-and-the-tokens-a-tenant-needs)
+says what the new proxy does). The apply of a BOM that pins it replaces `sandbox-proxy` one replica at a time with the
+drain above: a stream through a replaced replica that is still open about 125 s after its delete is cut once.
+`node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOM of `main` pins 0.2.7, `pending`
+until the tag `proxcloud-sandbox-v0.2.7` publishes it. From 0.2.5 the move also changes the warming deny-all policy
+(`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
+a cluster.
 
 ### 4.2 The entry appliance
 
@@ -1141,7 +1150,7 @@ found" for an unknown host at once, without calling the portal. With it, the end
 cannot resume, and a proxy that cannot reach the portal answers 503 with `Retry-After` after five seconds. A 404
 without the portal's error envelope comes from what stands in front of the portal, for example while its container is
 replaced: the proxy answers 503 with `Retry-After` for it too, does not remember it and asks again at the next request.
-The function wake works the same way. This needs a `proxcloud-sandbox` chart after 0.2.6 that pins a newer proxy image:
+The function wake works the same way. This needs chart `proxcloud-sandbox` 0.2.7, which pins a newer proxy image:
 the proxy of 0.2.6 and older takes every 404 as the portal's answer and remembers it for ten seconds.
 
 `GET_ACCESS` (native action, a read) returns the sandbox's host pattern `{port}-<id>.<domain>` and its traffic token

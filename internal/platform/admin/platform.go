@@ -804,6 +804,9 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.Installed() {
+		if sec, _ := h.platform.Secrets(r.Context(), in.ID); sec != nil {
+			plan.NeedRecord(r.Context(), in, sec)
+		}
 		portal := h.platformPortal(r.Context(), in)
 		// What the run writes on the site and no BOM names: the cluster firewall rule, when Proxmox does not hold it.
 		if portal != nil {
@@ -827,6 +830,10 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		plan.NeedAnnouncers(in, func() ([]string, error) {
 			sec, _ := h.platform.Secrets(r.Context(), in.ID)
 			return platformlife.ReadChangedGroups(r.Context(), in, sec)
+		})
+		// The members of the tenants' etcd: whether the run adds two, and the room for them, as stage 1 reads it again.
+		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {
+			return platformlife.ReadEtcd(r.Context(), in, b, h.rollSite(r.Context(), in, portal))
 		})
 	}
 	httpx.OK(w, plan)
@@ -877,6 +884,11 @@ func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, p
 	if !ok {
 		return platformlife.RollRead{}
 	}
+	return platformlife.ReadRoll(ctx, in, bom.BOM, h.rollSite(ctx, in, portal))
+}
+
+// rollSite opens what those checks read; a member that cannot be opened stays nil.
+func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, portal *pve.Service) platformlife.RollSite {
 	var site platformlife.RollSite
 	if portal != nil {
 		site.Portal = portal.C
@@ -891,7 +903,7 @@ func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, p
 		}
 	}
 	site.Seed, site.Workload = platformlife.RollClients(ctx, in, sec)
-	return platformlife.ReadRoll(ctx, in, bom.BOM, site)
+	return site
 }
 
 // seedBackup is the seed-backup row for the plan and the run start, where a move needs the backup: a warning unless

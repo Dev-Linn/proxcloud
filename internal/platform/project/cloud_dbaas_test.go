@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 func TestDbaasSpecFromData(t *testing.T) {
@@ -141,6 +142,7 @@ func TestDbaasSetParametersData(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			markDatabaseApplied(a.app)
 			w := callReadInvariantAction(t, h, p, es, cr, "SET_PARAMETERS", c.data)
 			if c.stored == nil {
 				if w.Code != http.StatusBadRequest || a.applies != 0 {
@@ -329,5 +331,62 @@ func TestDbaasRetiredVersion(t *testing.T) {
 	want := map[string]any{"versions": []string{"17"}, "retiredVersions": []string{"14"}, "replicas": []any{1}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("databaseEngines.postgresql = %v, want %v", got, want)
+	}
+}
+
+// SCALE_REPLICAS writes the location's placement for the instances it adds, takes the provider's chart where that has the
+// switchover (dbaas.SetInstances) and decides on the chart the database then has, and refuses before anything is written. The replica counts of the engine stay a limit of their own.
+func TestDbaasScalePlacement(t *testing.T) {
+	for _, tc := range []struct {
+		chart, provider string
+		offer           []int
+		code            int
+	}{
+		{"0.6.1", "0.6.1", []int{1, 3}, http.StatusConflict}, {"0.5.3", "0.6.2", []int{1, 3}, http.StatusOK},
+		{"0.6.2", "0.6.1", []int{1, 3}, http.StatusOK}, {"0.6.2", "0.6.1", []int{1}, http.StatusBadRequest},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+		old, _ := h.dbaasFor(es)
+		cfg := old.Config()
+		cfg.ChartVersion, cfg.ZoneKey, cfg.AntiAffinity, cfg.Machines = tc.provider, "kubernetes.io/hostname", dbaas.AntiAffinityPreferred, 1
+		cfg.Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{Versions: []string{"fixture"}, Replicas: tc.offer}
+		svc := dbaas.NewWithAPI(a, cfg, "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		a.app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = tc.chart
+		w := callReadInvariantAction(t, h, p, es, cr, "SCALE_REPLICAS", map[string]any{"replicas": float64(3)})
+		if w.Code != tc.code || (a.applies == 1) != (tc.code == http.StatusOK) {
+			t.Fatalf("chart %s: %d %s, %d applies", tc.chart, w.Code, w.Body, a.applies)
+		}
+		want := map[string]any{"zoneKey": "kubernetes.io/hostname", "antiAffinity": "preferred"}
+		if got := readInvariantValues(a.app)["scheduling"]; tc.code == http.StatusOK && !reflect.DeepEqual(got, want) {
+			t.Errorf("scheduling = %v, want %v", got, want)
+		} else if tc.code == http.StatusConflict && (got != nil || !strings.Contains(w.Body.String(), "ask your platform operator to move the database")) {
+			t.Errorf("refused with %s, scheduling %v", w.Body, got)
+		}
+	}
+}
+
+// The route passes each action's own name to the holds (dbaas/holds.go).
+func TestDbaasActionsAreHeld(t *testing.T) {
+	for action, data := range map[string]map[string]any{
+		"RESTART": {}, "RESIZE": {"cpu": float64(4), "memoryGiB": float64(8)}, "UPGRADE": {"version": "12.0", "backupFirst": true},
+		"SET_PARAMETERS": {"parameters": map[string]any{}},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EngineMariaDB, 3, false)
+		svc, _ := h.dbaasFor(es)
+		svc.Config().Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"11.8", "12.0"}, Replicas: []int{1, 3}}
+		readInvariantValues(a.app)["engineVersion"] = "11.8"
+		markDatabaseApplied(a.app)
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusConflict || a.applies != 0 || !strings.Contains(w.Body.String(), "can lose writes") {
+			t.Errorf("%s on a replicated MariaDB: %d %s", action, w.Code, w.Body)
+		}
+		a.app["spec"].(map[string]any)["source"].(map[string]any)["targetRevision"] = "0.6.2"
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusConflict || a.applies != 0 {
+			t.Errorf("%s while the new chart is not applied: %d %s", action, w.Code, w.Body)
+		}
+		markDatabaseApplied(a.app)
+		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusOK || a.applies != 1 {
+			t.Errorf("%s on chart 0.6.2: %d %s", action, w.Code, w.Body)
+		}
 	}
 }

@@ -4,9 +4,9 @@
 // service and mirrors CreateServerPage's flavor gating:
 // quota + region GPU capacity + no ephemeral/swap flavors + the admin's kubernetesFlavorIds
 // allowlist. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
-// SET_NODE_GROUPS / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
+// SET_NODE_GROUPS / SET_HA / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
 import { useCallback, useMemo, useState } from "react"
-import { useNavigate, useParams } from "react-router-dom"
+import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -31,7 +31,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { fmtMiB, timeAgo } from "@/lib/format"
+import { fmtMiB, fmtMoney, timeAgo } from "@/lib/format"
 import {
   useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
@@ -39,10 +39,11 @@ import { gpuCapacityViolations, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
 import { isPrivateNetwork, networkName } from "../network/NetworksPage"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
-import { serverName, serverStatus, serverIPs } from "../servers/serverFields"
+import { type BillingResource, monthlyPrice, priceError, serverName, serverStatus, serverIPs, usePricePreview } from "../servers/serverFields"
 
 type Cluster = Record<string, any>
 type BlockVolumes = ProjectService["kubernetesBlockVolumes"]
+type HAOffer = ProjectService["kubernetesHA"]
 type NodeGroupRow = {
   name: string
   flavorId: string
@@ -205,13 +206,17 @@ function AttentionBadge() {
     </Badge>
   )
 }
+// The control plane replicas asked for do not all exist yet: until they do, it still stops with one machine. A row from
+// before the live count says nothing about it.
+const replicasMissing = (c: Cluster) => Number(c.cp_replicas_live) < Number(c.cp_replicas)
 // Poll while the platform works on a cluster. One that needs attention is waiting for a person,
 // so it is read once a minute instead of every 15 s (see clusterBusy).
 // An autoscaled group changes its size on its own, so its cluster is read once a minute as well.
 function clusterPollMs(clusters: Cluster[]): number | false {
   if (clusters.some((c) => clusterBusy(c) && !clusterAttention(c))) return 15000
+  // So is one whose control plane replicas do not all exist: ArgoCD can call it healthy before the change is on it.
   const autoscaled = (c: Cluster) => ((c.node_groups as Cluster[]) ?? []).some((g) => g.autoscale === true)
-  return clusters.some((c) => clusterAttention(c) || autoscaled(c)) ? 60000 : false
+  return clusters.some((c) => clusterAttention(c) || autoscaled(c) || replicasMissing(c)) ? 60000 : false
 }
 
 // Stable key for a location picker — the API array order is not stable, so never key by index.
@@ -423,6 +428,12 @@ function useKubernetesData(pid: string) {
     [services.data],
   )
 
+  // Whether clusters of the location may have three control plane replicas (absent: an API that does not take SET_HA).
+  const haFor = useCallback(
+    (serviceId?: string) => services.data?.find((s) => s.id === serviceId)?.kubernetesHA,
+    [services.data],
+  )
+
   // A cached cluster row records the kamaji service it lives on (serviceId/region on the
   // resource DTO). With several kamaji locations attached, the ROW's own service — not
   // whichever location happens to be first — must resolve the curated versions, the flavor
@@ -525,7 +536,7 @@ function useKubernetesData(pid: string) {
 
   return {
     kLocs, kScope, computeScope, clusters,
-    versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor,
+    versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor,
     invalidate, patchCluster,
   }
 }
@@ -534,7 +545,7 @@ export default function KubernetesPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const {
-    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor, invalidate,
+    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor, invalidate,
   } = useKubernetesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
@@ -727,6 +738,7 @@ export default function KubernetesPage() {
           versions={createVersions}
           platformVersion={platformVersionFor(createLoc?.serviceId)}
           blockVolumes={blockVolumesFor(createLoc?.serviceId)}
+          haOffer={haFor(createLoc?.serviceId)}
           variantsForVersion={(v) => variantsFor(createLoc?.serviceId, v)}
           flavors={createFlavorOptions}
          
@@ -781,7 +793,7 @@ export function KubernetesClusterDetailPage() {
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
   const {
-    clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor, invalidate, patchCluster,
+    clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, flavorOptionsFor, invalidate, patchCluster,
   } = useKubernetesData(pid)
   // A load balancer's page links to its cluster by the cluster's id.
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId || r.externalId === resourceId)
@@ -848,6 +860,7 @@ export function KubernetesClusterDetailPage() {
           variantsForVersion={(v) => variantsFor(rowServiceId(resource), v)}
           platformVersion={platformVersionFor(rowServiceId(resource))}
           blockVolumes={blockVolumesFor(rowServiceId(resource))}
+          haOffer={haFor(rowServiceId(resource))}
           flavors={flavorOptionsFor(rowServiceId(resource), true)}
          
           onDeleted={() => setDeleteOpen(true)}
@@ -1017,13 +1030,14 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
 
 // ── create/edit form ─────────────────────────────────────────────────────────
 function ClusterFormDialog({
-  title, submitLabel, versions, platformVersion, blockVolumes, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, locKey, onLocKey, onClose, onSubmit,
+  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   title: string
   submitLabel: string
   versions: string[]
   platformVersion: string
   blockVolumes?: BlockVolumes
+  haOffer?: HAOffer
   variantsForVersion: (version: string) => string[]
   flavors: FlavorOption[]
   networks: NetworkOption[]
@@ -1044,7 +1058,8 @@ function ClusterFormDialog({
   const [versionSel, setVersionSel] = useState("")
   const version = versions.includes(versionSel) ? versionSel : versions[versions.length - 1] ?? ""
   const variants = variantsForVersion(version)
-  const [ha, setHa] = useState(false)
+  const [haAsked, setHa] = useState(false)
+  const ha = haAsked && haOffer?.available !== false // the location may change after the switch was set
   const [groups, setGroups] = useState<NodeGroupRow[]>([{ ...emptyGroup }])
   const [addons, setAddons] = useState<Record<string, boolean>>(defaultAddons)
   const gatewayAvailable = gatewayFabricChartSupported(platformVersion) && gatewayFabricKubernetesSupported(version)
@@ -1181,8 +1196,11 @@ function ClusterFormDialog({
             <div>
               <Label className="text-sm font-medium">High availability</Label>
               <div className="text-xs text-muted-foreground">3 control-plane replicas instead of 1.</div>
+              {haOffer?.message && (ha || !haOffer.available) ? (
+                <p className="mt-1 text-xs text-muted-foreground" data-testid="k8s-ha-message">{haOffer.message}</p>
+              ) : null}
             </div>
-            <Switch checked={ha} onCheckedChange={setHa} aria-label="High availability" />
+            <Switch checked={ha} onCheckedChange={setHa} disabled={haOffer?.available === false} aria-label="High availability" />
           </div>
 
           <NodeGroupsEditor groups={groups} setGroups={setGroups} flavors={flavors} variants={variants} />
@@ -1454,7 +1472,7 @@ function NodeGroupsEditor({
 
 // ── cluster detail body (the manage surface, rendered by the detail page) ────
 function ClusterDetail({
-  pid, scope, resource, versions, variantsForVersion, platformVersion, blockVolumes, flavors, onDeleted, onPatch,
+  pid, scope, resource, versions, variantsForVersion, platformVersion, blockVolumes, haOffer, flavors, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
@@ -1464,6 +1482,7 @@ function ClusterDetail({
   // The provider's pinned platform (chart) version; "" = unknown, no offer shown.
   platformVersion: string
   blockVolumes?: BlockVolumes
+  haOffer?: HAOffer
   flavors: FlavorOption[]
   onDeleted: () => void
   // Optimistically applies a partial data.cluster patch to the cached row (and this sheet's
@@ -1580,6 +1599,9 @@ function ClusterDetail({
   const [oidcEditOpen, setOidcEditOpen] = useState(false)
   const [addonsOpen, setAddonsOpen] = useState(false)
   const [blockOpen, setBlockOpen] = useState(false)
+  const [haOpen, setHaOpen] = useState(false)
+  const cpReplicas = Number(c.cp_replicas) || 0
+  const singleReplica = cpReplicas > 0 && cpReplicas < 3
   // Prefill from the synced picks, menu keys only; a cluster created before the addons menu
   // existed starts on the defaults (which mirror the chart's own).
   const [addonsDraft, setAddonsDraft] = useState<Record<string, boolean>>(() => {
@@ -1609,7 +1631,7 @@ function ClusterDetail({
   }
 
   const act = (action: string, data?: Record<string, any>) =>
-    apiFetch<{ result?: any }>(`/project/${pid}/cloud/${resource.id}/action`, {
+    apiFetch<{ result?: any; warning?: string }>(`/project/${pid}/cloud/${resource.id}/action`, {
       method: "POST",
       body: data ? { action, data } : { action },
       cloud: scope,
@@ -1692,7 +1714,11 @@ function ClusterDetail({
             </div>
             <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Control plane</div>
-              <div className="text-sm">{c.cp_replicas ? `${c.cp_replicas} replicas` : "—"}</div>
+              <div className="text-sm">
+                {!cpReplicas ? "—"
+                  : replicasMissing(c) ? `${String(c.cp_replicas_live)} of ${cpReplicas} replicas`
+                    : `${cpReplicas} ${cpReplicas === 1 ? "replica" : "replicas"}`}
+              </div>
             </div>
             <div className="border bg-card p-3">
               <div className="text-xs text-muted-foreground">Sync</div>
@@ -1724,6 +1750,11 @@ function ClusterDetail({
             <Button size="sm" variant="outline" onClick={() => void openEdit()} disabled={reading}>
               Edit node groups
             </Button>
+            {singleReplica && haOffer?.available ? (
+              <Button size="sm" variant="outline" onClick={() => setHaOpen(true)}>
+                Turn on high availability
+              </Button>
+            ) : null}
             <Button size="sm" variant="outline" onClick={() => setOidcEditOpen(true)}>
               Configure OIDC
             </Button>
@@ -1738,6 +1769,17 @@ function ClusterDetail({
               <Trash2 className="size-4" /> Delete
             </Button>
           </div>
+
+          {singleReplica && haOffer ? (
+            <p className="text-sm text-muted-foreground" data-testid="k8s-single-replica">
+              The control plane has one replica: the cluster's API does not answer while the machine that runs it restarts. Your
+              nodes and workloads keep running.{haOffer.available && !haOffer.message ? " For a cluster you depend on we recommend high availability." : ""}{" "}
+              <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
+            </p>
+          ) : null}
+          {singleReplica && haOffer?.message ? (
+            <p className="text-xs text-muted-foreground" data-testid="k8s-ha-message">{haOffer.message}</p>
+          ) : null}
 
           {oidcInitial.issuerUrl && (
             <p className="text-xs text-muted-foreground">
@@ -2047,6 +2089,7 @@ function ClusterDetail({
                   <span className="font-mono">{platformVersion}</span>. This does not migrate existing ingress traffic or convert Ingress resources to Gateway API. Components restart with a
                   rolling update; if the node template changed, worker nodes are replaced one at a
                   time (a new node comes up and is drained into before the old one is removed).
+                  The hosted API server can be replaced once: requests to it can then fail for some seconds.
                   Your Kubernetes version, workloads and data are untouched.
                 </DialogDescription>
               ) : (
@@ -2084,8 +2127,8 @@ function ClusterDetail({
             <DialogHeader>
               <DialogTitle>Upgrade cluster</DialogTitle>
               <DialogDescription>
-                The control plane upgrades first (zero-downtime rollout), then node groups rotate to the new
-                version's image — a new node comes up and is drained into before the old one is removed.
+                The control plane upgrades first: its new API servers start before the old ones stop, and requests to
+                the API can fail for some seconds. Then node groups rotate to the new version's image — a new node comes up and is drained into before the old one is removed.
                 All groups roll at once, so the project needs temporary capacity for one extra instance per
                 node group; at the quota ceiling the rollout waits until room frees up, then continues.
               </DialogDescription>
@@ -2184,6 +2227,24 @@ function ClusterDetail({
           />
         )}
 
+        {haOpen && (
+          <HighAvailabilityDialog
+            pid={pid}
+            scope={scope}
+            c={c}
+            message={haOffer?.message}
+            onClose={() => setHaOpen(false)}
+            onEnable={async () => {
+              const done = await act("SET_HA", { ha: true })
+              onPatch({ cp_replicas: 3, cp_replicas_live: c.cp_replicas_live ?? c.cp_replicas, sync_status: "OutOfSync" })
+              toast.success("The control plane is growing to three replicas")
+              // Not what the dialog said: the location's answer changed since the page read it.
+              if (done?.warning && done.warning !== haOffer?.message) toast.warning(done.warning, { duration: 30_000 })
+              setHaOpen(false)
+            }}
+          />
+        )}
+
         {/* Edit node groups: prefilled rows → SET_NODE_GROUPS */}
         {editOpen && (
           <EditNodeGroupsDialog
@@ -2249,6 +2310,65 @@ function BlockVolumesDialog({ name, onClose, onEnable }: {
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={() => enable.mutate()} disabled={enable.isPending}>
             {enable.isPending ? "Working…" : change ? "Turn on and change the default" : "Turn on"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// Three control plane replicas for a cluster that has one: what it does, what it costs, and that there is no way back.
+function HighAvailabilityDialog({ pid, scope, c, message, onClose, onEnable }: {
+  pid: string
+  scope: CloudScope | undefined
+  c: Cluster
+  message?: string
+  onClose: () => void
+  onEnable: () => Promise<void>
+}) {
+  // The attributes billing reads off a cluster (internal/cloud/billingresource/kubernetescluster.go), now and after.
+  const resources = [Number(c.cp_replicas), 3].map((n): BillingResource => ({
+    resourceId: `replicas:${n}`,
+    resourceType: "kubernetes_cluster",
+    values: {
+      display_name: c.name, version: c.version, status: c.status, endpoint: c.endpoint ?? "", cp_replicas: n,
+      node_groups: ((c.node_groups as unknown[]) ?? []).length,
+    },
+  }))
+  const prices = usePricePreview(pid, scope, resources)
+  const [now, then] = resources.map((r) => prices.data?.get(r.resourceId))
+  const [before, after] = [monthlyPrice(now), monthlyPrice(then)]
+  const currency = then?.currency || "USD"
+  const failed = priceError(prices, resources.map((r) => r.resourceId))
+  const priced = prices.isSuccess && !failed // no way back: nothing is sent before its price was read
+  const enable = useMutation({ mutationFn: onEnable })
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Turn on high availability for {String(c.name ?? "")}</DialogTitle>
+          <DialogDescription>
+            The control plane gets three replicas instead of {String(c.cp_replicas)}. This cannot be turned off again.
+            While it is applied the replica you have now is replaced once, and API requests can fail for some seconds.
+            Your nodes and workloads keep running.
+          </DialogDescription>
+        </DialogHeader>
+        {failed ? (
+          <div role="alert" className="flex items-center justify-between gap-3 text-sm text-destructive">
+            The price could not be read: {failed}
+            <Button size="sm" variant="outline" onClick={() => void prices.refetch()} disabled={prices.isFetching}>Try again</Button>
+          </div>
+        ) : <p className="text-sm" data-testid="k8s-ha-price">
+          {after !== undefined
+            ? `Control plane: ${fmtMoney(after, currency)} a month instead of ${before !== undefined ? fmtMoney(before, currency) : "nothing"}. An estimate at your project's price plan, before tax. Your quota does not change.`
+            : priced ? "No price is published for the control plane. Your quota does not change." : "Reading the price…"}
+        </p>}
+        {message ? <p role="note" className="border border-warning/40 bg-warning/5 p-3 text-sm">{message}</p> : null}
+        {enable.isError ? <p role="alert" className="text-sm text-destructive">{enable.error.message}</p> : null}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={() => enable.mutate()} disabled={enable.isPending || !priced}>
+            {enable.isPending ? "Working…" : "Turn on"}
           </Button>
         </DialogFooter>
       </DialogContent>

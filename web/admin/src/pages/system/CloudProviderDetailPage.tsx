@@ -445,7 +445,8 @@ function KamajiClustersCard({ id }: { id: string }) {
           {pin && clusters.length > 0 ? `${behind.length} of ${clusters.length} cluster(s) behind the pin. ` : null}
           Re-pinning re-renders the
           chart for that cluster — platform components restart with a rolling update, and when the
-          node template changed between chart versions the nodes rotate too (surge-first).
+          node template changed between chart versions the nodes rotate too (surge-first). The hosted API server can be
+          replaced once: requests to it can then fail for some seconds.
           Customers can also apply this themselves from the cluster page. The provider's worker repair setting
           (startup timeout, guard, or off) is written into a cluster's values at every change of that cluster;
           Apply settings writes it now for a cluster that is already on the pin.
