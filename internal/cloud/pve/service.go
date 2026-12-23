@@ -28,8 +28,8 @@ type Service struct {
 	SeedArtifacts *SeedArtifactRepo
 	SeedReader    *Client
 	// FirewallLock serialises the provider's security group writes across API replicas (ShedLock.Hold: a lease the
-	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. Nil = no lock: tools
-	// and tests.
+	// holder extends, so a holder that dies frees the lock within one lease), see memberset.go. takeVMID uses it under a
+	// name of its own. Nil = no lock: tools and tests.
 	FirewallLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
 	// MemberAddrs says which private address the platform assigned to which server of a project (memberset.go). Nil =
 	// not known: a rule whose remote is a group is refused.

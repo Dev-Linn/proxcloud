@@ -128,20 +128,18 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		}
 	}
 
-	// vmid: NextID is racy by design — retry a fresh id on "already exists".
+	// vmid: another program can take the id takeVMID got: retry a fresh one on "already exists".
 	// The clone is made under a build name and gets req.Name in the last write before the start (building.go).
 	buildName := cmp.Or(req.BuildName, NewBuildName())
 	var vmid int
 	var upid UPID
 	for attempt := 0; ; attempt++ {
-		id, err := s.C.NextID(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("pve create: next vmid: %w", err)
-		}
-		vmid = id
-		upid, err = s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-			NewID: vmid, Name: buildName, Pool: pool,
-			Target: req.TargetNode, Storage: req.Storage, Full: true,
+		var err error
+		vmid, upid, err = s.takeVMID(ctx, func(id int) (UPID, error) {
+			return s.C.CloneVM(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
+				NewID: id, Name: buildName, Pool: pool,
+				Target: req.TargetNode, Storage: req.Storage, Full: true,
+			})
 		})
 		if err == nil {
 			break
@@ -962,12 +960,10 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	if err := refuseAppliance(vm); err != nil {
 		return 0, err
 	}
-	newID, err := s.C.NextID(ctx)
-	if err != nil {
-		return 0, err
-	}
-	upid, err := s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
-		NewID: newID, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
+	newID, upid, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		return s.C.CloneVM(ctx, vm.Node, vm.VMID, CloneOpts{
+			NewID: id, Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true,
+		})
 	})
 	if err != nil {
 		return 0, err
@@ -1282,15 +1278,56 @@ func nodeIfOther(node, templateNode string) string {
 	return node
 }
 
+const (
+	vmidLockLease = 15 * time.Second
+	vmidLockWait  = time.Minute
+	vmidSeenWait  = 10 * time.Second // how long the task of an accepted create may take to write the VM's config
+)
+
+// takeVMID runs start with the next free VM id, one create of the provider at a time: NextID reserves nothing, and the
+// id is free until the task start began has written the VM's config. Two creates in the same second got one id, and the task of the second
+// ended with "can't lock file '/var/lock/qemu-server/lock-<id>.conf'" and its server in ERROR (#1135).
+//
+// ponytail: only the portal's creates wait for each other. Cluster API's provider and a person in Proxmox can still take
+// the id in between, and a lock that is not to be had is no reason to refuse the create.
+func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)) (int, UPID, error) {
+	if s.FirewallLock != nil { // any name: it is the provider's lock across API replicas
+		release, acquired, err := s.FirewallLock(ctx, "pve-vmid-"+s.ServiceID, vmidLockLease, vmidLockWait)
+		if err != nil || !acquired {
+			slog.Warn("pve: a create asks for a VM id without the lock", "serviceId", s.ServiceID, "err", err)
+		} else {
+			defer release()
+		}
+	}
+	id, err := s.C.NextID(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	up, err := start(id)
+	if err != nil || s.FirewallLock == nil {
+		return id, up, err
+	}
+	for end := time.Now().Add(vmidSeenWait); time.Now().Before(end); {
+		if free, err := s.C.VMIDFree(ctx, id); err == nil && !free {
+			break
+		}
+		if st, err := s.C.TaskStatus(ctx, up); err == nil && st.Status == "stopped" {
+			break // the caller reads how it ended
+		}
+		if !sleepCtx(ctx, 200*time.Millisecond) {
+			break
+		}
+	}
+	return id, up, nil
+}
+
 // cloneRetry clones under a fresh vmid, retrying the races NextID and the template's clone lock allow.
 func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o CloneOpts) (int, error) {
 	for attempt := 0; ; attempt++ {
-		id, err := s.C.NextID(ctx)
-		if err != nil {
-			return 0, err
-		}
-		o.NewID = id
-		up, err := s.C.CloneVM(ctx, node, vmid, o)
+		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+			o.NewID = id
+			return s.C.CloneVM(ctx, node, vmid, o)
+		})
 		if err == nil {
 			if err := s.C.WaitTask(ctx, up); err != nil {
 				s.dropLostClone(ctx, id, up, o.Name)

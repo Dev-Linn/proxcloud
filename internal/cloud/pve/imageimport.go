@@ -230,13 +230,11 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 			return 0, 0, err
 		}
 	}
-	vmid, err := s.C.NextID(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
 	// Empty first: the disk and CD need a VM already in the pool. Named from the start, or the sampler bills the
 	// VM as a server for as long as import-from runs (the config, name included, lands when the task ends).
-	up, err = s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(vmid), "pool": s.PoolFor(projectID), "name": imageBuildPrefix + req.Name})
+	vmid, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": s.PoolFor(projectID), "name": imageBuildPrefix + req.Name})
+	})
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)
 	}

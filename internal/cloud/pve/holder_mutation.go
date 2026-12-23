@@ -57,21 +57,19 @@ func (s *Service) newFencedHolder(ctx context.Context, project, node, tags strin
 		return nil, err
 	}
 	defer release()
-	id, err := s.C.NextID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	identity := "uuid=" + uuid.NewString()
-	p := holderProof{Kind: "create", Pool: s.PoolFor(project), Source: holderVMIdentity{Node: node, VMID: id, UUID: identity}}
+	identity, pool := "uuid="+uuid.NewString(), s.PoolFor(project)
 	// Name/tags still follow pool admission for narrow token rights. The UUID is
 	// in the FIRST create request and cannot be inferred from a blank config.
-	err = s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
-		return s.C.CreateVM(q, node, map[string]string{"vmid": strconv.Itoa(id), "pool": p.Pool, "smbios1": identity})
+	id, _, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		p := holderProof{Kind: "create", Pool: pool, Source: holderVMIdentity{Node: node, VMID: id, UUID: identity}}
+		return "", s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
+			return s.C.CreateVM(q, node, map[string]string{"vmid": strconv.Itoa(id), "pool": pool, "smbios1": identity})
+		})
 	})
 	if err != nil {
 		return nil, err
 	} // no destructive compensation, even if it looks empty
-	vm := &ClusterResource{Type: "qemu", Node: node, VMID: id, Pool: p.Pool, Tags: tags, Name: "pc-holder-" + node}
+	vm := &ClusterResource{Type: "qemu", Node: node, VMID: id, Pool: pool, Tags: tags, Name: "pc-holder-" + node}
 	if err = s.holderConfig(ctx, project, vm, map[string]string{"name": vm.Name, "memory": "16", "cores": "1", "onboot": "0", "tags": tags}); err != nil {
 		return nil, err
 	}
