@@ -24,6 +24,9 @@ const (
 	BillStatusPaid BillStatus = "PAID"
 )
 
+// IsIssued reports whether a bill of this status has gone out: its amounts are fixed.
+func IsIssued(s BillStatus) bool { return s == BillStatusSent || s == BillStatusPaid }
+
 // TimeUnit values (the BillingCycle time-unit values).
 const (
 	TimeUnitMinute = "minute"
@@ -42,6 +45,9 @@ type Bill struct {
 	// InvoiceNumber is the sequential document number (INV-<YYYY>-<seq>), stamped exactly once
 	// when the bill leaves OPEN; never renumbered.
 	InvoiceNumber string `json:"invoiceNumber,omitempty"`
+	// TaxRates are the rates the bill was issued with (empty = no tax), so a later change of a rate or of the
+	// customer's tax settings does not move it. nil on a bill issued before they were stored (billing.TaxTable).
+	TaxRates []TaxRate `json:"taxRates,omitzero"`
 	// Settlement collections (credits/dunning slices): credits + collected payments
 	// applied against the bill net, plus adjustments.
 	Adjustments               []BillAdjustment           `json:"adjustments,omitempty"`

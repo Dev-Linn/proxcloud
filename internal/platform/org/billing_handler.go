@@ -341,11 +341,12 @@ func (h *BillingHandler) billStatementDownload(w http.ResponseWriter, r *http.Re
 		return
 	}
 	issuer, _ := h.billing.IssuerInfo(r.Context())
-	var allRates []pricing.TaxRate
-	if h.pricing != nil {
-		allRates, _ = h.pricing.AllTaxRates(r.Context())
+	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
+	if err != nil {
+		fail(w, err)
+		return
 	}
-	data, _, err := billing.BillStatementPDF(bill, bp, issuer, billing.InvoiceTaxRates(allRates, bp, bill, time.Now().UTC()))
+	data, _, err := billing.BillStatementPDF(bill, bp, issuer, taxes.ForBill(bp, bill, time.Now().UTC()))
 	if err != nil {
 		fail(w, err)
 		return
@@ -354,21 +355,20 @@ func (h *BillingHandler) billStatementDownload(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(data)
 }
 
-// toBillDtos maps bills via billing.ToBillDto: the profile's tax
+// toBillDtos maps bills via billing.ToBillDto: each bill's tax
 // rates (nil pricing repo or no rates → no tax) + base currency + a same-currency Exchanger
 // (live FX deferred). Empty bills → empty slice (the common seed case).
 func (h *BillingHandler) toBillDtos(ctx context.Context, bp *billing.BillingProfile, bills []pricing.Bill) ([]billing.BillDto, error) {
 	baseCcy, _ := h.billing.BaseCurrency(ctx)
 	now := time.Now().UTC()
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, h.pricing)
+	if err != nil {
+		return nil, err
 	}
 	x := pricing.NewExchanger(nil)
 	out := make([]billing.BillDto, 0, len(bills))
 	for i := range bills {
-		d, err := billing.ToBillDto(bp, &bills[i], rates, baseCcy, x, now)
+		d, err := billing.ToBillDto(bp, &bills[i], taxes.ForBill(bp, &bills[i], now), baseCcy, x, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1092,10 +1092,15 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, httpx.BadRequest("invalid request body"))
 		return
 	}
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(r.Context())
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, time.Now().UTC())
+	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	rates, err := taxes.ForProfile(bp, time.Now().UTC())
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	totalNet, totalTax := decimal.Zero, decimal.Zero
 	for i := range req.Items {

@@ -1616,6 +1616,14 @@ function PromoCreditsTab({ bpId, currency }: { bpId: string; currency?: string }
 
 const TAX_NONE = "__none__"
 
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="status" className="border border-warning/40 bg-warning/5 p-3 text-sm">
+      {children}
+    </div>
+  )
+}
+
 function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
   const qc = useQueryClient()
   const cfg = (raw?.taxConfiguration ?? {}) as Doc
@@ -1624,6 +1632,14 @@ function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
 
   const ratesQ = useAdminList<Doc>(`/admin/tax`)
   const rates = ratesQ.data?.data ?? []
+  // The same reading as the API's (billing.TaxTable): a pinned rule that is gone or outside its window is passed over
+  // for the automatic rates.
+  const rule = rates.find((t) => t.id === ruleId)
+  const now = Date.now()
+  const inForce =
+    !!rule &&
+    (!rule.startDateEnabled || (!!rule.startDate && Date.parse(rule.startDate) < now)) &&
+    (!rule.endDateEnabled || (!!rule.endDate && now < Date.parse(rule.endDate)))
 
   const save = useMutation({
     mutationFn: () =>
@@ -1648,7 +1664,8 @@ function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
           <h3 className="font-medium">Tax configuration</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             By default tax is computed automatically from the profile country. Disable it to pin a specific tax
-            rule (or no tax) for this profile.
+            rule (or no tax) for this profile. A change applies to open bills, deposits and orders; bills
+            already issued keep their tax.
           </p>
         </div>
         <label className="flex items-center gap-2 text-sm">
@@ -1674,6 +1691,14 @@ function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
               </SelectContent>
             </Select>
           )}
+          {disabled && ruleId === TAX_NONE ? <Notice>This customer is charged no tax.</Notice> : null}
+          {disabled && ruleId !== TAX_NONE && ratesQ.data && !inForce ? (
+            <Notice>
+              {rule ? "The pinned rule is outside its start and end window" : "The pinned rule no longer exists"}: this
+              customer is taxed automatically until it is in force or another choice is saved. If no automatic rate
+              applies to them, their bills are not issued and their deposits are refused.
+            </Notice>
+          ) : null}
           {!raw && (
             <p className="text-xs text-muted-foreground">
               Current configuration could not be loaded — saving overwrites it.

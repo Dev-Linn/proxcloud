@@ -309,7 +309,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:        "update_tax",
-		desc:        "Update a tax rate. Replaces the stored document: send every field (same as create); an omitted field is removed (state is immutable).",
+		desc:        "Update a tax rate. Send name, level, country and accessMode: an omitted country or accessMode is removed. Omitted rateLevels, dates and date switches keep their stored value; a null date is removed (state is immutable).",
 		method:      "PUT",
 		destructive: true,
 		path:        "/api/v1/admin/tax/{id}",
@@ -328,7 +328,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:   "delete_tax",
-		desc:   "Delete a tax rate (400 when a SCOPED rate is still referenced).",
+		desc:   "Delete a tax rate (400 when a billing profile pins it).",
 		method: "DELETE",
 		path:   "/api/v1/admin/tax/{id}",
 		params: []param{{name: "id", typ: "string", desc: "Tax id.", required: true, in: "path"}},

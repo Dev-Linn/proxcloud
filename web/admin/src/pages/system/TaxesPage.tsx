@@ -37,6 +37,10 @@ type TaxRate = {
   level?: string
   accessMode?: string
   rateLevels?: RateLevel[]
+  startDate?: string
+  endDate?: string
+  startDateEnabled?: boolean
+  endDateEnabled?: boolean
 }
 
 const LIST_PATH = "/admin/tax"
@@ -52,15 +56,28 @@ type FormState = {
 
 const emptyForm: FormState = { name: "", percentage: "", country: "", level: "ALL", accessMode: "PUBLIC" }
 
-function formToBody(f: FormState) {
+// The form edits the first level. The others go back as they are; the window is left out, which keeps it.
+function formToBody(f: FormState, stored?: TaxRate | null) {
+  const [first, ...further] = stored?.rateLevels ?? []
   const body: Record<string, unknown> = {
     name: f.name,
-    rateLevels: [{ level: 1, percentage: parseInt(f.percentage, 10) }],
+    rateLevels: [{ level: first?.level ?? 1, percentage: parseInt(f.percentage, 10) }, ...further],
     level: f.level,
     accessMode: f.accessMode,
   }
   if (f.country.trim()) body.country = f.country.trim()
   return body
+}
+
+// What a rate holds that the form has no input for (null = nothing).
+function keptSettings(t: TaxRate): string | null {
+  const day = (s?: string) => (s ? s.slice(0, 10) : "no date")
+  const parts = [
+    ...(t.rateLevels ?? []).slice(1).map((l) => `level ${l.level}: ${l.percentage}%`),
+    ...(t.startDateEnabled ? [`starts ${day(t.startDate)}`] : []),
+    ...(t.endDateEnabled ? [`ends ${day(t.endDate)}`] : []),
+  ]
+  return parts.length ? parts.join(", ") : null
 }
 
 function TaxForm({ form, setForm }: { form: FormState; setForm: (f: FormState) => void }) {
@@ -153,7 +170,7 @@ export default function TaxesPage() {
   })
 
   const updateTax = useMutation({
-    mutationFn: (id: string) => apiFetch(`${LIST_PATH}/${id}`, { method: "PUT", body: formToBody(editForm) }),
+    mutationFn: (id: string) => apiFetch(`${LIST_PATH}/${id}`, { method: "PUT", body: formToBody(editForm, editing) }),
     onSuccess: () => {
       toast.success("Tax rate updated")
       setEditing(null)
@@ -169,7 +186,7 @@ export default function TaxesPage() {
       setToDelete(null)
       void invalidate()
     },
-    // A SCOPED rate referenced by billing profiles refuses deletion — surface the API message.
+    // A rate pinned by billing profiles refuses deletion — surface the API message.
     onError: (e: Error) => toast.error(e.message),
   })
 
@@ -323,6 +340,12 @@ export default function TaxesPage() {
             <DialogDescription>Changes apply to future billing runs.</DialogDescription>
           </DialogHeader>
           <TaxForm form={editForm} setForm={setEditForm} />
+          {editing && keptSettings(editing) ? (
+            <p className="text-sm text-muted-foreground">
+              Also set, and kept when you save: {keptSettings(editing)}. The percentage above is the first level. Change
+              the others through the API.
+            </p>
+          ) : null}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>
               Cancel
@@ -342,7 +365,7 @@ export default function TaxesPage() {
           <DialogHeader>
             <DialogTitle>Delete tax rate</DialogTitle>
             <DialogDescription>
-              Delete "{toDelete?.name}"? A SCOPED rate still referenced by billing profiles will refuse to delete.
+              Delete "{toDelete?.name}"? A rate that a billing profile pins on its Tax tab will refuse to delete.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

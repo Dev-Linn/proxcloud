@@ -119,6 +119,7 @@ type BillingProfile struct {
 	Reseller                *ResellerConfig              `json:"reseller,omitempty"`
 	Contacts                []Contact                    `json:"contacts,omitempty"`
 	PricePlanConfig         *PricePlanConfiguration      `json:"pricePlanConfig,omitempty"`
+	TaxConfiguration        *TaxConfiguration            `json:"taxConfiguration,omitempty"`
 	CustomInfo              map[string]any               `json:"customInfo,omitempty"`
 	Verifications           []any                        `json:"verifications,omitempty"`
 	ActivationConstraints   []ActivationConstraintPassed `json:"activationConstraints,omitempty"`

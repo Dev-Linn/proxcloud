@@ -223,7 +223,8 @@ neither, also when an operator moved it back to `OPEN`. Both can be missing on a
 For `SENT` and `PAID` bills, `grossAmount` includes tax on the adjusted net rounded to two decimal places before
 tax, as for collection. It covers the full invoice before payments. `netAmount` retains its precision. An `OPEN`
 bill's provisional gross uses the unrounded net.
-The API uses the tax rates in effect when you read the bill, so its gross can differ from the payment after a rate change.
+An issued bill uses the tax rates it was issued with. One issued before version 0.17 uses the rates that were in effect
+when it was issued, as they are stored now. An `OPEN` bill uses the customer's current ones.
 
 Price-plan rule usage: `GET /api/v1/admin/price-plan/rule/{id}/usage` (`admin:price_plan:read`; `404` for a rule
 that does not exist) answers `{ruleId, ruleName, openBillsCount, totalAppliedAmount, currency}`. `openBillsCount` is

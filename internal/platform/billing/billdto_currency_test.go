@@ -82,7 +82,7 @@ func TestToBillDto_CreditsInProfileCurrency(t *testing.T) {
 // 0.04 at 151.37 is 6.0548, with 9 % tax 6.60, charged 7; taxed and rounded before the conversion it would be 6.
 func TestPayableAmount_ConvertsAsTheCharge(t *testing.T) {
 	bill := goldenBill(pricing.BillStatusSent, "0.04")
-	rates := []pricing.TaxRate{{RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 9}}}}
+	rates := []pricing.TaxRate{{Level: pricing.TaxAudienceAll, RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 9}}}}
 	x := pricing.NewExchanger(fixedRate(decimal.RequireFromString("151.37")))
 	profile, now := &BillingProfile{Currency: "JPY"}, time.Now().UTC()
 	dto, err := ToBillDto(profile, bill, rates, "USD", x, now)

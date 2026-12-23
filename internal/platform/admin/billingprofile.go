@@ -515,6 +515,17 @@ func (h *Handler) billingProfileTaxConfiguration(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
+	// A pinned rule that does not exist would be passed over for the automatic rates (billing.TaxTable): refuse it here.
+	if req.DisableAutomaticTaxCalculation && req.TaxRuleID != nil && *req.TaxRuleID != "" {
+		rate, err := h.repo.FindDoc(r.Context(), taxCollection, *req.TaxRuleID)
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if rate == nil {
+			httpx.WriteError(w, httpx.BadRequest("The tax rule does not exist"))
+			return
+		}
+	}
 	existing["taxConfiguration"] = req.doc()
 	if _, err := h.repo.SetFields(r.Context(), billingProfileCollection, id, pgdoc.M{"taxConfiguration": req.doc()}); httpx.WriteError(w, err) {
 		return

@@ -119,12 +119,13 @@ func NotifyBillPaid(ctx context.Context, n Notifier, repo *Repo, pricingRepo *pr
 // invoiceAttachment renders the bill's statement PDF for the BILL mails — the same document as the
 // console download; nil when it cannot be rendered (logged), so the mail still goes out.
 func invoiceAttachment(ctx context.Context, repo *Repo, pricingRepo *pricing.Repo, profile *BillingProfile, bill *pricing.Bill, now time.Time) []Attachment {
-	var allRates []pricing.TaxRate
-	if pricingRepo != nil {
-		allRates, _ = pricingRepo.AllTaxRates(ctx)
+	taxes, err := LoadTaxTable(ctx, pricingRepo)
+	if err != nil {
+		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
+		return nil
 	}
 	issuer, _ := repo.IssuerInfo(ctx)
-	data, filename, err := BillStatementPDF(bill, profile, issuer, InvoiceTaxRates(allRates, profile, bill, now))
+	data, filename, err := BillStatementPDF(bill, profile, issuer, taxes.ForBill(profile, bill, now))
 	if err != nil {
 		slog.Warn("bill mail: invoice pdf not attached", "bill", bill.ID, "err", err)
 		return nil

@@ -77,7 +77,7 @@ func (r *Repo) RulesByPricePlanIDAndTimeUnit(ctx context.Context, pricePlanID, t
 }
 
 // AllTaxRates returns every configured tax rate (the country/audience/time + global-
-// fallback selection is applied in-memory by SelectTaxRates — the taxRate collection
+// fallback selection is applied in-memory by billing.TaxTable — the taxRate collection
 // is small config-as-code).
 func (r *Repo) AllTaxRates(ctx context.Context) ([]TaxRate, error) {
 	var out []TaxRate

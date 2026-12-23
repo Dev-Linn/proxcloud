@@ -22,7 +22,7 @@ The seller details printed on every invoice come from **System → Billing confi
 
 **GST registered** controls the title, the registration number and the excl./incl. GST wording, not the tax itself. The tax lines and the total are the same with the switch on or off: a rate that applies is printed and charged, and the total is rounded to the currency's charge precision, exactly the amount settlement charges the card.
 
-Fill in the seller details before your first cycle closes. ProxCloud generates the PDF on each download using the current business details. Keep a copy of the original if you need a record of what the customer received.
+Fill in the seller details before your first cycle closes. ProxCloud generates the PDF on each download using the current business details; the tax is the one the bill was issued with (for a bill issued before v0.17: that of the rates whose window covers its issue date, as they are now). Keep a copy of the original if you need a record of what the customer received.
 
 ## The Invoice gateway and Mail gateway selections
 

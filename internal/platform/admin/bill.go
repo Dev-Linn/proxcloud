@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,17 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, billNotFound(id))
 		return
 	}
+	// A bill issued by hand keeps its tax rates like one the send issues. Read before the locks' transaction: a
+	// failed read would abort it.
+	var taxes billing.TaxTable
+	if pricing.IsIssued(pricing.BillStatus(req.Status)) {
+		if taxes, err = billing.LoadTaxTable(r.Context(), h.pricing); err == nil {
+			err = h.repo.c(billingProfileCollection).Ensure(r.Context())
+		}
+		if httpx.WriteError(w, err) {
+			return
+		}
+	}
 	var existing, before pgdoc.M
 	err = h.withBillLocks(r.Context(), []string{billProfileID(found), req.BillingProfileID}, func(ctx context.Context) error {
 		var err error
@@ -150,6 +162,18 @@ func (h *Handler) billUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		for k, v := range req.setMap() {
 			existing[k] = v
+		}
+		if was, _ := before["status"].(string); pricing.IsIssued(pricing.BillStatus(req.Status)) && !pricing.IsIssued(pricing.BillStatus(was)) {
+			bp, err := h.billing.FindByIDReadOnly(ctx, cmp.Or(req.BillingProfileID, billProfileID(before)))
+			if err != nil {
+				return err
+			}
+			if bp == nil {
+				bp = &billing.BillingProfile{} // it has no settings of its own
+			}
+			if existing["taxRates"], err = taxes.ForProfile(bp, time.Now().UTC()); err != nil {
+				return err
+			}
 		}
 		return h.repo.ReplaceDoc(ctx, billCollection, id, existing)
 	})
@@ -381,11 +405,11 @@ func (h *Handler) billDownload(w http.ResponseWriter, r *http.Request) {
 		bp = &billing.BillingProfile{ID: bill.BillingProfileID}
 	}
 	issuer, _ := h.billing.IssuerInfo(r.Context())
-	var allRates []pricing.TaxRate
-	if h.pricing != nil {
-		allRates, _ = h.pricing.AllTaxRates(r.Context())
+	taxes, err := billing.LoadTaxTable(r.Context(), h.pricing)
+	if httpx.WriteError(w, err) {
+		return
 	}
-	data, filename, err := billing.BillStatementPDF(bill, bp, issuer, billing.InvoiceTaxRates(allRates, bp, bill, time.Now().UTC()))
+	data, filename, err := billing.BillStatementPDF(bill, bp, issuer, taxes.ForBill(bp, bill, time.Now().UTC()))
 	if httpx.WriteError(w, err) {
 		return
 	}

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
-	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
 // invoice.go — the issuer identity printed on bill documents (the billingConfiguration
@@ -95,15 +94,4 @@ func (r *Repo) NextInvoiceNumber(ctx context.Context, now time.Time) (string, er
 		return "", err
 	}
 	return FormatInvoiceNumber(year, seq), nil
-}
-
-// InvoiceTaxRates selects the profile's tax rates for a bill document — the rates in force at the
-// bill's issue instant (sentAt, else now), the same selection settlement applied — so the printed
-// GST equals what was charged.
-func InvoiceTaxRates(all []pricing.TaxRate, bp *BillingProfile, bill *pricing.Bill, now time.Time) []pricing.TaxRate {
-	at := now
-	if bill.SentAt != nil {
-		at = *bill.SentAt
-	}
-	return pricing.SelectTaxRates(all, bp.Country, bp.Company, at)
 }

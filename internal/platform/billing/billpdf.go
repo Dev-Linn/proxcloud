@@ -115,7 +115,7 @@ func issuerBlock(pdf *fpdf.Fpdf, tr func(string) string, iss IssuerInfo) float64
 
 // BillStatementPDF renders the bill document for a billing profile, returning the bytes + the
 // download filename ("<invoiceNumber>.pdf" once numbered, else "Bill-<startDate dd.MM.yyyy>.pdf").
-// `rates` are the profile's tax rates (see InvoiceTaxRates); each prints a tax line named after
+// `rates` are the bill's tax rates (TaxTable.ForBill); each prints a tax line named after
 // the rate with the tax settlement charges, whatever the issuer's GST registration says.
 func BillStatementPDF(bill *pricing.Bill, bp *BillingProfile, iss IssuerInfo, rates []pricing.TaxRate) ([]byte, string, error) {
 	const dash = "—"

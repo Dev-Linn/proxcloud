@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"time"
@@ -117,18 +118,34 @@ func (h *Handler) taxCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(saved))
 }
 
-// taxUpdate loads the tax rate (404 if absent), overwrites name, rateLevels, level, country,
-// startDate, endDate, startDateEnabled, endDateEnabled, accessMode (state is NOT touched), and
-// stores it. Drop the updated keys first so an omitted/null field becomes absent (nulls omitted).
+// taxKeptFields are the fields an update keeps when its body leaves them out: the console's form has no input for
+// them, and saving a name there removed the window. An explicit null clears a date.
+var taxKeptFields = []string{"rateLevels", "startDate", "endDate", "startDateEnabled", "endDateEnabled"}
+
+// taxUpdate loads the tax rate (404 if absent), overwrites name, level, country, accessMode and the taxKeptFields
+// that the body carries (state is NOT touched), and stores it. Drop the updated keys first so an omitted/null
+// field becomes absent (nulls omitted).
 func (h *Handler) taxUpdate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, taxPerm) {
 		return
 	}
 	id := chi.URLParam(r, "id")
 	var req taxRateReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var sent map[string]json.RawMessage
+	body, err := io.ReadAll(r.Body)
+	if err != nil || json.Unmarshal(body, &req) != nil || json.Unmarshal(body, &sent) != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
+	}
+	ud := req.doc()
+	delete(ud, "state") // update never changes state — leave the persisted state untouched.
+	drop := []string{"name", "level", "country", "accessMode"}
+	for _, k := range taxKeptFields {
+		if _, ok := sent[k]; ok {
+			drop = append(drop, k)
+		} else {
+			delete(ud, k)
+		}
 	}
 	existing, err := h.repo.FindDoc(r.Context(), taxCollection, id)
 	if httpx.WriteError(w, err) {
@@ -139,14 +156,10 @@ func (h *Handler) taxUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before := maps.Clone(existing)
-	for _, k := range []string{"name", "rateLevels", "level", "country", "startDate", "endDate", "startDateEnabled", "endDateEnabled", "accessMode"} {
+	for _, k := range drop {
 		delete(existing, k)
 	}
-	ud := req.doc()
-	delete(ud, "state") // update never changes state — leave the persisted state untouched.
-	for k, v := range ud {
-		existing[k] = v
-	}
+	maps.Copy(existing, ud)
 	if err := h.repo.ReplaceDoc(r.Context(), taxCollection, id, existing); httpx.WriteError(w, err) {
 		return
 	}
@@ -156,8 +169,9 @@ func (h *Handler) taxUpdate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(existing))
 }
 
-// taxDelete loads the tax rate (404 if absent): if accessMode==SCOPED and any billingProfile
-// references it (taxConfiguration.taxRuleId == id) → 400; else delete → 202 Accepted (no body).
+// taxDelete loads the tax rate (404 if absent): if any billingProfile pins it (any rate can be pinned, not
+// only a SCOPED one; a rule left on a profile that is taxed automatically is not used) → 400; else delete →
+// 202 Accepted (no body).
 func (h *Handler) taxDelete(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, taxPerm) {
 		return
@@ -171,16 +185,13 @@ func (h *Handler) taxDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.NotFound("Tax rate not found"))
 		return
 	}
-	if mode, _ := existing["accessMode"].(string); mode == "SCOPED" {
-		// Count billing profiles whose taxConfiguration.taxRuleId equals this id.
-		n, err := h.repo.CountBy(r.Context(), "billingProfile", pgdoc.M{"taxConfiguration.taxRuleId": id})
-		if httpx.WriteError(w, err) {
-			return
-		}
-		if n > 0 {
-			httpx.WriteError(w, httpx.BadRequest(fmt.Sprintf("Cannot delete tax rate because it is used in %d billing profiles", n)))
-			return
-		}
+	n, err := h.repo.CountBy(r.Context(), billingProfileCollection, pgdoc.M{"taxConfiguration.taxRuleId": id, "taxConfiguration.disableAutomaticTaxCalculation": true})
+	if httpx.WriteError(w, err) {
+		return
+	}
+	if n > 0 {
+		httpx.WriteError(w, httpx.BadRequest(fmt.Sprintf("Cannot delete tax rate because it is used in %d billing profiles", n)))
+		return
 	}
 	if _, err := h.repo.DeleteDoc(r.Context(), taxCollection, id); httpx.WriteError(w, err) {
 		return

@@ -180,7 +180,12 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	if err != nil {
 		return nil, err
 	}
+	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return nil, err
+	}
 	var amount decimal.Decimal
+	var rates []pricing.TaxRate
 	if req.BillID != "" {
 		// Paying a specific bill: the deposit NET is the bill's unpaid net (product currency), so the
 		// gross computed below is exactly the invoice's unpaid gross. The client-supplied amount is
@@ -199,18 +204,17 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		if !amount.IsPositive() {
 			return nil, httpx.BadRequest("The bill has no unpaid amount.")
 		}
+		rates = taxes.ForBill(profile, bill, now)
 	} else {
+		if rates, err = taxes.ForProfile(profile, now); err != nil {
+			return nil, err
+		}
 		amount = rate.Mul(*req.Amount).Round(2) // scaleHalfUp(rate × requested)
 		if !amount.IsPositive() {
 			return nil, httpx.BadRequest("Amount is required and must be positive.")
 		}
 	}
 
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
-	}
 	// The gross is what the gateway is asked for: rounded to what a charge in the currency can carry
 	// (whole yen, two decimals of a dinar), so the transaction records the amount that is charged.
 	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)

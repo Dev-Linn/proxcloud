@@ -54,8 +54,8 @@ type BillDto struct {
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 }
 
-// ToBillDto builds the client BillDto from (billingProfile, bill). `rates` are the profile's tax
-// rates, `baseCurrency` the billingConfiguration base currency, `x` the FX exchanger
+// ToBillDto builds the client BillDto from (billingProfile, bill). `rates` are the bill's tax
+// rates (TaxTable.ForBill), `baseCurrency` the billingConfiguration base currency, `x` the FX exchanger
 // (same-currency ⇒ identity, no fetch); `now` is the FX-rate instant. The net base is the
 // with-adjustments product-currency net (matches getNetAmountBillProductCurrencyWithAdjustments).
 func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxRate, baseCurrency string, x *pricing.Exchanger, now time.Time) (*BillDto, error) {
@@ -160,9 +160,9 @@ func unpaidGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decim
 }
 
 // PayableAmount is what is left to pay, tax included, on the issued bills among a profile's `bills`: the sum of the
-// amounts ToBillDto shows for them, in the profile's currency (also returned with an error). A bill with nothing left
+// amounts ToBillDto shows for them (each with the bill's own tax rates), in the profile's currency (also returned with an error). A bill with nothing left
 // to pay is not charged and takes nothing off the others. An exchange rate is needed only when something is payable.
-func PayableAmount(profile *BillingProfile, bills []pricing.Bill, rates []pricing.TaxRate, baseCurrency string, x *pricing.Exchanger, now time.Time) (decimal.Decimal, string, error) {
+func PayableAmount(profile *BillingProfile, bills []pricing.Bill, taxes TaxTable, baseCurrency string, x *pricing.Exchanger, now time.Time) (decimal.Decimal, string, error) {
 	currency := profile.Currency
 	if currency == "" {
 		currency = baseCurrency
@@ -177,7 +177,7 @@ func PayableAmount(profile *BillingProfile, bills []pricing.Bill, rates []pricin
 		if err != nil {
 			return decimal.Zero, currency, err
 		}
-		total = total.Add(unpaidGross(b, rates, rate, currency))
+		total = total.Add(unpaidGross(b, taxes.ForBill(profile, b, now), rate, currency))
 	}
 	return total, currency, nil
 }

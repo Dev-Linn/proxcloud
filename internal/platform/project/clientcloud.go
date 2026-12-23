@@ -368,15 +368,9 @@ func (h *Handler) payableAmount(ctx context.Context, bpID string, bills []pricin
 	if bp == nil {
 		return decimal.Zero, "", errors.New("billing profile not found")
 	}
-	var rates []pricing.TaxRate
-	var ratesErr error
-	if h.pricing != nil {
-		var all []pricing.TaxRate
-		all, ratesErr = h.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, now)
-	}
-	amount, currency, err := billing.PayableAmount(bp, bills, rates, baseCcy, pricing.NewExchanger(nil), now)
-	return amount, currency, errors.Join(ratesErr, err)
+	taxes, taxesErr := billing.LoadTaxTable(ctx, h.pricing)
+	amount, currency, err := billing.PayableAmount(bp, bills, taxes, baseCcy, pricing.NewExchanger(nil), now)
+	return amount, currency, errors.Join(taxesErr, err)
 }
 
 // projectLocations handles GET /{projectId}/service/{serviceType}/location: one Location per

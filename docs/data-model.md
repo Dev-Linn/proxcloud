@@ -427,6 +427,7 @@ sub-docs.
 | `projectProvisioningQuota` | object | `{enabled, limit}` project cap |
 | `suspensionConfiguration` | object | auto-suspension policy (balance/due-date) |
 | `pricePlanConfig` | object | `{pricePlanIds[] → pricePlan, includePublicPricePlans}` |
+| `taxConfiguration` | object | `{disableAutomaticTaxCalculation, taxRuleId → taxRate}`; on without a rule = no tax |
 | `activationConstraints` | array | passed activation gates `{source, passedAt}` |
 | `activatedAt` | time | activation time |
 
@@ -447,6 +448,7 @@ Nothing enforces one bill per profile and cycle except that lock.
 | `appliedAccountCredits` | array | `accountCreditId → accountCredit` applications |
 | `appliedPromotionalCredits` | array | `promotionalCreditId → promotionalCredit` |
 | `collectedAmounts` | array | `collectTransactionId → collectTransaction` |
+| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill and on one issued before 0.17 |
 | `dueAt`, `sentAt` | time | lifecycle timestamps (older rows may also carry an unread `lockedAt`) |
 
 ### `accountCredit`

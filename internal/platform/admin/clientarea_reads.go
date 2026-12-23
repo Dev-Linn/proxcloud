@@ -251,13 +251,12 @@ func (h *Handler) billFinancialOverview(ctx context.Context, billDoc pgdoc.M) (p
 	}
 	baseCcy, _ := h.billing.BaseCurrency(ctx)
 	now := time.Now().UTC()
-	var rates []pricing.TaxRate
-	if h.pricing != nil {
-		all, _ := h.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, bp.Country, bp.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, h.pricing)
+	if err != nil {
+		return nil, err
 	}
 	x := pricing.NewExchanger(nil)
-	dto, err := billing.ToBillDto(&bp, &bill, rates, baseCcy, x, now)
+	dto, err := billing.ToBillDto(&bp, &bill, taxes.ForBill(&bp, &bill, now), baseCcy, x, now)
 	if err != nil {
 		return nil, err
 	}

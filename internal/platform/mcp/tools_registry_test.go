@@ -188,7 +188,7 @@ var writeTools = map[string]writeToolClass{
 	"delete_menu_item":                    {destructive: true},
 	"update_message_template":             {destructive: true, idempotent: true}, // deletes messageTitle/messageBody first
 	"create_tax":                          {},
-	"update_tax":                          {destructive: true, idempotent: true}, // deletes 9 keys first
+	"update_tax":                          {destructive: true, idempotent: true}, // removes an omitted country or accessMode
 	"delete_tax":                          {destructive: true},
 	"create_image_category":               {},
 	"update_image_category":               {destructive: true, idempotent: true}, // Upsert of the body doc

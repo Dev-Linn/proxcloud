@@ -183,6 +183,10 @@ func (s *CollectService) CollectAll(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Every charge reads the rates and is passed over when it cannot: say once here that none is made.
+	if _, err := billing.LoadTaxTable(ctx, s.pricing); err != nil {
+		return 0, err
+	}
 	paid := 0
 	for i := range profiles {
 		n, _ := s.CollectBillingProfile(ctx, &profiles[i])
@@ -264,12 +268,11 @@ func (s *CollectService) collectBill(ctx context.Context, profile *billing.Billi
 	// unpaid is in product (base) currency; collect amount is in the profile/invoice currency.
 	unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
 	amount := rate.Mul(unpaid)
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return nil, err
 	}
-	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
+	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), profile.Currency)
 	txn := &pricing.CollectTransaction{
 		BillID:           bill.ID,
 		Currency:         profile.Currency,
@@ -686,10 +689,13 @@ func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProf
 	// Rounded like AddFunds: the credit minted from this amount must not carry a fraction of a cent
 	// the card was never charged for (rate × requested has the rate's decimals).
 	amount = rate.Mul(requested).Round(2)
-	var rates []pricing.TaxRate
-	if s.pricing != nil {
-		all, _ := s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(all, profile.Country, profile.Company, now)
+	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return
+	}
+	rates, err := taxes.ForProfile(profile, now)
+	if err != nil {
+		return
 	}
 	gross = ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 	return

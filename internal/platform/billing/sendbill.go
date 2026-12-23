@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -53,7 +54,7 @@ func (s *BillSendService) SetNotifier(n Notifier) { s.notifier = n }
 func (s *BillSendService) SetBillLink(fn BillLinkFunc) { s.billLink = fn }
 
 // SendAllBills finalizes every profile's OPEN bills whose cycle has ended. Best-effort per profile (a
-// single failure does not abort the run). Returns the number of bills finalized (SENT or PAID).
+// single failure is logged and does not abort the run). Returns the number of bills finalized (SENT or PAID).
 func (s *BillSendService) SendAllBills(ctx context.Context, now time.Time) (int, error) {
 	profiles, err := s.repo.AllBillingProfiles(ctx)
 	if err != nil {
@@ -61,7 +62,10 @@ func (s *BillSendService) SendAllBills(ctx context.Context, now time.Time) (int,
 	}
 	done := 0
 	for i := range profiles {
-		n, _ := s.sendEndedBills(ctx, &profiles[i], now)
+		n, err := s.sendEndedBills(ctx, &profiles[i], now)
+		if err != nil {
+			slog.Error("bills not issued", "billingProfile", profiles[i].ID, "err", err)
+		}
 		done += n
 	}
 	return done, nil
@@ -104,18 +108,18 @@ func (s *BillSendService) sendEndedBills(ctx context.Context, profile *BillingPr
 // The bill is read again inside the lock: a charge landing after the caller's read would otherwise be
 // replaced by that older copy.
 func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile, billID string, now time.Time) (bool, error) {
-	// Read before the lock's transaction: a failed read would abort it, and these tolerate failure.
+	// Read before the lock's transaction: a failed read would abort it, and the base currency tolerates failure.
 	baseCcy, _ := s.repo.BaseCurrency(ctx)
 	x := pricing.NewExchanger(nil)
-	var rates, allRates []pricing.TaxRate
-	if s.pricing != nil {
-		allRates, _ = s.pricing.AllTaxRates(ctx)
-		rates = pricing.SelectTaxRates(allRates, profile.Country, profile.Company, now)
+	taxes, err := LoadTaxTable(ctx, s.pricing)
+	if err != nil {
+		return false, err
 	}
+	var rates []pricing.TaxRate
 	key := "bill_is_paid"
 	var bill *pricing.Bill
 	sent, settled := false, false
-	err := s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
+	err = s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
 		var err error
 		if bill, err = s.repo.BillByID(ctx, billID); err != nil || bill == nil || bill.Status != pricing.BillStatusOpen {
 			return err
@@ -143,8 +147,12 @@ func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile,
 		if profile.Status == StatusSkip {
 			return nil // SKIP profiles' invoices are not sent
 		}
+		if rates, err = taxes.ForProfile(profile, now); err != nil {
+			return err
+		}
 		sent = true
 		bill.InvoiceCurrency = profile.Currency
+		bill.TaxRates = rates
 		pricing.ScaleUpItems(bill)
 		// Rounding the items can leave the discounts a fraction above them; the charge clamps the same
 		// way on every pass. A bill is never issued below zero: that would be credit minted at send.

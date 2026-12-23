@@ -43,7 +43,8 @@ the projects whose usage it pays for. Key fields:
   still passed over by the charge so its time is written off (see *What is rated, and what is not*).
 - **`currency`** — the profile's invoice currency (defaults to the platform base
   currency at create time).
-- **`company` / `taxPayer` / `country` / `vatCode`** — drive tax-rate selection.
+- **`company` / `country`** — drive tax-rate selection, unless **`taxConfiguration`**
+  (`TaxConfiguration`: `disableAutomaticTaxCalculation` + `taxRuleId`) says no tax or pins a rate.
 - **`pricePlanConfig`** (`PricePlanConfiguration`: `pricePlanIds` + `includePublicPricePlans`)
   — which price plans apply to this profile.
 - **`overwriteSuspension` / `suspensionConfiguration`** — per-profile dunning
@@ -166,6 +167,17 @@ filters on those resolve) and `createdAt` (drives mid-month proration) — see
 `*Enabled` flags). `SelectTaxRates` picks the country-matching, in-window,
 audience-matching, non-`SCOPED` rates for a profile — falling back to
 country-less (global) rates when none match.
+
+`billing.TaxTable` (`taxrates.go`) is the only caller of it, and every amount with tax goes
+through `TaxTable`: bill DTOs, `PayableAmount`, PDFs, mails, card charges, deposits, credit
+settlement, recorded payments and orders. `ForProfile` applies the profile's
+`taxConfiguration`: no tax, or the pinned rate alone; a pinned rate that is deleted or outside
+its window falls back to the automatic selection, and is an error (`ErrTaxRuleUnresolved`, 409)
+when that selects nothing: the bill is not issued, the deposit or order is refused. `ForBill`
+uses `ForProfile` for an open bill, and shows it without tax while the rule is unresolved. The
+send stores the rates on the bill (`bill.taxRates`, an empty list for no tax), and an issued bill
+keeps them. A bill issued before they were stored gets the automatic selection at its `sentAt`.
+Rates that cannot be read are an error: nothing is issued or charged.
 
 The **base (product) currency** is `billingConfiguration.baseCurrency`
 (`Repo.BaseCurrency`). A profile's own `currency` is its invoice currency. Bills
@@ -1539,7 +1551,8 @@ consume. Permissions are noted per area.
   `admin:savings_plan:*`) — CRUD; contract create mirrors the client validation
   (available plan, no duplicate ACTIVE, schedule/discount-tier resolution).
 - **Tax** (`tax.go`, perm `admin:tax:manage`) — create/update/delete; delete
-  guards a `SCOPED` rate referenced by any profile's `taxConfiguration.taxRuleId`.
+  guards a rate that any profile is pinned to (`taxConfiguration`); update keeps the
+  window fields and `rateLevels` that the body leaves out.
 - **Transaction** (`transaction.go`, perm `admin:transaction:read`, read-only) —
   merged collect + account-credit transaction lists per profile and platform-wide;
   `.../download/{id}` streams a receipt PDF.
