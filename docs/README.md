@@ -27,6 +27,8 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
   first customer workloads on v0.13.0, chapter by chapter, with the times of our site.
 - [onboarding-with-an-agent.md](onboarding-with-an-agent.md) — the same path driven by an
   agent: who does what, secrets, the API calls and MCP tools, the checks, a starting prompt.
+  The agent skill [proxcloud-setup](agent-skills/proxcloud-setup/SKILL.md) says how the agent
+  runs the conversation with the operator around it.
 - [install.md](install.md) — the one-shot installer: `make install`, its stages, options
   and day-2 commands.
 - [development.md](development.md) — prerequisites, build, run the full stack with
