@@ -2104,6 +2104,16 @@ func (x *acq) register(ctx context.Context) error {
 		items = append(items, StageItem{ID: "sandbox-provider", State: "done", Message: "The sandbox provider is registered DISABLED, or kept as it was. It goes live on its page under Cloud providers, " +
 			"once the provider sync has fenced the sandbox machines and the release gates hold."})
 	}
+	// The install makes the CSI gateway's Proxmox token, so that the first tenant cluster has block volumes. Once a run
+	// has succeeded it only reports: from then on the token is the operator's, on the provider's page.
+	if x.r.BlockVolumes != nil {
+		it := StageItem{ID: "block-volumes", State: "done"}
+		note, err := x.r.BlockVolumes(ctx, x.in.ServiceID, !x.in.Installed())
+		if it.Message = note; err != nil {
+			it.State, it.Message = "warn", err.Error()
+		}
+		items = append(items, it)
+	}
 	choice, applied := x.in.Spec.Tenants.AttachChoice(), x.in.Status.TenantsAttach
 	actor := x.run.RequestedBy
 	if actor == "" {

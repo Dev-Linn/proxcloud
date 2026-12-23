@@ -453,6 +453,9 @@ type fakeAPI struct {
 	deleted    []string
 	deleteErr  map[string]error             // name → what DeleteCR answers for that object alone
 	annotated  map[string]map[string]string // ns/name → annotations
+
+	beforeApply func() // runs once, when an Application apply arrives
+	getAppErr   error  // an Application cannot be read
 }
 
 func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
@@ -574,6 +577,19 @@ func (f *fakeAPI) DeleteSecret(_ context.Context, ns, name string) error {
 func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error {
 	meta := app["metadata"].(map[string]any)
 	key := meta["namespace"].(string) + "/" + meta["name"].(string)
+	if then := f.beforeApply; then != nil {
+		f.beforeApply = nil
+		then()
+	}
+	// As the API server: an apply with a uid never creates, and one without it does, giving the object its uid.
+	if f.apps[key] == nil {
+		if meta["uid"] != nil {
+			return &kamajik8s.APIError{Status: 409, Message: "uid mismatch: no existing object was found"}
+		}
+		meta["uid"] = "uid-" + key
+	} else if at := dig(f.apps[key], "metadata", "deletionTimestamp"); at != nil { // an apply does not end a delete
+		meta["deletionTimestamp"] = at
+	}
 	// Same-field-manager SSA: the applied object REPLACES the manager's owned field set — a
 	// field absent from the patch is an ownership retraction and gets REMOVED. The earlier
 	// "merge only spec.source" approximation here hid exactly the prod 422 (a partial
@@ -581,8 +597,11 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	f.apps[key] = app
 	return nil
 }
-func (f *fakeAPI) GetApplication(_ context.Context, ns, name string) (map[string]any, error) {
-	return f.apps[ns+"/"+name], nil
+func (f *fakeAPI) GetApplication(ctx context.Context, ns, name string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.apps[ns+"/"+name], f.getAppErr
 }
 
 // matchSelector applies a "k=v[,k2=v2…]" label selector against metadata.labels.

@@ -15,6 +15,7 @@ After a change to the chart's realm or seed templates, regenerate the committed 
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import stat
@@ -128,19 +129,32 @@ class Install:
         self.log = Path(tmp.name) / "docker.log"
         self.bin = Path(tmp.name) / "bin"
         self.bin.mkdir()
-        for name, body in (("docker", FAKE_DOCKER), ("curl", "#!/bin/sh\nprintf 200\n")):
+        for name, body in (("docker", FAKE_DOCKER), ("curl", "#!/bin/sh\nprintf 200\n"), ("ip", FAKE_IP)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
 
-    def run(self, *args, env=None):
-        """Run the script without a terminal. PROXCLOUD_* and CF_* of the caller never leak in."""
+    def run(self, *args, env=None, typed=None):
+        """Run the script without a terminal, or on one with typed as the answers. PROXCLOUD_* and CF_* of the caller
+        never leak in, and neither does this machine's own address: `ip` is always the stub (FAKE_IP)."""
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("PROXCLOUD_", "CF_", "COMPOSE_"))}
+        stub = self.bin / "only-ip"
+        stub.mkdir(exist_ok=True)
+        shutil.copy(self.bin / "ip", stub / "ip")
+        clean["PATH"] = "%s:%s" % (stub, clean["PATH"])
         clean.update(env or {})
-        return subprocess.run(["bash", str(self.dir / SCRIPT), *args], env=clean, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60)
+        command = ["bash", str(self.dir / SCRIPT), *args]
+        if typed is None:
+            return subprocess.run(command, env=clean, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        master, slave = pty.openpty()
+        try:
+            os.write(master, typed.encode())
+            return subprocess.run(command, env=clean, stdin=slave, capture_output=True, text=True, timeout=60)
+        finally:
+            os.close(master)
+            os.close(slave)
 
-    def install(self, *args, env=None):
-        return self.run("install", "--dry-run", "--project-name", "pc-compose-test", *args, env=env)
+    def install(self, *args, env=None, typed=None):
+        return self.run("install", "--dry-run", "--project-name", "pc-compose-test", *args, env=env, typed=typed)
 
     def adopt(self):
         """Make the last dry run's preview the install's .env, as the real run would have written it."""
@@ -167,6 +181,16 @@ case "$*" in
   inspect*Health*) echo healthy ;;
   inspect*) echo exited:0 ;;
   *" exec -T keycloak "*) cat > /dev/null; echo created ;;
+esac
+"""
+
+# This host's addresses are FAKE_ADDRESSES (192.0.2.7 without it), and it sends from FAKE_SOURCE (without it there is no
+# route, and `ip route get` exits 2 as the real one does).
+FAKE_IP = r"""#!/bin/sh
+case "$*" in
+  "-4 route get"*) [ -n "${FAKE_SOURCE-}" ] || { echo "RTNETLINK answers: Network is unreachable" >&2; exit 2; }
+    echo "192.0.2.1 via 192.0.2.254 dev eth0 src $FAKE_SOURCE uid 0" ;;
+  *"addr show"*) for a in ${FAKE_ADDRESSES-192.0.2.7}; do echo "2: eth0    inet $a/24 brd 192.0.2.255 scope global eth0"; done ;;
 esac
 """
 
@@ -845,6 +869,81 @@ class ScriptDryRunTests(unittest.TestCase):
             refused = install.run(command, "--cluster-gateway", "192.0.2.7", "--dry-run")
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn("%s does not take --cluster-gateway" % command, refused.stderr)
+
+    MANAGED = (*BASE, "--tls", "internal", *GATEWAY, "--managed-services")
+    COMMAND = "./proxcloud-up.sh install --cluster-gateway <address>"
+
+    def gateway(self, install):
+        return read_env(install.dir).get("CLUSTER_GATEWAY_ADDRESS")
+
+    def test_turning_managed_services_on_takes_a_private_address_without_a_terminal(self):
+        install = Install(self)
+        result = install.install(*self.MANAGED, env={"FAKE_SOURCE": "10.20.0.5"})
+        self.assertEqual((result.returncode, self.gateway(install)), (0, "10.20.0.5"), result.stderr)
+        self.assertIn("goes on 10.20.0.5:8444, this host's own address (--no-cluster-gateway leaves it off", result.stdout)
+        self.assertIn("a host firewall such as ufw may not cover it", result.stdout)
+        # Never a public address, and nothing to guess from: said, with the command, and the install goes on.
+        for source in ("203.0.113.9", "172.32.0.1", "100.64.0.9", ""):
+            with self.subTest(source=source):
+                install = Install(self)
+                result = install.install(*self.MANAGED, env={"FAKE_SOURCE": source})
+                self.assertEqual((result.returncode, self.gateway(install)), (0, None), result.stderr)
+                self.assertIn("(%s) is not a private one" % (source or "not found"), result.stderr)
+                self.assertIn(self.COMMAND, result.stderr)
+        # Said no, named one, or a release that has no gateway: nothing is chosen.
+        for args, want in ((("--no-cluster-gateway",), None), (("--cluster-gateway", "10.20.0.6"), "10.20.0.6"), (("--version", "v0.10.2"), None)):
+            with self.subTest(args=args):
+                install = Install(self)
+                result = install.install(*self.MANAGED, *args, env={"FAKE_SOURCE": "10.20.0.5"})
+                self.assertEqual((result.returncode, self.gateway(install)), (0, want), result.stderr)
+                self.assertNotIn("this host's own address", result.stdout + result.stderr)
+        # Without managed services nobody is asked and nothing is chosen.
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal", *GATEWAY, env={"FAKE_SOURCE": "10.20.0.5"}).returncode, 0)
+        self.assertIsNone(self.gateway(install))
+
+    def test_a_managed_site_without_a_gateway_keeps_its_choice(self):
+        install = Install(self)
+        self.assertEqual(install.install(*self.MANAGED, "--no-cluster-gateway").returncode, 0)
+        install.adopt()
+        for args in ((), ("--managed-services",)):
+            again = install.install(*BASE, "--tls", "internal", *GATEWAY, *args, env={"FAKE_SOURCE": "10.20.0.5"})
+            self.assertEqual((again.returncode, self.gateway(install)), (0, None), again.stderr)
+            self.assertEqual(len([line for line in (again.stdout + again.stderr).splitlines() if self.COMMAND in line]), 1)
+        upgrade = install.run("upgrade", "v0.12.0", "--dry-run")
+        self.assertEqual((upgrade.returncode, self.gateway(install)), (0, None), upgrade.stderr)
+        self.assertEqual(len([line for line in upgrade.stdout.splitlines() if self.COMMAND in line]), 1)
+
+    def test_turning_managed_services_on_asks_for_the_gateway_on_a_terminal(self):
+        for typed, source, want in (("\n", "10.20.0.5", "10.20.0.5"), ("10.20.0.6\n", "10.20.0.5", "10.20.0.6"),
+                                    ("none\n", "10.20.0.5", None), ("\n", "203.0.113.9", None), ("gw\n10.20.0.6\n", "", "10.20.0.6")):
+            with self.subTest(typed=typed, source=source):
+                install = Install(self)
+                result = install.install(*self.MANAGED, env={"FAKE_SOURCE": source}, typed=typed)
+                self.assertEqual((result.returncode, self.gateway(install)), (0, want), result.stderr)
+                self.assertIn("Docker publishes the port to everyone who", result.stderr)
+                self.assertNotIn("203.0.113.9", result.stderr)
+                self.assertEqual(self.COMMAND in result.stderr, want is None)
+
+    def test_a_new_gateway_address_must_be_this_hosts(self):
+        args = ("install", "--project-name", "pc-compose-test", *BASE, "--tls", "internal", *GATEWAY)
+        install = Install(self)
+        result = install.real(*args, "--cluster-gateway", "10.20.0.5", env={"FAKE_ADDRESSES": "192.0.2.7 10.20.0.50"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--cluster-gateway 10.20.0.5 is not an address of this host (it has: 192.0.2.7 10.20.0.50)", result.stderr)
+        self.assertFalse((install.dir / ".env").exists())
+        self.assertFalse([call for call in install.calls() if " up " in call])
+
+    def test_moving_or_dropping_the_gateway_warns_about_the_clusters(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal", *GATEWAY, "--cluster-gateway", "10.20.0.5").returncode, 0)
+        install.adopt()
+        warning = "the clusters made so far keep calling https://10.20.0.5:8444"
+        for args, warned in ((("--cluster-gateway", "10.20.0.6"), True), (("--no-cluster-gateway",), True), ((), False), (("--cluster-gateway", "10.20.0.5"), False)):
+            with self.subTest(args=args):
+                result = install.install(*BASE, "--tls", "internal", *GATEWAY, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(warning in result.stderr, warned)
 
     def test_rerun_keeps_secrets_and_applies_changed_settings(self):
         install = Install(self)

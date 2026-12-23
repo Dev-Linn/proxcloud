@@ -30,6 +30,7 @@ import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
 import { parseSNATSources, SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
+import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
 import {
   KamajiProviderForm,
   kamajiConfigBlocks,
@@ -158,7 +159,7 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
     })
   }
   return (
-    <>
+    <div className="grid grid-cols-1 gap-6">
     <Card>
       <CardHeader>
         <CardTitle className="text-eyebrow">Managed Kubernetes (Kamaji) connection</CardTitle>
@@ -178,8 +179,9 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
         </div>
       </CardContent>
     </Card>
+    <BlockVolumesCard id={id} />
     <KamajiClustersCard id={id} />
-    </>
+    </div>
   )
 }
 
@@ -398,6 +400,7 @@ function KamajiClustersCard({ id }: { id: string }) {
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
   const [lbOf, setLbOf] = useState<KamajiCluster | null>(null)
+  const [blockOf, setBlockOf] = useState<KamajiCluster | null>(null)
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] })
 
   const bumpOne = useMutation({
@@ -457,14 +460,15 @@ function KamajiClustersCard({ id }: { id: string }) {
               <TableHead>Project</TableHead>
               <TableHead>Chart version</TableHead>
               <TableHead>Load balancer</TableHead>
+              <TableHead>Storage</TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
           <TableBody>
             {q.isLoading ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground">Loading…</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">Loading…</TableCell></TableRow>
             ) : clusters.length === 0 ? (
-              <TableRow><TableCell colSpan={5} className="text-center text-sm text-muted-foreground">No managed clusters.</TableCell></TableRow>
+              <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">No managed clusters.</TableCell></TableRow>
             ) : (
               clusters.map((c) => (
                 <TableRow key={c.id}>
@@ -480,6 +484,12 @@ function KamajiClustersCard({ id }: { id: string }) {
                   <TableCell className="text-sm">
                     {LB_MODES[c.loadBalancer ?? ""] ?? c.loadBalancer}
                     {c.lbControllerBehind ? <span className="ml-2 text-xs text-warning-text" data-testid="lb-controller-behind">controller image behind</span> : null}
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    <ClusterStorageCell c={c} />
+                    {c.blockVolumes === "" ? (
+                      <Button size="sm" variant="outline" className="mt-1" aria-label={`Enable block volumes on ${c.name || c.id}`} onClick={() => setBlockOf(c)}>Enable block volumes</Button>
+                    ) : null}
                   </TableCell>
                   <TableCell className="space-x-2 text-right">
                     <Button size="sm" variant="ghost" onClick={() => setMachinesOf(c)}>Machines</Button>
@@ -508,11 +518,12 @@ function KamajiClustersCard({ id }: { id: string }) {
       {machinesOf && <ClusterMachinesDialog serviceId={id} cluster={machinesOf} onClose={() => setMachinesOf(null)} />}
       {firewallOf && <WorkerFirewallDialog serviceId={id} cluster={firewallOf} onClose={() => setFirewallOf(null)} />}
       {lbOf && <ClusterLoadBalancerDialog serviceId={id} cluster={lbOf} pin={pin} onClose={() => setLbOf(null)} onChanged={invalidate} />}
+      {blockOf && <EnableBlockVolumesDialog serviceId={id} cluster={blockOf} onClose={() => setBlockOf(null)} onChanged={invalidate} />}
     </Card>
   )
 }
 
-type KamajiCluster = { id: string; name?: string; projectId?: string; chartVersion?: string; loadBalancer?: string; lbControllerBehind?: boolean }
+type KamajiCluster = { id: string; name?: string; projectId?: string; chartVersion?: string; loadBalancer?: string; lbControllerBehind?: boolean } & ClusterStorage
 // A cluster's load balancer mode, read off its values: which Services of type LoadBalancer get the product balancer.
 const LB_MODES: Record<string, string> = { "": "MetalLB only", default: "Default", "class-only": "Class only" }
 
@@ -965,6 +976,7 @@ function ConnectionTab({ id, provider }: TabProps) {
     return (
       <div className="grid gap-6">
         <ProxmoxConnectionTab id={id} provider={provider} />
+        <BlockVolumesCard id={id} />
         <ProxmoxConfigCard id={id} provider={provider} />
       </div>
     )

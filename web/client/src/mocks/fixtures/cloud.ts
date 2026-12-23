@@ -296,6 +296,8 @@ export function seedCloudResources(): CloudResource[] {
         group("edge", 1, 0, { code: "not_joined", since: minutesAgo(4), machines: 1, attention: false }),
       ],
     }),
+    // Made before the site had block volumes: a NAS share is its only storage, and its default class.
+    k8s("pc-c-nas", "media", { status: "READY", storage_classes: [], rwx: true, node_groups: [group("workers", 1, 1)] }),
     k8s("pc-c-nocp", "sandbox", {
       status: "PROGRESSING", endpoint: undefined, cp_status: "Provisioning", created_at: minutesAgo(25),
       attention: { code: "control_plane_stalled", since: minutesAgo(25) },

@@ -50,11 +50,14 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
   --managed-services           let the operator console provision managed Kubernetes and databases
                                on Proxmox (the platform job); off by default. Implies --template-updates
                                (the job imports the node images). Needs ProxCloud v0.8.0 or later,
-                               or a dev-<sha> build
+                               or a dev-<sha> build. When it is turned on and no gateway address is set,
+                               install asks for one (--cluster-gateway); without a terminal it takes this
+                               host's own address if that is private
   --cluster-gateway <address>  serve the gateway of the managed clusters' controllers (block volumes and load
                                balancers) on <address>:8444, an IPv4 address of this host the platform
                                cluster's nodes reach; published there only, with a certificate the API makes
-                               itself. Off by default. Needs ProxCloud v0.11.0 or later, or a dev-<sha> build
+                               itself. Off unless managed services are turned on (above). Needs ProxCloud
+                               v0.11.0 or later, or a dev-<sha> build
   --no-template-updates, --no-scheduler, --no-managed-services, --no-cluster-gateway,
   --no-acme-dns-disable-ans-checks
                                turn one off again. Without its flag an option keeps the value in .env
@@ -63,7 +66,8 @@ Common:
   --yes        answer yes to confirmations (uninstall)
   --purge      uninstall only: also delete the volumes (database, Keycloak, certificates)
   --dry-run    print the docker commands and write what .env would become to .env.dry-run;
-               runs nothing, checks no host state, leaves .env and the install untouched
+               runs nothing, checks no host state (it reads this host's own address, no more),
+               leaves .env and the install untouched
   -h, --help
 
 Environment, same meaning as the flags: PROXCLOUD_DOMAIN, PROXCLOUD_APP_HOST, PROXCLOUD_ADMIN_HOST,
@@ -170,10 +174,67 @@ check_managed_release() { # VERSION
 # The gateway listener of the clusters' controllers, with a certificate the API makes itself (PROXCLOUD_CSI_GATEWAY_SELF_SIGNED),
 # arrives in v0.11.0: an older API ignores the switch and fails to start without the certificate files. A dev build is
 # allowed, as for managed services.
+has_cluster_gateway() { # VERSION
+  is_dev_version "$1" || [ "$(printf '%s\n' v0.11.0 "${1%%-*}" | sort -V | head -n 1)" = v0.11.0 ]
+}
 check_cluster_gateway_release() { # VERSION
-  ! is_dev_version "$1" || return 0
-  [ "$(printf '%s\n' v0.11.0 "${1%%-*}" | sort -V | head -n 1)" = v0.11.0 ] \
+  has_cluster_gateway "$1" \
     || die "--cluster-gateway needs ProxCloud v0.11.0 or later: the API of $1 cannot make its gateway certificate. Use a later release, or install --no-cluster-gateway"
+}
+
+GATEWAY_COMMAND="./proxcloud-up.sh install --cluster-gateway <address>"
+
+# The address this host sends from: the kernel's route look-up, which sends nothing. Empty without ip or a route.
+own_address() {
+  command -v ip >/dev/null || return 0
+  ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true # no route: ip exits 2
+}
+is_private_ipv4() { is_ipv4 "$1" && [[ "$1" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; }
+
+# Managed services are being turned on and nobody said a word about the gateway: tenant Kubernetes clusters have no
+# block volumes without it, so ask for its address, or without a terminal take this host's own. Docker publishes the
+# port to everyone who can reach the address, so a public address is never taken unasked. Sets CLUSTER_GATEWAY.
+choose_cluster_gateway() {
+  local own answer why=""
+  own="$(own_address)"
+  if [ -t 0 ]; then
+    is_private_ipv4 "$own" || own=""
+    cat >&2 <<EOF
+Tenant Kubernetes clusters get block volumes through a gateway of this portal. The API serves it on port 8444 of one
+address of this host, which the nodes of the platform cluster must reach. Docker publishes the port to everyone who
+can reach that address, and a host firewall such as ufw may not cover published ports: use an internal address.
+EOF
+    while :; do
+      answer="$(ask "Address of the gateway on this host, or none" "${own:-none}")"
+      [ -n "$answer" ] || answer=none # the end of the input
+      if [ "$answer" = none ] || is_ipv4 "$answer"; then break; fi
+      echo "'$answer' is not an IPv4 address" >&2
+    done
+    [ "$answer" = none ] || CLUSTER_GATEWAY="$answer"
+    [ -n "$CLUSTER_GATEWAY" ] || warn "no gateway: tenant Kubernetes clusters get no block volumes. To turn it on later: $GATEWAY_COMMAND"
+    return 0
+  fi
+  if ! is_private_ipv4 "$own"; then
+    why="this host's own address (${own:-not found}) is not a private one, so it was not taken unasked"
+  elif [ "$DRY_RUN" = 0 ] && port_in_use 8444 "$own"; then
+    why="port 8444 is in use on $own"
+  fi
+  if [ -n "$why" ]; then
+    warn "no gateway: $why. Tenant Kubernetes clusters get no block volumes until it is on: $GATEWAY_COMMAND"
+    return 0
+  fi
+  CLUSTER_GATEWAY="$own"
+  echo "The gateway of the tenant clusters' controllers goes on $own:8444, this host's own address (--no-cluster-gateway leaves it off, --cluster-gateway chooses another)."
+}
+
+# Docker cannot publish on an address the host does not have, and the API would not start: said before anything is
+# written. Without ip the check is Docker's.
+check_own_address() { # ADDRESS
+  local have
+  command -v ip >/dev/null || return 0
+  have="$(ip -4 -o addr show 2>/dev/null | sed -n 's/.* inet \([0-9.]*\).*/\1/p' || true)"
+  [ -z "$have" ] || grep -qxF "$1" <<< "$have" \
+    || die "--cluster-gateway $1 is not an address of this host (it has: $(tr '\n' ' ' <<< "$have" | sed 's/ $//')). Give the one the platform cluster's nodes reach"
 }
 
 # ---- TLS mode internal ----
@@ -284,8 +345,9 @@ preflight() {
   fi
 }
 
-# ponytail: probes 127.0.0.1 only; a listener bound to one other address shows up as Docker's own bind error.
-port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# ponytail: probes 127.0.0.1 unless told otherwise; a listener bound to one other address shows up as Docker's own
+# bind error.
+port_in_use() { (exec 3<>"/dev/tcp/${2:-127.0.0.1}/$1") 2>/dev/null; } # PORT [ADDRESS]
 
 # Never take over what something else owns. The development stack (docker-compose.yml in the
 # repository root) has the same service and volume names, and its project is named after the
@@ -448,6 +510,7 @@ create_operator() {
 
 cmd_install() {
   local domain missing="" key value previous_project previous_version recorded_operator token="" operator_email
+  local previous_gateway
 
   # Nothing is written before every input is validated and guard_project has passed: a run that
   # stops early leaves no .env behind.
@@ -489,7 +552,8 @@ cmd_install() {
   SCHEDULER="$(first "$F_SCHEDULER" "$(env_get JOBS_SCHEDULER_ENABLED)" false)"
   MANAGED="$(first "$F_MANAGED" "$(env_get PLATFORM_ENABLED)" false)"
   # The gateway: an address sets it, --no-cluster-gateway ("off") clears it, nothing keeps .env's.
-  CLUSTER_GATEWAY="$(first "$F_CLUSTER_GATEWAY" "$(env_get CLUSTER_GATEWAY_ADDRESS)")"
+  previous_gateway="$(env_get CLUSTER_GATEWAY_ADDRESS)"
+  CLUSTER_GATEWAY="$(first "$F_CLUSTER_GATEWAY" "$previous_gateway")"
   [ "$CLUSTER_GATEWAY" != off ] || CLUSTER_GATEWAY=""
   NO_ANS_CHECKS="$(first "$F_NO_ANS_CHECKS" "$(env_get ACME_DNS_DISABLE_ANS_CHECKS)" false)"
 
@@ -548,10 +612,21 @@ cmd_install() {
     [ "$F_TEMPLATE_UPDATES" != false ] \
       || die "managed services need template updates (the platform job imports the node images): pass --no-managed-services as well, or drop --no-template-updates"
     TEMPLATE_UPDATES=true
+    # Only when this run turns them on: a site that runs without a gateway keeps its choice.
+    if [ -z "$CLUSTER_GATEWAY" ] && [ -z "$F_CLUSTER_GATEWAY" ] && [ "$(env_get PLATFORM_ENABLED)" != true ] \
+      && has_cluster_gateway "$VERSION"; then
+      choose_cluster_gateway
+    fi
   fi
   if [ -n "$CLUSTER_GATEWAY" ]; then
     is_ipv4 "$CLUSTER_GATEWAY" || die "invalid --cluster-gateway '$CLUSTER_GATEWAY' (an IPv4 address of this host, for example 10.20.0.5)"
     check_cluster_gateway_release "$VERSION"
+    if [ "$DRY_RUN" = 0 ] && [ "$CLUSTER_GATEWAY" != "$previous_gateway" ]; then
+      check_own_address "$CLUSTER_GATEWAY"
+    fi
+  fi
+  if [ -n "$previous_gateway" ] && [ "$CLUSTER_GATEWAY" != "$previous_gateway" ]; then
+    warn "the clusters made so far keep calling https://$previous_gateway:8444, where nothing answers after this run: their volumes stay mounted, but attach, detach and delete stop${CLUSTER_GATEWAY:+ until the gateway Secret of each cluster names the new address} (docs/managed-k8s.md, \"When the gateway's address changes\")"
   fi
   # An install that completed (its operator exists) changes release with "upgrade": backup, then pull.
   if [ -n "$recorded_operator" ] && [ -n "$previous_version" ] && [ "$VERSION" != "$previous_version" ]; then
@@ -693,7 +768,10 @@ EOF
     echo "  Managed services  off (--managed-services turns them on)"
   fi
   if [ -n "$CLUSTER_GATEWAY" ]; then
-    echo "  Cluster gateway   on: https://$CLUSTER_GATEWAY:8444 for the platform cluster's nodes (--no-cluster-gateway turns it off)"
+    echo "  Cluster gateway   on: https://$CLUSTER_GATEWAY:8444 for the platform cluster's nodes (--no-cluster-gateway turns it off)."
+    echo "                    Everyone who can reach that address can reach the port; a host firewall such as ufw may not cover it."
+  elif [ "$MANAGED" = true ]; then
+    echo "  Cluster gateway   off: tenant Kubernetes clusters get no block volumes ($GATEWAY_COMMAND turns it on)"
   else
     echo "  Cluster gateway   off (--cluster-gateway <address> turns it on)"
   fi
@@ -759,6 +837,9 @@ cmd_upgrade() {
   env_set PROXCLOUD_VERSION "$version"
   bring_up
   echo "ProxCloud is now $version."
+  if [ "$(env_get PLATFORM_ENABLED)" = true ] && [ -z "$(env_get CLUSTER_GATEWAY_ADDRESS)" ]; then
+    echo "The cluster gateway is off, as before: tenant Kubernetes clusters get no block volumes ($GATEWAY_COMMAND turns it on)."
+  fi
 }
 
 cmd_status() {

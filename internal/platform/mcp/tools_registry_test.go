@@ -265,6 +265,8 @@ var writeTools = map[string]writeToolClass{
 	"delete_function":                {destructive: true},
 	"rollback_function":              {},
 	"function_action":                {},
+
+	"enable_kubernetes_block_volumes": {},
 }
 
 // TestWriteToolsAreClassified holds the destructive-hint rule by handler behaviour: every write

@@ -37,6 +37,8 @@ func (f *fakeStore) server() *httptest.Server {
 		defer f.mu.Unlock()
 		p := r.URL.Path
 		switch {
+		case strings.HasSuffix(p, "/access/permissions"):
+			fmt.Fprintf(w, `{"data":{%q:{"Datastore.Allocate":1}}}`, r.URL.Query().Get("path"))
 		case r.Method == "GET" && strings.HasSuffix(p, "/content"):
 			store := strings.Split(p, "/")[6]
 			list := []map[string]any{}

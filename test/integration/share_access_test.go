@@ -69,7 +69,7 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 			case "auth.login_ex":
 				result = map[string]any{"response_type": "SUCCESS"}
 			case "pool.dataset.query":
-				result = []any{map[string]any{"id": dataset, "user_properties": map[string]any{
+				result = []any{map[string]any{"id": dataset, "available": map[string]any{"rawvalue": "1099511627776"}, "user_properties": map[string]any{
 					"proxcloud:project": map[string]any{"rawvalue": projectID}, "proxcloud:protocol": map[string]any{"rawvalue": "NFS"},
 				}}}
 			case "sharing.nfs.query":
@@ -78,6 +78,8 @@ func (n *exportNAS) serve(t *testing.T, projectID string) string {
 					row["maproot_user"] = n.maproot
 				}
 				result = []any{row}
+			case "sharing.nfs.create":
+				result = map[string]any{"id": 11}
 			case "filesystem.setperm":
 				n.setperms++
 				result = 7

@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK, errMsg, setupStatusQuery } from "@/pages/setup/common"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
 import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { BlockVolumeProviders, useBlockVolumes } from "@/pages/system/BlockVolumes"
 import { KubernetesVersion } from "./Tenants"
 
 const POLL_MS = 3000
@@ -93,9 +94,14 @@ function Disabled() {
         also turns on template updates, which managed services need to import their two images:
       </p>
       <CopyBlock text={INSTALL_SWITCH} label="install command" />
+      <p className="text-sm">
+        It asks for the <strong>gateway address</strong>: an address of that host which the platform's nodes reach. Tenant Kubernetes
+        clusters get their block volumes through it. The answer <code>none</code> leaves them off, and you can turn them on later.
+      </p>
       <p className="text-sm text-muted-foreground">
         On another kind of install, set <code>PROXCLOUD_PLATFORM_ENABLED=true</code> and{" "}
-        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it.
+        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it. For block volumes with Helm, also turn
+        on <code>api.csiGateway</code>.
       </p>
       <Link to="/docs/platform-admin/managed-services" className={LINK}>What managed services add and what they need</Link>
     </Section>
@@ -468,6 +474,7 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
   const days = expires ? Math.floor((new Date(expires).getTime() - Date.now()) / 86_400_000) : undefined
   const vmid = installation.status.seed?.vmid
   const choice = installation.spec.tenants?.attach ?? "none"
+  const blockVolumes = useBlockVolumes(p?.kubernetes).data
   return (
     <Section
       title={`Managed services “${installation.name}”`}
@@ -611,11 +618,19 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
           <li>Add price rules for clusters and databases: usage that matches no rule is billed as zero.</li>
         </ol>
       </div>
+      {blockVolumes && !blockVolumes.available ? (
+        <Alert>
+          <AlertTitle>Tenant Kubernetes clusters get no block volumes</AlertTitle>
+          <AlertDescription>
+            <p>{blockVolumes.message}</p>
+            <BlockVolumeProviders state={blockVolumes} />
+          </AlertDescription>
+        </Alert>
+      ) : null}
       <Alert>
         <AlertTitle>What this release does not do</AlertTitle>
         <AlertDescription>
           <ul className="list-disc pl-5">
-            <li>Tenant Kubernetes clusters get no block volumes on a one-host install.</li>
             <li>Tenant databases are not backed up.</li>
             <li>One shared cluster only: separate clusters for Kubernetes and databases come later.</li>
           </ul>

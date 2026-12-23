@@ -72,6 +72,25 @@ With it, inbound traffic to a node is dropped unless a rule of that group allows
 
 A cluster page without that line has no firewall around its nodes: every port of a node is reachable from your project's own networks, and from nowhere else.
 
+## Storage
+
+The cluster page says what a PersistentVolumeClaim can use:
+
+- **Block volumes.** `StorageClass std (ReadWriteOnce)`, for example: a claim gets a disk of its own, which one node uses at a time. There is one class for each kind of block storage your operator offers, and one of them is the default for claims that name no class. Each volume appears in your project and is billed like any other volume until its claim is deleted.
+- **ReadWriteMany from a NAS share.** The class `shared-file`: many nodes can use one volume at the same time.
+
+Where a location has no block volumes, or none for some Kubernetes versions, the create form says so before you create a cluster. A claim then stays Pending unless the cluster has another StorageClass. Only your operator can change that.
+
+### Turn on block volumes
+
+A cluster made before its location had block volumes does not get them by itself. Its page then has **Turn on block volumes**:
+
+- If the cluster has a default StorageClass already, the console asks a second time, because a block class becomes the default. Existing volumes stay as they are. A later claim that names no class gets a block volume, and one that asks for ReadWriteMany then stays Pending: name the class `shared-file` in it.
+- If the cluster has a StorageClass or a CSI driver of the same name, the platform refuses and names it. Remove or rename it first.
+- If you limited the API with **Allowed API CIDRs**, the platform may not be able to read the cluster. Ask your operator, who can turn block volumes on for you.
+- A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
+- A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another.
+
 ## Load balancer addresses
 
 A Service of type `LoadBalancer` gets an address. Which kind depends on the cluster, and the cluster page says it under **Load balancer**:

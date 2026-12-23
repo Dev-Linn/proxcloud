@@ -642,21 +642,34 @@ func adminKubeconfigSecret(tcp map[string]any, clusterID string) string {
 	return AdminKubeconfigSecretName(clusterID)
 }
 
+// liveApp reads the cluster's Application. None, or one being deleted, is ErrNoCluster: the cluster's release may have
+// run already, so what a change makes for it (a credential, disk rows) would outlive it.
+func (s *Service) liveApp(ctx context.Context, clusterID string) (map[string]any, error) {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	switch {
+	case err != nil:
+		return nil, err
+	case app == nil:
+		return nil, fmt.Errorf("kamaji: cluster %s: %w", clusterID, ErrNoCluster)
+	case dig(app, "metadata", "deletionTimestamp") != nil:
+		return nil, fmt.Errorf("kamaji: cluster %s: %w: it is being deleted", clusterID, ErrNoCluster)
+	}
+	return app, nil
+}
+
 // PatchClusterApp mutates the cluster's Application (read → guard ownership → mutate → full
 // re-apply). The one reconcile path every post-create change goes through (plan §9). The read and the write are under
 // the cluster's lock (lockApp): a change that finds another one running waits for it, and answers 409 after appLockWait.
+// It never makes an Application: a cluster that is gone or being deleted, also after the write, is ErrNoCluster.
 func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate func(app map[string]any) error) error {
 	ctx, release, err := s.HoldApp(ctx, clusterID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	app, err := s.liveApp(ctx, clusterID)
 	if err != nil {
 		return err
-	}
-	if app == nil {
-		return fmt.Errorf("kamaji: cluster %s not found", clusterID)
 	}
 	if !managedBy(app) {
 		return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to modify", clusterID)
@@ -685,7 +698,8 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 		"name":      clusterID,
 		"namespace": s.cfg.ArgoNamespace,
 	}
-	for _, k := range []string{"labels", "annotations", "finalizers"} {
+	// With the uid the API server changes this Application and no other: an apply without it makes a deleted cluster anew.
+	for _, k := range []string{"labels", "annotations", "finalizers", "uid"} {
 		if v := dig(app, "metadata", k); v != nil {
 			meta[k] = v
 		}
@@ -696,7 +710,18 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 		"metadata":   meta,
 		"spec":       app["spec"],
 	}
-	return s.api.ApplyApplication(ctx, patch)
+	err = s.api.ApplyApplication(ctx, patch)
+	// Read again whatever the apply answered: it is refused for a uid that is gone, and taken by an Application whose
+	// delete has started, which it does not stop and which ArgoCD no longer syncs. No resourceVersion on the apply:
+	// ArgoCD writes the status all the time, and a placement asks Proxmox between the read and the write. A read that
+	// fails leaves the apply's own answer, and a caller that went away does not stop it: after an apply that was taken
+	// the caller still has to clean up (kamajiPruneMachineDeployments).
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if _, gone := s.liveApp(rctx, clusterID); errors.Is(gone, ErrNoCluster) {
+		return gone
+	}
+	return err
 }
 
 // PatchClusterValues mutates the Application's helm values in place (UPGRADE, SET_NODE_GROUPS…):
@@ -995,11 +1020,11 @@ func (s *Service) EnableLBController(ctx context.Context, projectID, clusterID, 
 	if !ChartHasLBController(chartVersion) {
 		return fmt.Errorf("kamaji: chart %s has no load balancer controller, %s or later is needed", chartVersion, LBControllerChartVersion)
 	}
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	app, err := s.liveApp(ctx, clusterID)
 	if err != nil {
 		return err
 	}
-	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID {
+	if !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID {
 		return fmt.Errorf("kamaji: cluster %s not found", clusterID)
 	}
 	if err := validateAddonChartTransition(app, chartVersion); err != nil {
@@ -1038,6 +1063,13 @@ type ClusterPin struct {
 	// LBControllerBehind: the cluster's controller runs another image than the portal pins now
 	// (Config.LBControllerBehind). A bump moves it, also on a cluster that is on the provider's chart.
 	LBControllerBehind bool `json:"lbControllerBehind,omitempty"`
+	// BlockVolumes says where the cluster's proxmox-csi controller runs: "gateway" (the services cluster, through the
+	// CSI gateway), "tenant" (inside the cluster, with a Proxmox token, as an early release made it), "shared" (the same
+	// place for good: the provider runs shared workers) or "" (no block volumes).
+	BlockVolumes string `json:"blockVolumes"`
+	// StorageClasses are the block classes, the default first; RWX says whether it also has the NFS one.
+	StorageClasses []string `json:"storageClasses"`
+	RWX            bool     `json:"rwx"`
 }
 
 // Behind says whether a bump onto the provider's chart pin would change the cluster: its chart, or its load balancer
@@ -1061,7 +1093,20 @@ func (s *Service) ListClusterPins(ctx context.Context) ([]ClusterPin, error) {
 			continue
 		}
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		classes, rwx := storageOf(values)
+		names, block := make([]string, 0, len(classes)), ""
+		for _, c := range classes {
+			names, block = append(names, c.Name), "tenant"
+		}
+		switch {
+		case block == "":
+		case digStr(values, "proxmox", "csi", "gateway", "secretName") != "":
+			block = "gateway"
+		case s.cfg.Defaults.Shared != nil:
+			block = "shared"
+		}
 		out = append(out, ClusterPin{
+			BlockVolumes: block, StorageClasses: names, RWX: rwx,
 			ID:                 id,
 			Name:               digStr(app, "metadata", "annotations", AnnotationDisplayName),
 			ProjectID:          digStr(app, "metadata", "labels", LabelProject),

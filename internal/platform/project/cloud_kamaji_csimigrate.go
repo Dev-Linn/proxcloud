@@ -62,6 +62,8 @@ type CSIMigration struct {
 	Switched       bool     `json:"switched"`
 	TenantSecret   bool     `json:"tenantSecretDeleted"`
 	TokenRevoked   bool     `json:"tokenRevoked"`
+	// Note says what is left to do when the clean-up was not reached.
+	Note string `json:"note,omitempty"`
 }
 
 // csiPV is a PersistentVolume of proxmox-csi: its name and volumeHandle.
@@ -208,27 +210,35 @@ func planCSIAdoption(in csiAdoptInput) (adopt, refuse []CSIMigrationPV, orphans 
 
 // MigrateClusterCSI moves one cluster of the kamaji provider es onto the CSI gateway, or with dryRun only reports what
 // it would do. Refused PersistentVolumes stop the migration unless force is set: their pods could not attach afterwards.
-// A cluster already on the gateway gets its leftovers taken away again (tenant Secret, token), nothing else.
+// The old controller's Secret and token go only once the new controller has called the gateway (Note says so when it has
+// not). A cluster already on the gateway gets its leftovers taken away again (tenant Secret, token), nothing else.
 // adoptDetached names the PersistentVolumes whose disk may be adopted although no worker holds it (planCSIAdoption).
-func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string, dryRun, force bool, adoptDetached []string) (*CSIMigration, error) {
+// A cluster that is gone or being deleted, also when the delete lands meanwhile, is kamaji.ErrNoCluster.
+func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string, dryRun, force bool, adoptDetached []string) (rep *CSIMigration, err error) {
 	ctx = context.WithoutCancel(ctx)
 	if !dryRun {
 		// Under the cluster's lock from the start: a busy cluster refuses the migration (409) before its disk rows and
 		// Secrets are written.
 		var release func()
-		var err error
 		if ctx, release, err = ks.HoldApp(ctx, clusterID); err != nil {
 			return nil, err
 		}
 		defer release()
 	}
 	cfg := ks.Config()
-	rep := &CSIMigration{ClusterID: clusterID, DryRun: dryRun, ChartVersion: cfg.ChartVersion, Adopted: []CSIMigrationPV{},
+	rep = &CSIMigration{ClusterID: clusterID, DryRun: dryRun, ChartVersion: cfg.ChartVersion, Adopted: []CSIMigrationPV{},
 		Refused: []CSIMigrationPV{}, Orphans: []string{}}
 	info, err := ks.ClusterCSI(ctx, clusterID)
 	if err != nil {
-		return nil, httpx.NotFound(err.Error())
+		return nil, clusterErr(err)
 	}
+	// Every step below reads the cluster or changes it. For one deleted meanwhile a step fails, or its report is of
+	// nothing: then that is the answer. An error of a cluster that is there stays what it is.
+	defer func() {
+		if _, gone := ks.ClusterCSI(ctx, clusterID); errors.Is(gone, kamaji.ErrNoCluster) {
+			rep, err = nil, gone
+		}
+	}()
 	conflict := func(msg string, a ...any) error {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(msg, a...))
 	}
@@ -237,22 +247,23 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
 			"The portal has no CSI gateway URL (PROXCLOUD_CSI_GATEWAY_URL)")
 	case len(info.Classes) == 0:
-		return nil, conflict("Cluster %s has no proxmox-csi StorageClass: nothing to migrate", clusterID)
-	case cfg.Defaults.Shared != nil:
-		return nil, conflict("The provider runs sharedWorkers: the CSI gateway needs the project's own workers")
-	case !kamaji.ChartHasGatewayCSI(cfg.ChartVersion):
-		return nil, conflict("The provider pins cluster chart %s; the CSI gateway needs %s or later", cfg.ChartVersion, kamaji.GatewayChartVersion)
+		return nil, conflict("Cluster %s has no proxmox-csi StorageClass: nothing to migrate. To give it block volumes: POST /api/v1/admin/service/%s/k8s-clusters/%s/block-volumes", clusterID, es.ID, clusterID)
 	}
 	proj, err := h.svc.GetProjectByID(ctx, info.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	compute, err := h.kamajiCompute(ctx, proj, cfg.Defaults)
+	compute, err := h.kamajiComputeOf(ctx, proj, info.ComputeServiceID, cfg.Defaults)
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := compute.PVECSIGatewayConfig(); !ok {
-		return nil, conflict("The Proxmox provider %s has no CSI gateway token", compute.Name)
+	if info.Gateway { // switched before: what is left is the clean-up, on the chart it runs
+		rep.ChartVersion = info.ChartVersion
+	}
+	// The cluster keeps the classes it has, so whether the profiles of today can name one (the last thing Off looks at)
+	// does not matter here.
+	if off := h.blockVolumesOff(rep.ChartVersion, cfg.Defaults.Shared != nil, compute); off.Code != csigw.CodeOK && off.Code != csigw.CodeClassNames {
+		return nil, conflict("%s", off.Message)
 	}
 	if info.Pool != compute.PoolFor(proj.ID) {
 		return nil, conflict("Cluster %s has its workers in %s, not the project's pool", clusterID, info.Pool)
@@ -271,6 +282,10 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 	}
 	// The disks are listed with the gateway's token: PVE shows a vm-9999-… disk only to a token with Datastore.Allocate
 	// on its store (there is no VM 9999 to hold VM.Audit on), which the portal's token does not have.
+	// A store the token has no row on would hide the cluster's disks, so it gets its rows first, in a dry run too.
+	if err := h.csiGW.Tokens.Grant(ctx, compute.ID, info.Pool, classStoragesOf(info.Classes)); err != nil {
+		return nil, kamajiGatewayErr(err)
+	}
 	gw, err := h.csiGW.GW(ctx, compute.ID)
 	if err != nil {
 		return nil, upstreamErr(computeBackend, err)
@@ -319,15 +334,23 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 	if !info.Gateway {
 		cred := csigw.Credential{ID: clusterID, ProjectID: proj.ID, ComputeServiceID: compute.ID, Region: info.Region,
 			Pool: info.Pool, Storages: classStoragesOf(info.Classes)}
-		secret, err := h.csiGW.Reg.ControllerSecret(ctx, cred, h.csiGW.Endpoint)
+		secret, err := h.csiGW.Tokens.ControllerSecret(ctx, cred)
 		if err != nil {
-			return rep, err
+			return rep, kamajiGatewayErr(err)
 		}
-		if err := ks.SwitchCSIGateway(ctx, proj.ID, clusterID, cfg.ChartVersion, secret, kamajiCSINamespace); err != nil {
-			return rep, upstreamErr("Kubernetes backend", err)
+		if err := h.switchCSIGateway(ctx, ks, proj.ID, clusterID, cfg.ChartVersion, nil, secret); err != nil {
+			return rep, err
 		}
 	}
 	rep.Switched = true
+	// Until ArgoCD has rolled the new controller out, the old one attaches and detaches with the token revoked below.
+	if called, err := h.controllerCalled(ctx, clusterID); err != nil {
+		return rep, err
+	} else if !called {
+		rep.Note = "The cluster's new controller has not called the gateway yet, so the old one's Secret and Proxmox token are still there. " +
+			"Run the same call again once Deployment " + clusterID + "-csi-controller on the services cluster is Ready."
+		return rep, nil
+	}
 	// The resource set no longer carries the old config, so the Secret it put in the tenant stays until deleted here.
 	if err := tenant.DeleteSecret(ctx, tenantCSINamespace, tenantCSISecret); err != nil {
 		return rep, upstreamErr("tenant cluster", err)
@@ -353,6 +376,24 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 		}
 	}
 	return rep, nil
+}
+
+// controllerCalled waits for the first call of the cluster's controller with its present credential.
+func (h *Handler) controllerCalled(ctx context.Context, clusterID string) (bool, error) {
+	const every = 2 * time.Second
+	wait := h.csiGW.CallWait
+	if wait == 0 {
+		wait = time.Minute
+	}
+	for end := time.Now().Add(wait); ; time.Sleep(every) {
+		c, err := h.csiGW.Reg.Credential(ctx, clusterID)
+		if err != nil || c != nil && c.LastSeenAt != nil {
+			return err == nil, err
+		}
+		if time.Now().Add(every).After(end) {
+			return false, nil
+		}
+	}
 }
 
 func classStoragesOf(classes []kamaji.StorageClass) []string {

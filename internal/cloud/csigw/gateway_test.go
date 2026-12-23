@@ -37,6 +37,13 @@ func (m *memReg) Credential(_ context.Context, id string) (*Credential, error) {
 	return nil, nil
 }
 
+func (m *memReg) Seen(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.creds[id].LastSeenAt = &at
+	return nil
+}
+
 func (m *memReg) InsertVolume(_ context.Context, v *Volume) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -629,6 +636,35 @@ func TestTaskResultAppliedOnce(t *testing.T) {
 	}
 }
 
+// Proxmox shows a token its own tasks alone. A task started before the token was replaced is read with the portal's
+// token, and its result is applied; where the portal's may not read it either, the 403 stays.
+func TestTaskOfTheReplacedToken(t *testing.T) {
+	r := newRig(t)
+	rec := r.do(c1, "DELETE", j+"/nodes/pve1/storage/local-zfs/content/vm-9999-pvc-"+u1b, "")
+	upid := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(rec.Body.String()), `{"data":"`), `"}`)
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer refuses.Close()
+	forbidden := func(context.Context, string) (*pve.Client, error) {
+		return pve.New(pve.Config{APIURL: refuses.URL, TokenID: "csi@pve!gateway-0a1b2c3d", Secret: "x"})
+	}
+	portal := r.h.Portal
+	id := VolumeID("svc", "local-zfs", "vm-9999-pvc-"+u1b)
+	r.h.PVE, r.h.Portal = forbidden, forbidden
+	if rec := r.do(c1, "GET", j+"/nodes/pve1/tasks/"+upid+"/status", ""); rec.Code != 403 {
+		t.Fatalf("neither token may read it: %d %s", rec.Code, rec.Body)
+	}
+	if v, _ := r.reg.Volume(context.Background(), id); v.State != StateDeleting {
+		t.Fatalf("applied without an answer: %s", v.State)
+	}
+	r.h.Portal = portal
+	if rec := r.do(c1, "GET", j+"/nodes/pve1/tasks/"+upid+"/status", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"stopped"`) {
+		t.Fatalf("the portal's token may: %d %s", rec.Code, rec.Body)
+	}
+	if v, _ := r.reg.Volume(context.Background(), id); v != nil && v.State != StateDeleted {
+		t.Fatalf("the result was not applied: %s", v.State)
+	}
+}
+
 func TestSizeAndNames(t *testing.T) {
 	for in, want := range map[string]int64{"1048576": 1 << 30, "1024M": 1 << 30, "2G": 2 << 30, "1T": 1 << 40, "4K": 4 << 10} {
 		if got, ok := sizeBytes(in); !ok || got != want {
@@ -810,5 +846,52 @@ func noWrites(t *testing.T, r *rig) {
 	t.Helper()
 	if n := r.pve.writeCount(); n != 0 {
 		t.Fatalf("PVE got %d writes: %v", n, r.pve.writes)
+	}
+}
+
+// A token that may not see the clusters' disks gets a short list from PVE, not an error. Nothing may take the disks it
+// does not see for gone: the list is an error, and so is the release that would close their rows.
+func TestListDisksNeedsTheRightToSeeThem(t *testing.T) {
+	privs := `"Datastore.Audit":1`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access/permissions") {
+			_, _ = io.WriteString(w, `{"data":{"/storage/local-zfs":{`+privs+`}}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	cl, err := pve.New(pve.Config{APIURL: srv.URL, TokenID: "csi@pve!gateway", Secret: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := listDisks(context.Background(), cl, "pve1", "local-zfs"); err == nil || !strings.Contains(err.Error(), "lacks Datastore.Allocate on /storage/local-zfs") {
+		t.Fatalf("a token without the right: %v %v", got, err)
+	}
+	v := &Volume{VolID: "local-zfs:vm-9999-pvc-" + u1, Storage: "local-zfs", Node: "pve1"}
+	if err := deleteDisk(context.Background(), cl, v); err == nil {
+		t.Fatal("the delete took a hidden disk for gone")
+	}
+	privs = `"Datastore.Allocate":1`
+	if _, err := listDisks(context.Background(), cl, "pve1", "local-zfs"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An authenticated call records when the controller was last seen, at most once a minute; a refused one records nothing.
+func TestGatewayRecordsTheLastCall(t *testing.T) {
+	r := newRig(t)
+	r.do("PVEAPIToken=csi@proxcloud!c1=wrong", "GET", j+"/cluster/resources?type=node", "")
+	if r.reg.creds["c1"].LastSeenAt != nil {
+		t.Fatal("a refused credential counts as a call")
+	}
+	r.do(c1, "GET", j+"/cluster/resources?type=node", "")
+	first := r.reg.creds["c1"].LastSeenAt
+	if first == nil {
+		t.Fatal("no last call")
+	}
+	r.do(c1, "GET", j+"/cluster/resources?type=node", "")
+	if r.reg.creds["c1"].LastSeenAt != first {
+		t.Fatal("written again within a minute")
 	}
 }

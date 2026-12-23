@@ -439,6 +439,7 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		if err := externalservice.ValidateAttachPolicy(c); err != nil {
 			return httpx.BadRequest(err.Error())
 		}
+		dropGatewayTokenID(c, body["secret"])
 		cfg := ensureConfig(doc)
 		storedNetwork, storedCluster := cfg["network"], cfg["cluster"]
 		for k, v := range c {
@@ -465,6 +466,9 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 			if herr := h.validatePVEStorageProfiles(req, cfg, raw); herr != nil {
 				return herr
 			}
+		}
+		if id, ok := c["csiGatewayTokenId"]; ok && id == "" {
+			delete(ensureMap(doc, "secret"), "csiGatewaySecret") // the token is taken away: its secret goes with it
 		}
 		if cfg["provider"] == "powerdns" {
 			if _, err := powerdns.OwnershipResolvers(cfg["ownershipResolvers"]); err != nil {
@@ -789,6 +793,50 @@ func platformOnlySecretErr(secret any) *httpx.HTTPError {
 	return nil
 }
 
+// dropGatewayTokenID takes config.csiGatewayTokenId out of a body that does not carry its secret. The provider form
+// sends back the id it read, so a page opened before a rotation of the token would put the old id beside the new
+// secret. The two are one value: set together, or cleared with an empty id.
+func dropGatewayTokenID(cfg map[string]any, secret any) {
+	s, _ := secret.(map[string]any)
+	if v, _ := s["csiGatewaySecret"].(string); v == "" && cfg["csiGatewayTokenId"] != "" {
+		delete(cfg, "csiGatewayTokenId")
+	}
+}
+
+// gatewayToken is the CSI gateway's token pair on a provider document, the secret as it is stored.
+func gatewayToken(doc pgdoc.M) (pair [2]string) {
+	cfg, _ := doc["config"].(map[string]any)
+	secret, _ := doc["secret"].(map[string]any)
+	pair[0], _ = cfg["csiGatewayTokenId"].(string)
+	pair[1], _ = secret["csiGatewaySecret"].(string)
+	return pair
+}
+
+// saveService writes a provider document that was read some time ago, with live checks in between. The CSI gateway's
+// token may have been minted or replaced meanwhile (csigw.Tokens.Ensure), and the write would put the old one back: so
+// under the row's lock the pair the row holds now goes into doc first, unless this change is about it (setsToken).
+// write stores doc, as a whole or in part.
+func (h *Handler) saveService(ctx context.Context, id string, doc pgdoc.M, setsToken bool, write func(ctx context.Context) error) error {
+	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+		if !setsToken {
+			var now pgdoc.M
+			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now); err != nil {
+				return err
+			}
+			if pair := gatewayToken(now); pair != gatewayToken(doc) {
+				for i, at := range []struct{ block, key string }{{"config", "csiGatewayTokenId"}, {"secret", "csiGatewaySecret"}} {
+					if m := ensureMap(doc, at.block); pair[i] == "" {
+						delete(m, at.key)
+					} else {
+						m[at.key] = pair[i]
+					}
+				}
+			}
+		}
+		return write(ctx)
+	})
+}
+
 // setSecretLeaf applies the blank-keeps / "-"-clears convention to one encrypted secret
 // leaf: a non-blank value is encrypted and stored, blank leaves the stored value untouched,
 // and the literal "-" removes it (so an operator can revoke a credential without pasting a
@@ -826,6 +874,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		return
 	}
 	connection, status := objectStoreConnection(doc), doc["status"]
+	token := gatewayToken(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	if aerr := apply(r, doc); aerr != nil {
 		httpx.WriteError(w, aerr)
@@ -847,7 +896,9 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		httpx.WriteError(w, herr)
 		return
 	}
-	if err := h.repo.ReplaceDoc(r.Context(), externalServiceCollection, id, doc); httpx.WriteError(w, err) {
+	if err := h.saveService(r.Context(), id, doc, gatewayToken(doc) != token, func(ctx context.Context) error {
+		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, doc)
+	}); httpx.WriteError(w, err) {
 		return
 	}
 	// A lower floor lets the reaper stop functions the old one held: their stops are dated from now, not before.

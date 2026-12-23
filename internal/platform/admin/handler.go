@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -87,6 +88,10 @@ type Handler struct {
 	kamajiFor func(es *externalservice.ExternalService) (*kamaji.Service, error)
 	// csiMigrate moves a cluster onto the CSI gateway (nil → 501).
 	csiMigrate CSIMigrator
+	// gatewayTokens sets up the CSI gateway's Proxmox token (nil: the gateway reads as off); blockVolumesEnable gives an
+	// existing cluster its StorageClasses (nil → 501).
+	gatewayTokens      *csigw.Tokens
+	blockVolumesEnable BlockVolumesEnabler
 	// workerFirewall reads and switches a cluster's worker firewall (nil → 501).
 	workerFirewall WorkerFirewall
 	// lbEnable gives a cluster its load balancer controller in class-only mode (nil → 501).

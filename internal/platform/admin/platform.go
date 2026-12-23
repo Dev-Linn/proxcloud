@@ -775,7 +775,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 			checks = append(checks, platformlife.Check{ID: platformlife.CodeObjectStorePreserved, Status: platformlife.CheckFail, Message: platformlife.ErrObjectStorePreserved.Error()})
 		}
 	}
-	return checks, nil
+	return append(checks, h.platformBlockVolumesCheck(ctx, in, es)), nil
 }
 
 func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {

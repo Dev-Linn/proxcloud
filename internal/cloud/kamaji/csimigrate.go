@@ -7,7 +7,14 @@ package kamaji
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// ErrNoCluster: the management cluster answered, and it has no such cluster of this provider, or one being deleted.
+var ErrNoCluster error = httpx.NotFound("Cluster not found")
 
 // ClusterCSI is what a cluster's Application says about its block volumes.
 type ClusterCSI struct {
@@ -18,20 +25,42 @@ type ClusterCSI struct {
 	Classes      []StorageClass
 	// Gateway: the controller already runs on the services cluster against the gateway.
 	Gateway bool
+	// ComputeServiceID is the Proxmox provider recorded at the cluster's create ("" when its secret names none).
+	ComputeServiceID string
+	// FirstNode is the first PVE node of the first node group's image that has a worker of the group, else the image's
+	// first: the node whose stores the classes name.
+	FirstNode string
+	// RWX: the cluster has an NFS dataset and its StorageClass.
+	RWX bool
 }
 
-// ClusterCSI reads the cluster's Application. A cluster this provider does not manage is an error.
+// ClusterCSI reads the cluster's Application, and the compute provider recorded on its cloud secret. A cluster this
+// provider does not manage is an error.
 func (s *Service) ClusterCSI(ctx context.Context, clusterID string) (*ClusterCSI, error) {
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	out, err := s.clusterCSI(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}
-	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
-		return nil, fmt.Errorf("kamaji: cluster %s not found", clusterID)
+	secrets, err := s.api.ListSecrets(ctx, NamespaceFor(out.ProjectID), "")
+	if err != nil {
+		return nil, err
 	}
-	// A cluster being deleted: its release may have run already, so a credential or disk rows made now would outlive it.
-	if dig(app, "metadata", "deletionTimestamp") != nil {
-		return nil, fmt.Errorf("kamaji: cluster %s is being deleted", clusterID)
+	for _, sec := range secrets {
+		if digStr(sec, "metadata", "name") == CloudSecretName(clusterID) {
+			out.ComputeServiceID = digStr(sec, "metadata", "annotations", annotationComputeService)
+		}
+	}
+	return out, nil
+}
+
+// clusterCSI is ClusterCSI without the compute provider: what the Application alone says.
+func (s *Service) clusterCSI(ctx context.Context, clusterID string) (*ClusterCSI, error) {
+	app, err := s.liveApp(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	if !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+		return nil, fmt.Errorf("kamaji: cluster %s: %w", clusterID, ErrNoCluster)
 	}
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	out := &ClusterCSI{
@@ -41,18 +70,40 @@ func (s *Service) ClusterCSI(ctx context.Context, clusterID string) (*ClusterCSI
 		ChartVersion: digStr(app, "spec", "source", "targetRevision"),
 		Gateway:      digStr(values, "proxmox", "csi", "gateway", "secretName") != "",
 	}
-	classes, _ := dig(values, "proxmox", "csi", "storageClasses").([]any)
-	for _, c := range classes {
-		m, _ := c.(map[string]any)
-		if name, st := digStr(m, "name"), digStr(m, "storage"); name != "" && st != "" {
-			out.Classes = append(out.Classes, StorageClass{Name: name, Storage: st})
+	out.Classes, out.RWX = storageOf(values)
+	if groups := GroupPlacements(values); len(groups) > 0 {
+		if nodes, placed := groups[0].Nodes(), groups[0].Baseline(); len(nodes) > 0 {
+			out.FirstNode = nodes[max(0, slices.IndexFunc(nodes, func(n string) bool { return placed[n] > 0 }))]
 		}
 	}
 	if out.ProjectID == "" {
-		return nil, fmt.Errorf("kamaji: cluster %s: application has no project label", clusterID)
+		return nil, fmt.Errorf("kamaji: cluster %s: %w: its application has no project label", clusterID, ErrNoCluster)
 	}
 	return out, nil
 }
+
+// storageOf reads off a cluster's values which StorageClasses it is given: the proxmox-csi ones, the default first,
+// and whether it has the NFS one.
+func storageOf(values map[string]any) (classes []StorageClass, rwx bool) {
+	list, _ := dig(values, "proxmox", "csi", "storageClasses").([]any)
+	for _, c := range list {
+		m, _ := c.(map[string]any)
+		if name, st := digStr(m, "name"), digStr(m, "storage"); name != "" && st != "" {
+			classes = append(classes, StorageClass{Name: name, Storage: st})
+		}
+	}
+	return classes, digStr(values, "proxmox", "rwx", "server") != ""
+}
+
+// RWXClassName is the StorageClass the cluster chart gives a cluster with a dataset (its proxmox.rwx.storageClassName;
+// the portal never sets another).
+const RWXClassName = "shared-file"
+
+var className = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// ValidClassName: Kubernetes takes name for a StorageClass (a DNS subdomain). The class of a storage profile has the
+// profile's slug, which the operator chose freely.
+func ValidClassName(name string) bool { return len(name) <= 253 && className.MatchString(name) }
 
 // TenantKubeconfig is the cluster's Kamaji admin kubeconfig as Kamaji wrote it: the control plane's LoadBalancer
 // address, not the public name AdminKubeconfig gives customers. The portal reaches it over the services subnet.
@@ -87,15 +138,18 @@ func (s *Service) ServicesPersistentVolumes(ctx context.Context) ([]map[string]a
 // the gateway values. ArgoCD renders the services-side controller and CAAPH brings the tenant's to 0 replicas; both
 // elect a leader on the same leases in the tenant's csi-proxmox, so they do not run side by side. The tenant's copy of
 // the old config Secret stays: the resource set does not delete what it no longer carries.
-func (s *Service) SwitchCSIGateway(ctx context.Context, projectID, clusterID, chartVersion string, controllerSecret map[string]string, resourceSet string) error {
+//
+// classes replaces the cluster's StorageClasses, for a cluster that has none yet; nil keeps the ones it has. A cluster
+// without an Application, or one being deleted, is ErrNoCluster.
+func (s *Service) SwitchCSIGateway(ctx context.Context, projectID, clusterID, chartVersion string, classes []StorageClass, controllerSecret map[string]string, resourceSet string) error {
 	if !ChartHasGatewayCSI(chartVersion) {
 		return fmt.Errorf("kamaji: chart %s has no services-side csi controller, %s or later is needed", chartVersion, GatewayChartVersion)
 	}
-	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+	app, err := s.liveApp(ctx, clusterID)
 	if err != nil {
 		return err
 	}
-	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID {
+	if !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID {
 		return fmt.Errorf("kamaji: cluster %s not found", clusterID)
 	}
 	if err := validateAddonChartTransition(app, chartVersion); err != nil {
@@ -119,6 +173,9 @@ func (s *Service) SwitchCSIGateway(ctx context.Context, projectID, clusterID, ch
 			return err
 		}
 		src["targetRevision"] = chartVersion
+		if classes != nil {
+			csi["storageClasses"] = classValues(classes)
+		}
 		csi["gateway"] = map[string]any{
 			"secretName":           CSIGatewaySecretName(clusterID),
 			"kubeconfigSecretName": AdminKubeconfigSecretName(clusterID),
@@ -139,7 +196,7 @@ type ClusterNetwork struct {
 // ClusterNetwork reads the cluster's Application. A cluster this provider does not manage, or one being deleted, is
 // an error.
 func (s *Service) ClusterNetwork(ctx context.Context, clusterID string) (*ClusterNetwork, error) {
-	csi, err := s.ClusterCSI(ctx, clusterID)
+	csi, err := s.clusterCSI(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}

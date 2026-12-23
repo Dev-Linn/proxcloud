@@ -107,7 +107,8 @@ func (h *Handler) SetCSIMigrator(f CSIMigrator) { h.csiMigrate = f }
 
 // kamajiClusterCSIGateway moves ONE cluster made with the tenant-side proxmox-csi controller onto the CSI gateway:
 // adopt its disks into the registry, switch the controller in one chart bump onto the provider's current chartVersion,
-// delete the tenant's copy of the old config and revoke csi@pve!<id>. ?dryRun=true only reports; ?force=true goes on
+// delete the tenant's copy of the old config and revoke csi@pve!<id> once the new controller has called the gateway (it
+// waits a minute; a note in the answer says to run it again). ?dryRun=true only reports; ?force=true goes on
 // past PersistentVolumes it cannot adopt (their pods cannot attach afterwards); ?adoptDetached=pv1,pv2 names the PVs
 // whose disk may be adopted although no worker of the cluster holds it, after the operator checked it is the
 // cluster's. ADMIN_SERVICE_MANAGE.

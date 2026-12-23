@@ -3,6 +3,7 @@ package kamaji
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -69,12 +70,12 @@ func TestSwitchCSIGateway(t *testing.T) {
 	if before.Gateway || before.ProjectID != "p1" || before.ChartVersion != "0.1.6" || len(before.Classes) != 2 || before.Classes[1].Storage != "nas" {
 		t.Fatalf("before = %+v", before)
 	}
-	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.6", map[string]string{"config.yaml": "c"}, "ns only"); err == nil {
+	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.6", nil, map[string]string{"config.yaml": "c"}, "ns only"); err == nil {
 		t.Fatal("a chart without the services-side controller is refused")
 	}
 	appKey := cfg.ArgoNamespace + "/" + spec.ID
 	oldValues, _ := json.Marshal(dig(api.apps[appKey], "spec", "source", "helm", "valuesObject"))
-	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.7", map[string]string{"config.yaml": "c", "ca.crt": "CA"}, "ns only"); err != nil {
+	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.7", nil, map[string]string{"config.yaml": "c", "ca.crt": "CA"}, "ns only"); err != nil {
 		t.Fatal(err)
 	}
 	after, err := svc.ClusterCSI(ctx, spec.ID)
@@ -83,6 +84,13 @@ func TestSwitchCSIGateway(t *testing.T) {
 	}
 	if !after.Gateway || after.ChartVersion != "0.1.7" || len(after.Classes) != 2 {
 		t.Fatalf("after = %+v", after)
+	}
+	// A chart without the services-side controller would take it from the cluster.
+	if err := svc.SetChartVersion(ctx, spec.ID, "0.1.6"); !refusedChart(err, "its block volumes need chart 0.1.7 or later") {
+		t.Fatalf("a move below the gateway's chart: %v", err)
+	}
+	if got := digStr(api.apps[appKey], "spec", "source", "targetRevision"); got != "0.1.7" {
+		t.Fatalf("the refused move changed the chart to %s", got)
 	}
 	if got := api.secrets["pc-p1/"+CSIGatewaySecretName(spec.ID)]; got["ca.crt"] != "CA" {
 		t.Fatalf("controller secret = %v", got)
@@ -102,12 +110,98 @@ func TestSwitchCSIGateway(t *testing.T) {
 	if dig(api.apps[appKey], "spec", "destination") == nil {
 		t.Fatal("the re-apply dropped the destination")
 	}
-	if _, err := svc.ClusterCSI(ctx, "pc-c-nothere"); err == nil {
-		t.Fatal("an unknown cluster is an error")
+	if _, err := svc.ClusterCSI(ctx, "pc-c-nothere"); !errors.Is(err, ErrNoCluster) {
+		t.Fatalf("an unknown cluster: %v", err)
 	}
+	if err := svc.SwitchCSIGateway(ctx, "p1", "pc-c-nothere", "0.1.7", nil, nil, "ns only"); !errors.Is(err, ErrNoCluster) {
+		t.Fatalf("the switch of an unknown cluster: %v", err)
+	}
+	// Deleted between the read and the apply: the API server answers the uid with a conflict, and no cluster is made.
+	api.beforeApply = func() { delete(api.apps, appKey) }
+	app := api.apps[appKey]
+	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.7", nil, nil, "ns only"); !errors.Is(err, ErrNoCluster) || api.apps[appKey] != nil {
+		t.Fatalf("a cluster deleted meanwhile: %v, application %v", err, api.apps[appKey])
+	}
+	api.apps[appKey] = app
+	// The delete only starts then, and ArgoCD takes the cluster's objects first: the Application is still there with its uid.
+	api.beforeApply = func() {
+		api.apps[appKey] = jsonCopy(app)
+		api.apps[appKey]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-11-07T00:00:00Z"
+	}
+	if err := svc.PatchClusterValues(ctx, spec.ID, func(map[string]any) error { return nil }); !errors.Is(err, ErrNoCluster) {
+		t.Fatalf("a cluster whose delete starts meanwhile: %v", err)
+	}
+	api.apps[appKey] = app
+	// The apply is taken and the Application cannot be read again, or the caller goes away: the change is made, and its
+	// caller must go on to clean up after it.
+	api.beforeApply = func() { api.getAppErr = errors.New("i/o timeout") }
+	if err := svc.PatchClusterValues(ctx, spec.ID, func(map[string]any) error { return nil }); err != nil {
+		t.Fatalf("a change that cannot be read back: %v", err)
+	}
+	api.getAppErr = nil
+	cctx, cancel := context.WithCancel(ctx)
+	api.beforeApply = cancel
+	if err := svc.PatchClusterValues(cctx, spec.ID, func(map[string]any) error { return nil }); err != nil {
+		t.Fatalf("a change whose caller went away: %v", err)
+	}
+	cctx, cancel = context.WithCancel(ctx)
+	api.beforeApply = func() { cancel(); delete(api.apps, appKey) }
+	if err := svc.PatchClusterValues(cctx, spec.ID, func(map[string]any) error { return nil }); !errors.Is(err, ErrNoCluster) {
+		t.Fatalf("a cluster deleted meanwhile, for a caller that went away: %v", err)
+	}
+	api.apps[appKey] = app
 	// A cluster being deleted is not migrated: its release may have run, so new credentials or disk rows would stay.
 	api.apps[appKey]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-11-07T00:00:00Z"
-	if _, err := svc.ClusterCSI(ctx, spec.ID); err == nil || !strings.Contains(err.Error(), "being deleted") {
+	if _, err := svc.ClusterCSI(ctx, spec.ID); !errors.Is(err, ErrNoCluster) || !strings.Contains(err.Error(), "being deleted") {
 		t.Fatalf("a cluster being deleted: err = %v", err)
+	}
+	delete(api.secrets, "pc-p1/"+CSIGatewaySecretName(spec.ID))
+	if err := svc.SwitchCSIGateway(ctx, "p1", spec.ID, "0.1.7", nil, nil, "ns only"); !errors.Is(err, ErrNoCluster) || api.secrets["pc-p1/"+CSIGatewaySecretName(spec.ID)] != nil {
+		t.Fatalf("the switch of a cluster being deleted: %v", err)
+	}
+	if err := svc.PatchClusterValues(ctx, spec.ID, func(map[string]any) error { return nil }); !errors.Is(err, ErrNoCluster) {
+		t.Fatalf("a change of a cluster being deleted: %v", err)
+	}
+}
+
+// The classes name the stores of the first node that has a worker of the first group: a node of the image without one
+// may have another store. Without a worker anywhere it is the image's first node.
+func TestClusterCSIFirstNode(t *testing.T) {
+	ctx := context.Background()
+	for want, placement := range map[string]map[string]any{"b": {"a": 0, "b": 1}, "a": nil} {
+		api := newFakeAPI()
+		svc := NewWithAPI(api, testCfg(), "svc-1")
+		spec := testSpec()
+		if _, err := svc.CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}}); err != nil {
+			t.Fatal(err)
+		}
+		values := dig(api.apps["argocd/"+spec.ID], "spec", "source", "helm", "valuesObject").(map[string]any)
+		group := map[string]any{"name": "w", "machineCount": 0, "machineImageId": "a=1,b=2"}
+		if placement != nil {
+			group["machineCount"], group["machinePlacement"] = 1, placement
+		}
+		values["nodeGroups"] = []any{group}
+		if got, err := svc.ClusterCSI(ctx, spec.ID); err != nil || got.FirstNode != want {
+			t.Errorf("placement %v: first node %q (%v), want %q", placement, got.FirstNode, err, want)
+		}
+	}
+}
+
+// Where a cluster's controller runs: "tenant" is the older controller, which can be moved to the gateway. On a provider
+// with shared workers it is where it belongs, so the list says "shared".
+func TestClusterPinBlockVolumes(t *testing.T) {
+	ctx := context.Background()
+	api := newFakeAPI()
+	spec := testSpec()
+	spec.Infra.StorageClasses = []StorageClass{{Name: "std", Storage: "local-zfs"}}
+	if _, err := NewWithAPI(api, testCfg(), "svc-1").CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}}); err != nil {
+		t.Fatal(err)
+	}
+	shared := testCfg()
+	shared.Defaults.Shared = &SharedWorkers{Pool: "p"}
+	for want, cfg := range map[string]Config{"tenant": testCfg(), "shared": shared} {
+		if pins, err := NewWithAPI(api, cfg, "svc-1").ListClusterPins(ctx); err != nil || len(pins) != 1 || pins[0].BlockVolumes != want {
+			t.Errorf("pins %+v (%v), want %s", pins, err, want)
+		}
 	}
 }

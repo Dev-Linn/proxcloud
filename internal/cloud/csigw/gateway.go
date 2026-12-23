@@ -38,8 +38,9 @@ type Handler struct {
 	Reg Registry
 	// PVE builds a compute provider's client with the gateway token. Every call forwarded to PVE goes through it.
 	PVE func(ctx context.Context, serviceID string) (*pve.Client, error)
-	// Portal builds the provider's own client, for the one read the gateway token cannot make: /cluster/resources leaves
-	// out a VM's pool without Pool.Audit, which ProxCloudCSI does not hold. It also hides proxcloud-system (NoAccess).
+	// Portal builds the provider's own client, for the reads the gateway token cannot make: /cluster/resources leaves
+	// out a VM's pool without Pool.Audit, which ProxCloudCSI does not hold, and a task of the token this one replaced is
+	// not its own (taskStatus). It also hides proxcloud-system (NoAccess).
 	Portal func(ctx context.Context, serviceID string) (*pve.Client, error)
 	// Quota gates addGiB more disk for the project; csiUsed is the registry's share of the usage. nil = no quota.
 	Quota func(ctx context.Context, projectID, serviceID string, addGiB int, csiUsed func() (int, error)) error
@@ -61,8 +62,10 @@ func NewServer(addr string, h http.Handler) *http.Server {
 const (
 	cacheTTL = 10 * time.Second // the store list only; workers are read on every call
 	taskTTL  = time.Hour
-	maxBody  = 64 << 10
-	gib      = int64(1) << 30
+	// seenEvery bounds the writes of Credential.LastSeenAt.
+	seenEvery = time.Minute
+	maxBody   = 64 << 10
+	gib       = int64(1) << 30
 )
 
 // refusal is an answer the gateway gives itself, not PVE's.
@@ -113,6 +116,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.log().Error("csi gateway: credential lookup", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "csi gateway: try again")
 		return
+	}
+	if cred.LastSeenAt == nil || time.Since(*cred.LastSeenAt) > seenEvery {
+		if err := h.Reg.Seen(ctx, cred.ID, time.Now().UTC()); err != nil {
+			h.log().Warn("csi gateway: last seen", "cluster", cred.ID, "err", err)
+		}
 	}
 	c, err := parseCall(w, r)
 	if err == nil {
@@ -1176,6 +1184,15 @@ func (h *Handler) taskStatus(ctx context.Context, c *call) (json.RawMessage, err
 		return nil, deny("task is not one of this cluster's")
 	}
 	raw, err := c.gw.Raw(ctx, http.MethodGet, c.path(), nil)
+	if pve.IsForbidden(err) {
+		// Proxmox shows a token its own tasks alone, so after New token the running ones are the old token's. The
+		// portal's token may read every task where it has Sys.Audit on the node; where it has not, the 403 stays.
+		if portal, perr := h.Portal(ctx, c.cred.ComputeServiceID); perr == nil {
+			if again, perr := portal.Raw(ctx, http.MethodGet, c.path(), nil); perr == nil {
+				raw, err = again, nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

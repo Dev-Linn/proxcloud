@@ -3,9 +3,13 @@ package kamaji
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // These tests pin the distinction between retaining an existing ingress-nginx installation
@@ -345,12 +349,18 @@ func TestGatewayPlatformDowngradeFailsBeforeApply(t *testing.T) {
 	app := BuildApplication(cfg, spec, "svc-1", "0.1.10", BuildValues(cfg, spec))
 	api.apps["argocd/"+spec.ID] = app
 	before := gatewayAddonSnapshot(t, app)
-	if err := NewWithAPI(api, cfg, "svc-1").SetChartVersion(context.Background(), spec.ID, "0.1.9"); err == nil {
-		t.Error("downgrading an enabled gateway to an unsupported chart must fail")
+	if err := NewWithAPI(api, cfg, "svc-1").SetChartVersion(context.Background(), spec.ID, "0.1.9"); !refusedChart(err, "its NGINX Gateway Fabric add-on needs chart 0.1.10 or later") {
+		t.Errorf("downgrading an enabled gateway to an unsupported chart must be a conflict: %v", err)
 	}
 	if api.applies != 0 || gatewayAddonSnapshot(t, app) != before {
 		t.Error("rejected gateway downgrade changed the Application")
 	}
+}
+
+// refusedChart: err is the conflict of a chart that cannot serve the cluster, with why.
+func refusedChart(err error, why string) bool {
+	var he *httpx.HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusConflict && strings.Contains(he.Msg, why)
 }
 
 func TestGatewaySyncKeepsLegacyAndModernStatesDistinct(t *testing.T) {
@@ -564,7 +574,7 @@ func TestGatewayCSISwitchDowngradeRejectsBeforeSecrets(t *testing.T) {
 	if !ChartHasGatewayCSI("0.1.9") {
 		t.Fatal("fixture must support CSI so only the Gateway Fabric downgrade guard refuses it")
 	}
-	err := NewWithAPI(api, cfg, "svc-1").SwitchCSIGateway(context.Background(), spec.ProjectID, spec.ID, "0.1.9",
+	err := NewWithAPI(api, cfg, "svc-1").SwitchCSIGateway(context.Background(), spec.ProjectID, spec.ID, "0.1.9", nil,
 		map[string]string{"config.yaml": "must not be written"}, "must not replace tenant manifest")
 	if err == nil {
 		t.Error("CSI migration must not downgrade an enabled Gateway Fabric cluster")

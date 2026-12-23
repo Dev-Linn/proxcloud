@@ -77,7 +77,10 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 		}
 		return out
 	}
-	if _, err := h.repo.SetFields(ctx, externalServiceCollection, in.ServiceID, pgdoc.M{"config": cfg}); err != nil {
+	if err := h.saveService(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
+		_, err := h.repo.SetFields(ctx, externalServiceCollection, in.ServiceID, pgdoc.M{"config": cfg})
+		return err
+	}); err != nil {
 		return &siteChanges{Problem: "The provider's network settings could not be saved (" + err.Error() + "): save the settings again."}
 	}
 	return out

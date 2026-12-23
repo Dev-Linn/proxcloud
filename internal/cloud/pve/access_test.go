@@ -7,9 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A cluster gets its CAPMOX token alone. A refused ACL must not leave tokens behind, and the revoke still takes a CSI
@@ -352,5 +354,85 @@ func TestPlatformRoleOpensTheSandboxPool(t *testing.T) {
 	}
 	if slices.ContainsFunc(PlatformACLs, func(a PlatformACL) bool { return a.Path == "/pool/"+SandboxPool }) {
 		t.Errorf("a script row on /pool/%s: docs/proxmox-permissions.md says no script names the pool", SandboxPool)
+	}
+}
+
+// The gateway token gets a row only where it lacks a right, the row is read again until Proxmox shows it, and a right
+// that stays away names its path. A token with a wider grant of its own is never written.
+func TestGrantCSIGateway(t *testing.T) {
+	defer func(d time.Duration) { gatewayRightsWait = d }(gatewayRightsWait)
+	gatewayRightsWait = time.Millisecond
+	all := `"VM.Audit":1,"VM.Config.Disk":1,"Datastore.Allocate":1,"Datastore.AllocateSpace":1,"Datastore.Audit":1`
+	granted := map[string]bool{}
+	late := 0 // reads after the write that still show nothing
+	never := ""
+	var writes, asked []string
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+			if path := r.URL.Query().Get("path"); path != "" { // what a row above it gives
+				asked = append(asked, path)
+				have := ""
+				if granted[filepath.Dir(path)] {
+					have = all
+				}
+				fmt.Fprintf(w, `{"data":{%q:{%s}}}`, path, have)
+				return
+			}
+			var paths []string // without a path: every one that has a row and gives the token something
+			if late > 0 {
+				late--
+			} else {
+				for path := range granted {
+					if path != never {
+						paths = append(paths, fmt.Sprintf(`%q:{%s}`, path, all))
+					}
+				}
+			}
+			fmt.Fprintf(w, `{"data":{%s}}`, strings.Join(paths, ","))
+		},
+		"PUT /api2/json/access/acl": func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			writes = append(writes, r.Form.Get("path")+" "+r.Form.Get("roles")+" "+r.Form.Get("tokens"))
+			granted[r.Form.Get("path")] = true
+			fmt.Fprint(w, `{"data":null}`)
+		},
+	})
+	ctx := context.Background()
+	const token = "csi@pve!gateway-0a1b2c3d"
+	late = 1
+	if err := c.GrantCSIGateway(ctx, c, token, []string{"pc-p1"}, []string{"nvme"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "/pool/pc-p1 ProxCloudCAPI " + token + "; /storage/nvme ProxCloudCSI " + token
+	if got := strings.Join(writes, "; "); got != want {
+		t.Fatalf("rows %s, want %s", got, want)
+	}
+	writes = nil
+	if err := c.GrantCSIGateway(ctx, c, token, []string{"pc-p1"}, []string{"nvme"}); err != nil || writes != nil {
+		t.Fatalf("a token that holds its rights: %v, rows written %v", err, writes)
+	}
+	// However many projects there are, what the token has rows for is one read; none of these asked for a path.
+	if len(asked) != 0 {
+		t.Fatalf("read path by path: %v", asked)
+	}
+	never = "/storage/sata"
+	if err := c.GrantCSIGateway(ctx, c, token, nil, []string{"sata"}); !errors.Is(err, ErrGatewayRights) || !strings.Contains(err.Error(), "Datastore.Allocate, Datastore.AllocateSpace, Datastore.Audit on /storage/sata") || len(writes) != 1 {
+		t.Fatalf("a right that stays away: %v, rows written %v", err, writes)
+	}
+	// The installer's rows are on /pool and /storage: a store and a pool without a row of their own are asked for, and
+	// no row is written.
+	granted, writes, asked, never = map[string]bool{"/pool": true, "/storage": true}, nil, nil, ""
+	if err := c.GrantCSIGateway(ctx, c, "csi@pve!gateway", []string{"pc-p1"}, []string{"nvme"}); err != nil || writes != nil || !slices.Equal(asked, []string{"/pool/pc-p1", "/storage/nvme"}) {
+		t.Fatalf("the installer's token: %v, rows written %v, asked %v", err, writes, asked)
+	}
+}
+
+// Only a token the portal made is deleted.
+func TestDeleteCSIGatewayToken(t *testing.T) {
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){})
+	for _, id := range []string{"csi@pve!gateway", "csi@pve!gateway-prod", "csi@pve!gateway-0a1b2c3d4", "csi@pve!gateway-0A1B2C3D", "csi@pve!csi", "other@pve!gateway-0a1b2c3d", ""} {
+		if deleted, err := c.DeleteCSIGatewayToken(context.Background(), id); deleted || err != nil {
+			t.Errorf("%q: deleted %v, %v", id, deleted, err)
+		}
 	}
 }

@@ -1212,7 +1212,7 @@ func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.Exter
 	cfg := ks.Config()
 	info, err := ks.ClusterNetwork(ctx, clusterID)
 	if err != nil {
-		return nil, httpx.NotFound(err.Error())
+		return nil, clusterErr(err)
 	}
 	conflict := func(msg string) error { return httpx.NewError(http.StatusConflict, http.StatusConflict, msg) }
 	proj, err := h.svc.GetProjectByID(ctx, info.ProjectID)
@@ -1253,7 +1253,7 @@ func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.Exter
 	}
 	lb := kamaji.LBController{Image: cfg.LBControllerImage, GatewayURL: h.csiGW.Endpoint.URL}
 	if err := ks.EnableLBController(ctx, proj.ID, clusterID, cfg.ChartVersion, lb, secret); err != nil {
-		return nil, upstreamErr("Kubernetes backend", err)
+		return nil, clusterErr(err)
 	}
 	return map[string]any{"clusterId": clusterID, "chartVersion": cfg.ChartVersion, "image": cfg.LBControllerImage}, nil
 }

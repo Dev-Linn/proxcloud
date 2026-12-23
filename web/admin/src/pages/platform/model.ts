@@ -753,6 +753,7 @@ const CHECK_ACTION: Record<string, string> = {
   capacity: "A node has less memory than the settings place on it, counted with the one more machine an update of the control plane makes. In step 1 use smaller or fewer machines, one control plane machine in place of three, or other nodes; or free memory on the node in Proxmox (a stopped VM counts with its configured memory). Then save and press Check.",
   "object-store": "The installed release has no object storage: the page's section Managed S3 records says what to do.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
+  "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
   images: "A platform image is blocked. For a new installation, install a newer ProxCloud release. An installed platform stays on its release's images: no release changes them yet.",
 }
 export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Read the message, correct it, then press Check."

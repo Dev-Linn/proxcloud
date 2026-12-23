@@ -47,6 +47,20 @@ func TestKamajiLoadBalancerRoute(t *testing.T) {
 	}
 }
 
+func TestBlockVolumesRoutes(t *testing.T) {
+	router := chi.NewRouter()
+	(&Handler{}).Routes(router)
+	for _, at := range [][2]string{{http.MethodGet, "/admin/service/svc-1/block-volumes"}, {http.MethodPost, "/admin/service/svc-1/block-volumes"},
+		{http.MethodPost, "/admin/service/svc-1/k8s-clusters/pc-c-1/block-volumes"}} {
+		if !router.Match(chi.NewRouteContext(), at[0], at[1]) {
+			t.Fatalf("%s %s is not registered", at[0], at[1])
+		}
+	}
+	if router.Match(chi.NewRouteContext(), http.MethodDelete, "/admin/service/svc-1/block-volumes") {
+		t.Fatal("negative control matched")
+	}
+}
+
 func TestKamajiCSIGatewayRoute(t *testing.T) {
 	router := chi.NewRouter()
 	(&Handler{}).Routes(router)

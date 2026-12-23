@@ -66,3 +66,10 @@ before the billing and project endpoints work — see deploy/seed/ in the repo.
 Proxmox VE clusters are registered after install in the operator console (System → Cloud providers).
 Adding a kamaji managed-Kubernetes provider additionally requires a prepared management cluster
 (ArgoCD + deploy/mgmt-cluster manifests) — see docs/managed-k8s.md in the repo.
+{{- if not .Values.api.csiGateway.enabled }}
+
+Kubernetes clusters of your customers get no block volumes yet: the portal's gateway listener is off. To turn it on
+(needs cert-manager), set api.csiGateway.enabled=true, api.csiGateway.url=https://<address the platform's nodes
+reach>:8443 and api.csiGateway.allowedCIDRs to the addresses of those nodes, then press "Turn on block volumes" on the
+Proxmox provider's page (an install of managed services does that by itself) — docs/managed-k8s.md in the repo.
+{{- end }}

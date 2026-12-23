@@ -24,6 +24,9 @@ const ControllerVMID = pve.CSIControllerVMID
 type Endpoint struct {
 	URL string
 	CA  string
+	// CertFile is the listener's certificate, empty where this replica does not serve the gateway. It is a path and not
+	// an answer: the file is renewed in place (cert-manager, a mounted Secret), so Off reads it each time.
+	CertFile string
 }
 
 // ControllerSecret mints the cluster's credential and returns the data of the Secret its proxmox-csi controller mounts
@@ -116,8 +119,17 @@ type listedDisk struct {
 	Size  int64
 }
 
-// listDisks lists the disks store s holds on node by name (diskBase).
+// listDisks lists the disks store s holds on node by name (diskBase). Proxmox leaves out what the token may not see
+// instead of refusing the call, and a disk of vm-9999, which is no VM, shows only with Datastore.Allocate. Both callers
+// take a disk that is not listed for gone, so a token without that right gets an error here, not a short list.
 func listDisks(ctx context.Context, cl *pve.Client, node, s string) (map[string]listedDisk, error) {
+	have, err := cl.Permissions(ctx, "/storage/"+s)
+	if err != nil {
+		return nil, err
+	}
+	if !have["Datastore.Allocate"] {
+		return nil, fmt.Errorf("csigw: the gateway token lacks Datastore.Allocate on /storage/%s, so Proxmox hides the clusters' disks from it", s)
+	}
 	list, err := cl.StorageContents(ctx, node, s, "images", 0)
 	if err != nil {
 		return nil, err

@@ -120,6 +120,9 @@ export type ProjectService = {
   kubernetesImageVariants?: Record<string, string[]>
   // The provider's pinned platform (chart) version — feeds the opt-in "platform update" offer.
   kubernetesPlatformVersion?: string
+  // Whether new clusters of this location get block volumes; message says what that means for a claim when they do not.
+  // existing: a cluster without them may get them, which ENABLE_BLOCK_VOLUMES decides on the cluster's own provider.
+  kubernetesBlockVolumes?: { available: boolean; existing: boolean; message?: string }
   // Managed-database (dbaas) services only: the curated per-engine catalog the create
   // wizard offers, the provider's pinned platform (chart) version, the size limits the
   // create form validates against (0/absent = unbounded), and the optional StorageClass

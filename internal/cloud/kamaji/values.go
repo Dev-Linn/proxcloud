@@ -86,17 +86,13 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 // the create path writes next to the Application.
 func infraValues(d ClusterDefaults, spec ClusterSpec) map[string]any {
 	in := spec.Infra
-	classes := make([]any, 0, len(in.StorageClasses))
-	for _, c := range in.StorageClasses {
-		classes = append(classes, map[string]any{"name": c.Name, "storage": c.Storage})
-	}
 	dns := d.DNSServers
 	if len(dns) == 0 {
 		dns = []string{"1.1.1.1", "8.8.8.8"}
 	}
 	csi := map[string]any{
 		"configSecretName": CSISecretName(spec.ID),
-		"storageClasses":   classes,
+		"storageClasses":   classValues(in.StorageClasses),
 	}
 	if in.CSIGateway {
 		csi["gateway"] = map[string]any{
@@ -121,6 +117,15 @@ func infraValues(d ClusterDefaults, spec ClusterSpec) map[string]any {
 	}
 	if in.RWXServer != "" {
 		out["rwx"] = map[string]any{"server": in.RWXServer, "share": in.RWXShare}
+	}
+	return out
+}
+
+// classValues renders the chart's proxmox.csi.storageClasses; the first is the default class.
+func classValues(classes []StorageClass) []any {
+	out := make([]any, 0, len(classes))
+	for _, c := range classes {
+		out = append(out, map[string]any{"name": c.Name, "storage": c.Storage})
 	}
 	return out
 }

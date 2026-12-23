@@ -318,6 +318,15 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
     return ok("UPDATING")
   }
 
+  // Block volumes for a cluster without them: a cluster with a NAS share asks before its default class changes.
+  if (r?.type === "KUBERNETES_CLUSTER" && action === "ENABLE_BLOCK_VOLUMES") {
+    const c = r.data?.cluster ?? {}
+    if (c.storage_classes?.length) throw new ApiError(409, 409, `The cluster has block volumes already (StorageClass ${c.storage_classes[0]}).`)
+    if (c.rwx && !data?.makeDefault) throw new ApiError(409, 409, "The cluster's default StorageClass is shared-file. With block volumes the default becomes std. Existing volumes stay as they are, but a later claim that names no class lands on std, and one that asks for ReadWriteMany then stays Pending. Send makeDefault: true to go on.")
+    c.storage_classes = ["std"]
+    return ok({ storageClasses: ["std"], defaultClass: "std" })
+  }
+
   // A cluster's load balancer: the controller's last call and the balancer its Services built (null: no controller).
   if (r?.type === "KUBERNETES_CLUSTER" && action === "GET_LOAD_BALANCER") {
     if (!r.data?.cluster?.load_balancer) return ok(null)

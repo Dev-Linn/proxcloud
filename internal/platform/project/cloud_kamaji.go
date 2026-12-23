@@ -176,6 +176,8 @@ func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource,
 //   - REPLACE_MACHINE {machine, confirm} → deletes one worker Machine; Cluster API makes a new one. confirm is
 //     needed for the last Ready node of a group
 //   - GET_LOAD_BALANCER → the cluster's load balancer (LBClusterView); null when the cluster has no controller
+//   - ENABLE_BLOCK_VOLUMES {makeDefault} → block StorageClasses for a cluster that has none (enableOwnBlockVolumes);
+//     makeDefault is needed when that takes the default from a class the cluster has
 //   - RELEASE_LOAD_BALANCER_ADDRESS {address} → gives back one address the cluster keeps (lbClusterReleaseKept)
 func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsKamaji() || cr.Type != cloud.TypeKubernetesCluster {
@@ -373,6 +375,16 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "RELEASING"})
+		return true
+
+	case "ENABLE_BLOCK_VOLUMES":
+		makeDefault, _ := data["makeDefault"].(bool)
+		rep, err := h.enableOwnBlockVolumes(r.Context(), es, ks, cr.ExternalID, makeDefault)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": map[string]any{"storageClasses": rep.StorageClasses, "defaultClass": rep.DefaultClass}})
 		return true
 
 	case "APPLY_PLATFORM_UPDATE":

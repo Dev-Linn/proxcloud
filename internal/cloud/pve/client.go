@@ -106,6 +106,12 @@ func IsForbidden(err error) bool {
 	return ok && ae.Status == http.StatusForbidden
 }
 
+// IsUnauthorized reports whether PVE did not accept the token: it was deleted, or its secret is another one.
+func IsUnauthorized(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized
+}
+
 // IsNotFound reports whether err is a PVE 404 (or a "does not exist" 500 — PVE is
 // inconsistent: a missing vmid is a 500 "Configuration file ... does not exist",
 // and per-parameter misses land in the errors map instead of the status line).

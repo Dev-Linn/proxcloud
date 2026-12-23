@@ -3,6 +3,7 @@ package kamaji
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -134,12 +135,20 @@ func MergeAddonValues(chartVersion string, current map[string]any, picks map[str
 	return out, nil
 }
 
-// PatchAddons validates the actual live Application pin and picks in the same read/mutate closure.
-// It cannot silently re-pin an old cluster or delete a legacy ingress release.
+// validateAddonChartTransition refuses to move a cluster onto a chart that does not carry a controller it runs: a 409
+// that names the chart it needs, which the customer reads after APPLY_PLATFORM_UPDATE too.
 func validateAddonChartTransition(app map[string]any, target string) error {
+	refuse := func(needs, chart string) error {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The cluster cannot move to platform chart "+target+": its "+needs+" chart "+chart+" or later.")
+	}
 	// A chart without the controller would drop it, and every Service it holds would stay Terminating on its finalizer.
 	if digStr(app, "spec", "source", "helm", "valuesObject", "loadBalancer", "secretName") != "" && !ChartHasLBController(target) {
-		return fmt.Errorf("kamaji: cannot move a cluster with a load balancer controller below chart %s", LBControllerChartVersion)
+		return refuse("load balancer controller needs", LBControllerChartVersion)
+	}
+	// The same for the services-side csi controller: no volume of the cluster could be attached or detached any more.
+	if digStr(app, "spec", "source", "helm", "valuesObject", "proxmox", "csi", "gateway", "secretName") != "" && !ChartHasGatewayCSI(target) {
+		return refuse("block volumes need", GatewayChartVersion)
 	}
 	raw := dig(app, "spec", "source", "helm", "valuesObject", "addons")
 	if raw == nil {
@@ -154,11 +163,13 @@ func validateAddonChartTransition(app map[string]any, target string) error {
 		return err
 	}
 	if enabled && !ChartHasGatewayFabric(target) {
-		return fmt.Errorf("kamaji: cannot move a Gateway Fabric cluster below chart %s", GatewayFabricChartVersion)
+		return refuse("NGINX Gateway Fabric add-on needs", GatewayFabricChartVersion)
 	}
 	return nil
 }
 
+// PatchAddons validates the actual live Application pin and picks in the same read/mutate closure.
+// It cannot silently re-pin an old cluster or delete a legacy ingress release.
 func (s *Service) PatchAddons(ctx context.Context, clusterID string, picks map[string]bool) error {
 	return s.PatchClusterApp(ctx, clusterID, func(app map[string]any) error {
 		values, ok := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)

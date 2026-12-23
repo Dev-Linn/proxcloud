@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -214,7 +215,7 @@ func TestWorkerFirewallTarget(t *testing.T) {
 	kube := &wfwKube{service: "k8s", pool: "pc-p1"}
 	ks := kamaji.NewWithAPI(kube, kamaji.Config{}, "k8s")
 	status := func(err error) int {
-		if he, ok := err.(*httpx.HTTPError); ok {
+		if he := (*httpx.HTTPError)(nil); errors.As(err, &he) { // as the answer to the caller is made
 			return he.Status
 		}
 		return 0

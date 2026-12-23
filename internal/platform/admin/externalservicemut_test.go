@@ -46,6 +46,26 @@ func TestApplyServiceConnectionBodyEncryptsSecret(t *testing.T) {
 	}
 }
 
+// The provider form sends the gateway's token id back as it read it. Without the secret beside it the id is ignored: a
+// page opened before a rotation would otherwise name the old token. An empty id takes both away.
+func TestApplyServiceConnectionBodyGatewayToken(t *testing.T) {
+	h := &Handler{}
+	for _, tc := range []struct{ name, body, id, secret string }{
+		{"a stale form", `{"config":{"csiGatewayTokenId":"csi@pve!gateway-old","poolPrefix":"x-"},"secret":{"tokenSecret":""}}`, "csi@pve!gateway-new", "sealed"},
+		{"a blank secret beside it", `{"config":{"csiGatewayTokenId":"csi@pve!gateway-old"},"secret":{"csiGatewaySecret":""}}`, "csi@pve!gateway-new", "sealed"},
+		{"both", `{"config":{"csiGatewayTokenId":"csi@pve!gateway"},"secret":{"csiGatewaySecret":"s"}}`, "csi@pve!gateway", "s"},
+		{"taken away", `{"config":{"csiGatewayTokenId":""}}`, "", ""},
+	} {
+		doc := pgdoc.M{"config": pgdoc.M{"provider": "proxmox", "csiGatewayTokenId": "csi@pve!gateway-new"}, "secret": pgdoc.M{"csiGatewaySecret": "sealed"}}
+		if err := h.applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/pve", strings.NewReader(tc.body)), doc); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := gatewayToken(doc); got != [2]string{tc.id, tc.secret} {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
 // TestServiceNotFoundErr pins the exact 404 from get(id) →
 // ServiceNotFoundException("Service not found: %s") (interpolated, no trailing space) + status/code.
 // Every field-set PUT (and PUT /{id}/update) resolves the doc via get(id) → this error when absent.

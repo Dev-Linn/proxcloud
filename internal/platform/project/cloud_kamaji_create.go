@@ -4,6 +4,7 @@ package project
 // of, where they sit, what they run under. The chart turns the result into CAPMOX objects.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,23 @@ func (h *Handler) kamajiCompute(ctx context.Context, p *Project, d kamaji.Cluste
 		}
 	}
 	return nil, httpx.BadRequest("This project has no Proxmox service for the worker nodes")
+}
+
+// kamajiComputeOf is the Proxmox provider that hosts an existing cluster's workers: the one recorded when it was made
+// (kamaji.ClusterCSI). A project may have two, and kamajiCompute names the first. A cluster without a record (made
+// before there was one) falls back to that.
+func (h *Handler) kamajiComputeOf(ctx context.Context, p *Project, recorded string, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
+	if recorded == "" {
+		return h.kamajiCompute(ctx, p, d)
+	}
+	es, err := h.esSvc.Get(ctx, recorded)
+	if err != nil {
+		return nil, err
+	}
+	if !es.IsProxmox() {
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster's workers are recorded on "+es.Name+", which is not a Proxmox provider")
+	}
+	return es, nil
 }
 
 // kamajiGroupFlavor is the flavor a group may use: an active one, or the retired one it already runs, so that retiring a
@@ -458,7 +476,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 		return sec, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
 	}
 
-	storage, classes := kamajiStorage(compute, d, spec)
+	nas, err := h.kamajiNAS(ctx, proj, d)
+	if err != nil {
+		return sec, err
+	}
+	storage, classes := kamajiStorage(compute, d, spec, nas != nil)
 	if storage == "" {
 		return sec, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The Proxmox provider has no storage profile for boot disks")
 	}
@@ -474,6 +496,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	gatewayCSI, err := h.kamajiGatewayCSI(ks.Config(), compute)
 	if err != nil {
 		return sec, err
+	}
+	gatewayCSI = gatewayCSI && len(classes) > 0 // no class: the chart would run no controller for the credential
+	if !gatewayCSI && d.Shared == nil {
+		slog.Info("kamaji: cluster made without block volumes", "cluster", spec.ID, "because",
+			cmp.Or(h.blockVolumesOff(ks.Config().ChartVersion, false, compute).Message, "no storage profile can be a StorageClass of it"))
 	}
 	// The load balancer controller, in default mode, when every gate holds; otherwise the cluster is made as before
 	// (MetalLB alone). Read before anything is reserved; minted after.
@@ -581,15 +608,16 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	case gatewayCSI:
 		cred := csigw.Credential{ID: spec.ID, ProjectID: proj.ID, ComputeServiceID: compute.ID, Region: in.Region,
 			Pool: in.Pool, Storages: classStorages(classes)}
-		if sec.CSIGateway, err = h.csiGW.Reg.ControllerSecret(ctx, cred, h.csiGW.Endpoint); err != nil {
+		if sec.CSIGateway, err = h.csiGW.Tokens.ControllerSecret(ctx, cred); err != nil {
+			err = kamajiGatewayErr(err)
 			return sec, err
 		}
 		sec.CSIManifest = kamajiCSINamespace
 	case len(classes) > 0: // sharedWorkers: the operator's token, on the API URL CAPMOX uses
 		sec.CSIManifest = kamajiCSIManifest(apiURL, d.Shared.CSITokenID, d.Shared.CSISecret, in.Region)
 	}
-	if d.RWXGiB > 0 {
-		if err = h.kamajiRWX(ctx, proj, spec.ID, d.RWXGiB, &in); err != nil {
+	if nas != nil {
+		if err = h.kamajiRWX(ctx, proj, nas, spec.ID, d.RWXGiB, &in); err != nil {
 			return sec, err
 		}
 		spec.Infra = in
@@ -597,17 +625,22 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	return sec, nil
 }
 
-// kamajiRWX gives a cluster its dataset: one ordinary share of the project, so it bills, counts against the share
-// quota and follows the project's addresses like any other. No TrueNAS provider on the project: no RWX class.
-func (h *Handler) kamajiRWX(ctx context.Context, proj *Project, clusterID string, sizeGiB int, in *kamaji.ClusterInfra) error {
+// kamajiNAS is the TrueNAS provider a new cluster of the project gets its NFS dataset and class on, nil when it gets
+// none: the Kubernetes provider gives no dataset, or the project has no such provider.
+func (h *Handler) kamajiNAS(ctx context.Context, proj *Project, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
+	if d.RWXGiB <= 0 {
+		return nil, nil
+	}
 	services, err := h.trueNASServices(ctx, proj)
-	if err != nil {
-		return err
+	if err != nil || len(services) == 0 {
+		return nil, err
 	}
-	if len(services) == 0 {
-		return nil
-	}
-	es := services[0]
+	return services[0], nil
+}
+
+// kamajiRWX gives a cluster its dataset on es: one ordinary share of the project, so it bills, counts against the
+// share quota and follows the project's addresses like any other.
+func (h *Handler) kamajiRWX(ctx context.Context, proj *Project, es *externalservice.ExternalService, clusterID string, sizeGiB int, in *kamaji.ClusterInfra) error {
 	if err := h.shareQuotaCheck(ctx, proj, es, "", sizeGiB); err != nil {
 		return err
 	}
@@ -831,29 +864,34 @@ func kamajiTenantClasses(gateway bool, d kamaji.ClusterDefaults, classes []kamaj
 	return nil
 }
 
-// kamajiStorage picks the boot store and the StorageClasses: every profile that can hold a boot disk,
-// the default one first, which the chart makes the default class.
-func kamajiStorage(compute *externalservice.ExternalService, d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec) (string, []kamaji.StorageClass) {
+// kamajiStorage picks the boot store, the first profile's that can hold a boot disk (the default one's when it can),
+// and the StorageClasses. rwx: the cluster gets the NFS class too.
+func kamajiStorage(compute *externalservice.ExternalService, d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec, rwx bool) (string, []kamaji.StorageClass) {
 	node := kamajiFirstNode(d, spec)
-	profiles := compute.PVEStorageProfiles()
-	def := compute.PVEDefaultStorageProfile()
+	for _, p := range compute.PVEBlockProfiles() {
+		if st := p.StorageFor(node); st != "" {
+			return st, kamajiClasses(compute, node, rwx)
+		}
+	}
+	return "", nil
+}
+
+// kamajiClasses are the StorageClasses of a cluster whose first node is node: one per profile that can hold a boot
+// disk and has a store there, the default profile first, which the chart makes the default class.
+func kamajiClasses(compute *externalservice.ExternalService, node string, rwx bool) []kamaji.StorageClass {
 	var classes []kamaji.StorageClass
-	for slug, p := range profiles {
-		st := p.StorageFor(node)
-		if st == "" || !p.BootDisk() {
-			continue
-		}
-		c := kamaji.StorageClass{Name: slug, Storage: st}
-		if slug == def {
-			classes = append([]kamaji.StorageClass{c}, classes...)
-		} else {
-			classes = append(classes, c)
+	for _, p := range compute.PVEBlockProfiles() {
+		if st := p.StorageFor(node); st != "" && kamajiClassName(p.Slug, rwx) {
+			classes = append(classes, kamaji.StorageClass{Name: p.Slug, Storage: st})
 		}
 	}
-	if len(classes) == 0 {
-		return "", nil
-	}
-	return classes[0].Storage, classes
+	return classes
+}
+
+// kamajiClassName reports whether a profile's slug can be the name of a cluster's StorageClass. Not one Kubernetes does
+// not take, nor with rwx the NFS class's: either stops the add-on.
+func kamajiClassName(slug string, rwx bool) bool {
+	return kamaji.ValidClassName(slug) && !(rwx && slug == kamaji.RWXClassName)
 }
 
 // kamajiFirstNode is the first PVE node pinned by the version's image.
@@ -881,6 +919,15 @@ const kamajiMintRefused = "Could not mint the cluster's Proxmox tokens: the oper
 func kamajiMintErr(err error) *httpx.HTTPError {
 	if pve.IsForbidden(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("mint cluster tokens: %w", err))
+	}
+	return upstreamErr(computeBackend, err)
+}
+
+// kamajiGatewayErr answers a failed grant or mint of the CSI gateway (csigw.Tokens). What Proxmox refuses, a dead
+// gateway token included, is the operator's to fix, as in kamajiMintErr.
+func kamajiGatewayErr(err error) *httpx.HTTPError {
+	if csigw.Refused(err) || errors.Is(err, csigw.ErrNoGatewayToken) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, kamajiMintRefused).WithCause(fmt.Errorf("csi gateway token: %w", err))
 	}
 	return upstreamErr(computeBackend, err)
 }
@@ -919,17 +966,24 @@ metadata:
 // the gateway's PVE token. Every storage profile is then offered. A pinned chart older than
 // kamaji.GatewayChartVersion is refused: it has no services-side controller, so the cluster's PVCs would never bind.
 func (h *Handler) kamajiGatewayCSI(cfg kamaji.Config, compute *externalservice.ExternalService) (bool, error) {
-	if h.csiGW == nil || h.csiGW.Endpoint.URL == "" || cfg.Defaults.Shared != nil {
-		return false, nil
-	}
-	if _, ok := compute.PVECSIGatewayConfig(); !ok {
-		return false, nil
-	}
-	if !kamaji.ChartHasGatewayCSI(cfg.ChartVersion) {
+	switch off := h.blockVolumesOff(cfg.ChartVersion, cfg.Defaults.Shared != nil, compute); off.Code {
+	case csigw.CodeOK:
+		return true, nil
+	case csigw.CodeChartTooOld:
 		return false, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, fmt.Sprintf(
 			"The Kubernetes provider pins cluster chart %s; the CSI gateway needs %s or later", cfg.ChartVersion, kamaji.GatewayChartVersion))
 	}
-	return true, nil
+	return false, nil
+}
+
+// blockVolumesOff is csigw.Endpoint.Off on this portal's gateway: what in the settings keeps a cluster from block
+// volumes, with no call to Proxmox.
+func (h *Handler) blockVolumesOff(chart string, shared bool, compute *externalservice.ExternalService) csigw.State {
+	var ep csigw.Endpoint
+	if h.csiGW != nil {
+		ep = h.csiGW.Endpoint
+	}
+	return ep.Off(chart, shared, compute)
 }
 
 // CSIGateway is what a cluster's block volumes need from the portal: the gateway's registry, and where the controllers
@@ -940,6 +994,10 @@ type CSIGateway struct {
 	Endpoint csigw.Endpoint
 	// GW builds the gateway's PVE client of a compute provider (csigw.ProviderClients), for the release.
 	GW func(ctx context.Context, serviceID string) (*pve.Client, error)
+	// Tokens grants the gateway's Proxmox token a cluster's pool and stores and mints the cluster's credential.
+	Tokens *csigw.Tokens
+	// CallWait is how long a migration waits for the new controller's first call (0: a minute).
+	CallWait time.Duration
 }
 
 // SetCSIGateway turns on gateway CSI for new clusters (nil = no block volumes, except on sharedWorkers).

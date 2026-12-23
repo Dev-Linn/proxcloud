@@ -175,7 +175,7 @@ test("stores no run built: the Check names a volume in the way, the settings are
   })
   await button(page, "Check").click()
   await expect(page.getByText(/without a claim journal: volume pvc-left of claim objectstore\/data/)).toBeVisible()
-  await expect(page.getByRole("list", { name: "What to do for each failed check" })).toContainText("switch the stores off in step 1 and save")
+  await expect(page.getByRole("list", { name: "What to do", exact: true })).toContainText("switch the stores off in step 1 and save")
 
   // A wrong address and a size too large are corrected, also downwards.
   const form = page.getByRole("form", { name: "Managed S3 settings" })

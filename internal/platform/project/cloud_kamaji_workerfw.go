@@ -98,7 +98,7 @@ func (h *Handler) workerFirewallTarget(ctx context.Context, ks *kamaji.Service, 
 	}
 	info, err := ks.ClusterNetwork(ctx, clusterID)
 	if err != nil {
-		return nil, f, nil, httpx.NotFound(err.Error())
+		return nil, f, nil, clusterErr(err)
 	}
 	proj, err := h.svc.GetProjectByID(ctx, info.ProjectID)
 	if err != nil {

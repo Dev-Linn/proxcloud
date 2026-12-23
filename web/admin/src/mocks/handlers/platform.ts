@@ -24,6 +24,7 @@
 import { ApiError } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
+import { blockVolumesCheck, mintGateway, mockBlockVolumes, proxmoxBlockVolumes } from "./blockVolumes"
 
 type Doc = Record<string, any>
 
@@ -269,6 +270,12 @@ function tick(run: Doc): Doc {
     }
     if (s.id === "workload-platform" && in_.spec.objectStore?.enabled) (mockPlatform.secrets[in_.id] ??= {}).storeRoots = true
     if (s.id === "seed-vm") s.receipt = { vmid: 9100, name: `pc-seed-${in_.id}`, generation: 1 }
+    if (s.id === "register" && !s.items) { // a first install makes the gateway token; a later run only reports
+      const provider = db.services.find((x) => x.id === in_.serviceId)!
+      if (mockBlockVolumes.gateway && !in_.status.bom) mintGateway(provider)
+      const { available, message } = proxmoxBlockVolumes(provider)
+      s.items = [{ id: "block-volumes", state: available ? "done" : "warn", message }]
+    }
     if (s.id === "remove-seed") s.items = [
       { id: "token-capi", state: "deleted", message: "The token capmox@pve!capi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
       { id: "token-csi", state: "deleted", message: "The token csi@pve!csi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
@@ -440,6 +447,7 @@ function checks(in_: Doc): Doc[] {
     row("boot-store", true, `The boot store ${in_.spec.storage.boot} exists and takes disk images.${both ? " It holds no disk of a VM that is not the platform's." : " Whether it also holds other VMs' disks is read once the token csi@pve!csi is stored."}`, ""),
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
     row("images", true, "Neither BOM image is on the blocklist.", ""),
+    blockVolumesCheck(in_),
     ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
     ...(claimsUnsent(in_) ? [row("object-store-claims", !claimsInWay(in_), "No claim or volume in the platform cluster is in the way of the two stores' own.",
       `${STORE_MESSAGE}. The workload already holds claims or volumes under the store namespaces, or that a store's claim could bind, without a claim journal: volume ${mockPlatform.leftStoreVolume}.`)] : []),

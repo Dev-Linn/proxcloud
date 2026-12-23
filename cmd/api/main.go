@@ -454,8 +454,9 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("csi gateway ca: %w", err)
 		}
-		csiGateway.Endpoint = csigw.Endpoint{URL: cfg.CSIGateway.URL, CA: string(ca)}
+		csiGateway.Endpoint = csigw.Endpoint{URL: cfg.CSIGateway.URL, CA: string(ca), CertFile: cfg.CSIGateway.TLSCert}
 	}
+	csiGateway.Tokens = &csigw.Tokens{Reg: csiStore, Endpoint: csiGateway.Endpoint, Provider: esSvc.Get, Save: esSvc.SetPVECSIGatewayToken, Started: time.Now()}
 	projectH.SetCSIGateway(csiGateway)
 	// Load balancers of clusters' Services: the credentials and states always (a release revokes and deletes what a
 	// cluster has), the call itself on the gateway listener below.
@@ -613,6 +614,10 @@ func run() error {
 			return nil, err
 		}
 		return rep, err
+	})
+	adminH.SetBlockVolumes(csiGateway.Tokens)
+	adminH.SetBlockVolumesEnabler(func(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string, dryRun, makeDefault, skipClusterCheck bool) (any, error) {
+		return projectH.EnableClusterBlockVolumes(ctx, es, ks, clusterID, project.BlockVolumesOptions{DryRun: dryRun, MakeDefault: makeDefault, SkipClusterCheck: skipClusterCheck})
 	})
 	adminH.SetLBEnabler(projectH.EnableClusterLB)
 	adminH.SetLBViewer(projectH.ClusterLBView)
@@ -1169,7 +1174,7 @@ func run() error {
 				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
-				SandboxSite: adminH.PlatformSandboxSite,
+				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,
 				// The wake token of a platform's functions on its sandbox provider (FunctionsExist and EndFunctions:
 				// wireFunctionRecords below).
 				FunctionWakeToken: adminH.PlatformFunctionWakeToken,

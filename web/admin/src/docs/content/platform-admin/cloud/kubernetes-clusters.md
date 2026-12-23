@@ -97,6 +97,53 @@ Things to know:
 - **One storage name per cluster.** A node where the cluster's worker storage is not active gets no worker.
 - **Local volumes are not followed.** A tenant who scales a group below the number of nodes it runs on is warned in the console; ProxCloud does not read PersistentVolumes.
 
+## Block volumes
+
+With block volumes a cluster has one StorageClass per storage profile of the Proxmox provider that holds boot disks, and one of them is its default: a PersistentVolumeClaim becomes a disk on Proxmox. Three things have to be there, and the card **Block volumes of tenant Kubernetes clusters** on the **Connection** tab of the Proxmox provider and of the Kubernetes provider says which one is missing.
+
+1. **The gateway listener** of the portal, at an address the platform's nodes reach. The clusters' storage controllers run on the platform cluster and call the portal through it; the portal calls Proxmox. No Proxmox credential enters a tenant cluster. On the one-host install: `./proxcloud-up.sh install --cluster-gateway <address>` on the portal's host, which restarts the API. With Helm: `api.csiGateway.enabled`, `api.csiGateway.url` and `api.csiGateway.allowedCIDRs`, with cert-manager.
+2. **The gateway token** on the Proxmox provider. The first managed-services install makes it when the listener is on. On a site that ran before, press **Turn on block volumes** on the Proxmox provider's page.
+3. **Cluster chart 0.1.7 or later** on the Kubernetes provider.
+
+A class has the id of its storage profile as its name, and Kubernetes takes lowercase letters, digits, `-` and `.` in it. A profile like `Fast_NVMe` is left out, and the card names it: add a profile with such an id for the same store. A profile named `shared-file` is left out of a cluster that has a NAS share, whose class has that name.
+
+Nothing turns on by itself after an upgrade of the portal, and a cluster that exists does not change. Only new clusters get block volumes on their own.
+
+### Who can reach the listener
+
+Docker publishes the port to everyone who can reach the address, and a host firewall such as ufw may not cover a published port. What protects the listener is the credential each cluster has. Use a private address, and limit the port to the platform's nodes (`docs/managed-services.md`, section 9, has a rule for Docker). With Helm, `allowedCIDRs` does that.
+
+### The token
+
+- **Check and repair** asks Proxmox whether it accepts the token, adds permissions that are missing, and makes a new token when the old one was deleted or its secret changed.
+- **New token** replaces it. Volumes in use stay attached, and nothing changes in the clusters. A replaced token that the portal made is deleted; one you or the installer made is named with the command that removes it.
+- The token can open **every disk on a store it uses**. When a storage profile of your customers is on the platform's own boot store, that includes the platform's disks: give the profiles a store of their own.
+
+If Proxmox refuses the token, run the root command of step 2 of [Managed services](/docs/platform-admin/managed-services) again on a node, then press the button once more.
+
+### Clusters that exist
+
+The **Storage** column of the clusters list shows what each cluster has: its block StorageClasses, a NAS share, or nothing. **Enable block volumes** on a row reads the cluster first and shows what would change; nothing is written before you confirm.
+
+- **The default class.** A cluster with only a NAS share has the class `shared-file` as its default. With block volumes the default becomes a block class: existing volumes stay as they are, a later claim that names no class gets a block volume, and one that asks for ReadWriteMany without a class then stays Pending. You tick that you want this.
+- **Claims that wait.** A claim without a class that is Pending gets a volume as soon as the class appears, and it is billed from then.
+- **The chart.** A cluster on chart 0.1.7 or later keeps its chart. An older one is refused: **Bump** it first, which can replace its nodes one after another.
+- **A cluster the portal cannot read**, because its API allowlist leaves the portal out: tick **Go on without the check**. If the cluster has a StorageClass or CSI driver of the same name already, the add-on then does not install.
+
+The tenant has the same action, **Turn on block volumes** on the cluster's page, without the last option. Where the site has no block volumes, the tenant's create form and cluster page say so.
+
+### The older controller inside the cluster
+
+**Older controller: move it to the gateway** marks a cluster made by an early release (not one of a provider with shared workers, whose clusters keep the operator's own controller): its storage controller runs in the tenant's cluster and holds a Proxmox token there. Move it with the API, one cluster at a time and while its pods run: `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/csi-gateway`, first with `?dryRun=true`. The old token goes once the new controller has called the portal; when the answer has a `note`, run the same call again. The steps are in `docs/managed-k8s.md`, "Moving a cluster onto the CSI gateway".
+
+### Load balancers are a separate choice
+
+The load balancer controller uses the same listener, but the listener alone gives no cluster a controller. A new cluster gets one only when the Kubernetes provider also has **Load balancer public network** and **Load balancer flavor id** (next section). Where these two are saved already, turning the listener on does give **new** clusters the controller in default mode: their Services then take public addresses, which are billed. Clear the two fields first if you do not want that. Existing clusters do not change.
+
+### If the gateway address changes
+
+Existing clusters keep the old address: until they are changed, no volume of theirs can be attached, detached or deleted. `docs/managed-k8s.md` says how to change it per cluster.
+
 ## Load balancer
 
 **Not verified on a lab yet.** A Service of type `LoadBalancer` in a tenant cluster can get a public address of the platform's load balancer: two appliance VMs per cluster, built with the cluster's first such Service and kept until the cluster is deleted, one public address per Service. The tenant pays both.

@@ -121,6 +121,10 @@ type Runner struct {
 	// applied yet (the provider is disabled); the register stage then tries again at the next apply. Nil: no choice is
 	// applied. The admin handler implements it.
 	Attach func(ctx context.Context, installationID, serviceID, choice, actor string) (done bool, note string, err error)
+	// BlockVolumes says whether tenant clusters on the installation's Proxmox provider get block volumes (note), after it
+	// has made the CSI gateway's Proxmox token work when mint asks for it. An error is why they do not: an item in state
+	// warn, never a failed run. The admin handler implements it. Nil in tests: no item.
+	BlockVolumes func(ctx context.Context, serviceID string, mint bool) (note string, err error)
 	// SDNLock takes the site's SDN apply lock (the one a tenant network change takes) for the routed platform network;
 	// acquired=false when another change holds it. Nil in tests: no lock.
 	SDNLock func(ctx context.Context) (release func(), acquired bool, err error)

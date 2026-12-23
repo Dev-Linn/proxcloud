@@ -46,7 +46,9 @@ func (h *Handler) PlatformSandboxSite(ctx context.Context, in *platformlife.Inst
 		if err != nil || !changed {
 			return err
 		}
-		return h.repo.ReplaceDoc(ctx, externalServiceCollection, in.ServiceID, doc)
+		return h.saveService(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
+			return h.repo.ReplaceDoc(ctx, externalServiceCollection, in.ServiceID, doc)
+		})
 	})
 }
 

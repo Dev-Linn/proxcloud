@@ -4,7 +4,7 @@
 // service and mirrors CreateServerPage's flavor gating:
 // quota + region GPU capacity + no ephemeral/swap flavors + the admin's kubernetesFlavorIds
 // allowlist. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
-// SET_NODE_GROUPS / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS.
+// SET_NODE_GROUPS / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
 import { useCallback, useMemo, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -36,12 +36,13 @@ import {
   useCloudList, useCloudScope, useLocations, useProject, useProjectGpuCapacity, useProjectId, useProjectQuota, useProjectServices,
 } from "@/lib/hooks"
 import { gpuCapacityViolations, serverQuotaViolations } from "@/lib/quota"
-import type { CloudResource, Location } from "@/lib/types"
+import type { CloudResource, Location, ProjectService } from "@/lib/types"
 import { isPrivateNetwork, networkName } from "../network/NetworksPage"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
 import { serverName, serverStatus, serverIPs } from "../servers/serverFields"
 
 type Cluster = Record<string, any>
+type BlockVolumes = ProjectService["kubernetesBlockVolumes"]
 type NodeGroupRow = {
   name: string
   flavorId: string
@@ -390,6 +391,12 @@ function useKubernetesData(pid: string) {
     [services.data],
   )
 
+  // Whether clusters of the location get block volumes (absent: the API does not say, and nothing is claimed).
+  const blockVolumesFor = useCallback(
+    (serviceId?: string) => services.data?.find((s) => s.id === serviceId)?.kubernetesBlockVolumes,
+    [services.data],
+  )
+
   // A cached cluster row records the kamaji service it lives on (serviceId/region on the
   // resource DTO). With several kamaji locations attached, the ROW's own service — not
   // whichever location happens to be first — must resolve the curated versions, the flavor
@@ -487,7 +494,7 @@ function useKubernetesData(pid: string) {
 
   return {
     kLocs, kScope, computeScope, clusters,
-    versionsFor, variantsFor, platformVersionFor, rowServiceId, rowScope, flavorOptionsFor,
+    versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor,
     invalidate, patchCluster,
   }
 }
@@ -496,7 +503,7 @@ export default function KubernetesPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const {
-    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, rowServiceId, rowScope, flavorOptionsFor, invalidate,
+    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor, invalidate,
   } = useKubernetesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
@@ -688,6 +695,7 @@ export default function KubernetesPage() {
           submitLabel="Create cluster"
           versions={createVersions}
           platformVersion={platformVersionFor(createLoc?.serviceId)}
+          blockVolumes={blockVolumesFor(createLoc?.serviceId)}
           variantsForVersion={(v) => variantsFor(createLoc?.serviceId, v)}
           flavors={createFlavorOptions}
          
@@ -742,7 +750,7 @@ export function KubernetesClusterDetailPage() {
   const navigate = useNavigate()
   const { resourceId = "" } = useParams()
   const {
-    clusters, versionsFor, variantsFor, platformVersionFor, rowServiceId, rowScope, flavorOptionsFor, invalidate, patchCluster,
+    clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, rowServiceId, rowScope, flavorOptionsFor, invalidate, patchCluster,
   } = useKubernetesData(pid)
   // A load balancer's page links to its cluster by the cluster's id.
   const resource = (clusters.data ?? []).find((r) => r.id === resourceId || r.externalId === resourceId)
@@ -808,6 +816,7 @@ export function KubernetesClusterDetailPage() {
           versions={versionsFor(rowServiceId(resource))}
           variantsForVersion={(v) => variantsFor(rowServiceId(resource), v)}
           platformVersion={platformVersionFor(rowServiceId(resource))}
+          blockVolumes={blockVolumesFor(rowServiceId(resource))}
           flavors={flavorOptionsFor(rowServiceId(resource))}
          
           onDeleted={() => setDeleteOpen(true)}
@@ -977,12 +986,13 @@ function ClusterLoadBalancer({ pid, mode, gatewayFabric, view, release, resource
 
 // ── create/edit form ─────────────────────────────────────────────────────────
 function ClusterFormDialog({
-  title, submitLabel, versions, platformVersion, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, locKey, onLocKey, onClose, onSubmit,
+  title, submitLabel, versions, platformVersion, blockVolumes, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   title: string
   submitLabel: string
   versions: string[]
   platformVersion: string
+  blockVolumes?: BlockVolumes
   variantsForVersion: (version: string) => string[]
   flavors: FlavorOption[]
   networks: NetworkOption[]
@@ -1169,6 +1179,10 @@ function ClusterFormDialog({
               </div>
             ))}
           </div>
+
+          {blockVolumes?.available === false ? (
+            <p role="note" className="border border-warning/40 bg-warning/5 p-3 text-sm">{blockVolumes.message}</p>
+          ) : null}
 
           <div className="grid gap-2">
             <Label htmlFor="k8s-network">Network</Label>
@@ -1394,7 +1408,7 @@ function NodeGroupsEditor({
 
 // ── cluster detail body (the manage surface, rendered by the detail page) ────
 function ClusterDetail({
-  pid, scope, resource, versions, variantsForVersion, platformVersion, flavors, onDeleted, onPatch,
+  pid, scope, resource, versions, variantsForVersion, platformVersion, blockVolumes, flavors, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
@@ -1403,6 +1417,7 @@ function ClusterDetail({
   variantsForVersion: (version: string) => string[]
   // The provider's pinned platform (chart) version; "" = unknown, no offer shown.
   platformVersion: string
+  blockVolumes?: BlockVolumes
   flavors: FlavorOption[]
   onDeleted: () => void
   // Optimistically applies a partial data.cluster patch to the cached row (and this sheet's
@@ -1506,6 +1521,7 @@ function ClusterDetail({
   const [editOpen, setEditOpen] = useState(false)
   const [oidcEditOpen, setOidcEditOpen] = useState(false)
   const [addonsOpen, setAddonsOpen] = useState(false)
+  const [blockOpen, setBlockOpen] = useState(false)
   // Prefill from the synced picks, menu keys only; a cluster created before the addons menu
   // existed starts on the defaults (which mirror the chart's own).
   const [addonsDraft, setAddonsDraft] = useState<Record<string, boolean>>(() => {
@@ -1752,19 +1768,27 @@ function ClusterDetail({
 
           {/* Why a PersistentVolumeClaim can sit Pending: what storage this cluster was given. */}
           {Array.isArray(c.storage_classes) && (
-            (c.storage_classes as string[]).length === 0 && !c.rwx ? (
-              <div className="border border-warning/40 bg-warning/5 p-4 text-sm">
-                <div className="font-medium">No storage in this cluster</div>
-                <p className="text-muted-foreground">
-                  The cluster has no StorageClass, so a PersistentVolumeClaim stays Pending. Your platform operator
-                  decides whether Kubernetes clusters get storage.
-                </p>
+            (c.storage_classes as string[]).length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/5 p-4 text-sm" data-testid="k8s-no-block-volumes">
+                <div className="min-w-0 flex-1 basis-64">
+                  <div className="font-medium">{c.rwx ? "No block volumes in this cluster" : "No storage in this cluster"}</div>
+                  <p className="text-muted-foreground">
+                    {c.rwx
+                      ? "Its only storage is a NAS share (ReadWriteMany). "
+                      : "The cluster has no StorageClass, so a PersistentVolumeClaim stays Pending. "}
+                    {blockVolumes?.existing
+                      ? "This location has block volumes: turning them on checks whether this cluster can use them."
+                      : blockVolumes?.message ?? "Your platform operator decides whether Kubernetes clusters get block volumes."}
+                  </p>
+                  {blockVolumes?.existing && busy ? <p className="text-muted-foreground">Wait until the platform has finished its current work on the cluster.</p> : null}
+                </div>
+                {blockVolumes?.existing ? (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setBlockOpen(true)}>Turn on block volumes</Button>
+                ) : null}
               </div>
             ) : (
               <p className="text-xs text-muted-foreground">
-                Storage: {(c.storage_classes as string[]).length > 0
-                  ? <>StorageClass <span className="font-mono">{(c.storage_classes as string[]).join(", ")}</span> (ReadWriteOnce)</>
-                  : "no block StorageClass"}
+                Storage: StorageClass <span className="font-mono">{(c.storage_classes as string[]).join(", ")}</span> (ReadWriteOnce)
                 {c.rwx ? " · ReadWriteMany from a NAS share" : " · no ReadWriteMany: a RWX claim stays Pending"}
               </p>
             )
@@ -2088,6 +2112,20 @@ function ClusterDetail({
           </DialogContent>
         </Dialog>
 
+        {blockOpen && (
+          <BlockVolumesDialog
+            name={name}
+            onClose={() => setBlockOpen(false)}
+            onEnable={async (makeDefault) => {
+              const d = await act("ENABLE_BLOCK_VOLUMES", { makeDefault })
+              const classes = (d?.result?.storageClasses as string[] | undefined) ?? []
+              toast.success(`Block volumes are being added: StorageClass ${classes.join(", ")}`)
+              onPatch({ storage_classes: classes })
+              setBlockOpen(false)
+            }}
+          />
+        )}
+
         {/* Edit node groups: prefilled rows → SET_NODE_GROUPS */}
         {editOpen && (
           <EditNodeGroupsDialog
@@ -2119,6 +2157,44 @@ function ClusterDetail({
           />
         )}
     </>
+  )
+}
+
+// Turning block volumes on. A cluster that has a default StorageClass already is refused first, in a text that names both
+// classes and asks for makeDefault: the dialog shows it, and the second press confirms the change.
+function BlockVolumesDialog({ name, onClose, onEnable }: {
+  name: string
+  onClose: () => void
+  onEnable: (makeDefault: boolean) => Promise<void>
+}) {
+  const [change, setChange] = useState("")
+  const enable = useMutation({
+    mutationFn: () => onEnable(!!change),
+    onError: (e: Error) => {
+      if (e.message.includes("makeDefault")) setChange(e.message.replace(/ *Send makeDefault.*$/, ""))
+    },
+  })
+  const refused = enable.isError && !enable.error.message.includes("makeDefault")
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Turn on block volumes for {name}</DialogTitle>
+          <DialogDescription>
+            Adds the storage add-on with a StorageClass for ReadWriteOnce volumes. Each volume your claims make is billed
+            like a volume of the project until it is deleted. No node is replaced.
+          </DialogDescription>
+        </DialogHeader>
+        {change ? <p role="alert" className="border border-warning/40 bg-warning/5 p-3 text-sm">{change}</p> : null}
+        {refused ? <p role="alert" className="text-sm text-destructive">{enable.error.message}</p> : null}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={() => enable.mutate()} disabled={enable.isPending}>
+            {enable.isPending ? "Working…" : change ? "Turn on and change the default" : "Turn on"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

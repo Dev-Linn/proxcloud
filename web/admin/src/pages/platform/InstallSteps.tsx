@@ -904,6 +904,8 @@ export function CheckStep({ installation, canManage, dirty }: { installation: In
   })
   const failed = (check.data?.checks ?? []).filter((c) => c.status === "fail")
   const warned = (check.data?.checks ?? []).filter((c) => c.status === "warn").length
+  // Block volumes never fail a check, and what turns them on is not on this page: say so for the warning too.
+  const todo = (check.data?.checks ?? []).filter((c) => c.status === "fail" || (c.id === "block-volumes" && c.status === "warn"))
   return (
     <StepCard n={3} title="Check" description="Reads Proxmox with the stored tokens and changes nothing. Install runs the same checks first.">
       <div className="flex flex-wrap items-center gap-3">
@@ -921,11 +923,11 @@ export function CheckStep({ installation, canManage, dirty }: { installation: In
       <CheckRows checks={check.data?.checks} />
       {installation.spec.network.mode === "routed" || installation.spec.network.vlan ? null : <NodeLeg installation={installation} />}
       {installation.status.bom ? <TenantPathTest installation={installation} canManage={canManage} /> : null}
-      {failed.length ? (
+      {todo.length ? (
         <div className="grid gap-2">
           <h3 className="text-sm font-semibold">What to do</h3>
-          <ul aria-label="What to do for each failed check" className="grid gap-2 text-sm">
-            {failed.map((c) => (
+          <ul aria-label="What to do" className="grid gap-2 text-sm">
+            {todo.map((c) => (
               <li key={c.id} className="grid gap-1.5">
                 <span><span className="mr-2 font-mono text-xs text-muted-foreground">{c.id}</span>{checkAction(c.id)}</span>
                 {c.id === "isolation" ? (
@@ -935,6 +937,8 @@ export function CheckStep({ installation, canManage, dirty }: { installation: In
                       {sync.isPending ? "Syncing…" : "Run a provider sync, then check again"}
                     </Button>
                   </span>
+                ) : c.id === "block-volumes" ? (
+                  <Link to={`/system/cloud-providers/${installation.serviceId}`} className="justify-self-start underline underline-offset-4">Open the Proxmox provider's page</Link>
                 ) : null}
               </li>
             ))}

@@ -40,6 +40,10 @@ type addonFixture struct {
 }
 
 func newAddonFixture(t *testing.T) *addonFixture {
+	// The cases charge the hour that runs now for add-ons that begin within seconds: not over its end.
+	if left := time.Until(time.Now().Truncate(time.Hour).Add(time.Hour)); left < 15*time.Second {
+		time.Sleep(left)
+	}
 	t.Helper()
 	db := freshPG(t)
 	f := &addonFixture{t: t, ctx: context.Background(), db: db, repo: cloud.NewRepo(db), wire: &vmInventoryWire{full: true}}

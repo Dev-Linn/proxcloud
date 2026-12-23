@@ -189,8 +189,11 @@ api:
     port: 8080
 
   # CSI gateway: the listener tenant clusters' proxmox-csi controllers on the services cluster call instead of PVE
-  # (docs/managed-k8s.md). Off by default; needs cert-manager. When on, new Kubernetes clusters get block volumes with
-  # no PVE credential in the tenant, provided the compute provider holds the gateway token (csiGatewayTokenId).
+  # (docs/managed-k8s.md). Off by default; needs cert-manager. Without it no Kubernetes cluster gets block volumes.
+  # When on, new clusters get them with no PVE credential in the tenant once the Proxmox provider holds a gateway
+  # token, which the portal makes: the install of managed services does, or "Turn on block volumes" on the provider's
+  # page. It also serves the clusters' load balancer controllers: a new cluster gets one when the Kubernetes provider has
+  # a load balancer network and flavor saved.
   csiGateway:
     enabled: false
     port: 8443
@@ -204,8 +207,9 @@ api:
       externalTrafficPolicy: Local
       loadBalancerIP: ""
       annotations: {}
-    # Sources allowed on the gateway port: the services cluster's node addresses (its pods leave with them). Empty
-    # refuses everyone. Never a tenant network.
+    # Sources allowed on the gateway port: the services cluster's node addresses (its pods leave with them), which the
+    # Check's row block-volumes names for a managed platform; on a routed platform network the calls arrive from the
+    # Proxmox node's address. Empty refuses everyone. Never a tenant network.
     allowedCIDRs: []
 
   # Whatever stands in front of the API host (this Ingress, a Gateway, a load balancer, a CDN) must not buffer

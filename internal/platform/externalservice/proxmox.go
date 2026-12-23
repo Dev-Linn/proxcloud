@@ -996,6 +996,16 @@ func (s *Service) SetPVENetworkChanges(ctx context.Context, id string, state PVE
 	return err
 }
 
+// SetPVECSIGatewayToken stores the CSI gateway's token of a Proxmox provider, the secret sealed: the two leaves alone,
+// so a save of anything else on the row that runs at the same time loses neither.
+func (s *Service) SetPVECSIGatewayToken(ctx context.Context, id, tokenID, secret string) error {
+	ok, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.csiGatewayTokenId": tokenID, "secret.csiGatewaySecret": s.EncryptSecret(secret)}, nil)
+	if err == nil && !ok {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return err
+}
+
 // PVEDefaultStorageProfile is config.defaultStorageProfile (falls back to the
 // single configured profile).
 func (e *ExternalService) PVEDefaultStorageProfile() string {
@@ -1009,6 +1019,29 @@ func (e *ExternalService) PVEDefaultStorageProfile() string {
 		}
 	}
 	return ""
+}
+
+// PVEBlockProfiles are the storage profiles whose stores may hold a VM's boot disk, which are the ones a managed
+// Kubernetes cluster is offered as StorageClasses: the default profile first (it becomes the default class), then by
+// slug, so without a usable default the first slug is it.
+func (e *ExternalService) PVEBlockProfiles() []PVEStorageProfile {
+	def := e.PVEDefaultStorageProfile()
+	var out []PVEStorageProfile
+	for _, p := range e.PVEStorageProfiles() {
+		if p.BootDisk() {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b PVEStorageProfile) int {
+		if (a.Slug == def) != (b.Slug == def) {
+			if a.Slug == def {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Slug, b.Slug)
+	})
+	return out
 }
 
 // PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a normalized GPU

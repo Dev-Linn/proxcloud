@@ -39,6 +39,8 @@ type Credential struct {
 	SecretSHA256   string     `json:"secretSHA256"`
 	CreatedAt      *time.Time `json:"createdAt,omitempty"`
 	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	// LastSeenAt is the last authenticated call, written at most once a minute.
+	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 }
 
 // Volume is one disk the gateway created for a cluster (collection csiVolume, _id = VolumeID). It is the proof of
@@ -79,6 +81,8 @@ var ErrExists = errors.New("csigw: volume exists")
 // Registry is what the gateway keeps in Postgres. Store is the implementation; the tests use one in memory.
 type Registry interface {
 	Credential(ctx context.Context, clusterID string) (*Credential, error)
+	// Seen records an authenticated call of the cluster's controller.
+	Seen(ctx context.Context, clusterID string, at time.Time) error
 	InsertVolume(ctx context.Context, v *Volume) error
 	Volume(ctx context.Context, id string) (*Volume, error)
 	UpdateVolume(ctx context.Context, id string, set pgdoc.M) error
@@ -115,7 +119,7 @@ func (s *Store) MintCredential(ctx context.Context, c Credential) (tokenID, secr
 	}
 	secret = hex.EncodeToString(b)
 	now := time.Now().UTC()
-	c.SecretSHA256, c.CreatedAt, c.RevokedAt = hashSecret(secret), &now, nil
+	c.SecretSHA256, c.CreatedAt, c.RevokedAt, c.LastSeenAt = hashSecret(secret), &now, nil, nil
 	if err := s.creds.Upsert(ctx, c.ID, c); err != nil {
 		return "", "", err
 	}
@@ -140,6 +144,11 @@ func (s *Store) Credential(ctx context.Context, clusterID string) (*Credential, 
 		return nil, err
 	}
 	return &c, nil
+}
+
+func (s *Store) Seen(ctx context.Context, clusterID string, at time.Time) error {
+	_, err := s.creds.SetByID(ctx, clusterID, pgdoc.M{"lastSeenAt": at}, nil)
+	return err
 }
 
 func (s *Store) InsertVolume(ctx context.Context, v *Volume) error {

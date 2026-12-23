@@ -182,6 +182,9 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
 		}
+		if es.IsKamaji() {
+			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
+		}
 		out = append(out, dto)
 	}
 	httpx.List(w, out)

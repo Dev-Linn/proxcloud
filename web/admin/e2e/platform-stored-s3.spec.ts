@@ -97,7 +97,7 @@ test("a partial record blocks an upgrade and explains a failed check without sug
   await expect(refusal).toContainText("Keep the saved settings and the records intact")
   await expect(page.getByRole("button", { name: /^Upgrade to release/ })).toHaveCount(0)
   await page.getByRole("button", { name: "Check", exact: true }).click()
-  const advice = page.getByRole("list", { name: "What to do for each failed check" })
+  const advice = page.getByRole("list", { name: "What to do", exact: true })
   await expect(advice.getByRole("listitem")).toHaveCount(1)
   await expect(advice).toContainText("Keep the saved settings and the records intact")
   expect(await calls(page, "POST", /\/runs$/)).toHaveLength(0)

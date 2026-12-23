@@ -139,7 +139,7 @@ test("from an empty form to a failed run, then Retry and Cancel", async ({ page 
   // Check fails until both secrets are stored, and says what to do.
   await page.getByRole("button", { name: "Check", exact: true }).click()
   await expect(page.getByRole("status").filter({ hasText: "checks failed" })).toBeVisible()
-  await expect(page.getByRole("list", { name: "What to do for each failed check" })).toContainText("Run the root command of step 2 on a node and paste the PC-ENROLL line it prints.")
+  await expect(page.getByRole("list", { name: "What to do", exact: true })).toContainText("Run the root command of step 2 on a node and paste the PC-ENROLL line it prints.")
   await expectAccessible(page)
   await shot(page, "check-failed")
 
@@ -252,7 +252,8 @@ test("a run ends ready: live components, providers, seed credential and the brea
   await expect(page.getByLabel("backup command", { exact: true })).toContainText("pvesh create /cluster/backup --vmid 9100 --storage <backup store> --schedule daily --mode snapshot --compress zstd --prune-backups keep-daily=7")
   await expect(page.getByText(/a backup store that is not the boot, ISO or import store of the settings/)).toBeVisible()
   await expect(page.getByText("Tenant databases are not backed up.")).toBeVisible()
-  await expect(page.getByText("Tenant Kubernetes clusters get no block volumes on a one-host install.")).toBeVisible()
+  // The run made the gateway token, so nothing says that clusters lack block volumes.
+  await expect(page.getByText("Tenant Kubernetes clusters get no block volumes")).toHaveCount(0)
 
   // Fields the first install fixed are read-only; the others still save.
   await expect(page.getByLabel("Name", { exact: true })).toBeDisabled()
@@ -719,7 +720,7 @@ test("a failed isolation check names the field, links to the provider and runs t
   await open(page, "isolation")
   await recordCalls(page)
   await page.getByRole("button", { name: "Check", exact: true }).click()
-  const todo = page.getByRole("list", { name: "What to do for each failed check" })
+  const todo = page.getByRole("list", { name: "What to do", exact: true })
   await expect(todo).toContainText("“Networks tenants must not reach” on the provider's page")
   await expect(todo.getByRole("link", { name: "Open the provider's page" })).toHaveAttribute("href", "/system/cloud-providers/svc-proxmox-01")
   await expectAccessible(page)
@@ -737,7 +738,7 @@ test("a warning of the check does not read as a pass and does not stop the insta
   // The other warning: what tenants miss while the job scheduler is off, with the command that turns it on.
   await expect(page.getByRole("list", { name: "Connection checks" })).toContainText("a tenant cannot delete a project")
   await expect(page.getByRole("list", { name: "Connection checks" })).toContainText("./proxcloud-up.sh install --scheduler")
-  await expect(page.getByRole("list", { name: "What to do for each failed check" })).toHaveCount(0)
+  await expect(page.getByRole("list", { name: "What to do", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled()
 })
 
@@ -1074,7 +1075,7 @@ test("on one small node: Standard keeps one control plane machine, Homelab makes
   await page.getByRole("button", { name: "Check again", exact: true }).click()
   await expect(page.getByRole("status").filter({ hasText: "1 of " })).toContainText("checks failed")
   await expect(page.getByText("Node pve1: the settings place 32 GiB of memory there, and 28 GiB can be reserved.")).toBeVisible()
-  await expect(page.getByRole("list", { name: "What to do for each failed check" })).toContainText("one control plane machine in place of three")
+  await expect(page.getByRole("list", { name: "What to do", exact: true })).toContainText("one control plane machine in place of three")
   await expectAccessible(page)
 })
 

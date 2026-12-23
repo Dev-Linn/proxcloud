@@ -856,6 +856,15 @@ stays. Nothing is refused and nothing is repaired: servers and groups can still 
 
 A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
 carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
+Each Kubernetes entry of the same list carries `kubernetesBlockVolumes: {"available": bool, "existing": bool, "message": string}`
+(from v0.17.0): whether a cluster this project makes there gets StorageClasses for block volumes, as far as the settings say
+(Proxmox is not asked). `available` is true when a cluster of every offered version gets one, by the stores of the node
+the version's image names first, and false when no version is offered. `message` is there when it does not, and tells
+the customer what follows and to ask the operator, with the versions when others do get them; the reason is the
+operator's (`…/block-volumes` below). `existing` is true when any Proxmox provider of the project has them and a storage
+profile that can be a class, whatever chart new clusters get: a cluster without block volumes may then get them with
+`ENABLE_BLOCK_VOLUMES`, which looks at the provider and the chart the cluster runs on. It is always false where the
+Kubernetes provider runs shared workers: that action is refused there.
 
 **Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
 node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
@@ -1102,7 +1111,15 @@ moment.` Other writes under the same limits, and `quota-usage`, do not count thi
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
-controller enable and the CSI gateway switch below take the lock before their first write).
+controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).
+
+From v0.17.0 each of them is a `404` for a cluster that is gone or being deleted, also when the delete lands while the
+change runs; before, such a change could make the deleted cluster again. Turning on block
+volumes is an error, not a success, when the management cluster took it and does not answer the read after it: look at
+the cluster, or send it again.
+`APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
+chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
+load balancer controller (0.1.17).
 
 `/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall` is the Proxmox VM firewall of one cluster's
 workers ([managed-k8s.md](managed-k8s.md#worker-firewall); Protect verified on one worker only). `GET` (`admin:service:read`) reports
@@ -1117,6 +1134,52 @@ nodes; it is false on every `GET` and on a `POST` to a cluster that was already 
 {"clusterId": "pc-c-0a1b2c3d", "protected": true, "group": "g1a2b3c4", "groupName": "k8s-pc-c-0a1b2c3d", "enforced": true,
  "verified": true, "workers": [{"vmid": 141, "name": "pc-c-0a1b2c3d-workers-pve1-abcde-1", "node": "pve1", "status": "running", "secured": true}]}
 ```
+
+`GET /api/v1/admin/service/{id}/block-volumes` (`admin:service:read`, from v0.17.0; not verified on a lab) says whether
+tenant clusters get block volumes and why not, for a Proxmox provider or for a Kubernetes provider (`400` for another
+kind). A Kubernetes provider answers for the Proxmox provider in its `config.cluster.proxmoxServiceId`, or for every
+enabled one, and is `available` when one of them is. It asks Proxmox for the gateway token's rights, at most 10 s per
+provider. It does not look at which PVE nodes the stores are on: `kubernetesBlockVolumes` on the project's list does.
+
+```json
+{"available": true, "code": "", "message": "Block volumes are on: one StorageClass per storage profile that holds boot disks (std). Default: std.",
+ "url": "https://192.0.2.7:8444",
+ "providers": [{"id": "6a5f…", "name": "lab", "tokenId": "csi@pve!gateway-0a1b2c3d", "available": true, "code": "", "message": "…"}]}
+```
+
+`code` is `""`, `gateway_off`, `gateway_certificate`, `no_token`, `token_refused`, `rights_missing`, `unknown`,
+`chart_too_old`, `class_names`, `shared_workers` or `not_called`; the last two are available. What each means:
+[managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), "Turning block volumes on".
+
+`POST` on the same path (`admin:service:manage`, a Proxmox provider, else `400`), body none or `{"rotate": true}`, makes the
+gateway's Proxmox token work: a new one when there is none, when Proxmox does not accept it, or with `rotate`; otherwise
+only the rows it lacks are written. It answers the shape above plus `leftToken`: `""`, or the id of a replaced token
+the portal did not make, or whose user's tokens it may not list, and left on Proxmox. The new secret is in no answer. `409` with the text of `gateway_off` or
+`gateway_certificate`, or `Proxmox refused the gateway token: <reason>. Run the managed-services script again as root on
+a node, then try again.`; the provider then keeps the token it had, and none is left behind. `502` when Proxmox or the
+database does not answer; when the save's outcome is not known, the text names the new token and both stay on Proxmox.
+
+`POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/block-volumes` (`admin:service:manage`, from v0.17.0; not verified
+on a lab) gives one existing cluster without block volumes its StorageClasses, one per storage profile
+whose id can be the name of one. `?dryRun=true` only reports;
+`?makeDefault=true` accepts that the cluster's default class changes; `?skipClusterCheck=true` goes on when the cluster's
+API does not answer the portal.
+
+```json
+{"clusterId": "pc-c-0a1b2c3d", "dryRun": false, "chartVersion": "0.1.21",
+ "storageClasses": ["std"], "defaultClass": "std", "previousDefault": "shared-file", "clusterChecked": true}
+```
+
+It is a `409` with the reason, in a dry run too, when the cluster has block volumes, runs the older tenant-side
+controller (`…/csi-gateway`), has a StorageClass or CSI driver of the same name, has another default class and
+`makeDefault` is not sent, runs a cluster chart before 0.1.7 (apply the platform update first), or cannot be read; when
+its project is being deleted or its workers are not in the project's pool; and with the text of any `code` above that is
+not available. The customer has it as the cluster action `ENABLE_BLOCK_VOLUMES` with `{"makeDefault": bool}` as `data`
+on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses": ["std"], "defaultClass": "std"}}`, or
+a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
+gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
+(`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
+workers, or `""`), `storageClasses` and `rwx`.
 
 `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/load-balancer` (`admin:service:manage`) is "Enable load
 balancer controller" for one existing cluster ([managed-k8s.md](managed-k8s.md); not verified on a lab): class-only
@@ -1681,7 +1744,8 @@ are several, `errors.details.problems`.
   on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
-  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, and while `spec.objectStore` is enabled with the platform
+  `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `block-volumes` (always there, `ok` or `warn`: whether tenant
+  clusters get block volumes, with the text of `GET /api/v1/admin/service/{id}/block-volumes`), and while `spec.objectStore` is enabled with the platform
   cluster readable: `object-store-copy` (always a `warn`: no copy outside the host), `object-store-address` (`fail`
   when a LoadBalancer Service other than the store gateway's own has `gatewayIP` or asks for it, `warn` when the
   Services cannot be read or the next apply takes the address away there), `object-store-claims` (until a run sent the

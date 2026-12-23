@@ -262,22 +262,45 @@ Privileges: `VM.Audit VM.Config.Disk Datastore.Allocate Datastore.AllocateSpace 
 | `csi@pve!csi` | `/storage/<csi storage>` | `ProxCloudCSI` | 0 | `services.storage`, the `std` StorageClass (installs before granted `/storage`) |
 | `csi@pve!gateway` | `/pool` | `ProxCloudCSI` | 1 | the workers of every tenant cluster sit in project pools under it |
 | `csi@pve!gateway` | `/storage` | `ProxCloudCSI` | 1 | the stores of the clusters' StorageClasses are chosen after stage 10 |
+| `csi@pve!gateway-<8 hex>` | `/pool/<project pool>` | `ProxCloudCAPI` | 1 | the portal's own token: one row per project with a cluster, written with its first |
+| `csi@pve!gateway-<8 hex>` | `/storage/<store>` | `ProxCloudCSI` | 1 | the stores of the profiles that hold boot disks, and any store that still holds a cluster's disk |
 
 The user `csi@pve` holds the same role on `/pool` and `/storage`, since a privilege-separated token gets the intersection, and its own row on `/pool/proxcloud-system`.
 
 ### The CSI gateway token
 
-`csi@pve!gateway` is the only PVE credential tenant block volumes use (`internal/cloud/csigw`). Tenant clusters' proxmox-csi
+One token of `csi@pve` per Proxmox provider is the only PVE credential tenant block volumes use (`internal/cloud/csigw`): `csi@pve!gateway-<8 hex>` where the portal made it, `csi@pve!gateway` on an installer site. Tenant clusters' proxmox-csi
 controllers present a per-cluster credential to the gateway, never a PVE token, and the gateway sends on only the calls
 it allows. Its rights are broad on purpose: `Datastore.Allocate` on a store reaches every disk there, and the gateway's
 registry, not PVE, decides which disk and which VM a cluster may touch. Keep the token on the portal API alone.
 
 The gateway does not read pools with this token. `ProxCloudCSI` has no `Pool.Audit`, and without it `/cluster/resources`
 leaves out a VM's `pool` field (seen on PVE 9.2), so the gateway reads which VMs are a cluster's workers with the
-portal's own token, which also never sees `proxcloud-system`.
+portal's own token, which also never sees `proxcloud-system`. Proxmox shows a token its own tasks alone, so a task that
+runs while **New token** replaces the token is read with the portal's token too (`Sys.Audit` on `/nodes`).
 
-The installer (split mode) creates the token in stage 10 and writes it to the compute provider in stage 60
-(`config.csiGatewayTokenId`, `secret.csiGatewaySecret`). By hand:
+**The portal makes the token itself** (from v0.17.0; not verified on a lab): at the first install of managed services
+with the gateway listener on, and with **Turn on block volumes**, **Check and repair** and **New token** on the
+provider's page. It needs nothing beyond the managed-services script: `User.Modify` on the group that holds `csi@pve`
+makes the token, `Permissions.Modify` below `/storage` (`ProxCloudKubeMint`) writes a store's row, and on a pool Proxmox
+takes `Pool.Allocate` with every privilege of the role written. That is why the row on a pool is `ProxCloudCAPI` and not
+`ProxCloudCSI`: the portal lacks `Datastore.Allocate`, so Proxmox lets it write no role that holds it there. The token
+gets the intersection with its user:
+
+| Path | The token's role | What it holds, with `csi@pve` |
+|---|---|---|
+| `/storage/<store>` | `ProxCloudCSI` | the same |
+| `/pool/<project pool>` | `ProxCloudCAPI` | `VM.Audit`, `VM.Config.Disk`, `Datastore.AllocateSpace`, `Datastore.Audit` |
+
+It has no row on `proxcloud-system`, on the seed pool or on the sandbox pool. A path where the token holds its rights
+already gets no row, so an installer token with its two wide rows is never touched. **What this does not limit:**
+`Datastore.Allocate` opens every disk on that store, whatever VM owns it. When a customer's storage profile uses the
+platform's boot store, that includes the disks of the platform's own machines; give customers a store of their own
+where that matters. Without that right Proxmox hides the clusters' disks from the token instead of refusing the
+listing, so the portal reads the token's rights before it takes a disk for gone.
+
+The installer (split mode) creates its token in stage 10 and writes it to the compute provider in stage 60
+(`config.csiGatewayTokenId`, `secret.csiGatewaySecret`). By hand, on a site without the script's grants:
 
 ```sh
 pveum user token add csi@pve gateway --privsep 1

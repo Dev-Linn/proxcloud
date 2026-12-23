@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -227,6 +228,49 @@ func TestRegisterAppliesAttachChoice(t *testing.T) {
 				}
 			case k8s.Message != "note svc-kamaji" || (k8s.State == "done") != tc.done:
 				t.Fatalf("item %+v", k8s)
+			}
+		})
+	}
+}
+
+// Stage 10 asks for the CSI gateway's token until a run has succeeded, and only for its state from then on. Whatever
+// it answers is an item: no block volumes never fail an install.
+func TestRegisterSetsUpBlockVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		installed     bool
+		note          string
+		err           error
+		state, detail string
+	}{
+		{"first install", false, "Block volumes are on", nil, "done", "Block volumes are on"},
+		{"listener off", false, "", errors.New("the listener is off"), "warn", "the listener is off"},
+		{"an apply later", true, "Block volumes are on", nil, "done", "Block volumes are on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlatform(t, RunApply)
+			p.only(stageRegister)
+			var asked []string
+			p.r.BlockVolumes = func(_ context.Context, service string, mint bool) (string, error) {
+				asked = append(asked, fmt.Sprint(service, " ", mint))
+				return tc.note, tc.err
+			}
+			service := ""
+			p.mutate(func(r *Run, in *Installation, _ *Secrets) {
+				service, in.Status.BOM = in.ServiceID, nil
+				if tc.installed {
+					ref := r.BOM
+					in.Status.BOM = &ref
+				}
+			})
+			if end := p.once(); end != "complete" {
+				t.Fatalf("end %s %+v", end, p.stage(stageRegister))
+			}
+			if want := []string{fmt.Sprint(service, " ", !tc.installed)}; !reflect.DeepEqual(asked, want) {
+				t.Fatalf("asked %v, want %v", asked, want)
+			}
+			if it := item(p.stage(stageRegister), "block-volumes"); it == nil || it.State != tc.state || it.Message != tc.detail {
+				t.Fatalf("item %+v", it)
 			}
 		})
 	}

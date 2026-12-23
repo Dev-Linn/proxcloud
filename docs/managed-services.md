@@ -57,15 +57,15 @@ what is there.
 | Root on Proxmox | Once, by hand, for the identities script. ProxCloud stores no root credential | Held by the installer for the whole install |
 | Management cluster | The seed VM, built by the job | The mgmt k3s cluster the installer builds |
 | Node images | The BOM's two images, imported through [template updates](template-updates.md) | Templates you build first (`images/k8s-node-template.sh`) |
-| Tenant block volumes (proxmox-csi) | None on Compose: the compute provider holds no gateway token, also when the gateway listener is on (`--cluster-gateway`) | Through the CSI gateway |
+| Tenant block volumes (proxmox-csi) | Through the CSI gateway, when its listener is on (Compose: `--cluster-gateway`, asked for when managed services are turned on). The install makes the gateway's Proxmox token | Through the CSI gateway |
 | Database backups | When `spec.objectStore` is enabled: to the platform's internal store (one bucket `cnpg-backups-<projectId>` and one limited `cnpg-backup-<projectId>` user per project, the user scoped to that bucket) through the platform-managed backup block, given to every backup-capable engine ([gaps for mysql and mariadb](managed-dbaas.md#what-mysql-and-mariadb-still-lack)); otherwise none (the database provider is registered without a backup store) | To the installer's object store |
 | Object storage | Off by default: when `spec.objectStore` is enabled on a BOM that declares the store components, the two RustFS stores and the services gateway serve `s3.<site>` path-style ([managed-object-storage.md](managed-object-storage.md)) | The installer's RustFS VM (stage 45) |
 | Sandboxes | From v0.12.0, when the settings ask for them ([Sandboxes on the platform](#sandboxes-on-the-platform)): the built-in templates of the release, no sandbox registry, no custom templates. On a lab (v0.12.0-rc.3): `shared` through live sandboxes and its off; `separate` up to `register`, its fence and its off | Yes ([managed-sandbox.md](managed-sandbox.md)), with the sandbox registry and custom templates |
 | Lab evidence | None yet | See [install.md](install.md) and [managed-k8s.md](managed-k8s.md) for what ran |
 
 Use the console path for a site that was not installed by the installer and wants tenant Kubernetes
-and databases without a management host. Use the installer when you need block volumes for tenant
-clusters, database backups, or sandboxes with a registry of their own, custom templates and an
+and databases without a management host. Use the installer when you need database backups to a store
+outside the platform, or sandboxes with a registry of their own, custom templates and an
 egress address of their own, or when the site is already an installer site.
 
 The two paths do not meet in this release. A site whose services cluster the installer built is not
@@ -1067,7 +1067,7 @@ and a node that reaches the portal's URL over TLS; the pasted line needs none of
 
 ### What ProxCloud does with the portal token
 
-Three hand steps of the first production install are done by the product, each with a privilege the
+Four hand steps of the first production installs are done by the product, each with a privilege the
 portal token already holds ([proxmox-permissions.md](proxmox-permissions.md)). No new privilege.
 
 | What | When | Privilege | Detail |
@@ -1075,6 +1075,7 @@ portal token already holds ([proxmox-permissions.md](proxmox-permissions.md)). N
 | The cluster firewall rule for the Proxmox API | Stage 3 of an install, before the seed is cloned, and every apply; **Remove** deletes it. On an installed platform whose firewall does not hold the rule (one installed by 0.8.x, or a rule deleted or changed by hand) the plan of step 4 names it before the run writes it: entry `pve-api-rule`, kind `site` | `Sys.Modify` on `/` (as for the isolation rules) | One rule: `in ACCEPT tcp`, source the seed's address and the node range (as CIDRs; not the load balancer range), destination the host of the Proxmox API URL of the settings when it is an address (no destination for a name), the URL's port, comment `proxcloud:pve-api:<installation id>`. A rule with that comment that differs (the settings changed, or it was disabled by hand) is replaced; no other rule is read or touched, and the `management` IP set is not used. It is written with the datacenter firewall on or off. It is written in mode `routed` too: the node holds the gateway of the vnet, but the firewall's default management set is the network of the node's own address only (read in the Proxmox documentation, not tried) |
 | The provider's blocked networks | Every save of the settings | none on Proxmox: it is the provider's own config. The next provider sync writes the `DROP` rules with `Sys.Modify` | The seed's address, the API address and the node range, as the exact CIDRs that no entry of `blockedCidrs` covers yet; never the load balancer range. What a save added is recorded beside the list (`config.network.platformBlockedCidrs`), and a later save takes off exactly the recorded entries that the settings no longer need (a corrected address or range), never an entry you wrote. The answer of the save names what was added and what was taken off (`siteChanges.blockedCidrs`, `blockedCidrsRemoved`), the page shows both, and the audit event of the save carries them. Three limits. A provider sync writes a narrower set of `DROP` rules only on a provider with a project; on one without, rules already written for a removed entry stay, and the `isolation` row names them for deletion by hand ([The isolation check and the provider sync](#the-isolation-check-and-the-provider-sync)). **Remove** takes nothing off: the record stays, and the next install needs the same addresses fenced. And the save compares with `blockedCidrs` only, not with the nodes' management networks, which it does not read: an address that a management network already covers gets an entry all the same (harmless; a site that passes the `network` row cannot have its load balancer range there) |
 | A new tenant zone without DHCP | Every save of the settings | none at the save; `SDN.Allocate` when the zone is made, as before | When the provider's default zone is a `simple` zone, its config says nothing about DHCP and Proxmox has no such zone yet, the zone's config gets `"dhcp": false`, so the first tenant network creates the zone without a DHCP server. A zone that exists is never changed, and a config that says `"dhcp": true` stays. When the zones cannot be read nothing is written and the answer says so (`siteChanges.problem`) |
+| The CSI gateway's token | Stage 10 of the first install when the gateway listener is on; later **Turn on block volumes**, **Check and repair** and **New token** on the provider's page. Its row on a project's pool is written with the project's first cluster | `User.Modify` on the group of `csi@pve`, `Permissions.Modify` on `/storage`, `Pool.Allocate` with the privileges of `ProxCloudCAPI` on the pool | `csi@pve!gateway-<8 hex>`, with rows on the stores of the profiles that hold boot disks and on the pools of projects with a cluster, nothing else ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)). Its secret is in the provider's encrypted secret alone. Not verified on a lab |
 
 **When `capmox@pve!capi` or `csi@pve!csi` already exists** and the script is the one without an
 installation, `pveum user token add` fails, the script prints
@@ -2161,6 +2162,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `argocd-access` | Present while the settings name an ArgoCD address. It **fails** on an address outside the load balancer range or on operator networks the settings refuse (the `spec` row says the same). It **warns** when an operator network contains the address of a Proxmox node, with the address and the network, when the nodes' networks could not be read, and when a stored operator network has host bits (`192.168.33.5/24`: Kubernetes 1.36 refuses it on a new Service; the row names the form to save). `ok` otherwise, with the address and the networks | Name operator networks no node is in, or clear both fields. On a site where tenant traffic leaves under the node's address (SNAT) a tenant VM arrives from that address, so a network that contains it lets every tenant reach the ArgoCD login page ([who can reach it](#an-address-for-the-platform-clusters-argocd)) |
 | `pve-api-rule` | Never. `ok` before the first install (the install writes the rule) and when the rule is in place; it **warns** on an installed platform whose rule is missing, changed or disabled, or when the cluster firewall rules could not be read. The message spells the rule out and says when the datacenter firewall is off. The row reads the rule, not the traffic: the rule's sources are the addresses of the seed and the platform machines as the node sees them, so on a site whose router translates the platform network on the way to the node (NAT) the row is `ok` while the rule matches nothing ([what to add](#when-a-router-translates-the-platform-network)) | Nothing before the install. Installed: **Apply this release** writes the rule again, and so does an upgrade run; the plan of step 4 lists the rule while it is missing (`pve-api-rule`, kind `site`) |
 | `images` | A BOM image is on the template update blocklist | A new installation: install a newer ProxCloud release. An installed platform stays on its release and its images, and no release moves it to other images yet (see [Upgrade between BOMs](#upgrade-between-boms): a BOM with other images is refused): the message says which case applies, and an apply that must import that image stays blocked |
+| `block-volumes` | Never. `ok` when tenant clusters get block volumes, and before the first install when the gateway listener is on (the install makes its Proxmox token). It **warns** when the listener is off (with the addresses its port must admit), its certificate is for another host, the provider has no gateway token, Proxmox refuses it or it lacks rights, no storage profile can be a StorageClass (none holds boot disks, or none has a usable id), and when a cluster's controller has not called for 15 minutes or more | Nothing for the install and the databases. For block volumes: the message names the command or the button ([section 9](#9-limits-on-the-compose-install), [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)) |
 
 A check that cannot be read fails. A warning fails nothing: the page then says "No check failed" with the
 number of warnings and not "Every check passed", the answer's `ok` stays `true`, and a run's first stage
@@ -2548,7 +2550,7 @@ offered, the customer console's cluster form needs a name and a flavor. The rest
   tenant to the operator: the zone is yours to change (the Check row `tenant-network`).
 - *Not fixed by this release:* a flavor must exist in the catalog and fit the project's quota (the
   form disables the ones that do not); a price rule for clusters must exist or usage is billed as
-  zero; the worker root disk is the provider's `rootVolumeGiB` (30); on a Compose install a tenant
+  zero; the worker root disk is the provider's `rootVolumeGiB` (30); without the gateway listener a tenant
   cluster has no block volumes ([section 9](#9-limits-on-the-compose-install)); the path from the
   tenant network to the platform's load balancer range must be open
   ([the path from tenants to the platform](#the-path-from-tenants-to-the-platform)); nothing
@@ -2681,7 +2683,7 @@ One run per installation at a time. The page reads the run every 3 seconds.
 | 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret and the Application `pc-platform` on the seed; MachineDeployments of nodes no longer in a group are deleted; then waits for the control plane, the admin kubeconfig and every Machine Running. Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min |
 | 8 | Reach the platform cluster (`workload-access`) | Creates the seed ArgoCD's service account on the cluster and a token for it (one year, renewed by any later apply when under 90 days are left), kept only in the seed's cluster Secret; writes the CSI token's Secret for proxmox-csi. | 10 min |
 | 9 | Install the platform components (`workload-platform`) | The cluster's components wave by wave, each wave only when the one before is Synced and Healthy with its sync `Succeeded` (as in stage 6). In an upgrade, the customers' PostgreSQL and FerretDB databases get the short shutdown before the first wave ([A database operator move](#a-database-operator-move)). After the first wave (Cilium) every node must be Ready with its group label. The platform's own volumes are recorded for Remove at every look of the stage, so also when it fails inside `kamaji-etcd`'s wave. | 20 min per wave |
-| 10 | Create the two providers (`register`) | Creates the Kubernetes and Databases providers, or updates the ones this installation created before, with a kubeconfig of the cluster's `proxcloud-system/proxcloud` service account. With `spec.objectStore` enabled it also proves the portal reaches the internal store's admin frontend (`https://s3.<site>:9444`) and registers the `rustfs` provider (its live check calls `:443` and `:9443`); while that path is missing the stage waits, and the gateway's DNS record, route and ports are in [managed-object-storage.md](managed-object-storage.md#network-and-dns). Offers the BOM's Kubernetes version when its node image is published on the platform's nodes, and applies a changed `spec.tenants.attach` ([what a tenant can use](#what-a-tenant-can-use-after-the-install)). | 5 min |
+| 10 | Create the two providers (`register`) | Creates the Kubernetes and Databases providers, or updates the ones this installation created before, with a kubeconfig of the cluster's `proxcloud-system/proxcloud` service account. With `spec.objectStore` enabled it also proves the portal reaches the internal store's admin frontend (`https://s3.<site>:9444`) and registers the `rustfs` provider (its live check calls `:443` and `:9443`); while that path is missing the stage waits, and the gateway's DNS record, route and ports are in [managed-object-storage.md](managed-object-storage.md#network-and-dns). Makes the CSI gateway's Proxmox token while no run has succeeded yet and the gateway listener is on (item `block-volumes`; a warning, never a failure, when tenant clusters get no block volumes; a later apply only reports). Offers the BOM's Kubernetes version when its node image is published on the platform's nodes, and applies a changed `spec.tenants.attach` ([what a tenant can use](#what-a-tenant-can-use-after-the-install)). | 5 min |
 | 11 | Finish (`done`) | Records the components and the BOM as installed. The phase becomes `ready`. | 5 min |
 
 An upgrade (an apply that moves the platform to this release's BOM) is the same stages with the
@@ -2878,7 +2880,10 @@ The run:
    item. A token already gone sends no delete and is noted `gone`, so a Remove started again reads
    the same; a portal token that may not list them (no `User.Modify` on `/access/groups/proxcloud-kube`;
    the Check's `privileges:kubemint` and `mint-scope` rows name it)
-   notes them `not checked` and does not fail the Remove;
+   notes them `not checked` and does not fail the Remove. The CSI gateway's token stays, as the Proxmox provider
+   keeps using it: to delete it, clear it on the provider
+   (`PUT /api/v1/admin/service/{id}` with `{"config": {"csiGatewayTokenId": ""}}`) and run
+   `pveum user token remove csi@pve gateway-<8 hex>` as root on a node;
 6. wipes the stored secrets, the recorded status and the last tenant path test.
 
 Because the two tokens the install's root command made are gone, a new install on the same Proxmox
@@ -3351,14 +3356,34 @@ its documentation as remembered, and was not checked in its code or on a node.
 
 ## 9. Limits on the Compose install
 
-- **No block volumes for tenant Kubernetes clusters.** They come through the CSI gateway with a gateway token
-  on the compute provider, and the Compose path writes no rows for one. Tenant clusters get no proxmox-csi
-  StorageClass, also with the gateway listener on; the Kubernetes provider is registered with `rwxGiB: 0`, so no
-  NAS dataset either.
-- **The gateway listener is opt-in.** `proxcloud-up.sh install --cluster-gateway <address>` (v0.11.0 or later)
+- **Block volumes for tenant Kubernetes clusters need the gateway listener.** They come through the CSI gateway
+  ([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox), "Turning block volumes on"). From v0.17.0
+  `install --managed-services` asks for its address when it turns managed services on, and without a terminal takes
+  this host's own address when that is private and port 8444 on it is free; a public address is never taken unasked,
+  and `none` or `--no-cluster-gateway` leaves the listener off. Stage 10 then makes the Proxmox token, so the first
+  tenant cluster has a default StorageClass. **A site that runs already** changes in nothing by the upgrade. Two steps turn it on:
+  1. `./proxcloud-up.sh install --cluster-gateway <address>` on the portal's host (it restarts the API);
+  2. **Turn on block volumes** on the Proxmox provider's page.
+  Clusters made before get them one by one (**Enable block volumes** in the provider's cluster table, or by their
+  owner). The Kubernetes provider is registered with `rwxGiB: 0`, so there is no NAS dataset.
+- **The gateway's disks are reached by one token.** `Datastore.Allocate` opens every disk on a store, so the gateway's
+  token can reach every disk on the stores of the customers' profiles, the platform's own machines included when a
+  profile uses the platform's boot store. The gateway checks each call, and no cluster holds the token; a separate
+  store for customers keeps the platform's disks out of its reach altogether.
+- **Docker publishes the listener to everyone who can reach `<address>`.** A host firewall such as ufw may not cover a
+  published port. What protects it is each cluster's credential; to admit the platform's nodes alone, add rules to
+  Docker's own chain, with the ranges the Check's row `block-volumes` names (on a routed platform network the calls
+  arrive from the Proxmox node's address), and make them permanent the way your distribution does. Keep
+  `--ctdir ORIGINAL`: without it the `DROP` rule also matches the gateway's replies, and no node gets through:
+
+  ```sh
+  iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdst <address> --ctorigdstport 8444 --ctdir ORIGINAL -j DROP
+  iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdst <address> --ctorigdstport 8444 --ctdir ORIGINAL -s <node range> -j RETURN   # one per range
+  ```
+- **The gateway listener.** `proxcloud-up.sh install --cluster-gateway <address>` (v0.11.0 or later)
   serves the listener of the clusters' controllers on `<address>:8444` only, with an ECDSA key and a
   self-signed certificate for the address that the API makes on its first start, in its own volume
-  ([compose README](../deploy/compose/README.md#optional-features)). It is for the clusters' load balancer
+  ([compose README](../deploy/compose/README.md#optional-features)). It also serves the clusters' load balancer
   controller (cluster chart 0.1.17, which the BOM of v0.11.0 pins for new tenant clusters; 0.1.19 from v0.11.1). A Kubernetes cluster gets
   one only with the listener on, the controller image the flag sets, and `config.cluster.loadBalancer` on the
   Kubernetes provider (a public network and a flavor; [managed-k8s.md](managed-k8s.md)). **A new route:** the platform
@@ -5398,8 +5423,8 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   fenced as a sandbox network.
 - **One installation on the page.** The API keeps one per Proxmox provider; the page shows the first.
 - **No route deletes a draft or an installation record.**
-- **No block volumes for tenant clusters and no database backups** on Compose
-  ([section 9](#9-limits-on-the-compose-install)).
+- **No block volumes for tenant clusters without the gateway listener**, and no database backups without object
+  storage ([section 9](#9-limits-on-the-compose-install)).
 - **No per-namespace RBAC for the providers' service account** on the shared cluster.
 
 ## Not verified on a lab yet

@@ -61,7 +61,8 @@ for (const [replicas, effect] of [[1, "Open connections are closed after 5 secon
     // The page waits for the first backup, and says why one failed.
     await expect(page.getByText("No backups yet. The first one starts by itself once the database is ready.")).toBeVisible()
     runs = [{ name: "pc-d-1-schedule-1", phase: "failed", error: "no space left on the store" }]
-    await page.getByRole("button", { name: "Refresh", exact: true }).last().click()
+    // The panel's own button: it reads "Loading…" while the history is on its way, and the page has another Refresh.
+    await page.getByRole("button", { name: "Back up now" }).locator("..").getByRole("button", { name: "Refresh", exact: true }).click()
     await expect(page.getByText("no space left on the store", { exact: true })).toBeVisible()
   })
 }

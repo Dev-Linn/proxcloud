@@ -970,15 +970,20 @@ every call, since PVE reuses a freed vmid at once), a task when the gateway
 answered with its UPID. A crafted `volumeHandle`, NodeID or StorageClass is only an input it checks; another cluster's disk
 does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. It refuses replication,
 `/cluster/nextid`, VM create, migrate and `/access/ticket`, and records every refusal in the audit log. It calls PVE with
-one token, `csi@pve!gateway` ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
+one token per provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
 
 A **new** cluster takes this path when the portal has `PROXCLOUD_CSI_GATEWAY_URL` and its CA
 ([configuration.md](configuration.md)), the compute provider holds the gateway token (`config.csiGatewayTokenId`,
-`secret.csiGatewaySecret`) and the workers are the project's (not `sharedWorkers`). Every storage profile is then a
-StorageClass, and chart 0.1.7 or later is needed: with an older `chartVersion` on the Kubernetes provider the create
-answers 503. Without the gateway a new cluster gets no proxmox-csi at all.
+`secret.csiGatewaySecret`) and the workers are the project's (not `sharedWorkers`). Every storage profile that may hold
+boot disks is then a StorageClass, the provider's default profile first (it is the default class; without a usable
+default the first slug is), and chart 0.1.7 or later is needed: with an older `chartVersion` on the Kubernetes provider
+the create answers 503. Without the gateway a new cluster gets no proxmox-csi at all; the API log says why
+(`kamaji: cluster made without block volumes`). A gateway token that Proxmox does not accept, or that lacks a right the
+portal cannot give it, refuses the create with a 409 (from v0.17.0; before, the cluster was made and its volumes never
+attached).
 
-- The create mints the cluster's credential and writes `<id>-csi-gateway` (the controller's `config.yaml` and the
+- The create gives the gateway's Proxmox token its rows on the project's pool and the classes' stores
+  ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)), mints the cluster's credential and writes `<id>-csi-gateway` (the controller's `config.yaml` and the
   gateway CA) next to the cloud secret on the services cluster. No CSI token is minted on PVE, and the resource set
   carries only the privileged `csi-proxmox` namespace.
 - The chart runs the controller in `pc-<projectId>` on the services cluster (`templates/csi-controller.yaml`): the plugin,
@@ -1000,7 +1005,126 @@ Deployments: the chart's `api.csiGateway` (its own port, a Service with `externa
 a CA made with cert-manager, a NetworkPolicy that admits the port from `allowedCIDRs` only); `make install` in split mode
 turns it on with the services nodes (`services.network.nodes`) as the only sources, at the first mgmt node's address.
 A Local Service answers only on a node running an API pod, so with three mgmt nodes the installer pins the API to the
-first. Existing clusters keep the tenant-side controller until an operator moves them (below).
+first. Existing clusters keep the tenant-side controller until an operator moves them (below). On Docker Compose the
+listener is `--cluster-gateway`, which `install` asks for when it turns managed services on
+([compose README](../deploy/compose/README.md#optional-features)).
+
+**Turning block volumes on.** Two things, in this order (from v0.17.0):
+
+1. **The listener**, at an address of the portal that the platform's nodes reach: Compose
+   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm
+   `api.csiGateway.enabled`, `.url` and `.allowedCIDRs` (needs cert-manager).
+2. **The Proxmox token.** The first install of managed services makes it by itself. On a platform that runs already,
+   press **Turn on block volumes** on the Proxmox provider's page (`POST /api/v1/admin/service/{id}/block-volumes`).
+   Nothing has to run as root: the portal token makes it with the rights the managed-services script gave it. The
+   installer (split mode) writes its own token, which is used as it is.
+
+New clusters have a default StorageClass from then on. **Nothing turns on by itself**: a portal upgraded from v0.16.x
+without a listener, or with one and no token, makes clusters as it did, and says so in the Check (row `block-volumes`),
+on both provider pages, on the customer's create form and cluster page, and in the API
+(`GET /api/v1/admin/service/{id}/block-volumes`, `kubernetesBlockVolumes` in `GET /api/v1/project/{id}/service`):
+
+| `code` | What it says |
+|---|---|
+| `gateway_off` | The listener is off |
+| `gateway_certificate` | The listener's certificate is not for the host of its URL: restart the API when it makes its own, else issue one for that host. With Helm cert-manager does that within minutes of a new `api.csiGateway.url`. The API reads the new file without a restart |
+| `no_token` | The listener is on and the provider has no gateway token: **Turn on block volumes** |
+| `token_refused` | Proxmox does not accept the token (deleted, or another secret): **Check and repair** makes a new one |
+| `rights_missing` | The token lacks rights on a pool or a store: **Check and repair** writes the rows |
+| `unknown` | Proxmox did not answer |
+| `chart_too_old` | The Kubernetes provider pins a cluster chart before 0.1.7 |
+| `class_names` | The provider has no storage profile for boot disks, or none of their ids can be the name of a StorageClass (below) |
+| `shared_workers` | Available: such a provider's clusters use the operator's own proxmox-csi token, not the gateway |
+| `not_called` | Available, but the controller of the named cluster has not called for 15 minutes or more since its credential was made or the API started: the platform's nodes may not reach the address (a firewall, a route) |
+
+**The names of the classes** are the ids of the storage profiles. Kubernetes takes lowercase letters, digits, `-` and `.`, so
+a profile like `Fast_NVMe` is left out, and the card on the provider's page names it: add a profile with such an id for the
+same store. A profile named `shared-file` is left out of a cluster that has the NFS class, which has that name (a new one
+gets it with `rwxGiB` set and a TrueNAS provider on the project). The
+workers' boot disks stay on the default profile's store in both cases. A profile that has no store on the PVE node which
+the version's image names first is left out too: a cluster of that version then has no class of it, and none at all when no
+other profile has a store there. The customer's create form names such versions.
+
+**New token** on the same page replaces the token while volumes stay attached: the new one gets the rows of every live
+cluster and of every store that still holds a cluster's disk before it is saved, and the old one is deleted after. A
+token the portal did not make (its id is not `csi@pve!gateway-<8 hex>`, as the installer's `csi@pve!gateway`) is left on
+Proxmox and named, with the command that removes it. When the database does not say whether the new token was saved,
+neither token is deleted and the error names the new one: press **Check and repair**, then remove the token the
+provider's page does not show. The rights are read in one call to Proxmox; missing rows are written one by one, so a
+new token takes one write per project that has a cluster and must be done within 60 seconds.
+
+**What the listener changes for load balancers.** The load balancer controllers of clusters call the same listener,
+and that stays a separate choice: a cluster gets a controller only when the Kubernetes provider also has
+`config.cluster.loadBalancer`. Where that block is saved already, turning the listener on gives **new** clusters the
+controller in default mode, with public addresses and appliances the project pays for ("Modes" below). Existing clusters
+do not change.
+
+**Block volumes for a cluster that has none.** A cluster made while the gateway was off, or by a release before it,
+gets its StorageClasses in place; no worker is replaced:
+
+```sh
+# what it would do; writes nothing
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/block-volumes?dryRun=true"
+# do it
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/block-volumes"
+```
+
+The provider's cluster table has it as **Enable block volumes**, and the customer has the same on the cluster page
+(cluster action `ENABLE_BLOCK_VOLUMES`, MCP tool `enable_kubernetes_block_volumes`). The cluster stays on its own chart,
+which must be 0.1.7 or later: on an older one it is a 409 that asks for the platform update first (**Bump** in the
+cluster table, `APPLY_PLATFORM_UPDATE` for the customer), which can replace workers. Every other
+reason it cannot be done is a 409 that names it too, and nothing is written then. Four to know:
+
+- **Another class is the default now**, usually `shared-file` (NFS). The chart makes the first block class the default,
+  so the change is refused until it is accepted (`makeDefault=true`). Volumes that exist stay as they are. A later claim
+  that names no class lands on the block class, and one that asks for `ReadWriteMany` then stays Pending: such a claim
+  must name `shared-file`. Block volumes with NFS as the default are not offered by the chart. A cluster that is given
+  the NFS class and does not have it yet is asked the same.
+- **Claims that wait.** A claim without a class that is Pending, in a cluster without a default class, gets a volume as
+  soon as the class appears, and it is billed from then.
+- **The cluster has a StorageClass of the same name, or proxmox-csi installed by its owner.** Remove or rename it first.
+- **The cluster's API does not answer the portal**, usually because of its API allowlist: the portal reads the
+  StorageClasses at the control plane's LoadBalancer address and waits 10 seconds. The operator may send
+  `skipClusterCheck=true`; a class or driver of the same name in the cluster then stops the add-on (look at the
+  cluster's `HelmChartProxy`). The customer is told to ask the operator.
+
+A cluster that is deleted meanwhile is a `404` and is not made again; the credential made for it goes with its release.
+
+A cluster on the older tenant-side controller is moved with `…/csi-gateway` instead (below).
+
+**When the gateway's address changes.** The API extends its self-signed certificate: the same key signs a certificate for
+the new host and every earlier one, so what the clusters trust stays the same (from v0.17.0; before, the old
+certificate stayed and no cluster could connect). New clusters get the new address. A cluster made before keeps the old
+one in its Secret: its volumes stay mounted, and attach, detach, resize and delete stop until the Secret names the new
+address. Per cluster, on the platform cluster, in bash or zsh (the file holds the cluster's credential: it is readable by you
+alone and removed at the end):
+
+```sh
+( set -euo pipefail
+  NS=pc-<projectId>; ID=<clusterId>; URL=https://<new address>:8444
+  PATCH=$(mktemp); trap 'rm -f "$PATCH"' EXIT
+  kubectl -n "$NS" get secret "$ID-csi-gateway" -o json | jq -e --arg url "$URL/api2/json" '
+    .data["config.yaml"] | @base64d | fromjson
+    | if (.clusters | length) == 1 and (.clusters[0] | (.url | endswith("/api2/json")) and (.token_secret | length) > 0)
+      then .clusters[0].url = $url else error("not the config of a gateway controller") end
+    | {stringData: {"config.yaml": tojson}}' > "$PATCH"
+  kubectl -n "$NS" patch secret "$ID-csi-gateway" --type=merge --patch-file "$PATCH"
+  kubectl -n "$NS" rollout restart deployment "$ID-csi-controller" )
+```
+
+The first step that fails ends it: a Secret that cannot be read, or that holds something else, changes nothing. The certificate and the credential in it stay
+valid. For the cluster's load balancer controller press **Enable load
+balancer controller** again, which writes the new address. `--no-cluster-gateway` stops the same calls, for every cluster.
+
+**Going back to v0.16.** That release writes no rows for the gateway's token. Projects that have a cluster keep working;
+a cluster in a project that had none gets StorageClasses whose volumes never attach, until its pool has the row. As root
+on a node, with the token id of the provider's page:
+
+```sh
+pveum acl modify /pool/pc-<projectId> --tokens 'csi@pve!gateway-<…>' --roles ProxCloudCAPI --propagate 1
+```
 
 A PersistentVolume on a node-local store (`zfspool`, `lvmthin`) carries its PVE node as its zone, so its pod runs only on
 workers of that node; on a shared store (NFS, RBD) it follows the pod to any worker.
@@ -1691,7 +1815,7 @@ action against Postgres with a fake management cluster, the token passing the re
 tenant-side controller and its `csi@pve!<id>` token until an operator moves it, one cluster at a time:
 
 ```sh
-# what it would do; writes nothing
+# what it would do; changes nothing in the cluster
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/csi-gateway?dryRun=true"
 # do it
@@ -1699,8 +1823,9 @@ curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
   "$API/api/v1/admin/service/<kubernetesProviderId>/k8s-clusters/<clusterId>/csi-gateway"
 ```
 
-It needs what a new cluster needs (the portal's gateway URL and CA, the gateway token on the compute provider, the
-project's own workers) and a Kubernetes provider pinned to chart 0.1.7 or later, which the cluster is bumped onto. The
+It needs what a new cluster needs (the portal's gateway URL and CA, a listener certificate for that URL's host, the gateway token on the compute provider, the
+project's own workers; the dry run too writes the token's rows on the cluster's pool and stores, or Proxmox would hide
+the disks) and a Kubernetes provider pinned to chart 0.1.7 or later, which the cluster is bumped onto. The
 portal reads the tenant API through the cluster's Kamaji admin kubeconfig, at the control plane's LoadBalancer
 address: a cluster whose API allowlist leaves the portal out cannot be moved until it is added.
 
@@ -1725,18 +1850,22 @@ address: a cluster whose API allowlist leaves the portal out cannot be moved unt
    to the `csi-proxmox` namespace, and in one Application apply pins the provider's chart with the gateway values.
    CAAPH takes the tenant's controller to 0 replicas and the services-side controller takes over the same leases. Pods
    keep their volumes: their I/O does not pass through the controller. On the lab the switch took about 10 seconds.
-3. **Clean up.** It deletes the tenant's `csi-proxmox/proxmox-csi-plugin` Secret (the resource set does not delete what
-   it no longer carries), then revokes `csi@pve!<id>`. It then reads the PVs again: one the old controller made after
-   the first read is listed in `late`, unadopted, and its pod cannot attach; run the migration again for it. The token
-   is revoked right after the Application apply, without waiting for ArgoCD to roll out the services-side controller:
-   afterwards, check on the services cluster that the cluster's csi controller Deployment is Ready. A cluster being
-   deleted is refused.
+3. **Clean up.** It waits up to a minute for the first call of the services-side controller to the gateway: until ArgoCD
+   has rolled that out, the old controller attaches and detaches, with the old token. Without a call the answer has
+   `switched: true`, both clean-up flags `false` and a `note`, and nothing is taken away: run the same call again once
+   the cluster's `<id>-csi-controller` Deployment is Ready on the services cluster. After the call it
+   deletes the tenant's `csi-proxmox/proxmox-csi-plugin` Secret (the resource set does not delete what it no longer
+   carries), then revokes `csi@pve!<id>`. It then reads the PVs again: one the old controller made after
+   the first read is listed in `late`, unadopted, and its pod cannot attach; run the migration again for it. (Before
+   v0.17.0 the token was revoked right after the Application apply.) A cluster that is gone or being deleted, also when
+   the delete lands during the call or a dry run, is a 404.
 
 Running it again is safe: adopted rows stay, a switched cluster is not switched again, and a Secret or token already gone
-counts as done. Its CAPI token stays.
+counts as done. The cluster keeps its StorageClasses, so storage profiles renamed since do not stop the move or its
+clean-up, and the clean-up does not depend on the chart the provider pins by then. Its CAPI token stays.
 
 For an older cluster not yet moved, a disk is named after its PV alone, so the portal cannot tell whose it is: a PVC still
-there when the cluster is deleted leaves its disk on the store, unbilled. Delete PVCs first. A cluster created without the gateway has no proxmox-csi, no CSI token and no
+there when the cluster is deleted leaves its disk on the store, unbilled. Delete PVCs first. A cluster created without the gateway (which gets block volumes in place, above) has no proxmox-csi, no CSI token and no
 `csi-proxmox` namespace, and `shared-file` is the default StorageClass if it has a dataset. Without a TrueNAS provider on
 the project it has no StorageClass at all. A store per project would give real isolation on block volumes. It is not built:
 such a store needs a ZFS dataset or RBD namespace per project, and we found no PVE API call that creates one.

@@ -126,7 +126,7 @@ func TestSetChartVersionAndTheController(t *testing.T) {
 	lbOf := func(id string) any {
 		return dig(api.apps[cfg.ArgoNamespace+"/"+id], "spec", "source", "helm", "valuesObject", "loadBalancer")
 	}
-	if err := svc.SetChartVersion(ctx, with.ID, "0.1.16"); err == nil || !strings.Contains(err.Error(), "load balancer controller") {
+	if err := svc.SetChartVersion(ctx, with.ID, "0.1.16"); !refusedChart(err, "its load balancer controller needs chart 0.1.17 or later") {
 		t.Fatalf("a move below 0.1.17: %v", err)
 	}
 	if err := svc.SetChartVersion(ctx, with.ID, "0.1.18"); err != nil {
