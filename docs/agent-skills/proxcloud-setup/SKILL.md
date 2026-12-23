@@ -40,13 +40,13 @@ API) win over both.**
 Run on the operator's workstation, once, and keep the result to yourself:
 
 ```sh
-ssh -V 2>&1; curl --version | head -1; python3 --version; openssl version
+ssh -V 2>&1; curl --version | head -1; python3 --version; openssl version; command -v dig
 kubectl version --client 2>/dev/null | head -1
 git config --global user.email
 grep -iE '^Host ' ~/.ssh/config 2>/dev/null
 ls -la ~/proxcloud-setup 2>/dev/null
 git ls-remote --tags --refs --sort=-v:refname https://github.com/mutex-solutions/proxcloud.git 'v[0-9]*' |
-  grep -v -- - | head -1
+  grep -v -e - | head -1
 ```
 
 - **Tools:** a missing one becomes an item of the plan, not a question. The guide names the versions it needs.
