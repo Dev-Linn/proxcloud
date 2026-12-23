@@ -177,6 +177,8 @@ case "$*" in
   "compose version --short") echo 2.32.4 ;;
   "ps -a --filter"*) [ -z "${FAKE_OTHER_DIR-}" ] || echo "$FAKE_OTHER_DIR" ;;
   "volume inspect"*) [ -n "${FAKE_VOLUME-}" ] ;;
+  *" exec -T postgres pg_dumpall "*) echo "fake: dump" >&2 ;;
+  *" exec -T postgres psql "*) [ -n "${FAKE_BUILDS-0}" ] && echo "${FAKE_BUILDS-0}" ;;
   *" ps -q"*|*" ps -aq "*) echo c0ffee ;;
   inspect*Health*) echo healthy ;;
   inspect*) echo exited:0 ;;
@@ -534,6 +536,18 @@ class ComposeFileTests(unittest.TestCase):
         self.assertIn("`%s@sha256:%s`" % tuple(image.split("@sha256:")), readme)
         self.assertNotRegex(readme, r"`postgres:[\w.-]+`")
 
+    def test_a_new_api_container_is_asked_every_second_and_old_docker_still_reads_the_file(self):
+        # Traefik routes to it only once it is healthy. Docker fills the settings the Compose file leaves out from the
+        # image; in the file itself Compose before v2.20.2 cannot read start_interval, and a later one refuses an
+        # Engine before 25.0.
+        settings = re.sub(r"#.*", "", self.text)
+        self.assertNotIn("start_interval", settings)
+        api = settings.split("\n  api:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("start_period", api)  # it would win over the image's, and start_interval counts only within it
+        options, command = re.search(r"(?m)^HEALTHCHECK (.+) \\\n  CMD (.+)$", (ROOT / "deploy/Dockerfile").read_text()).groups()
+        self.assertEqual(options, "--interval=5s --retries=30 --start-period=60s --start-interval=1s")
+        self.assertIn("\n      test: %s\n" % command.replace("[", '["CMD", ', 1), api)
+
     def test_no_default_credentials(self):
         for name in SECRETS:
             with self.subTest(secret=name):
@@ -791,6 +805,9 @@ class ScriptDryRunTests(unittest.TestCase):
         # The API does not wait for a healthy Keycloak (it asks again by itself): with that wait a
         # plain "up -d" while Keycloak is unhealthy leaves every replaced container not started.
         self.assertEqual(services["api"]["depends_on"]["keycloak"]["condition"], "service_started")
+        # Nor do the consoles wait for a healthy API: an upgrade would keep them away as long as it is.
+        for name in ("web", "admin"):
+            self.assertEqual(services[name]["depends_on"]["api"]["condition"], "service_started", name)
         api = services["api"]["environment"]
         self.assertEqual(api["PROXCLOUD_SELF_UI_BASE_URL"], "https://app.cloud.example.com")
         self.assertEqual(api["AUTH_MAIN_OAUTH2_ISSUER_URI"], "https://id.cloud.example.com/realms/clients")
@@ -1409,6 +1426,30 @@ class ScriptRealRunTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(sum(" exec -T keycloak " in call for call in install.calls()), 2)
         self.assertTrue((install.dir / "operator-password").exists())
+
+    def test_an_upgrade_warns_before_it_stops_server_builds(self):
+        install = Install(self)
+        self.assertEqual(install.real("install", "--tls", "internal", *BASE).returncode, 0)
+        # Said whatever the count is: a create can start after it was taken.
+        for builds, count in (("0", "0"), ("2", "2"), ("", "unknown")):
+            with self.subTest(builds=builds):
+                install.log.unlink(missing_ok=True)
+                result = install.real("upgrade", "v9.9.9", env={"FAKE_BUILDS": builds})
+                self.assertEqual(result.returncode, 0, result.stderr)  # a warning, never a stop
+                warning = result.stderr.index("A server that is being created then is interrupted")
+                self.assertIn("holds the stop for up to 16 minutes", result.stderr)
+                self.assertIn("Servers being created at this moment: %s;" % count, result.stderr)
+                # Said before the backup, and so long before the API is replaced.
+                self.assertLess(warning, result.stderr.index("fake: dump"))
+                calls = install.calls()
+                self.assertLess(next(i for i, c in enumerate(calls) if " pg_dumpall " in c),
+                                next(i for i, c in enumerate(calls) if " up -d" in c))
+                # The table, the kind and the state are the ones the API writes for a server create.
+                store = (ROOT / "internal/durablejobs/store.go").read_text()
+                kind = re.search(r'\bServerCreate = "([^"]+)"', store).group(1)
+                self.assertIn("UPDATE durable_job j SET state='running'", store)
+                [asked] = [c for c in calls if " exec -T postgres psql " in c]
+                self.assertTrue(asked.endswith("SELECT count(*) FROM durable_job WHERE kind = '%s' AND state = 'running'" % kind), asked)
 
     def test_the_shell_environment_does_not_reach_compose(self):
         install = self.installed()

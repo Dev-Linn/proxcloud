@@ -1119,7 +1119,11 @@ autoResume) when traffic finds no pod. It is public in `pkg/auth`; the bearer mu
 (`generated/sandbox-wake-token`, put it into the sandbox provider's `secret.proxyWakeToken`) and gives it to the proxy,
 and, from SB7 on, the portal's address as `PROXCLOUD_WAKE_URL` (section 8.3). Without it the proxy answers 502 "not
 found" for an unknown host at once, without calling the portal. With it, the endpoint answers 404 for a sandbox it
-cannot resume, and a proxy that cannot reach the portal answers 503 with `Retry-After` after five seconds.
+cannot resume, and a proxy that cannot reach the portal answers 503 with `Retry-After` after five seconds. A 404
+without the portal's error envelope comes from what stands in front of the portal, for example while its container is
+replaced: the proxy answers 503 with `Retry-After` for it too, does not remember it and asks again at the next request.
+The function wake works the same way. This needs a `proxcloud-sandbox` chart after 0.2.6 that pins a newer proxy image:
+the proxy of 0.2.6 and older takes every 404 as the portal's answer and remembers it for ten seconds.
 
 `GET_ACCESS` (native action, a read) returns the sandbox's host pattern `{port}-<id>.<domain>` and its traffic token
 (and envd's token once envd runs, SB5), read from the live CR: the tokens are never on the cache row or in the

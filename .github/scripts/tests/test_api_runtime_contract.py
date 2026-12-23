@@ -100,6 +100,9 @@ class APIRuntimeContractTests(unittest.TestCase):
             ("COPY", "--from=build /out/lb-controller /usr/local/bin/lb-controller"),
             ("USER", "10001"),
             ("EXPOSE", "8080 8081"),
+            # What the Compose install leaves to the image (deploy/tests/test_compose_production.py). Kubernetes ignores it.
+            ("HEALTHCHECK", '--interval=5s --retries=30 --start-period=60s --start-interval=1s CMD '
+             '["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]'),
             ("ENTRYPOINT", '["/usr/local/bin/proxcloud-api"]'),
         ])
         entrypoint = next(value for op, value in self.runtime if op == "ENTRYPOINT")

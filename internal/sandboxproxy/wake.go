@@ -131,16 +131,20 @@ func (w *Waker) call(ctx context.Context, id string, port int, envdToken, traffi
 	defer resp.Body.Close()
 	var e struct { // the portal's envelope: {"errors": {"code", "message"}}
 		Errors struct {
+			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
 	msg := e.Errors.Message
+	fromPortal := err == nil && e.Errors.Code != 0 && msg != ""
 	switch {
 	case resp.StatusCode == http.StatusOK:
 		return nil
-	case resp.StatusCode == http.StatusNotFound:
+	case resp.StatusCode == http.StatusNotFound && fromPortal:
 		return errNoWake
+	case resp.StatusCode == http.StatusNotFound: // not the portal's: the entry in front of it, while the portal restarts
+		return &WakeError{Status: http.StatusServiceUnavailable, Message: "The portal did not answer", RetryAfter: "2"}
 	case resp.StatusCode == http.StatusForbidden:
 		return &WakeError{Status: http.StatusForbidden, Message: msg}
 	default: // 409 no GPU, 429 quota, 5xx, or our bearer refused: try again later

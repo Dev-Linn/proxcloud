@@ -56,4 +56,9 @@ RUN adduser -S -D -H -u 10001 -G root proxcloud \
 USER 10001
 
 EXPOSE 8080 8081
+# Docker only, Kubernetes ignores it. The Compose install names the same check without the two start settings and takes
+# them from here: Engine 25.0 and later asks a new container every second for a minute, or until it is ready, and an
+# older Engine ignores start-interval and asks every 5 seconds.
+HEALTHCHECK --interval=5s --retries=30 --start-period=60s --start-interval=1s \
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]
 ENTRYPOINT ["/usr/local/bin/proxcloud-api"]

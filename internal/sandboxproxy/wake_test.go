@@ -109,6 +109,57 @@ func TestWakeAnswers(t *testing.T) {
 	}
 }
 
+// A 404 without the portal's whole envelope (a numeric code and a message) is the answer of what stands in front of it (Traefik while the portal's container
+// is replaced), not "not resumable": the caller is told to try again, nothing is remembered, and the next request asks
+// the portal again.
+func TestWake404NotFromThePortalIsRetryable(t *testing.T) {
+	for _, body := range []string{"404 page not found\n", "", `{"message":"no route"}`, `{"errors":{"code":404}}`,
+		`{"errors":{"message":"no route"}}`, `{"errors":{"code":404,"message":{"text":"no route"}}}`} {
+		var calls atomic.Int32
+		var back atomic.Bool
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(404)
+			if back.Load() { // the portal is there again and does not know it
+				_, _ = io.WriteString(w, `{"errors":{"code":404,"message":"not_found"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+		sbx := httptest.NewServer(WakingHandler(dom, func(context.Context, string) (Pod, error) { return Pod{}, ErrNotFound },
+			NewWaker(api.URL, "tok"), nil, quiet))
+		var lookups atomic.Int32
+		fns, _ := fnServer(t, fnLookup(80, &lookups), func(context.Context, Fn) ([]string, error) { return nil, ErrNotFound }, NewWaker(api.URL, "tok"))
+		for _, p := range []struct {
+			s     *httptest.Server
+			host  string
+			known int // the answer once the portal itself says 404
+		}{{sbx, "49983-sbx-1a2b3c4d." + dom, 502}, {fns, fnHostA + "." + fnDom, 404}} {
+			back.Store(false)
+			calls.Store(0)
+			for range 2 {
+				req, _ := http.NewRequest("GET", p.s.URL, nil)
+				req.Host = p.host
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != 503 || res.Header.Get("Retry-After") == "" {
+					t.Errorf("%s, body %q: %d, Retry-After %q; want 503 to try again", p.host, body, res.StatusCode, res.Header.Get("Retry-After"))
+				}
+			}
+			back.Store(true)
+			if code, _ := get(t, p.s, p.host, "/", nil); code != p.known || calls.Load() != 3 {
+				t.Errorf("%s, once the portal answers: %d after %d calls, want %d after 3", p.host, code, calls.Load(), p.known)
+			}
+		}
+		sbx.Close()
+		api.Close()
+	}
+}
+
 func TestWakeSlowAnswers503WhileWakeContinues(t *testing.T) {
 	lk := func(context.Context, string) (Pod, error) { return Pod{}, ErrNotFound }
 	done := make(chan struct{})

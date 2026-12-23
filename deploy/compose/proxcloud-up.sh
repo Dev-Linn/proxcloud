@@ -820,6 +820,20 @@ cmd_backup() {
   fi
 }
 
+# Before the backup and the pull, so that there is time to stop the upgrade. Always said: the count is of this moment, and
+# a create can start until the API stops. What runs inside a request (a rebuild, an image, a load balancer) is on no
+# record this script could count, and holds the stop (compose.yaml, stop_grace_period).
+warn_running_builds() {
+  local count=unknown
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ docker compose -p $PROJECT exec -T postgres psql (count the servers that are being created)"
+  else
+    count="$(compose exec -T postgres psql -U proxcloud -d proxcloud -Atc \
+      "SELECT count(*) FROM durable_job WHERE kind = 'pve.server.create/v1' AND state = 'running'" 2>/dev/null)" || count=unknown
+  fi
+  warn "the API stops after the backup and the image download. A server that is being created then is interrupted: the new release takes it up again, unless it was on its last try. A server rebuild, an image or a load balancer that is being made holds the stop for up to 16 minutes, and the portal is away until then. Servers being created at this moment: $count; the others are not counted. To let running work finish, press Ctrl-C now and upgrade later"
+}
+
 cmd_upgrade() {
   local version=${1:-}
   [ -n "$version" ] || die "usage: proxcloud-up.sh upgrade <version>"
@@ -831,6 +845,7 @@ cmd_upgrade() {
   # Before the backup, which then holds a CA made now (the first upgrade of an internal site to this script).
   [ "$TLS_MODE" != internal ] || internal_tls
   echo "Upgrading $(env_get PROXCLOUD_VERSION) -> $version (read the release notes first)."
+  warn_running_builds
   cmd_backup
   # Pull before .env changes, so a release that cannot be pulled leaves the running install as it is.
   PULL_VERSION="$version" dc pull

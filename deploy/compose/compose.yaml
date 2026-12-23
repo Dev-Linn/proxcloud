@@ -282,7 +282,9 @@ services:
       # container address.
     healthcheck:
       # Readiness, on the management port (8081), which Traefik does not route. Traefik sends
-      # requests to the API only while this check passes.
+      # requests to the API only while this check passes. While a container starts it is asked every second: that
+      # comes from the image (HEALTHCHECK in deploy/Dockerfile), because with start_interval in this file Compose before
+      # v2.20.2 cannot read it and a later one refuses an Engine before 25.0.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/actuator/health/readiness"]
       interval: 5s
       retries: 30
