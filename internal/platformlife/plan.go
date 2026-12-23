@@ -713,13 +713,13 @@ type thirdPartyDelta struct {
 // pair of versions, is refused as before. Cilium 1.18.16 to 1.19.12 needs none: it renders the same bytes with
 // upgradeCompatibility "1.18" and without it (the chart's newest default that reads it is of 1.18).
 //   - kamaji: resources, because the chart's default limits (200m CPU, 100Mi) restart the controller in a loop once a
-//     tenant cluster exists (#1094), and telemetry off (the chart reports to its vendor unless told not to).
+//     tenant cluster exists (#1094; the run gives them to the installed controller first, kamajiRoom), and telemetry off (the chart reports to its vendor unless told not to).
 //   - kamaji-etcd: the etcd server's image, newer than the chart's (etcd's RBAC separates the tenants), and the
 //     defragmentation the new chart and the new Kamaji can schedule. etcd 3.6.18 is also the first 3.6 that makes the
 //     rename at the end of a defragmentation durable, so the schedule comes with the image and not before it.
 var thirdPartyDeltas = []thirdPartyDelta{
 	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.4-edge", map[string]any{
-		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "512Mi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
+		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "1Gi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
 		"telemetry": map[string]any{"disabled": true},
 	}},
 	{thirdPartyChart{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"}, "0.18.1", "0.19.0", map[string]any{
@@ -851,7 +851,8 @@ var thirdPartyRestarts = map[string]string{
 		"The data stays: the StatefulSet is updated in place and keeps its volume and etcd's users; the certificates are issued again from the same CA. etcd 3.6.18 opens what 3.6.12 wrote. " +
 		"The move also schedules a defragmentation, Sundays at 03:00 UTC: it does nothing unless at least 200 MiB can be won back. Not tried on a lab.",
 	"kamaji": "The Kamaji controller restarts at the new version, after its CRDs (kamaji-crds) are in, with more CPU and memory than the chart gives " +
-		"it and with its reports to the vendor turned off. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
+		"it and with its reports to the vendor turned off. Unless it has them already, the installed controller gets that CPU and memory first, at the start of the " +
+		"stage, and restarts once for it: the rest of the upgrade needs it. The new pod starts before the old one stops. While the new one takes over, tenant clusters are not created, changed, scaled or deleted for a short time. The API servers of existing ones are Deployments of their own and " +
 		"keep serving. The new controller then reads every tenant control plane. It renders the API servers as before, so none restarts. It gives the konnectivity " +
 		"agent a new flag, so in every tenant cluster the agent's pods are replaced, one node at a time: kubectl logs and exec, and calls of the API server to a " +
 		"webhook in the cluster, can fail for a moment. Not tried on a lab.",

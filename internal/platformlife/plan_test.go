@@ -965,7 +965,7 @@ func TestKamajiNestedValuesDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Decoded from YAML, as the BOM entry is: the types must equal the Go literal's of the row.
-	const values = "{resources: {limits: {cpu: '1', memory: 512Mi}, requests: {cpu: 100m, memory: 128Mi}}, telemetry: {disabled: true}}"
+	const values = "{resources: {limits: {cpu: '1', memory: 1Gi}, requests: {cpu: 100m, memory: 128Mi}}, telemetry: {disabled: true}}"
 	next := func(values, version string) *BOM {
 		b := copyBOM(cur.BOM)
 		for _, name := range []string{"kamaji-crds", "kamaji"} {
@@ -1001,14 +1001,14 @@ func TestKamajiNestedValuesDelta(t *testing.T) {
 		t.Fatalf("without a row: %+v", c)
 	}
 	thirdPartyDeltas = []thirdPartyDelta{{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, installed, version, map[string]any{
-		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "512Mi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
+		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "1Gi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
 		"telemetry": map[string]any{"disabled": true},
 	}}}
 	if c := rowOf(target); c.Class != ClassChart || c.Blocking != "" {
 		t.Fatalf("with the row: %+v", c)
 	}
 	for name, b := range map[string]*BOM{
-		"another nested leaf value": next(strings.Replace(values, "512Mi", "100Mi", 1), version),
+		"another nested leaf value": next(strings.Replace(values, "1Gi", "100Mi", 1), version),
 		"a nested key too many":     next(strings.Replace(values, "disabled: true", "disabled: true, extra: 1", 1), version),
 		"a nested key missing":      next(strings.Replace(values, ", memory: 128Mi", "", 1), version),
 		"another pair of versions":  next(values, "99.1.2-edge"),
@@ -1022,15 +1022,15 @@ func TestKamajiNestedValuesDelta(t *testing.T) {
 	comp(t, from, ClusterWorkload, "kamaji").Values = map[string]any{"resources": map[string]any{
 		"limits": map[string]any{"cpu": "200m", "memory": "100Mi"}, "requests": map[string]any{"cpu": "100m"}}}
 	thirdPartyDeltas = []thirdPartyDelta{{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, installed, version, map[string]any{
-		"resources": map[string]any{"limits": map[string]any{"memory": "512Mi"}},
+		"resources": map[string]any{"limits": map[string]any{"memory": "1Gi"}},
 	}}}
-	if c := rowOf(next("{resources: {limits: {cpu: 200m, memory: 512Mi}, requests: {cpu: 100m}}}", version)); c.Class != ClassChart || c.Blocking != "" {
+	if c := rowOf(next("{resources: {limits: {cpu: 200m, memory: 1Gi}, requests: {cpu: 100m}}}", version)); c.Class != ClassChart || c.Blocking != "" {
 		t.Errorf("one leaf over installed nested values: %+v", c)
 	}
 	for _, lost := range []string{
-		"{resources: {limits: {memory: 512Mi}, requests: {cpu: 100m}}}",
-		"{resources: {limits: {cpu: 200m, memory: 512Mi}}}",
-		"{resources: {limits: {memory: 512Mi}}}",
+		"{resources: {limits: {memory: 1Gi}, requests: {cpu: 100m}}}",
+		"{resources: {limits: {cpu: 200m, memory: 1Gi}}}",
+		"{resources: {limits: {memory: 1Gi}}}",
 	} {
 		if c := rowOf(next(lost, version)); c.Class != ClassRefused {
 			t.Errorf("a target that lost an installed sibling, %s: %+v", lost, c)

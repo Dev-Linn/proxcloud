@@ -249,7 +249,7 @@ func (s *etcdStore) knownAddresses(ctx context.Context) error {
 		defaultDatastore, s.clients(0)[0], cmp.Or(strings.Join(addresses, ", "), "nothing"))
 }
 
-// finishSwitches is the next thing stage 9 does: the replacements a run left half way. Such a cluster has two sets of API
+// finishSwitches comes right after kamajiRoom in stage 9: the replacements a run left half way. Such a cluster has two sets of API
 // servers, for which Kamaji reports Unknown and Kubernetes an unavailable Deployment, so every gate behind a wave would wait
 // for it, and only this ends it. A cluster that cannot be finished holds an upgrade, as those gates do, and no other apply.
 func (x *acq) finishSwitches(ctx context.Context, wl *kamajik8s.Client) error {

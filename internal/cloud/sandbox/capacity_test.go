@@ -115,24 +115,24 @@ func TestParseCPUAndMemoryQuantities(t *testing.T) {
 	for in, want := range map[any]int64{
 		"4": 4000, "500m": 500, "0.5": 500, "1500m": 1500, 2.0: 2000, 3: 3000, int64(1): 1000, "": -1,
 	} {
-		got, ok := parseCPUMilli(in)
+		got, ok := ParseCPUMilli(in)
 		if want < 0 && ok || want >= 0 && (!ok || got != want) {
-			t.Errorf("parseCPUMilli(%v) = %d, %v; want %d", in, got, ok, want)
+			t.Errorf("ParseCPUMilli(%v) = %d, %v; want %d", in, got, ok, want)
 		}
 	}
-	if _, ok := parseCPUMilli("4x"); ok {
+	if _, ok := ParseCPUMilli("4x"); ok {
 		t.Error("an unknown CPU suffix must be refused")
 	}
 	for in, want := range map[any]int64{
 		"16Gi": 16 << 30, "8192Mi": 8 << 30, "1Ki": 1 << 10, "1G": 1e9, "1024M": 1.024e9, "123": 123,
 		float64(1 << 30): int64(1 << 30), "": -1,
 	} {
-		got, ok := parseMemBytes(in)
+		got, ok := ParseMemBytes(in)
 		if want < 0 && ok || want >= 0 && (!ok || got != want) {
-			t.Errorf("parseMemBytes(%v) = %d, %v; want %d", in, got, ok, want)
+			t.Errorf("ParseMemBytes(%v) = %d, %v; want %d", in, got, ok, want)
 		}
 	}
-	if _, ok := parseMemBytes("4Xi"); ok {
+	if _, ok := ParseMemBytes("4Xi"); ok {
 		t.Error("an unknown memory suffix must be refused")
 	}
 }

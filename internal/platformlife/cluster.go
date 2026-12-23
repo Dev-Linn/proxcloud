@@ -1013,6 +1013,10 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 			return nil
 		}
 		down = append([]string{}, down...) // never nil: an empty note is a note
+		// The run saw the Kamaji controller available (kamajiRoom). Down now, it went down in the upgrade.
+		if x.receipt().KamajiRoom {
+			down = exceptKamaji(down)
+		}
 		now := time.Now().UTC()
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 			in.Status.TenantsDownBefore, in.Status.TenantsBaselineAt = &down, &now
@@ -1949,6 +1953,10 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	// Before anything else of the stage can wait: a store left between two voting members and three.
 	if err := x.etcdFinishVote(ctx, seed, wl); err != nil {
+		return err
+	}
+	// Before the first thing that needs the Kamaji controller, a replacement a run left half way included.
+	if err := x.kamajiRoom(ctx, seed, wl); err != nil {
 		return err
 	}
 	if err := x.finishSwitches(ctx, wl); err != nil {

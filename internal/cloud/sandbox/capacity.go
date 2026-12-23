@@ -315,8 +315,8 @@ func growable(spec *Spec, nodes, pods []map[string]any, shared bool, maxMachines
 			continue
 		}
 		have++
-		cpu, cpuOK := parseCPUMilli(dig(n, "status", "allocatable", "cpu"))
-		mem, memOK := parseMemBytes(dig(n, "status", "allocatable", "memory"))
+		cpu, cpuOK := ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		mem, memOK := ParseMemBytes(dig(n, "status", "allocatable", "memory"))
 		if cpuOK && memOK {
 			machines = append(machines, size{cpu, mem})
 		}
@@ -376,8 +376,8 @@ func cpuFitErr(spec *Spec, nodes, pods []map[string]any, shared bool) error {
 			continue
 		}
 		placeable++
-		cpuAlloc, cpuOK := parseCPUMilli(dig(n, "status", "allocatable", "cpu"))
-		memAlloc, memOK := parseMemBytes(dig(n, "status", "allocatable", "memory"))
+		cpuAlloc, cpuOK := ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		memAlloc, memOK := ParseMemBytes(dig(n, "status", "allocatable", "memory"))
 		if !cpuOK || !memOK {
 			continue
 		}
@@ -437,8 +437,8 @@ func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
 		if mem == nil {
 			mem = dig(c, "resources", "limits", "memory")
 		}
-		reqCPU, _ := parseCPUMilli(cpu)
-		reqMem, _ := parseMemBytes(mem)
+		reqCPU, _ := ParseCPUMilli(cpu)
+		reqMem, _ := ParseMemBytes(mem)
 		return reqCPU, reqMem
 	}
 	var sumCPU, sumMem, initCPU, initMem int64
@@ -457,9 +457,9 @@ func podRequests(p map[string]any) (cpuMilli, memBytes int64) {
 	return max(sumCPU, initCPU), max(sumMem, initMem)
 }
 
-// parseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
+// ParseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
 // "0.5" → 500). Any suffix it does not know is refused, not guessed.
-func parseCPUMilli(v any) (int64, bool) {
+func ParseCPUMilli(v any) (int64, bool) {
 	var s string
 	switch x := v.(type) {
 	case string:
@@ -485,10 +485,10 @@ func parseCPUMilli(v any) (int64, bool) {
 	return int64(math.Round(f * 1000)), err == nil && f >= 0
 }
 
-// parseMemBytes parses a Kubernetes memory quantity into bytes ("16Gi", "8192Mi", "16384M",
+// ParseMemBytes parses a Kubernetes memory quantity into bytes ("16Gi", "8192Mi", "16384M",
 // "17179869184"). The binary suffixes Ki/Mi/Gi/Ti and the decimal k/M/G/T are read; an unknown
 // suffix is refused, not guessed.
-func parseMemBytes(v any) (int64, bool) {
+func ParseMemBytes(v any) (int64, bool) {
 	var s string
 	switch x := v.(type) {
 	case string:

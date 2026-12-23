@@ -220,7 +220,8 @@ components:
     group: kamaji
     values:                        # installed by the pair's row in thirdPartyDeltas (plan.go)
       # The chart's own limits (200m, 100Mi) restart the controller in a loop once a tenant cluster exists (#1094).
-      resources: {limits: {cpu: "1", memory: 512Mi}, requests: {cpu: 100m, memory: 128Mi}}
+      # 1Gi is for 26.11.2-edge, which gets these before the upgrade needs it (kamajiroom.go): it caches every namespace.
+      resources: {limits: {cpu: "1", memory: 1Gi}, requests: {cpu: 100m, memory: 128Mi}}
       telemetry: {disabled: true}  # the chart reports to telemetry.clastix.io unless told not to
   - name: platform                 # provider RBAC, tenant AppProjects, locked default project, MetalLB pool, repo entry
     cluster: workload

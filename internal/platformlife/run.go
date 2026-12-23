@@ -251,6 +251,8 @@ type StageReceipt struct {
 	// AnnouncersKept: stage 9 found the machines that answer for the load balancer addresses named on the platform and not
 	// in the record, and renders and records them as they are (keepAnnouncers).
 	AnnouncersKept bool `json:"announcersKept,omitempty"`
+	// KamajiRoom: the installed Kamaji controller was available with the resources this upgrade gave it (kamajiRoom).
+	KamajiRoom bool `json:"kamajiRoom,omitempty"`
 }
 
 // Terminal reports a run state that will not change any more.

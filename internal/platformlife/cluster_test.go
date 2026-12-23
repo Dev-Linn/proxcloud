@@ -122,6 +122,7 @@ func newPlatform(t *testing.T, kind string) *platform {
 	// The proxmox provider as the clusterctl image of this BOM installs it, on both clusters.
 	p.seed.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
 	p.wl.put(capmoxPath, capmoxDeployment(cur.Images.CAPMOX))
+	tenants{p}.kamaji(1)
 	kc, err := kamajik8s.BuildKubeconfig("wl", p.wl.url, []byte(p.wl.caPEM()), wlAdmin)
 	if err != nil {
 		t.Fatal(err)

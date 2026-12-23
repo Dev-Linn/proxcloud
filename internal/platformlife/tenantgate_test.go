@@ -30,8 +30,15 @@ func (tn tenants) deployment(ns, name string, available int) {
 func (tn tenants) controlPlane(available int) {
 	tn.deployment("pc-6afbcdcd", "pc-c-c4287fff-kamaji-cp", available)
 }
-func (tn tenants) kamaji(available int) { tn.deployment("kamaji-system", "kamaji", available) }
-func (tn tenants) cnpg(available int)   { tn.deployment("cnpg-system", "cnpg-cloudnative-pg", available) }
+
+// kamaji is the Kamaji controller, which newPlatform puts there too.
+func (tn tenants) kamaji(available int) {
+	tn.p.wl.put("/apis/apps/v1/namespaces/kamaji-system/deployments/kamaji", map[string]any{
+		"metadata": map[string]any{"namespace": "kamaji-system", "name": "kamaji", "generation": 3},
+		"spec":     map[string]any{"replicas": 1},
+		"status":   map[string]any{"observedGeneration": 3, "replicas": 1, "availableReplicas": available}})
+}
+func (tn tenants) cnpg(available int) { tn.deployment("cnpg-system", "cnpg-cloudnative-pg", available) }
 
 // instance is the database's one pod: absent (evicted), or there with its Ready condition.
 func (tn tenants) instance(ready string) {

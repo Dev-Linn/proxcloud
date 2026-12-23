@@ -1,7 +1,7 @@
 ### Upgrade notes
 
-- **A limit set by hand on the Kamaji controller (#1094) is replaced** by the release's: 1 CPU and 512 MiB. There is no
-  setting for more; by upstream's figures that holds about 80 tenant clusters.
+- **A limit set by hand on the Kamaji controller (#1094) is replaced** by the release's: 1 CPU and 1 GiB. There is no
+  setting for more; by upstream's figures that holds about 160 tenant clusters.
 - **With the installer** `make upgrade` moves CloudNativePG on the management cluster. The next `make install` moves
   Kamaji and CloudNativePG on the services cluster, and leaves its etcd as it is. No database restarts.
 
@@ -23,8 +23,10 @@
 
 ### Fixed
 
-- **The Kamaji controller no longer restarts in a loop once a tenant cluster exists** (#1094). It gets 1 CPU and 512 MiB
-  in place of the chart's 200m and 100 MiB, on the platform and with the installer.
+- **The Kamaji controller no longer restarts in a loop once a tenant cluster exists** (#1094). It gets 1 CPU and 1 GiB
+  in place of the chart's 200m and 100 MiB, on the platform and with the installer. An upgrade gives them to the installed
+  controller first and waits until it is available, because the steps before its own move need it. Without that an upgrade
+  waited for a controller in a restart loop until it failed.
 - **An upgrade no longer records a component that ArgoCD did not sync.** After a failed comparison ArgoCD can report the
   new version as Synced while the old one still runs. The run now asks for a new comparison before it counts such a
   component, and it applies `kamaji-etcd` only once the new Kamaji CRDs are in.
