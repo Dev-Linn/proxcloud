@@ -3,7 +3,8 @@
 Once a day a ProxCloud portal asks the project for the newest version. Two things come of it:
 
 - the operator console shows one quiet line when a newer version exists. Nothing is ever downloaded or installed;
-- the project learns how many installations run and how that number grows. Counting is all it is for.
+- the project learns how many installations run and how that number grows. Counting is all it is for. The project keeps the
+  requests under a hash of a random id, and [a copy goes to PostHog](#what-the-receiver-does-with-it), an analytics service.
 
 It is **on by default**, from the first release that has it, and it is easy to [turn off](#turn-it-off). Off means no
 request at all. Customers see nothing of it.
@@ -101,23 +102,29 @@ It makes false installations expensive, not impossible, so the count is an estim
 
 ## What the receiver does with it
 
-The receiver is open source, in [`update-receiver/`](../update-receiver/README.md) of this repository: a Cloudflare Worker
-with a small database.
+The receiver is open source, in [`update-receiver/`](../update-receiver/README.md) of this repository: one program with a
+small database, on the project's own Kubernetes cluster.
 
-| Kept | Content | For how long |
+| Kept by the receiver | Content | For how long |
 |---|---|---|
-| One row per installation | A hash of the id (with a secret of the receiver), first and last time seen, first and current version, install method | Until 90 days after the last request |
+| One row per installation | A hash of the id (with a secret of the receiver), first and last time seen, first and current version | Until 90 days after the last request |
+| One row per installation and day (at most one in 20 hours) | The same hash, the time, the app (`proxcloud`), the channel (`stable`), the version, the version before if it changed, the install method, whether it was the first request, and whether the version was the newest | 90 days |
 | One row per day | How many installations were active and how many were new | For good |
 | One row per jump | The day, the version and how many new ids it had | For good |
 | One row per hour | How many new ids came | A day or two |
 
+- **A copy goes to PostHog**, an analytics service, in its cloud in the EU. The project reads its statistics there. The copy
+  is the row per installation and day, sent once the installation was seen on a second day. It goes under the hash, which is
+  a pseudonymous id: PostHog can tell that two requests come from one installation, not which one. The receiver never sends
+  the id itself or an address, asks PostHog to look up no location, and asks for no profile of a person.
+- **The copy at PostHog is kept as long as the project's plan there keeps events** (one year on the free plan), not for
+  the 90 days above.
 - **Shared.** The service also serves other apps of the project. Each app has its own key, and its rows are kept apart.
-- **No address.** The receiver's code does not read, store or log the address a request comes from, or a location. Its
-  logs are switched off. Cloudflare, which runs the network, sees the connecting address, as it does for every site it
-  serves.
-- A deleted row can still be recovered from the database's own backup at Cloudflare for 7 days (30 on a paid plan).
-- Only totals can be read from the outside, and only by the project. A version or an install method with fewer than five
-  installations is folded into "other".
+- **No address.** The receiver's code does not read, store or log the address a request comes from, or a location.
+  Cloudflare, which carries the traffic, sees the connecting address, as it does for every site it serves.
+- **Backup.** The database is copied to private storage of the project at Cloudflare (R2). A deleted row can be in that copy
+  for about 8 days more.
+- Only the project can read the numbers. The receiver has no public page with them.
 
 ## What the portal does with the answer
 

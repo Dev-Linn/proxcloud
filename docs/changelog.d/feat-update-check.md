@@ -8,9 +8,13 @@
     (`X-Client-Session`), the version (`X-Client-Version`), the install method (`compose`, `helm` or `unknown`), and the
     time, a random number and a signature (`X-Request-Time`, `X-Request-Id`, `X-Request-Token`). No domain, host name,
     address, e-mail, name of a resource or number of anything.
-  - **What is kept:** a hash of the id, first and last time seen, version and method, until 90 days after the last
-    request; then daily totals only. The receiver does not read or store an IP address. It also serves other apps of the
-    project; each has its own key, and its rows are kept apart.
+  - **What is kept:** a hash of the id, first and last time seen and the versions, until 90 days after the last request; one
+    row per installation and day, with the version and the method, for 90 days; daily totals for good. The receiver does
+    not read or store an IP address. It also serves other apps of the project; each has its own key, and its rows are kept
+    apart.
+  - **A copy goes to PostHog**, an analytics service, in its cloud in the EU: the row per installation and day, under the
+    hash and never under the id. It stays there as long as the project's plan at PostHog keeps events (one year on the
+    free plan), not for 90 days.
   - **To turn it off:** the switch in System → Platform; `UPDATE_CHECK=off` in the `.env` of a Compose install, then
     `docker compose up -d api` (a `restart` keeps the old setting);
     `api.updateCheck: "off"` in the Helm chart; `update_check: "off"` for the installer; or `DO_NOT_TRACK=1` in the API's
@@ -25,5 +29,5 @@
   with a link to the release on GitHub. Nothing is downloaded or installed, and customers do not see it.
 - **`GET` and `PUT /api/v1/admin/update-check`**: the state, the exact request and the switch
   (`admin:platform_config:read` and `:update`). `proxcloud-api update-check` prints what a build would send.
-- **The receiver is in the repository** (`update-receiver/`): a Cloudflare Worker with a D1 database, and its
-  tests.
+- **The receiver is in the repository** (`update-receiver/`, image `ghcr.io/mutex-solutions/app-updates`): one Go program
+  with a SQLite database, which the project runs on its own cluster.

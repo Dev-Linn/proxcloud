@@ -30,6 +30,8 @@ branch](#the-release-procedure-on-a-release-branch).
 | `vm-export-tools.yml` | Tool-image recipe pushes/PRs, manual dispatch on `main` | PR builds, smokes and scans the VM export tool image with a read-only token. `main` then pushes it to GHCR under one tag it never replaces and records the digest; `capsule.py` pins one reviewed digest and the export job pulls it. Hosted runner. |
 | `clusterctl.yml` | Image-recipe PRs to `main`; `proxcloud-clusterctl-v*` tags | PR builds and scans `proxcloud-clusterctl` (clusterctl and kubectl built from the upstream source of their release tags with patched `golang.org/x/net` and `golang.org/x/text`, baked provider manifests, the proxmox provider's rewritten to the image of `images.capmox`). A tag is refused while the Dockerfile's `CAPMOX_IMAGE` is `pending` with a read-only token. A tag that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, and records the digest. Hosted runner. |
 | `capmox.yml` | Image-recipe PRs to `main` and `release/**`; `proxcloud-capmox-v*` tags | PR builds and scans `proxcloud-capmox` (`deploy/capmox`: cluster-api-provider-proxmox v0.9.2 built from the upstream source of its release tag with go-proxmox v0.12.0, the two commits of upstream pull request 978 as a sha256-pinned patch, from `-pc.2` a patch that compares the VM's identity before a delete, and the `golang.org/x/net` and `golang.org/x/text` versions of the clusterctl image; the upstream unit tests of the patched packages run in the build) with a read-only token. A tag `proxcloud-capmox-v<version>-pc.<n>` that equals the image's version label and points at a commit of `main` pushes it once to GHCR under that version, refusing an existing tag, records the digest and attests its build provenance (verified in the same run). A reviewed change then pins the digest as `images.capmox` in the BOM, as `capmox_image` in the installer's `versions.yml` and as `CAPMOX_IMAGE` in `deploy/clusterctl/Dockerfile`; until then the three hold `pending`. Hosted runner. |
+| `app-updates.yml` | PRs to `main` and `release/**` that touch `update-receiver/**`; `app-updates-v*` tags | PR builds the [update service](../update-receiver/README.md) (its tests run in the build) and scans the image with a read-only token. A tag `app-updates-v<x.y.z>` that equals the image's version label and points at a commit of `main` pushes it once to `ghcr.io/mutex-solutions/app-updates`, refusing an existing tag, records the digest and attests its build provenance. The infrastructure repository pins the digest. Hosted runner. |
+| `publish-update.yml` | Manual dispatch; the job `publish-update` of `docker.yml` starts it after the Release of a stable tag | Tells the update service the newest version, with GitHub's identity token (`id-token: write` and nothing else). A lower version than the published one changes nothing and stays green; the input `rollback` allows it. Hosted runner. |
 | `autoscaler.yml` | Nightly schedule, manual dispatch, PRs that touch the cluster chart, `test/autoscaler` or the provider pins of `deploy/clusterctl/Dockerfile` | `test/autoscaler`: the cluster autoscaler as the chart renders it, with the real Cluster API core and no Proxmox, in one kind cluster per Kubernetes minor of the chart's image map. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
 | `vm-artifact-export.yml` | Manual dispatch on `main` only: `variant`, `os`, `kubernetes_version`, `template_vmid`, optional build target `environment` | One run from a lab template to a published image. `export` (self-hosted, label `proxcloud-vm-artifact-export`, no registry credential): template guard, read-only copy, inventory, review, sanitize, postscan, cold boot, bundle, public evidence. Then hosted: `publish` (calls `vm-artifacts.yml`), `attest` (build provenance for the pushed digest, verified in the job, and for the evidence record's sha256) and `verify` (anonymous pull, no credential). No PR/fork trigger; the export job uses the environment `vm-artifact-export` (a named build target: that environment instead), and its runner must be restricted to this workflow on `main` (owner settings, not expressible here). See [VM artifact export and publishing](vm-artifact-publishing.md). |
 | `vm-artifacts.yml` | Called by `vm-artifact-export.yml` only (`workflow_call`); no manual or event trigger | The reusable publisher: accepts only the successful `export` job of the calling run and only for what was dispatched, re-verifies the three files, refuses an existing tag, pushes with ORAS and records the digest of that push. Hosted runner. |
@@ -72,7 +74,7 @@ counts under both names and a deleted file under its own) and matches them again
 | Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
 | `installer/**` | `go-test`, `installer` | none | filesystem |
 | `images/**` | `installer` | none | filesystem |
-| `update-receiver/**` (the receiver of the [update check](update-check.md)) | `update-receiver` | none | filesystem |
+| `update-receiver/**` (the receiver of the [update check](update-check.md), a Go module of its own) | `update-receiver` | none (`app-updates.yml` builds its image) | filesystem (`app-updates.yml` scans its image) |
 | `web/client/**` (its bundled Markdown under `src/docs/content` included) | `spa-smoke (client)` | web | filesystem, web-client |
 | of which `web/client/src/lib/menu-url-placeholders.json` (a Go test reads it) | also `go-test` | as above | as above |
 | `web/admin/**` (the same) | `spa-smoke (admin)` | admin | filesystem, web-admin |
@@ -135,7 +137,7 @@ requires `security-gate` alone. Each gate job runs on every pull request and mer
 (`if: always()`), so its check is never left waiting, and `needs` every other job of its workflow
 except the ones that come after it and judge nothing of a change (`nightly-issue` and
 `forward-notice` of `test.yml`; `full-scan-issue`, `scan-release-line` and the two comment jobs
-of `security-scan.yml`; `release-issues` of `docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
+of `security-scan.yml`; `release-issues` and `publish-update` of `docker.yml`). `.github/scripts/tests/test_ci_gates.py` (job `installer`) fails
 when a job is missing from its gate's `needs`, and when `changes` has no output under a needed
 job's name (`-` as `_`) that the job's `if` reads, or the literal `'true'` for a job that always
 runs (`rebrand-gate`, `bom-verify`). A shard of a matrix is never a required check: the gate
@@ -749,9 +751,11 @@ credential or kubeconfig. GitHub supplies `GITHUB_TOKEN`; publish jobs request
 `packages: write`, and release creation requests `contents: write`. Three jobs request
 `issues: write` and nothing else to write: `nightly-issue` of `test.yml`, `full-scan-issue`
 of `security-scan.yml`, and `release-issues` of `docker.yml`, which runs after the Release
-of a tag ([What a release does to issues](#what-a-release-does-to-issues)). One job requests
+of a tag ([What a release does to issues](#what-a-release-does-to-issues)). Three jobs request
 `actions: write` and nothing else to write: `scan-release-line` of `security-scan.yml`, which
-starts the daily scan of the newest release branch. Keep the
+starts the daily scan of the newest release branch, `publish-update` of `docker.yml`, which
+starts `publish-update.yml` after the Release of a stable tag, and the job of
+`vm-artifact-export.yml` that starts `vm-catalog.yml`. Keep the
 repository token default read-only and grant only necessary job permissions.
 Existing packages must grant the workflow repository access. A public repository
 does not automatically make every newly created GHCR package public: verify each
@@ -1265,7 +1269,8 @@ is cut. A patch without a candidate goes straight to its release pull request.
 
 7. **The tag**: `git tag vX.Y.Z C && git push origin vX.Y.Z`. The tag's runs gate again, then publish
    the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
-   Release before telling anyone to install. A tag is never moved or deleted.
+   Release before telling anyone to install. After a stable tag read the `publish-update` run too, and
+   start it again if it is red: `docker` stays green without it. A tag is never moved or deleted.
 8. **After the tag**, one pull request into the branch keeps the tag's BOM under `previous/` and sets
    the next `-dev` ([Previous BOMs](#previous-boms)), in the BOM and in `PortalVersion`
    (`X.Y.(Z+1)-dev`; after a candidate `vX.Y.Z-rc.N` it stays `X.Y.Z-dev`); then a forward merge brings

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "update_check_key.py"
-# The worked example of the contract: internal/updatecheck/updatecheck_test.go and update-receiver/worker.test.mjs.
+# The worked example of the contract: internal/updatecheck/updatecheck_test.go and update-receiver/helpers_test.go.
 MASTER = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 KEY = bytes.fromhex("c144312423eed67980e1405f7b7544b00f58156297ba83dec63dc9e8b52909bb")
 KEY_0_17_1 = bytes.fromhex("06c824bb86c2a5da2e6a090fe34eeda38fa84ccd36e92d8112817238de1ba399")

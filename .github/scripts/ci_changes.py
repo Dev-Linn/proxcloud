@@ -91,7 +91,8 @@ RULES = (
             r"|internal/platform/(sso|user|org|projectinvite|account)/|pkg/auth/", ("sso_drill",)),
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
-    # The receiver of the update check (docs/update-check.md): a Worker with no package and no image.
+    # The update service (docs/update-check.md): a Go module of its own. Its image is built, scanned and published by
+    # app-updates.yml, which has a paths filter of its own.
     ("update_receiver", r"update-receiver/", ("update_receiver", "filesystem")),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.

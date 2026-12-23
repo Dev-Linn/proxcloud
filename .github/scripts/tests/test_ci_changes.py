@@ -217,7 +217,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual((got["jobs"], got["scan"], got["images"]), ({"installer"}, ["filesystem"], []))
 
     def test_the_update_receiver_has_its_own_job(self):
-        for path in ("update-receiver/worker.mjs", "update-receiver/README.md"):
+        for path in ("update-receiver/main.go", "update-receiver/go.sum", "update-receiver/Dockerfile", "update-receiver/README.md"):
             got = run(path)
             self.assertEqual((got["jobs"], got["spa"], got["scan"], got["images"]), ({"update_receiver"}, [], ["filesystem"], []), path)
         self.assertNotIn("update_receiver", run("internal/updatecheck/updatecheck.go")["jobs"])

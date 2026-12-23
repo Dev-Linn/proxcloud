@@ -1,0 +1,35 @@
+name: publish-update
+# Tells the update service the newest version (update-receiver/README.md, "Publish a version from an app's CI").
+# docker.yml starts it after the GitHub Release of a stable tag; start it by hand to repeat that or to roll back.
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: "1.4.0, without v", required: true}
+      channel: {description: "a channel of the app", default: stable}
+      rollback: {description: "go back to a lower version", type: boolean, default: false}
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {id-token: write}
+    env:
+      SERVICE: https://updates.mutex.solutions/v1/proxcloud
+      VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+      ROLLBACK: ${{ inputs.rollback }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://updates.mutex.solutions" | jq -er .value)
+          echo "::add-mask::$token"
+          status=$(jq -n --arg version "$VERSION" --arg channel "$CHANNEL" --argjson rollback "$ROLLBACK" '$ARGS.named' |
+            curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $token" --data-binary @- "$SERVICE/release")
+          case "$status" in
+            204) ;;
+            409) echo "::notice::$CHANNEL already has a higher version than $VERSION: nothing changed"; exit 0 ;;
+            *) echo "::error::the update service answered $status"; exit 1 ;;
+          esac
+          test "$(curl -fsS "$SERVICE/latest?channel=$CHANNEL&run=$GITHUB_RUN_ID" | jq -r .version)" = "$VERSION"

@@ -61,6 +61,8 @@ PINNED = re.compile(r"@[0-9a-f]{40}$")
 # condition with != is true there: it is refused in a workflow that starts on merge_group, and the condition named
 # for such a workflow must be false in the queue as well.
 KEPT_OFF = {
+    ("app-updates.yml", "publish"): "github.event_name == 'push'",
+    ("app-updates.yml", "attest"): "github.event_name == 'push'",
     ("capmox.yml", "publish"): "github.event_name == 'push'",
     ("capmox.yml", "attest"): "github.event_name == 'push'",
     ("charts-mirror.yml", "publish"): "github.event_name == 'push'",
@@ -69,6 +71,8 @@ KEPT_OFF = {
     ("docker.yml", "release"): "needs.changes.outputs.release == 'true'",
     # `release` runs for a push of a tag only (the line above), so on a pull request and in the queue it is skipped.
     ("docker.yml", "release-issues"): "needs.release.result == 'success'",
+    # The same, and no checkout: it only starts publish-update.yml.
+    ("docker.yml", "publish-update"): "needs.release.result == 'success'",
     ("helm.yml", "publish"): "github.event_name == 'push'",
     ("helm.yml", "publish-k8s-chart"): "github.event_name == 'push'",
     ("helm.yml", "publish-db-chart"): "github.event_name == 'push'",

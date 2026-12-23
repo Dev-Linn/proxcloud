@@ -44,7 +44,7 @@ ISSUE_BRANCHES = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 're
 
 GATES = {
     "test.yml": ("test-gate", {"nightly-issue", "forward-notice"}),
-    "docker.yml": ("docker-gate", {"release-issues"}),
+    "docker.yml": ("docker-gate", {"release-issues", "publish-update"}),
     "security-scan.yml": ("security-gate", {"full-scan-issue", "render-comment", "comment", "scan-release-line"}),
 }
 
@@ -184,7 +184,7 @@ class MergeQueueTests(unittest.TestCase):
         for name in GATES:
             for job_name, job in workflow(name)["jobs"].items():
                 if "write" in str(job.get("permissions", {})):
-                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues",
+                    self.assertIn(job_name, {"nightly-issue", "build", "release", "release-issues", "publish-update",
                                              "full-scan-issue", "comment", "scan-release-line"},
                                   f"{name}: {job_name} writes; show here that a merge queue run cannot reach it")
 
@@ -225,6 +225,21 @@ class ReleaseIssuesTests(unittest.TestCase):
         self.assertIn(".venv/bin/python ../.github/scripts/tests/test_release_issue_comments.py", installer["run"])
 
 
+class PublishUpdateTests(unittest.TestCase):
+    def test_a_stable_release_tells_the_update_service_after_the_gate_and_blocks_nothing(self):
+        jobs = workflow("docker.yml")["jobs"]
+        job = jobs["publish-update"]
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}")
+        self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
+        for name, other in jobs.items():
+            self.assertNotIn("publish-update", needs_of(other), name)
+        self.assertEqual(job["permissions"], {"actions": "write"})
+        step, = job["steps"]
+        self.assertNotIn("${{", step["run"])
+        self.assertIn("gh workflow run publish-update.yml ", step["run"])
+        self.assertIn(" --ref main ", step["run"])  # the service takes a version from this file on main only
+
+
 class ReleaseLineTests(unittest.TestCase):
     def test_every_workflow_that_checks_pull_requests_into_main_checks_them_into_a_release_line(self):
         # A workflow whose pull_request filter names main only reports nothing on a pull request into release/vX.Y:
@@ -236,7 +251,7 @@ class ReleaseLineTests(unittest.TestCase):
             if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
-        self.assertEqual(len(checked), 13, checked)
+        self.assertEqual(len(checked), 14, checked)
         self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
 
     def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):

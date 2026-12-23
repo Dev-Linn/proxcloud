@@ -397,21 +397,35 @@ jobs:
       - run: npx playwright install --only-shell chromium
       - run: npm run test:smoke
 
-  # The receiver of the update check (update-receiver/): Node's own test runner and SQLite, no package. Seconds.
+  # The update service (update-receiver/), a Go module of its own that `go test ./...` of this repository does not reach.
+  # Its image is built and scanned by app-updates.yml. The pins of that image are checked here too, because a change of
+  # update-receiver/ starts no other script test.
   update-receiver:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.update_receiver == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-go@v7
         with:
-          node-version: "24.22.2"
-      # A file, not the directory: node --test does not take one.
-      - run: node --test update-receiver/worker.test.mjs
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: update-receiver/go.sum
+      - name: gofmt, go vet and govulncheck
+        working-directory: update-receiver
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Tests under the race detector
+        run: (cd update-receiver && go test -json -race ./...) 2>&1 | python3 .github/scripts/go_test_report.py
+      - run: python3 .github/scripts/tests/test_app_updates.py
 
   # Fails on any old-brand string in file contents or file names. The pattern uses
   # character classes so this file never matches itself.

@@ -31,7 +31,7 @@ CONTROLS = {"the binary": b"https://updates.mutex.solutions/v1/proxcloud/check",
 
 
 def release_key(master, version):
-    """The key of one release. update-receiver/worker.mjs derives the same one."""
+    """The key of one release. update-receiver/http.go derives the same one."""
     return hmac.new(master.strip().encode(), version.encode(), hashlib.sha256).digest()
 
 

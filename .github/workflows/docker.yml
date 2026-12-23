@@ -38,7 +38,8 @@ name: docker
 # test.yml was started by hand on the release line at the tagged commit, and while one of them is red and no triage
 # verdict names it (release_policy.py nightly).
 #
-# The required check is docker-gate: every job of this file but `release-issues`, judged by ci_changes.py gate.
+# The required check is docker-gate: every job of this file but `release-issues` and `publish-update`, judged by
+# ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write). The one other secret is
 # UPDATE_CHECK_MASTER, from which each release gets its own key for the daily update check (docs/update-check.md): read
@@ -440,8 +441,8 @@ jobs:
             --verify-tag \
             "${release_flags[@]}"
 
-  # The required check. `needs` is every other job of this file but `release-issues`, which comes after it
-  # (test_ci_gates.py fails when a job is missing): a
+  # The required check. `needs` is every other job of this file but `release-issues` and `publish-update`, which come
+  # after it (test_ci_gates.py fails when a job is missing): a
   # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
   # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
   docker-gate:
@@ -483,3 +484,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_issue_comments.py
+
+  # ---- tag vX.Y.Z: tell the update service the newest version -----------------
+  # After the Release and after the gate, like release-issues. The service takes a version only from publish-update.yml on
+  # main, so this job starts that workflow and has no right to publish by itself. A release candidate is not published.
+  # When it fails, start publish-update.yml by hand.
+  publish-update:
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
+    needs: [release, docker-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start publish-update.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish-update.yml --repo "$GITHUB_REPOSITORY" --ref main -f "version=${GITHUB_REF_NAME#v}"

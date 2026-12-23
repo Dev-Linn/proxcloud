@@ -21,7 +21,7 @@ func testKey() []byte {
 	return k
 }
 
-// The worked example of the wire contract; update-receiver/worker.test.mjs and
+// The worked example of the wire contract; update-receiver/helpers_test.go and
 // .github/scripts/tests/test_update_check_key.py hold the same one.
 func TestSignature(t *testing.T) {
 	c := &Checker{Key: testKey}

@@ -55,6 +55,7 @@ test("the notice shows the exact request, and Turn off stops it", async ({ page 
   const puts = await open(page, ON)
   await expect(notice(page)).toContainText("updates.mutex.solutions")
   await expect(notice(page)).toContainText("no domain, address, account or resource name")
+  await expect(notice(page)).toContainText("under a pseudonymous id, a hash of the random one, and sends a copy to PostHog")
   await notice(page).getByText("Show the exact request").click()
   await expect(notice(page).locator("pre")).toHaveText(
     "GET https://updates.mutex.solutions/v1/proxcloud/check?method=helm\nX-Client-Session: 3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34\nX-Client-Version: 0.17.0")

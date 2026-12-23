@@ -1,95 +1,154 @@
 # The shared update service
 
-The server side of ProxCloud's [update check](../docs/update-check.md): a Cloudflare Worker with a D1 database. Once a
-day a portal asks it for the newest version, and it counts that the installation is alive. That is all it does.
+It tells an app its newest version, and counts installations. ProxCloud's [update check](../docs/update-check.md) asks it;
+other apps of the project can use it with one block of configuration.
 
-It can serve several apps of the project. The name of the app is in the path, each app has a master key of its own, and
-every row carries its app. It answers `/v1/*` of `updates.mutex.solutions`; the other paths of that host belong to another
-service.
+It is one Go program with one SQLite file. It serves `/v1/*` of `updates.mutex.solutions` from the project's own cluster.
+It imports nothing of ProxCloud. The people of the project read the numbers in PostHog.
 
 | Path | Method | What |
 |---|---|---|
 | `/v1/<app>/check` | GET | Signed. The newest version, and the installation is counted |
 | `/v1/<app>/latest` | GET | The same answer. No key, never counted, may be cached for 5 minutes |
-| `/v1/<app>/release` | PUT | The CI of an app publishes a version ([how](#publish-a-version-from-an-apps-own-ci)) |
-| `/v1/stats` | GET | The numbers of all apps, with the project's token |
-| `/v1/healthz` | GET | 200, or 503 when the releases of an app on GitHub were not read for a day |
-
-The version of an app comes from one of two places, never both: the Worker reads the app's GitHub releases every hour, as
-for ProxCloud, or the app's own CI publishes it.
+| `/v1/<app>/release` | PUT | The CI of an app [publishes a version](#publish-a-version-from-an-apps-ci) |
+| `/v1/healthz` | GET | 200, or 503 when the database does not answer or the hourly work has not succeeded for 2 hours |
 
 | File | What it is |
 |---|---|
-| `worker.mjs` | The whole Worker, no package |
-| `schema.sql` | The six tables, and `counted`, the view that says what counts as an installation |
-| `wrangler.toml` | Settings for a run on your machine |
-| `worker.test.mjs` | `node --test update-receiver/worker.test.mjs` (Node 24, no install; the job `update-receiver` of `test.yml`) |
-
-## What it keeps
-
-Every row has the name of its app.
-
-| Table | Content | Kept |
-|---|---|---|
-| `installs` | A hash of the app and the installation id (HMAC with a secret of the server), first and last time seen, first and current version, install method | Until 90 days after the last request, then deleted by the next hourly run, also when the app is no longer counted or served |
-| `daily` | One row a day: active installations in 24 hours, 7 and 30 days, new ones | For good |
-| `jumps` | Day, version and number of new ids that came in a jump, and whether the project accepted it | For good |
-| `arrivals` | How many new ids came in an hour | Deleted by the hourly run when a day old |
-| `release` | The newest stable version, and when it was last read from GitHub | One row per app |
-| `published` | The newest version of an app that publishes it, the answer it gets, and when it was published | One row per app |
-
-The code reads no address, writes no log and answers every refusal with an empty body. Cloudflare runs the network, so it
-sees the address a request comes from, as it does for any site. D1 can be restored to any minute of the last 7 days (30 on
-the paid plan), so a deleted row can be recovered from Cloudflare for that long.
+| `main.go`, `http.go` | Start and stop; the public port and `check` |
+| `publish.go` | `release` and GitHub's identity token |
+| `store.go`, `schema.sql` | The database |
+| `count.go` | The daily count and the hourly delete |
+| `posthog.go`, `metrics.go` | The copy for PostHog; port 9090 |
+| `config.go` | `apps.yaml` and the secrets |
 
 ## The requests it answers
 
-`GET /v1/proxcloud/check?method=compose|helm|unknown`, with the five headers of [docs/update-check.md](../docs/update-check.md):
+A refusal has an empty body. There are no redirects. Any other path or method is 404.
+
+An answer is `{"version":"0.17.0","url":"https://...","notes":"..."}`. `notes` is left out when there are none. Fields may
+be added, never removed or changed. An answer has at most 4096 bytes.
+
+`?channel=` chooses one of the app's channels, for `check` and `latest`. Without it the channel is `stable`.
+
+### `check`
+
+`GET /v1/proxcloud/check?method=helm`, with the five headers of [docs/update-check.md](../docs/update-check.md):
+
+| Header | Value |
+|---|---|
+| `X-Client-Session` | The installation id, a random UUID (version 4, lower case) |
+| `X-Client-Version` | `X.Y.Z`, with a semantic prerelease if there is one, at most 64 characters |
+| `X-Request-Time` | Unix seconds, ten digits |
+| `X-Request-Id` | 32 random bytes in hexadecimal |
+| `X-Request-Token` | HMAC-SHA256(key, `<id>:<time>:<request id>`) in hexadecimal. key = the 32 bytes of HMAC-SHA256(master key of the app, version) |
+
+The query has every dimension of the app with one of its values. Other query fields are ignored.
 
 | Answer | When |
 |---|---|
-| 200 | `{"version":"0.17.0","url":"https://github.com/mutex-solutions/proxcloud/releases/tag/v0.17.0"}` |
-| 204 | The same, when the newest version is not known yet |
-| 400 | A field is malformed |
+| 200 | The newest version |
+| 204 | Nothing is published yet |
+| 400 | A header, a dimension or the channel is not valid |
 | 401 | The signature is wrong, or the clock is more than an hour off |
 | 404 | The app is not known, or is not counted |
-| 409 | Not later than the last request of this id: a replay. It is refused before any limit and writes nothing |
-| 503 | The database did not answer, or a secret is missing |
+| 409 | Not later than the last request of this id that was written: a replay |
+| 503 | The database did not answer |
 
-200 and 204 do not say whether the request was counted (next section): a portal that is not counted hears of the newest
-version all the same.
+200 and 204 do not say whether the request was [counted](#what-counts).
 
-`GET /v1/proxcloud/latest`: the same 200 or 204, for everybody. It needs no header and writes nothing.
+## Configuration
 
-An answer always has `version` and `url`, and `notes` when the app published some. Fields may be added, never removed or
-changed. The service never redirects.
-
-`GET /v1/healthz` is for a watcher outside. The body is empty. It answers 503 until the releases of every app that is read
-from GitHub were read once.
-
-`GET /v1/stats`, with `Authorization: Bearer <STATS_TOKEN>`: totals only, one block per app. A version or install method
-with fewer than five installations is added to `other`. Without the token it answers 404, like every other path. No
-request returns a row.
-
-## Publish a version from an app's own CI
-
-No key is stored anywhere: GitHub signs a short-lived token for the job (OIDC), and the Worker checks it. The app gets an
-entry in the infrastructure repository:
+`/etc/app-updates/apps.yaml` (`-config` names another file). The deployment and this file are in the project's
+infrastructure repository.
 
 ```yaml
-<app>:
-  publish:
-    repository_id: "123456789"   # gh api repos/<owner>/<repo> --jq .id
-    workflow_ref: <owner>/<repo>/.github/workflows/publish-update.yml@refs/heads/main
-    url_prefix: https://<public page or download host>/<app>/
+apps:
+  proxcloud:
+    url: https://github.com/mutex-solutions/proxcloud/releases/tag/v{version}
+    publish:
+      repository_id: "1429848902"   # gh api repos/<owner>/<repo> --jq .id
+      workflow_ref: mutex-solutions/proxcloud/.github/workflows/publish-update.yml@refs/heads/main
+    count:                          # leave out: the app is not counted, and check answers 404
+      dimensions:
+        method: [compose, helm, unknown]
+      blocked_versions: []
+      jumps: []                     # - {day: "2027-01-05", version: 0.17.0, count: true}
+      posthog: true
 ```
 
-So only this file on this branch can publish, and whoever can change that branch can publish: protect it. A private
-repository needs a public page or download host, because its GitHub releases answer 404 to strangers. `methods`,
-`blocked_versions` and a master key are needed only when the installations of the app are counted too; without them
-`check` answers 404.
+| Field | Rule |
+|---|---|
+| App id, `channels` | `^[a-z][a-z0-9-]{1,31}$`. At most 5 channels, one of them `stable`; the default is `[stable]` |
+| `url` | `https://`, with one `{version}` in the path. The service makes every address from it, so a publisher cannot send one |
+| `publish` | The one workflow file on one branch of one repository that may publish |
+| `dimensions` | At most 4, with 1 to 12 values of `a-z`, `0-9`, `.`, `_`, `-`. The names `app`, `channel`, `version`, `previous_version`, `first` and `up_to_date` are taken |
+| `blocked_versions` | [Versions whose key is switched off](#a-key-that-was-taken-out-of-an-image) |
+| `jumps` | [Decisions about jumps](#a-jump). Removing a line changes nothing |
 
-Copy this to `.github/workflows/publish-update.yml` of the app, and fill in `<app>` and `<prefix>`:
+| Environment | What |
+|---|---|
+| `ID_SECRET` | The secret of the hash of an id. With another one every installation counts as new: keep a second copy |
+| `MASTER_<APP>` | The master key of a counted app: the id in capitals, `-` as `_`. `openssl rand -hex 32`. For ProxCloud it is the Actions secret `UPDATE_CHECK_MASTER` |
+| `POSTHOG_KEY` | The project token (`phc_...`). Needed when an app has `posthog: true` |
+| `FIRST_START` | Today's date (UTC) allows a new database; see [Restore](#restore) |
+
+A wrong field, a missing secret or two equal master keys stop the start with one line. It names the field or the line, never
+a value.
+
+Port 9090 is for the cluster only: `/livez`, `/readyz`, `/metrics`, and `/backup`, which Litestream calls while its copy is
+current.
+
+## Run it on your machine
+
+Nothing leaves the machine with `posthog: false`.
+
+```sh
+cd update-receiver
+cat > /tmp/apps.yaml <<'EOF'
+apps:
+  proxcloud:
+    url: https://github.com/mutex-solutions/proxcloud/releases/tag/v{version}
+    publish: {repository_id: "1", workflow_ref: none}
+    count: {dimensions: {method: [compose, helm, unknown]}}
+EOF
+ID_SECRET=test MASTER_PROXCLOUD=test FIRST_START=$(date -u +%F) go run . -db /tmp/app-updates.db -config /tmp/apps.yaml
+```
+
+In another terminal, one signed request:
+
+```sh
+id=$(cat /proc/sys/kernel/random/uuid) time=$(date +%s) nonce=$(openssl rand -hex 32) version=0.17.0
+key=$(printf %s "$version" | openssl dgst -sha256 -hmac test | sed 's/.* //')
+token=$(printf %s "$id:$time:$nonce" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$key" | sed 's/.* //')
+curl -i "http://localhost:8080/v1/proxcloud/check?method=helm" -H "X-Client-Session: $id" -H "X-Client-Version: $version" \
+  -H "X-Request-Time: $time" -H "X-Request-Id: $nonce" -H "X-Request-Token: $token"   # 204; the same again: 409
+curl -s http://localhost:9090/metrics
+```
+
+Tests: `go test ./...` in this directory.
+
+## Add an app
+
+1. A block in `apps.yaml`.
+2. The workflow below, started as the last step of the app's release.
+3. If its installations are counted: a master key in `MASTER_<APP>` and in the app's CI. In the app: the request, a random
+   id, a switch, and a public page that says what is sent.
+4. The dashboard, which the infrastructure repository makes from `apps.yaml`.
+
+| App | Use |
+|---|---|
+| Server software | `check`, once a day |
+| Desktop | Its own signed feed, a static file next to its binaries. `check` once a day if it is counted |
+| Command line tool, open source or web | `latest`, at most once a day. It cannot hold a key, and containers and CI make new ids |
+| Phone | The store, or `latest` for a notice of its own |
+
+## Publish a version from an app's CI
+
+No key is stored: GitHub signs a token for the job that lives for minutes, and the service checks it. Whoever can change the
+branch in `workflow_ref` can publish, so protect it.
+
+Copy this to `.github/workflows/publish-update.yml` and fill in `<app>`. ProxCloud uses the same file.
 
 ```yaml
 name: publish-update
@@ -97,159 +156,160 @@ on:
   workflow_dispatch:
     inputs:
       version: {description: "1.4.0, without v", required: true}
+      channel: {description: "a channel of the app", default: stable}
       rollback: {description: "go back to a lower version", type: boolean, default: false}
 permissions: {}
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {id-token: write}
     env:
       SERVICE: https://updates.mutex.solutions/v1/<app>
-      URL: https://<prefix>/${{ inputs.version }}
       VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
       ROLLBACK: ${{ inputs.rollback }}
     steps:
-      - run: |
+      - shell: bash
+        run: |
           set -euo pipefail
           token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://updates.mutex.solutions" | jq -er .value)
           echo "::add-mask::$token"
-          jq -n --arg version "$VERSION" --arg url "$URL" --argjson rollback "$ROLLBACK" '$ARGS.named' |
-            curl -fsS -X PUT -H "Authorization: Bearer $token" --data-binary @- "$SERVICE/release"
-          test "$(curl -fsS "$SERVICE/latest?run=$GITHUB_RUN_ID" | jq -r .version)" = "$VERSION"
+          status=$(jq -n --arg version "$VERSION" --arg channel "$CHANNEL" --argjson rollback "$ROLLBACK" '$ARGS.named' |
+            curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $token" --data-binary @- "$SERVICE/release")
+          case "$status" in
+            204) ;;
+            409) echo "::notice::$CHANNEL already has a higher version than $VERSION: nothing changed"; exit 0 ;;
+            *) echo "::error::the update service answered $status"; exit 1 ;;
+          esac
+          test "$(curl -fsS "$SERVICE/latest?channel=$CHANNEL&run=$GITHUB_RUN_ID" | jq -r .version)" = "$VERSION"
 ```
 
-The release job starts it as its last step, with `actions: write`:
-`gh workflow run publish-update.yml --ref main -f version=1.4.0`.
+The release job starts it, with `actions: write`: `gh workflow run publish-update.yml --ref main -f version=1.4.0`.
 
-The body is JSON of at most 4096 bytes with `version` (a plain `X.Y.Z`), `url` (in normal form, under the app's
-`url_prefix`) and, if wanted, `notes` (text) and `rollback` (`true` allows a lower version). `PUT /v1/<app>/release` answers:
+The body of the `PUT` is JSON of at most 4096 bytes: `version`, and if wanted `channel`, `notes` (text) and `rollback`
+(`true` allows a lower version). `stable` takes a plain `X.Y.Z`; another channel also takes a prerelease.
 
 | Answer | When |
 |---|---|
-| 204 | Published. The same version again replaces its `url` and `notes` |
-| 400 | The body is not as above, or has another field |
+| 204 | Published. The same version again replaces its `notes` |
+| 400 | The body is not as above, has another field, or its answer would be over 4096 bytes |
 | 401 | The token is not one of this workflow, or has expired |
-| 404 | The app does not publish: it is not known, or is read from GitHub |
-| 409 | Lower than the published version, without `rollback`; or another request came in between |
-| 503 | GitHub's keys could not be read within 5 seconds, or the database did not answer. Run the workflow again |
+| 409 | Lower than the published version, without `rollback` |
+| 503 | GitHub's keys could not be read, or the database did not answer. Run the workflow again |
 
-The Worker keeps GitHub's keys for 10 minutes.
+To withdraw a release, run the workflow with the lower version and `rollback`.
 
 ## What counts
 
-A portal signs with the key of its release: HMAC-SHA256(master key of the app, version). The key can be taken out of a
-published image with some work, so the Worker makes a stolen one worth little:
-
-- **One version.** A key signs for its own version only, and [a version can be switched off](#a-key-that-was-taken-out-of-an-image).
-- **Two days.** An id counts when it was seen on two different UTC days. A known id is written once in 20 hours at most, so
-  two requests around midnight are not two days. The installation is then added to the day it was new.
-- **100 new ids an hour** for one app, from everybody together. No address is needed for that. An installation that
-  comes after them gets its answer and is taken the next day. An installation that is known does not meet this limit.
+- **Two days.** An id counts when it was seen on two different UTC days. It is written once in 20 hours at most, so two
+  requests around midnight are not two days. The installation is then added to the day it was new.
+- **100 new ids an hour** for one app, from everybody together. One that comes after them gets its answer and is taken the
+  next day. An installation that is known does not meet this limit.
+- **20 signed requests a second** for one app, with a burst of 100. More are answered and not counted.
 - **Jumps.** More than 50 new ids of one version on one day, and more than three times the usual day of the four weeks
-  before, are kept apart: `not_counted.jumps` shows them, and no other number has them until [you accept them](#a-jump).
+  before, are kept apart until [the configuration decides](#a-jump).
+- **One version.** A key signs for its own version only.
 
-All of this is per app: a flood of one app changes nothing for another. The three numbers are constants at the top of
-`worker.mjs`.
+All of this is per app. The numbers are an estimate: somebody who takes a key out of an image and works for days, with
+fewer than 50 ids a day, is counted. An installation that was silent for more than 90 days and comes back counts as new.
 
-## Deploy
+## What it keeps
 
-Deployed from the project's infrastructure repository, which pins a commit and the SHA-256 of `worker.mjs` and `schema.sql`.
-The apps, the blocked versions, the route and the secrets are set there.
+| Table | Content | Kept |
+|---|---|---|
+| `installs` | A hash of the app and the installation id (HMAC with `ID_SECRET`), first and last time seen, first and current version | Until 90 days after the last request |
+| `events` | One row per installation and day: the hash, the time and the properties below | 90 days |
+| `daily` | One row a day: active installations in 24 hours, 7 and 30 days, new ones | For good |
+| `jumps` | Day, version and number of ids of a jump, and the decision | For good |
+| `arrivals` | How many new ids came in an hour | A day |
+| `published` | The newest version of each channel, its notes, and when it was published | One row per channel |
 
-- **`MASTERS`** is JSON text with the master key of each app, `{"proxcloud": "<64 hexadecimal characters>"}`. The key of
-  every release is derived from it. For ProxCloud, the Actions secret `UPDATE_CHECK_MASTER` holds the same value. That
-  secret is what switches the check on for the next release, so it comes last. It never goes into an image; keep it out of
-  every other place too.
-- **`ID_SECRET` must never change.** With another one, every installation counts as new. Keep a copy outside Cloudflare.
-- **`GITHUB_TOKEN`**: the Worker reads it, but the deployment does not set it. The hourly run asks GitHub for the releases
-  without a token, and the shared addresses of Workers can use up GitHub's 60 anonymous requests an hour. A failed run
-  keeps the version it knows and shows as failed at Cloudflare. If `/v1/healthz` shows stale reads, a token without any scope is the thing to add.
-- **The newest version** appears after the first hourly run, at minute 7. Until then `check` and `latest` answer 204.
-- **The host is compiled into every release** (`endpoint` in `internal/updatecheck/updatecheck.go`), so it must stay.
-- For `/v1/` on this host, Browser Integrity Check and every bot challenge stay off. A portal is not a browser and cannot
-  solve one.
-- No Logpush and no Tail Worker, and `[observability]` stays off: their records hold the request headers, with the id.
+The rows are deleted every hour, also those of an app that left the configuration. Litestream copies the database to a
+private R2 bucket. With the deployment's setting of 7 days, the copy can hold a deleted row for about 8 days.
 
-### Try it on your machine
+The code does not read, store or log an address. It writes no line per request; it logs its start, its stop and failures
+of its tasks, and at most one line a minute about a request it could not answer. Cloudflare carries the traffic and sees the
+address a request comes from.
 
-It runs in Cloudflare's own runtime with a local database. Nothing is deployed.
+## PostHog
 
-```sh
-cd update-receiver
-export WRANGLER_SEND_METRICS=false
-npx wrangler@4.172.1 d1 execute app-updates --local --file schema.sql
-npx wrangler@4.172.1 dev --local --test-scheduled --var 'MASTERS:{"proxcloud":"test"}' --var ID_SECRET:test --var STATS_TOKEN:test
-curl -H "Authorization: Bearer test" http://localhost:8787/v1/stats
-curl "http://localhost:8787/__scheduled?cron=7+*+*+*+*"   # the hourly run; it asks GitHub for the releases
-curl http://localhost:8787/v1/proxcloud/latest
-```
+For an app with `posthog: true`, a copy of `events` goes to PostHog Cloud in the EU. The rows go after an installation is
+[counted](#what-counts), so a new one appears there a day late, and a jump when it is accepted.
 
-## Read the numbers
+The event is `installation_checked`. Its `distinct_id` is the hash, never the id. It has no person profile, and
+`$geoip_disable` tells PostHog to look up no location. PostHog sees the address of the service, not that of an installation.
 
-```json
-{"proxcloud":{"newest":{"version":"0.17.0","checked_at":1798000000},
- "active_24h":0,"active_7d":0,"active_30d":0,"new_per_week":[],"by_version":{},"by_method":{},
- "not_counted":{"seen_once":0,"full_hours":0,"jumps":[]}}}
-```
+| Property | Meaning |
+|---|---|
+| `app`, `channel`, `version`, and one per dimension | As in the request |
+| `first` | The first event of this installation |
+| `previous_version` | Only when the version changed since the last event |
+| `up_to_date` | Not lower than the published version of the channel at that time. Left out when nothing was published |
 
-- `newest` is the version that is answered and when GitHub last gave the list (Unix seconds), or `null` before the first
-  read. For an app that publishes, it has `set_at`, the time of the last publish, instead of `checked_at`.
-- `active_24h` looks back 26 hours: a portal asks every 24 hours and up to 40 minutes, and its clock may be an hour late.
-- `new_per_week` starts on Monday, UTC, newest first. A day is added shortly after midnight and is complete two
-  days later, when its installations had the time to come back.
-- `not_counted.seen_once`: ids of the last two days that were seen on one day only. Real new installations are among them.
-- `not_counted.full_hours`: how many of the last 24 hours reached the limit of new ids.
-- `not_counted.jumps`: day, version and number of ids of each jump. `came_back` is how many of them were seen on a second
-  day (0 for fewer than five).
-- An installation that was silent for more than 90 days and comes back counts as new. Two portals on copies of one database
-  count as one. Sites that turned the check off, or have no way out to the internet, are not counted.
-- **The numbers are an estimate, not proof.** Somebody who takes a key out of an image and works for days, with fewer than 50
-  ids a day, is counted.
+The copy lives by the retention of the PostHog project, not by the 90 days here.
+
+The task runs every 5 minutes. What PostHog did not take stays and is sent again with the same `uuid`, so PostHog can
+remove a repeat; after a failure the service waits longer each time, an hour at most. When PostHog took nothing of the
+last pages, 500 events together, a run leaves the older ones and goes on with those of the last two days. An event that
+PostHog refused for good is not sent again; `app_updates_posthog_refused` counts them. PostHog never delays an answer.
+
+A run sends about 10,000 events older than two days and as many newer ones at most, so that Litestream keeps up and the
+disk does not fill. With another `POSTHOG_KEY` the events of the last 90 days that PostHog had taken are sent to the new
+project in the same way, the newest first. After an outage up to about half of them can go there twice, with the same
+`uuid`, and the few that turn 90 days old before their turn are deleted unsent. For 1,000 installations that
+takes about 45 minutes, for 30,000 about a day. The same holds for the end of a long outage.
+
+Set `posthog: true` before the first request of an app is counted. Events that were stored without it are never sent, and
+an installation that is known by then has no event with `first`.
+
+PostHog answers 200 to a well-formed key of no project, and stores nothing. Look at the first events by hand.
 
 ## Repairs
 
-Run the SQL with `npx wrangler@4.172.1 d1 execute app-updates --remote --command "..."`, from a directory without a
-`wrangler.toml`: the one here has no real database id. Keep `app` in every statement, or it changes the other apps too.
-Make a backup first: `npx wrangler@4.172.1 d1 export app-updates --remote --output backup.sql`. Keep it private, and delete
-it within 90 days: it holds the rows this Worker promises to delete.
+### Restore
+
+Litestream runs beside the service and copies every change; an init container restores the copy before each start. The
+restore needs no command: a new pod is one. So do not deploy or restart while the copy is old
+(`app_updates_backup_last_success_timestamp_seconds`): what was not copied yet would be lost.
+
+Without a database the service does not start. An empty bucket, or a wrong path in Litestream's configuration, must not
+become a new history that replaces the backup. Correct the path, or wait for the bucket. Set `FIRST_START` only when there
+never was a database, to today's date (UTC). It is worth nothing on another day.
+
+To look at a copy on your machine, with the bucket's key in the environment:
+
+```sh
+litestream restore -config litestream.yml -o /tmp/copy.db /data/app-updates.db
+```
+
+The copy holds rows this service promises to delete: delete it when you are done.
 
 ### A jump
 
-The first release with the update check can make one, because every installation is new then; so can a day in the news. Real
-installations come back: a day or two later `came_back` is close to `ids`. Then count them:
+The first release with the update check can make one, because every installation is new then. Real installations come back:
+a day or two later most of them are `seen="again"` in the metric `app_updates_jump_installations`. Decide in `apps.yaml`:
 
-```sql
-UPDATE jumps SET accepted = 1 WHERE app = 'proxcloud' AND day = '2026-12-20' AND version = '0.17.0';
+```yaml
+jumps:
+  - {day: "2027-01-05", version: 0.17.0, count: true}
 ```
 
-The active numbers have them at once, `new_per_week` after the next daily run, and the past days of `daily` stay as they
-are. Leave a jump you do not believe alone: its rows are deleted 90 days after their last request.
-
-To take out a group that is no jump by the rule, add it by hand. The next daily run counts its day again:
-
-```sql
-INSERT INTO jumps (app, day, version, ids) VALUES ('proxcloud', '2026-12-20', '0.17.0', 0);
-```
+`false` leaves the group out for good, also one the rule did not find. The active numbers follow at the next start, the new
+installations of past days with the next daily count, and PostHog gets an accepted jump with its true times. What PostHog
+already has stays there.
 
 ### A key that was taken out of an image
 
-Add the version to the app's `blocked_versions` in the infrastructure repository and apply it. Requests of that version
-are then answered and not counted, the real ones of that version included. An installation is counted again after its next
-upgrade, with the same id.
+Add the version to `blocked_versions`. Its requests are then answered and not counted, the real ones included. An
+installation is counted again after its next upgrade, with the same id.
 
-The master key itself is in no image. If it leaked, set a new one in the deployment and as the Actions secret. Every
-release before that gets 401: it is not counted any more and does not hear of a newer version.
+The master key itself is in no image. If it leaked, set a new one here and in the app's CI. Every release before that gets
+401: it is not counted any more and does not hear of a newer version.
 
-### A withdrawn release
+## Release the image
 
-The Worker never goes back to a lower version by itself. First delete the release on GitHub or mark
-it as a prerelease, or the next hourly run brings it back. Then:
-
-```sql
-UPDATE release SET version = '0.16.4' WHERE app = 'proxcloud';
-```
-
-A portal that has already stored the higher version drops it with its next daily request.
-
-An app that publishes needs no SQL: run its workflow with the lower version and `rollback`.
+Change `VERSION` in the `Dockerfile`, merge, and push the tag `app-updates-v<version>` on that commit of `main`.
+`app-updates.yml` builds, tests and scans the image, pushes `ghcr.io/mutex-solutions/app-updates:v<version>` once, attests it
+and prints the digest. The infrastructure repository pins the digest.
