@@ -675,9 +675,9 @@ Turning backups on restarts it in place on every chart.
 
 | | One instance | Several instances |
 |---|---|---|
-| Upgrade of a managed-services platform from 0.16.x | No restart, no failed write in a test | The same |
+| Upgrade of a managed-services platform from 0.16.x | No restart. No write on a new connection failed on test sites (PostgreSQL) | The same |
 | An upgrade that replaces the machines | Away: 75 seconds on a one-node site, 4 minutes 8 seconds on a lab | An instance on another machine takes over; not measured |
-| The machine that runs it stops | Away until the machine is back, when its volume is on that Proxmox node | An instance on another machine takes over; not measured |
+| The machine that runs it stops | Away until the machine is back, and up to 90 seconds more, when its volume is on that Proxmox node | An instance on another machine takes over: 66 to 74 seconds without writes on a test site when the primary's machine lost its power |
 | The only Proxmox node, or the only `dbaas` machine, stops | Away until it is back | The same |
 
 To get several instances use `SCALE_REPLICAS`, **Scale replicas** in the console

@@ -36,7 +36,8 @@
   group to other Proxmox nodes keeps its live size, or is refused when the cluster's 16 worker addresses cannot hold the old and the new
   nodes together. Every group counts at its maximum there, so at most 8 move at once.
   Nothing is priced anew: a node bills as a server while it exists. See [Autoscaling a node
-  group](docs/managed-k8s.md#autoscaling-a-node-group). Not run on a lab yet.
+  group](docs/managed-k8s.md#autoscaling-a-node-group). Run once on a test site: from 2 to 5 nodes within 3 minutes 40 seconds, and back
+  to 1 within 11 and a half minutes after the pods were gone.
 - **Suspending a project stops the autoscalers of its clusters first**, so that none adds billed nodes for the pods of
   the paused ones. A change that fails is tried again for up to 90 s, and an operator's disable looks a second time after
   the project is disabled. They start again once the project is enabled and its nodes are ready.

@@ -21,7 +21,7 @@ cluster's API, and Kamaji runs the cluster's control plane as pods there
 > **Block volumes (proxmox-csi) come through the CSI gateway**, which keeps every PVE credential out of the tenant
 > cluster: a new cluster gets them when the portal runs the gateway (on in the installer's split mode), the compute
 > provider holds its token and the Kubernetes provider pins chart 0.1.7 or later. Without the gateway a cluster gets
-> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). Not available: GPU node groups. Not run: [autoscaling](#autoscaling-a-node-group), the
+> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). Not available: GPU node groups. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
 > installer's split mode end to end, and a NAS the workers reach without SNAT (the lab has none).
 
 Code: `internal/cloud/kamaji` (config, values builder, Application builder,
@@ -614,7 +614,7 @@ What each number of replicas survives ([numbers and where they were measured](ma
 
 | | One replica | Three replicas |
 |---|---|---|
-| Upgrade of a managed-services platform with three members of etcd | No interruption expected; an open connection is closed once | The same |
+| Upgrade of a managed-services platform with three members of etcd | An open connection is closed once. On test sites no new request failed; where the `kamaji` machines were short of processor time, up to all of them for 24 to 31 seconds, once | None failed; where the machines were short of processor time, a few for 17 seconds on one site of four |
 | The same with one member of etcd | About 10 to 16 seconds, for some clusters minutes | Not offered there |
 | Platform update or new Kubernetes version of the cluster | Requests can fail for some seconds | The same |
 | The machine that runs the API server stops | Away until Kubernetes starts it on another machine, or the machine is back | The others answer, when they are on other machines and two members of etcd run |
@@ -641,7 +641,7 @@ recommends the change while the cluster has one replica.
   Check it yourself there: `kubectl -n kamaji-system get statefulset`.
 - **While it is applied** the replica that runs is replaced once: Kamaji writes the number of replicas into the
   arguments of the konnectivity server beside the API server (read in the source of Kamaji 26.12.4). API requests can
-  fail for some seconds. Nodes and workloads keep running.
+  fail for some seconds; none failed under load on a test site. Nodes and workloads keep running.
 - **Quota and price.** No quota entry counts control planes, at create as here: they run on the platform's machines and
   not as servers of the project. The price follows the plan's rules on `cp_replicas` ([Billing](#4-billing)). The
   console shows the price before and after, and sends nothing while it could not read it. "No price is published" means
@@ -652,14 +652,15 @@ recommends the change while the cluster has one replica.
   where possible, and a budget keeps two of the three through a drain.
 
 In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
-`enable_kubernetes_ha`. Not run on a lab yet.
+`enable_kubernetes_ha`. The action ran on a test site, from one replica to three.
 
 ### Autoscaling a node group
 
 From cluster chart 0.2.0 a node group can have a minimum and a maximum instead of a count
 (`{"name", "flavorId", "autoscale": true, "min": 1, "max": 5}` at create and in `SET_NODE_GROUPS`; `count` is ignored
 then). It is off until a customer turns it on for a group, and a cluster with no such group renders what it did
-before. **None of this section was run on a lab yet.**
+before. **Run once on a test site:** a group grew from 2 to 5 nodes within 3 minutes 40 seconds after the pods were created, and was
+back at 1 within 11 and a half minutes after they were gone. The rest of this section was not run on a lab yet.
 
 **What runs.** One upstream Cluster API cluster autoscaler per cluster (`<clusterId>-autoscaler` in `pc-<projectId>` on
 the management cluster), of the cluster's Kubernetes minor. A new group starts at its minimum. A node is added when a
@@ -1087,7 +1088,8 @@ What it does not do:
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the
-  one surge machine of a rolling upgrade. "Provisioning status" shows the result.
+  one surge machine of a rolling upgrade. "Provisioning status" shows the result. Run once on a test site, a new flavor and count
+  together, 1 node to 2 larger ones: the old node left after the new ones were Ready, 4 minutes in all.
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
   no `machinePlacement` and no check, exactly as before. After the bump its render is the same until its node groups
@@ -1551,6 +1553,9 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
   policy `Local` health checks; an idle TCP connection of 330 s; Nodes that are not the cluster's workers refused and
   audited; a suspended project; the gateway down during a Service's delete; the clean-up at a Service's and a
   cluster's delete; enable on an existing cluster in class-only mode, with its MetalLB address unchanged.
+
+With builds of 0.17 on test sites a load balancer had its address after about 5 minutes, in a new cluster and in an existing one. A hard stop of
+the appliance that served cost 3 seconds.
 
 Not run on a lab: the refusal of a source address outside `loadBalancerSourceRanges`, NGINX Gateway Fabric in default
 mode, a cluster made on chart 0.1.16 and then enabled, two nodes (VRRP across nodes, the loss of a node), the default

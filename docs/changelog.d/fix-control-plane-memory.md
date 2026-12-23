@@ -5,9 +5,9 @@
   step 1, save, and press **Apply this release** on the installed release, before the platform upgrade
   ([how](docs/managed-services.md#how-to-upgrade)). Add the `kamaji` machines you need in the same apply. The Proxmox node needs memory for one
   more machine of the new size.
-- **That apply cuts connections once; choose a quiet hour.** On two test sites (4 to 6 GiB, `kamaji` from one to three machines) connections to customer
-  APIs and databases were cut or refused for about 10 seconds, and webhooks and metrics of clusters with one worker were away for about 30.
-  With one control plane machine the platform's own API is away for about a minute. The upgrade after it failed no API request and no database query.
+- **That apply cuts connections once; choose a quiet hour.** On test sites (4 to 6 GiB, `kamaji` from one to three machines) open connections to customer
+  APIs and databases were cut and new ones refused for about 3 to 12 seconds, and webhooks and the metrics API were away for 20 to 63.
+  With one control plane machine the platform's own API is away for about a minute.
 
 ### Fixed
 

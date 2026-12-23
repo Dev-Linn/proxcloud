@@ -1,17 +1,23 @@
 ### Upgrade notes
 
-- **What the platform upgrade from 0.16.x stops for customers.** No machine is replaced. Clusters and
-  databases were tried on test clusters, object storage and sandboxes were not tried, and nothing ran on a lab yet.
+- **What the platform upgrade from 0.16.x stops for customers.** No machine is replaced. The upgrade from
+  0.16.1 ran twelve times to the end on test sites of three Proxmox nodes, themselves VMs, under constant load. No written record was missing or
+  changed. What sandboxes and functions notice was not measured.
 
   | Service | One replica or several |
   |---|---|
-  | Kubernetes API | No interruption expected. The API servers of each cluster are replaced once, one cluster at a time: 0 of 39,226 requests on new connections failed in the tests. An open connection, such as a watch, is closed once and must be made again; a request on it in that moment can get a `503` ([what a client does then](docs/managed-services.md#three-members-of-etcd)) |
+  | Kubernetes API | No interruption expected while the `kamaji` machines have processor time to spare: no request on a new connection failed there. The API servers of each cluster are replaced once, one cluster at a time. An open connection, such as a watch, is closed once and must be made again; a request on it in that moment can get a `503` ([what a client does then](docs/managed-services.md#three-members-of-etcd)) |
   | The same, on a site that keeps one member of etcd | The API of **every** cluster stops for about 10 to 16 seconds, for some clusters for minutes. **Tell their owners first** |
-  | Webhooks, `kubectl logs` and `exec` | Can fail for a moment while the konnectivity agents are replaced, one node at a time; in a cluster with one node for some seconds |
-  | Databases | None restarts, with one instance or several. No write failed in the tests |
-  | Object storage | An upload or a download that is still open 30 seconds after its gateway pod began to stop is cut. The next such move lets it finish |
+  | Webhooks, `kubectl logs` and `exec` | Can fail for a moment while the konnectivity agents are replaced, one node at a time; webhooks of a cluster with one node for 1 to 3 seconds, twice |
+  | Metrics API (`kubectl top`, HorizontalPodAutoscaler) | Away for up to 30 seconds |
+  | Databases | None restarts, with one instance or several. No write on a new connection failed |
+  | Object storage | New requests failed for 1.8 to 4.6 seconds. An upload or a download that is still open 30 seconds after its gateway pod began to stop is cut. The next such move lets it finish |
   | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its `sandbox-proxy` was replaced is cut. On the platform cluster DNS lookups fail on a machine while Cilium restarts there |
 
+- **Look at the processor use of the `kamaji` machines first.** The upgrade took about 15 minutes. On sites whose `kamaji` machines used about 70
+  percent of their 2 cores in normal work it took 23 to 45, and new requests to APIs with one replica failed or waited for 24 to 31 seconds, once.
+  A machine with all cores in use did not recover by itself
+  ([figures and what to do](docs/managed-services.md#what-stops-and-for-how-long)).
 - **Upgrade the platform soon after the portal.** Until then
   - a PostgreSQL or FerretDB database with clients connected is away for over three minutes when it restarts, also when its
     owner turns backups on; the platform upgrade gives every such database the short shutdown, without a restart;

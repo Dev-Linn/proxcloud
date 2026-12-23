@@ -16,8 +16,9 @@
 - **High availability for an existing Kubernetes cluster.** `SET_HA` gives the control plane three replicas instead of
   one, also from the cluster's page and with the MCP tool `enable_kubernetes_ha`. The console shows the price before and
   after, and sends nothing before it could read it. The two more are billed once they exist, and the page shows "1 of 3
-  replicas" until then. It cannot be turned off again. The API can fail requests for some seconds while it is applied. See
-  [High availability of the control plane](docs/managed-k8s.md#high-availability-of-the-control-plane). Not run on a lab yet.
+  replicas" until then. It cannot be turned off again. The API can fail requests for some seconds while it is applied; none failed under
+  load on a test site. See
+  [High availability of the control plane](docs/managed-k8s.md#high-availability-of-the-control-plane).
 - **`kubernetesHA` in a project's service list** says whether a location offers it, and why not.
 - **Several instances of a database on a small site.** The database provider takes
   `config.database.scheduling.antiAffinity` (`required` or `preferred`) and `machines`. With `preferred` and database
