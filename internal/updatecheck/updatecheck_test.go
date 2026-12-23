@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -68,13 +69,13 @@ func TestAnswers(t *testing.T) {
 				_, _ = w.Write([]byte(a.body))
 			}))
 			defer srv.Close()
-			c := &Checker{Key: testKey, Method: "helm", Endpoint: srv.URL + "/v1/check"}
+			c := &Checker{Key: testKey, Method: "helm", Endpoint: srv.URL + "/v1/proxcloud/check"}
 			if result, latest := c.ask(context.Background(), "id"); result != a.result || latest != a.latest {
 				t.Errorf("%q %q, want %q %q", result, latest, a.result, a.latest)
 			}
 		})
 	}
-	c := &Checker{Key: testKey, Endpoint: "http://127.0.0.1:1/v1/check"}
+	c := &Checker{Key: testKey, Endpoint: "http://127.0.0.1:1/v1/proxcloud/check"}
 	if result, _ := c.ask(context.Background(), "id"); result != "unreachable" {
 		t.Errorf("nobody listens: %q", result)
 	}
@@ -115,6 +116,17 @@ func TestNewer(t *testing.T) {
 	}
 }
 
+// The check of a built image searches the binary for this address. With another one, only the build of a release tag fails.
+func TestTheImageCheckSearchesForTheEndpoint(t *testing.T) {
+	script, err := os.ReadFile("../../.github/scripts/update_check_key.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), `"the binary": b"`+endpoint+`"`) {
+		t.Errorf("CONTROLS in update_check_key.py does not hold %s", endpoint)
+	}
+}
+
 // docker.yml reads these lines (.github/scripts/update_check_key.py).
 func TestDescribe(t *testing.T) {
 	defer func(k func() []byte) { signingKey = k }(signingKey)
@@ -127,7 +139,7 @@ func TestDescribe(t *testing.T) {
 		Describe(&out)
 		lines := strings.Split(out.String(), "\n")
 		if len(lines) != 11 || lines[0] != "version: "+version.String() || lines[1] != "signing key: "+c.want ||
-			lines[2] != "request: GET https://updates.mutex.solutions/v1/check?method=unknown" ||
+			lines[2] != "request: GET https://updates.mutex.solutions/v1/proxcloud/check?method=unknown" ||
 			!strings.Contains(out.String(), "\nX-Client-Session: 00000000-0000-0000-0000-000000000000\n") {
 			t.Errorf("%q", out.String())
 		}

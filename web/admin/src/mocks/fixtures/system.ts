@@ -416,7 +416,7 @@ export const platformConfiguration: Doc = {
 // The notice is dismissed and nothing is newer, so no other page shows it.
 export const updateCheck: Doc = {
   state: "on",
-  endpoint: "https://updates.mutex.solutions/v1/check?method=helm",
+  endpoint: "https://updates.mutex.solutions/v1/proxcloud/check?method=helm",
   headers: {
     Accept: "application/json",
     "User-Agent": "ProxCloud",

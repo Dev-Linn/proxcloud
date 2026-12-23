@@ -27,7 +27,7 @@ import tempfile
 
 # In every image of the API: the address of the receiver in the binary, and the configuration with the history. A search
 # that does not find them is blind.
-CONTROLS = {"the binary": b"https://updates.mutex.solutions/v1/check", "the image configuration": b'"Entrypoint"'}
+CONTROLS = {"the binary": b"https://updates.mutex.solutions/v1/proxcloud/check", "the image configuration": b'"Entrypoint"'}
 
 
 def release_key(master, version):

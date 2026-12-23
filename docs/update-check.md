@@ -10,7 +10,7 @@ request at all. Customers see nothing of it.
 
 ## What is sent
 
-One `GET` request, to `https://updates.mutex.solutions/v1/check`:
+One `GET` request, to `https://updates.mutex.solutions/v1/proxcloud/check`:
 
 | Field | Example | What it is |
 |---|---|---|
@@ -111,6 +111,7 @@ with a small database.
 | One row per jump | The day, the version and how many new ids it had | For good |
 | One row per hour | How many new ids came | A day or two |
 
+- **Shared.** The service also serves other apps of the project. Each app has its own key, and its rows are kept apart.
 - **No address.** The receiver's code does not read, store or log the address a request comes from, or a location. Its
   logs are switched off. Cloudflare, which runs the network, sees the connecting address, as it does for every site it
   serves.

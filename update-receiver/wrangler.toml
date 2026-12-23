@@ -1,22 +1,24 @@
-name = "proxcloud-updates"
+# For local runs only (README.md, "Try it on your machine"). The deployment, with its route, apps and secrets, is in the
+# project's infrastructure repository.
+name = "app-updates"
 main = "worker.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
-# Every release has the same host compiled in: internal/updatecheck.
-routes = [{ pattern = "updates.mutex.solutions", custom_domain = true }]
 
 [triggers]
 crons = ["7 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "proxcloud-updates"
-database_id = "00000000-0000-0000-0000-000000000000" # step 1 of README.md
+database_name = "app-updates"
+database_id = "00000000-0000-0000-0000-000000000000"
 
-# Releases whose key is switched off, separated by spaces ("0.17.0 0.17.1"): their requests are answered and not counted.
-[vars]
-BLOCKED_VERSIONS = ""
+# One table per app. blocked_versions are releases whose key is switched off: their requests are answered, not counted.
+[vars.APPS.proxcloud]
+github = "mutex-solutions/proxcloud"
+methods = ["compose", "helm", "unknown"]
+blocked_versions = []
 
 # On by default for a new Worker, and its logs hold the request headers.
 [observability]

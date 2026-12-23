@@ -77,7 +77,7 @@ func (u *updateReceiver) count() int { u.mu.Lock(); defer u.mu.Unlock(); return 
 func newUpdateChecker(t *testing.T, db *pgdoc.DB, u *updateReceiver, mode string) *updatecheck.Checker {
 	t.Helper()
 	c := updatecheck.New(db, mode, "helm", slog.New(slog.DiscardHandler))
-	c.Key, c.Endpoint = updateKey(c.Version), u.URL+"/v1/check"
+	c.Key, c.Endpoint = updateKey(c.Version), u.URL+"/v1/proxcloud/check"
 	if err := c.Ensure(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestUpdateCheckSendsOnlyWhatIsDocumented(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, v)
 		}
 	}
-	if r.Method != http.MethodGet || r.URL.Path != "/v1/check" || r.URL.RawQuery != "method=helm" || body != "" || len(r.TransferEncoding) != 0 || r.ContentLength != 0 {
+	if r.Method != http.MethodGet || r.URL.Path != "/v1/proxcloud/check" || r.URL.RawQuery != "method=helm" || body != "" || len(r.TransferEncoding) != 0 || r.ContentLength != 0 {
 		t.Errorf("%s %s, body %q (%d)", r.Method, r.URL, body, r.ContentLength)
 	}
 	if !updateSigned(r) {
@@ -183,7 +183,7 @@ func TestUpdateCheckIDOutlivesProcessesAndReleases(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := updatecheck.New(own, "on", "helm", slog.New(slog.DiscardHandler))
-		c.Version, c.Key, c.Endpoint = release, updateKey(release), u.URL+"/v1/check"
+		c.Version, c.Key, c.Endpoint = release, updateKey(release), u.URL+"/v1/proxcloud/check"
 		if err := c.Ensure(ctx); err != nil {
 			t.Fatal(err)
 		}

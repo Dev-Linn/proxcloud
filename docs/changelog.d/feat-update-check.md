@@ -4,12 +4,13 @@
   default** ([docs/update-check.md](docs/update-check.md)). The first request leaves 24 hours after the first start of
   this version at the earliest, on new and upgraded installations alike; until then the operator console shows a notice
   with the exact request and a "Turn off" button.
-  - **What is sent**, to `https://updates.mutex.solutions/v1/check`: a random installation id (`X-Client-Session`), the
-    version (`X-Client-Version`), the install method (`compose`, `helm` or `unknown`), and the time, a random number and
-    a signature (`X-Request-Time`, `X-Request-Id`, `X-Request-Token`). No domain, host name, address, e-mail, name of a
-    resource or number of anything.
+  - **What is sent**, to `https://updates.mutex.solutions/v1/proxcloud/check`: a random installation id
+    (`X-Client-Session`), the version (`X-Client-Version`), the install method (`compose`, `helm` or `unknown`), and the
+    time, a random number and a signature (`X-Request-Time`, `X-Request-Id`, `X-Request-Token`). No domain, host name,
+    address, e-mail, name of a resource or number of anything.
   - **What is kept:** a hash of the id, first and last time seen, version and method, until 90 days after the last
-    request; then daily totals only. The receiver does not read or store an IP address.
+    request; then daily totals only. The receiver does not read or store an IP address. It also serves other apps of the
+    project; each has its own key, and its rows are kept apart.
   - **To turn it off:** the switch in System → Platform; `UPDATE_CHECK=off` in the `.env` of a Compose install, then
     `docker compose up -d api` (a `restart` keeps the old setting);
     `api.updateCheck: "off"` in the Helm chart; `update_check: "off"` for the installer; or `DO_NOT_TRACK=1` in the API's
@@ -24,5 +25,5 @@
   with a link to the release on GitHub. Nothing is downloaded or installed, and customers do not see it.
 - **`GET` and `PUT /api/v1/admin/update-check`**: the state, the exact request and the switch
   (`admin:platform_config:read` and `:update`). `proxcloud-api update-check` prints what a build would send.
-- **The receiver is in the repository** (`update-receiver/`): a Cloudflare Worker with a D1 database, its tests and a
-  deploy guide.
+- **The receiver is in the repository** (`update-receiver/`): a Cloudflare Worker with a D1 database, and its
+  tests.

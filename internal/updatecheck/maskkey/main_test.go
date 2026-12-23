@@ -64,7 +64,7 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(binary, []byte("https://updates.mutex.solutions/v1/check")) {
+	if !bytes.Contains(binary, []byte("https://updates.mutex.solutions/v1/proxcloud/check")) {
 		t.Fatal("the search does not find what is there")
 	}
 	for _, form := range [][]byte{key[8:], []byte(hex.EncodeToString(key)), []byte(base64.RawStdEncoding.EncodeToString(key))} {

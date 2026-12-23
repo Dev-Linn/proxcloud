@@ -12,7 +12,7 @@ const CORS = {
 }
 const ON = {
   state: "on",
-  endpoint: "https://updates.mutex.solutions/v1/check?method=helm",
+  endpoint: "https://updates.mutex.solutions/v1/proxcloud/check?method=helm",
   headers: { "X-Client-Session": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34", "X-Client-Version": "0.17.0" },
   nextAt: "2026-12-24T09:12:00Z",
   noticeDismissed: false,
@@ -57,7 +57,7 @@ test("the notice shows the exact request, and Turn off stops it", async ({ page 
   await expect(notice(page)).toContainText("no domain, address, account or resource name")
   await notice(page).getByText("Show the exact request").click()
   await expect(notice(page).locator("pre")).toHaveText(
-    "GET https://updates.mutex.solutions/v1/check?method=helm\nX-Client-Session: 3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34\nX-Client-Version: 0.17.0")
+    "GET https://updates.mutex.solutions/v1/proxcloud/check?method=helm\nX-Client-Session: 3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34\nX-Client-Version: 0.17.0")
   await expect(toggle(page)).toBeChecked()
   await notice(page).getByRole("button", { name: "Turn off" }).click()
   await expect(notice(page)).toHaveCount(0)

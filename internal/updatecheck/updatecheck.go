@@ -29,7 +29,7 @@ import (
 )
 
 // endpoint is compiled into every release.
-const endpoint = "https://updates.mutex.solutions/v1/check"
+const endpoint = "https://updates.mutex.solutions/v1/proxcloud/check"
 
 // signingKey puts the key together that signs the request: HMAC-SHA256(the receiver's master key, the version), so each
 // release has its own. The image build of a release sets it (deploy/Dockerfile, maskkey/), and docker.yml checks the
