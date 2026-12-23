@@ -314,7 +314,7 @@ func TestRemovedAutoscaledGroupIsDeletedAgain(t *testing.T) {
 		return md
 	}
 	scales := left("burst")
-	scales["metadata"].(map[string]any)["annotations"] = map[string]any{annotationMaxSize: "5"}
+	scales["metadata"].(map[string]any)["annotations"] = map[string]any{AnnotationMaxSize: "5"}
 	api, svc := asService(asApp(map[string]any{"enabled": true}, time.Now(), asGroup("pve1=1", 1, 1, map[string]int{"pve1": 1}, map[string]int{"pve1": 1})), asMD("pve1", 1, 1), scales, left("old"))
 	if _, err := svc.SyncProvider("r1", asProject).List(context.Background()); err != nil || !slices.Equal(api.deleted, []string{"machinedeployments:pc-p1/" + asID + "-burst-pve1"}) {
 		t.Errorf("deleted %v, %v", api.deleted, err)

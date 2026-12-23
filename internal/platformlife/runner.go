@@ -453,7 +453,7 @@ var stageDefs = map[string]stageDef{
 	StageSeedIdentity:     {10 * time.Minute, (*acq).seedIdentity},
 	stageSeedK3s:          {20 * time.Minute, (*acq).seedK3s},
 	stageSeedPlatform:     {30 * time.Minute, (*acq).seedPlatform},
-	stageCluster:          {60 * time.Minute, (*acq).cluster},
+	stageCluster:          {clusterStall, (*acq).cluster},
 	stageWorkloadAccess:   {10 * time.Minute, (*acq).workloadAccess},
 	stageWorkloadPlatform: {waveStall, (*acq).workloadPlatform},
 	stageRegister:         {5 * time.Minute, (*acq).register},

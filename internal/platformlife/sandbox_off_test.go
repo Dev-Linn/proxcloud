@@ -80,6 +80,11 @@ func (p *platform) realCharts(t *testing.T) {
 				if !strings.Contains(str(o, "apiVersion"), "/") {
 					base = "/api/" + str(o, "apiVersion")
 				}
+				if kind := str(o, "kind"); kind == "MachineDeployment" || kind == "KubeadmControlPlane" { // Cluster API, done with it
+					o["metadata"].(map[string]any)["generation"] = 1
+					n := dig(o, "spec", "replicas")
+					o["status"] = map[string]any{"observedGeneration": 1, "replicas": n, "upToDateReplicas": n, "readyReplicas": n, "availableReplicas": n}
+				}
 				out[base+"/namespaces/"+ns+"/"+plural+"/"+str(o, "metadata", "name")] = o
 			}
 			return out

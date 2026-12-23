@@ -624,7 +624,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		return classify(CodeWorkloadUnreachable, err)
 	}
 	running := 0
-	total, moving := machinesOf(groups, live)
+	total, moving := machinesOf(groups, live, true)
 	for _, m := range machines {
 		if str(m, "status", "phase") == "Running" {
 			running++
@@ -649,7 +649,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 				return err
 			}
 		}
-		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s", SandboxClusterName, running, total, len(machines), scalingNote(moving))
+		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s", SandboxClusterName, running, total, len(machines), scalingNote(groups, moving))
 	}
 	if st := x.in.Status.Sandbox; st != nil {
 		if next := builtAutoscale(groups, st.Autoscale); !maps.Equal(st.Autoscale, next) {

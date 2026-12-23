@@ -760,7 +760,7 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, false, "", nil, classify(CodeSeedAPIUnreachable, err)
 	}
-	want, settled, counts := ownerState(owner)
+	want, _, settled, counts := ownerState(owner)
 	conds := map[string]map[string]any{}
 	cloned := map[string]int{} // ProxmoxMachine -> the template it was cloned from, where CAPMOX names it
 	for _, pm := range infra {
@@ -777,12 +777,9 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 		nodeOf[u.Name] = u.Node
 	}
 	unitOf := func(m map[string]any) string {
-		labels, _ := dig(m, "metadata", "labels").(map[string]any)
-		if _, cp := labels["cluster.x-k8s.io/control-plane"]; cp {
-			return units[0].Name
-		}
-		for _, u := range units[1:] {
-			if labels["proxcloud.io/machine-deployment"] == u.Owner || labels["cluster.x-k8s.io/deployment-name"] == u.Owner {
+		owner := ownerOf(m)
+		for _, u := range units {
+			if u.Owner == owner {
 				return u.Name
 			}
 		}

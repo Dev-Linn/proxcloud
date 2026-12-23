@@ -394,11 +394,17 @@ func TestUpgradePassesWhenOnlyPruningIsLeft(t *testing.T) {
 	p, _, to := upgrading(t)
 	p.seed.resources[ClusterName] = left
 	p.seed.pruneOnly = map[string]string{ClusterName: "0.1.13"} // OutOfSync, and no sync of the new chart ever starts
+	asked := 0
+	p.seed.onRefresh = func(_ string, app map[string]any) { // a new comparison finds the same
+		asked++
+		delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+		app["status"].(map[string]any)["reconciledAt"] = time.Now().Format(time.RFC3339Nano)
+	}
 	if end := p.until(30); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageCluster))
 	}
-	if _, in, _ := p.state.snapshot(); *in.Status.BOM != to || version(in, ClusterSeed, ClusterName) != "0.1.14" || slices.Contains(p.seed.syncs, ClusterName) {
-		t.Fatalf("status %+v, syncs started %v", in.Status, p.seed.syncs)
+	if _, in, _ := p.state.snapshot(); *in.Status.BOM != to || version(in, ClusterSeed, ClusterName) != "0.1.14" || slices.Contains(p.seed.syncs, ClusterName) || asked != 1 {
+		t.Fatalf("status %+v, syncs started %v, asked %d times", in.Status, p.seed.syncs, asked)
 	}
 }
 

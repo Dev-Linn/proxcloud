@@ -74,6 +74,26 @@ func capmoxGaveUp(c map[string]any) bool {
 	return str(c, "status") == "False" && (str(c, "reason") == "VMProvisionFailed" || str(c, "reason") == "TaskFailed")
 }
 
+// clusterStall is the deadline of stage cluster. It starts again whenever a change of the machines' size has replaced one
+// more (machinesLeft), so a site with many machines does not run out of it.
+const clusterStall = 60 * time.Minute
+
+// machinesLeft is the stage's progress while machines are replaced by ones of another size.
+const machinesLeft = "machines left to replace: %d"
+
+// clonedFrom is Cluster API's annotation on a ProxmoxMachine: the ProxmoxMachineTemplate it was made from. The name of a
+// template carries a hash of its spec, so it tells a machine of the size asked for from one of the size before.
+const clonedFrom = "cluster.x-k8s.io/cloned-from-name"
+
+// ownerOf is the name of the KubeadmControlPlane or the MachineDeployment a machine of the platform cluster belongs to.
+func ownerOf(m map[string]any) string {
+	labels, _ := dig(m, "metadata", "labels").(map[string]any)
+	if _, cp := labels["cluster.x-k8s.io/control-plane"]; cp {
+		return ClusterName + "-cp"
+	}
+	return cmp.Or(str(m, "metadata", "labels", "proxcloud.io/machine-deployment"), str(m, "metadata", "labels", "cluster.x-k8s.io/deployment-name"))
+}
+
 // dig reads the value at path in a decoded Kubernetes object (nil when absent); str reads a string there.
 func dig(obj any, path ...string) any {
 	v := obj
@@ -314,10 +334,14 @@ func lastSyncIsCurrent(app map[string]any) bool {
 // is what it would prune. Automated sync without prune starts no sync for that alone (ArgoCD's controller skips it:
 // "need to prune extra resources only but automated prune is disabled"), so a sync result of the new source never
 // comes, and none is needed: every object the chart renders is on the cluster as rendered. Read from ArgoCD's
-// controller source, not seen on a lab.
+// controller source, not seen on a lab. A comparison that failed (Unknown: the chart did not render, for example) says
+// nothing: ArgoCD then lists every live object as one to prune, under the source it could not render.
 func onlyPruneLeft(app map[string]any) bool {
 	source := dig(app, "spec", "source")
 	resources, _ := dig(app, "status", "resources").([]any)
+	if sync := str(app, "status", "sync", "status"); sync != "Synced" && sync != "OutOfSync" {
+		return false
+	}
 	if source == nil || len(resources) == 0 || app["operation"] != nil || !reflect.DeepEqual(source, dig(app, "status", "sync", "comparedTo", "source")) {
 		return false
 	}
@@ -440,9 +464,9 @@ var compareLook = 500 * time.Millisecond
 // source, for example a custom resource with a field its CRD does not know yet, it stores the source as compared and
 // "not modified" for every object. Its next look by itself, minutes later, reads that and says Synced, with the old
 // version running and no sync started. A refresh reads no stored result: a source that differs is then OutOfSync and
-// ArgoCD syncs it, and one that is still Synced has nothing to sync. The receipt keeps the second (the stage looks at
-// every wave again each time). Only an answer seen here counts: ArgoCD takes the annotation off after it stored the
-// comparison, and one more look later the status may be the stored one again.
+// ArgoCD syncs it, and one that is still Synced, or has only to prune (onlyPruneLeft), has nothing to sync. The receipt
+// keeps the second (the stage looks at every wave again each time). Only an answer seen here counts: ArgoCD takes the
+// annotation off after it stored the comparison, and one more look later the status may be the stored one again.
 func (x *acq) compareAgain(ctx context.Context, seed *kamajik8s.Client, a appOf, live map[string]any) (map[string]any, error) {
 	source, err := jsonText(dig(live, "spec", "source"))
 	if err != nil {
@@ -477,7 +501,7 @@ func (x *acq) compareAgain(ctx context.Context, seed *kamajik8s.Client, a appOf,
 	if str(live, "metadata", "annotations", refreshAnnotation) != "" || str(live, "status", "reconciledAt") == before {
 		return nil, nil
 	}
-	if _, _, ok := appState(live); !ok {
+	if _, _, ok := appState(live); !ok && !onlyPruneLeft(live) {
 		return live, nil
 	}
 	return live, x.recordReceipt(ctx, func(r *StageReceipt, _ *Installation, _ *Secrets) { r.Compared = append(r.Compared, key) })
@@ -1058,7 +1082,8 @@ func machineDeployments(c ClusterSpec) []string {
 
 // cluster is stage 7: the CAPI token's Secret and the workload cluster's Application on the seed, the
 // MachineDeployments of nodes no longer in a group deleted (the Application is stateful, so ArgoCD prunes nothing),
-// then the wait for the control plane, the admin kubeconfig and every Machine Running. Cluster API v1.14 no longer
+// then the wait for ArgoCD's sync of these settings, the control plane, the admin kubeconfig and every Machine Running
+// and of the current size (a change of cores or memory replaces machines one by one). Cluster API v1.14 no longer
 // sets a Machine Failed and CAPMOX has no failure fields: what went wrong is on the ProxmoxMachine's condition, which
 // the items and the waiting message carry, and which fails the stage when CAPMOX gave the machine up. Of a group that
 // autoscales the stage waits for the size the autoscaler gave it, and a machine given up above the group's minimum is a
@@ -1131,7 +1156,14 @@ func (x *acq) cluster(ctx context.Context) error {
 	}
 	// New limits that may be below what the autoscaler is about to add: it is stopped until ArgoCD has synced them. Before
 	// the gate, which takes the automated sync off the Application, and with it the pause.
-	narrowed := slices.ContainsFunc(c.NodeGroups, x.in.narrows) && !x.receipt().BoundsWritten
+	narrowed := autoscales(c.NodeGroups) && !x.receipt().BoundsWritten
+	if narrowed {
+		mds, err := seed.ListMachineDeployments(ctx, ClusterName, clusterSelector+","+nodeGroupLabel)
+		if err != nil && !kamajik8s.NotFound(err) {
+			return classify(CodeSeedAPIUnreachable, err)
+		}
+		narrowed = slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool { return narrows(g, mds) })
+	}
 	if narrowed {
 		wl, err := x.workload(ctx, seed)
 		if err != nil {
@@ -1166,24 +1198,43 @@ func (x *acq) cluster(ctx context.Context) error {
 	// what it reports goes into the waiting message: without a sync there is no machine to report anything.
 	// The Application is Progressing for as long as the machines are built, so its health alone is no news: only a
 	// sync that is not done is. It goes last, after what CAPMOX and Cluster API say: the message is clipped.
+	// synced is asked for at the end: until ArgoCD has written these settings, the machines are the old ones, all Running.
+	// Without a sync of them, "nothing to sync" counts only from a new comparison (compareAgain).
 	note, appNote := "", ""
-	if live, err := seed.GetApplication(ctx, argoNamespace, apps[i].name()); err != nil {
+	live, err := seed.GetApplication(ctx, argoNamespace, apps[i].name())
+	if err != nil {
 		return classify(CodeComponentUnhealthy, err)
-	} else if state, detail, ok := appState(live); (x.from != nil || len(x.in.autoscaleChanges(nil)) > 0) && !ok && !lastSyncIsCurrent(live) && !onlyPruneLeft(live) {
+	}
+	synced := lastSyncIsCurrent(live)
+	if _, _, ok := appState(live); !synced && (ok || onlyPruneLeft(live)) {
+		again, err := x.compareAgain(ctx, seed, apps[i], live)
+		if err != nil {
+			return err
+		}
+		if again != nil {
+			live = again
+			_, _, ok = appState(live)
+			synced = ok || lastSyncIsCurrent(live) || onlyPruneLeft(live)
+		}
+	}
+	if state, detail, ok := appState(live); (x.from != nil || narrowed || len(x.in.autoscaleChanges(nil)) > 0) && !synced {
 		// An upgrade run waits for the sync of the target's chart: the machines are Running all along, so nothing below
 		// would wait for it, and the component would be recorded as moved while ArgoCD still syncs or has failed. A
 		// chart that renders every object as it is has nothing to sync (onlyPruneLeft): there is no sync to wait for.
 		// So does a run that changes what a group autoscales between: that replaces no machine either, and is recorded below.
+		// And one that found higher limits on the cluster than it was given: the autoscaler runs again only with its own there.
 		if _, err := x.resync(ctx, seed, apps[i], live, false, CodeComponentUnhealthy, detail); err != nil {
 			return err
 		}
 		return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s at chart %s %s (%s). %s", apps[i].name(), apps[i].c.Chart.Name, apps[i].c.Chart.Version, state, clip(detail))
-	} else if !ok {
+	} else if !ok || !synced {
 		if _, err := x.resync(ctx, seed, apps[i], live, false, CodeComponentUnhealthy, detail); err != nil {
 			return err
 		}
 		if phase := str(live, "status", "operationState", "phase"); str(live, "status", "sync", "status") != "Synced" || (phase != "" && phase != "Succeeded") {
 			appNote = strings.TrimSuffix(fmt.Sprintf(" Application %s is %s: %s", apps[i].name(), state, detail), ": ")
+		} else if !synced {
+			appNote = fmt.Sprintf(" ArgoCD has not synced Application %s with these settings yet.", apps[i].name())
 		}
 	}
 	if narrowed { // the record first: a look that finds it renders the autoscaler running
@@ -1201,7 +1252,8 @@ func (x *acq) cluster(ctx context.Context) error {
 	rendered, dropped := machineDeployments(c), []string(nil)
 	for _, md := range mds {
 		name := str(md, "metadata", "name")
-		if slices.Contains(rendered, name) {
+		// Not before ArgoCD has these settings: until then nothing takes the place of its machines.
+		if slices.Contains(rendered, name) || !synced {
 			continue
 		}
 		dropped = append(dropped, name)
@@ -1269,22 +1321,61 @@ func (x *acq) cluster(ctx context.Context) error {
 		note += fmt.Sprintf(" ProxmoxCluster: %s: %s", str(c, "reason"), str(c, "message"))
 	}
 	conds := map[string]map[string]any{} // a ProxmoxMachine's name → its VirtualMachineProvisioned condition
+	cloned := map[string]string{}        // → the template it was made from
 	for _, pm := range infra {
-		conds[str(pm, "metadata", "name")] = cond(pm, vmProvisioned)
+		conds[str(pm, "metadata", "name")], cloned[str(pm, "metadata", "name")] = cond(pm, vmProvisioned), str(pm, "metadata", "annotations", clonedFrom)
 	}
 	items := templates
 	running, machineNote := 0, ""
-	total, moving := machinesOf(c.NodeGroups, groupsOf(ClusterName, mds))
+	total, moving := machinesOf(c.NodeGroups, groupsOf(ClusterName, mds), false)
 	total += c.ControlPlane.Count()
-	runs := map[string]int{} // the machines of each node group that are Running
-	for _, m := range machines {
-		if str(m, "status", "phase") == "Running" {
-			runs[str(m, "metadata", "labels", nodeGroupLabel)]++
+	kcps, err := seed.ListCRs(ctx, kcpGroup, capiVersion, "kubeadmcontrolplanes", ClusterName, "")
+	if err != nil && !kamajik8s.NotFound(err) {
+		return classify(CodeSeedAPIUnreachable, err)
+	}
+	asked := map[string]string{} // a MachineDeployment or the KubeadmControlPlane → the machine template it names now
+	for _, md := range mds {
+		asked[str(md, "metadata", "name")] = str(md, "spec", "template", "spec", "infrastructureRef", "name")
+	}
+	for _, k := range kcps {
+		asked[str(k, "metadata", "name")] = str(k, "spec", "machineTemplate", "spec", "infrastructureRef", "name")
+		if _, current, _, _ := ownerState(k); !current {
+			moving = append(moving, "control plane (machines being built or replaced)")
 		}
 	}
-	spared := func(m map[string]any) bool { // the autoscaler removes it, and the group has its minimum without it
-		return slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool {
-			return scaled(g) && g.Name == str(m, "metadata", "labels", nodeGroupLabel) && runs[g.Name] >= g.floor()
+	// The counts can still be those of the machines before: only the template tells. A machine without the annotation is
+	// no old one, as for Cluster API (controlplane/kubeadm/internal/filters.go at v1.12.11).
+	outdated := func(m map[string]any) bool {
+		from, want := cloned[str(m, "spec", "infrastructureRef", "name")], asked[ownerOf(m)]
+		return from != "" && want != "" && from != want
+	}
+	// Cluster API is taking it away, with its MachineDeployment (its node left the group) or alone.
+	leaving := func(m map[string]any) bool {
+		owner := ownerOf(m)
+		return str(m, "metadata", "deletionTimestamp") != "" || (owner != "" && owner != ClusterName+"-cp" && !slices.Contains(rendered, owner))
+	}
+	runs := map[string]int{} // the machines of each owner that are Running
+	old := map[string]int{}  // the machines of each owner that are to be replaced
+	left := 0                // all of them
+	for _, m := range machines {
+		if str(m, "status", "phase") == "Running" {
+			runs[ownerOf(m)]++
+		}
+		if outdated(m) {
+			old[ownerOf(m)]++
+			left++
+		}
+	}
+	if left > 0 {
+		moving = append(moving, fmt.Sprintf("%d of %d machines are of an earlier size", left, len(machines)))
+	}
+	// The autoscaler removes it, and its MachineDeployment has its share of the minimum without it. Not while machines of an
+	// earlier size are left beside it: then it is the replacement of one of them, and nothing goes on without it.
+	spared := func(m map[string]any) bool {
+		owner := ownerOf(m)
+		return old[owner] == 0 && slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool {
+			i := slices.Index(g.Nodes, strings.TrimPrefix(owner, ClusterName+"-"+g.Name+"-"))
+			return scaled(g) && i >= 0 && runs[owner] >= evenShare(g.floor(), len(g.Nodes), i)
 		})
 	}
 	var failed error
@@ -1322,8 +1413,22 @@ func (x *acq) cluster(ctx context.Context) error {
 		}
 		if phase == "Failed" || msg != "" {
 			item.State, item.Message = "Failed", clip(item.Message+": "+msg)
-			if spared(m) && !pveAuthFailure(msg) {
-				machineNote += fmt.Sprintf(" %s (%s) failed: %s. Its group has its minimum without it, and the autoscaler removes it.", name, vmText(vmids[name]), clip(msg))
+			// Cluster API takes a machine given up away when the settings no longer ask for its size: a size set back, or
+			// to one that fits, is a way out.
+			why := ""
+			switch {
+			case pveAuthFailure(msg): // no machine can be made, whatever the settings say
+			case !synced:
+				why = "It counts once ArgoCD has synced these settings."
+			case leaving(m):
+				why = "Cluster API is removing it."
+			case outdated(m):
+				why = "It is of an earlier size, and Cluster API removes it."
+			case spared(m):
+				why = "Its group has its minimum on that node without it, and the autoscaler removes it."
+			}
+			if why != "" {
+				machineNote += fmt.Sprintf(" %s (%s) failed: %s. %s", name, vmText(vmids[name]), clip(msg), why)
 				items = append(items, item)
 				continue
 			}
@@ -1343,8 +1448,17 @@ func (x *acq) cluster(ctx context.Context) error {
 		}
 		items = append(items, item)
 	}
-	if !slices.Equal(items, x.run.Stages[x.si].Items) {
-		if err := x.saveStage(ctx, func(s *Stage) { s.Items = items }); err != nil {
+	before := 0
+	known, _ := fmt.Sscanf(x.run.Stages[x.si].Progress, machinesLeft, &before)
+	replaced := synced && (known == 0 && left > 0 || known == 1 && left < before)
+	if replaced || !slices.Equal(items, x.run.Stages[x.si].Items) {
+		if err := x.saveStage(ctx, func(s *Stage) {
+			if s.Items = items; replaced {
+				now := time.Now().UTC()
+				d := now.Add(clusterStall)
+				s.Progress, s.LastProgressAt, s.Deadline = fmt.Sprintf(machinesLeft, left), &now, &d
+			}
+		}); err != nil {
 			return err
 		}
 	}
@@ -1360,9 +1474,7 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total || len(moving) > 0 {
-		// Shown only: a read that fails leaves the control plane's own word out.
-		kcps, _ := seed.ListCRs(ctx, kcpGroup, capiVersion, "kubeadmcontrolplanes", ClusterName, "")
+	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total || len(moving) > 0 || !synced {
 		for _, k := range kcps {
 			if a := cond(k, "Available"); a != nil && str(a, "status") != "True" {
 				note += strings.TrimSuffix(fmt.Sprintf(" Control plane: %s: %s", str(a, "reason"), oneLine(str(a, "message"))), ": ")
@@ -1371,7 +1483,7 @@ func (x *acq) cluster(ctx context.Context) error {
 		if len(dropped) > 0 {
 			note += " Being drained and removed: " + strings.Join(dropped, ", ") + "."
 		}
-		note += scalingNote(moving) + machineNote + appNote
+		note += machineNote + appNote + scalingNote(c.NodeGroups, moving)
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
 	}
 	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.

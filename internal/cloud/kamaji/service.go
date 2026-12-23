@@ -850,8 +850,8 @@ func liveSize(md map[string]any) MachineSize {
 	return MachineSize{Cores: n("cpu"), MemoryMiB: (n("memory")*10 + 8) / 9, DiskGiB: (n("ephemeral-disk")*10 + 8*1024 - 1) / (8 * 1024)}
 }
 
-// annotationMaxSize is on every MachineDeployment an autoscaler may size, or could once: how far it may go.
-const annotationMaxSize = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
+// AnnotationMaxSize is on every MachineDeployment an autoscaler may size, or could once: how far it may go.
+const AnnotationMaxSize = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
 
 // LiveReplicas is how many machines each node group of a cluster has now, per PVE node: the spec.replicas of its
 // MachineDeployments, which the cluster autoscaler writes for a group that autoscales. A node is there with 0 when its
@@ -879,7 +879,7 @@ func liveReplicas(clusterID string, mds []map[string]any) (now, most, unready ma
 			now[group], most[group], unready[group] = map[string]int{}, map[string]int{}, map[string]int{}
 		}
 		ready, _ := intAt(md, "status", "readyReplicas")
-		top, _ := strconv.Atoi(digStr(md, "metadata", "annotations", annotationMaxSize))
+		top, _ := strconv.Atoi(digStr(md, "metadata", "annotations", AnnotationMaxSize))
 		now[group][node], most[group][node], unready[group][node] = n, max(n, top), max(n-ready, 0)
 	}
 	return now, most, unready
@@ -1077,7 +1077,7 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 			continue
 		}
 		count, kept := want[group]
-		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", annotationMaxSize) == "") {
+		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", AnnotationMaxSize) == "") {
 			continue
 		}
 		due = append(due, name)

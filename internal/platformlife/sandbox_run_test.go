@@ -63,7 +63,7 @@ func (p *platform) sandboxMachine() {
 	pm := meta(name+"-infra", nil)
 	pm["spec"] = map[string]any{"virtualMachineID": 140}
 	p.seed.put("/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/"+name+"-infra", pm)
-	p.seed.put(capiNS+"machinedeployments/"+name, meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, "proxcloud.io/node-group": SandboxGroup}))
+	p.seed.put(capiNS+"machinedeployments/"+name, settledDeployment(name, SandboxGroup))
 	n := meta(name, map[string]any{GroupLabel: SandboxGroup})
 	n["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	p.wl.put("/api/v1/nodes/"+name, n)

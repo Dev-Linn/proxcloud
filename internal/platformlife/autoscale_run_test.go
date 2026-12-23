@@ -30,7 +30,21 @@ func (p *platform) size(on *fakeSeed, cluster, group, node string, replicas, rea
 	md["metadata"].(map[string]any)["generation"] = 1
 	md["spec"] = map[string]any{"replicas": replicas}
 	md["status"] = map[string]any{"observedGeneration": 1, "replicas": replicas, "upToDateReplicas": replicas, "readyReplicas": ready, "availableReplicas": ready}
-	on.put("/apis/cluster.x-k8s.io/v1beta2/namespaces/"+cluster+"/machinedeployments/"+name, md)
+	path := "/apis/cluster.x-k8s.io/v1beta2/namespaces/" + cluster + "/machinedeployments/" + name
+	if a := dig(on.obj(path), "metadata", "annotations"); a != nil {
+		md["metadata"].(map[string]any)["annotations"] = a
+	}
+	on.put(path, md)
+}
+
+// limit writes how far the autoscaler may size the kamaji group on node, as the chart does.
+func (p *platform) limit(node string, max int) {
+	p.seed.obj(capiNS + "machinedeployments/pc-platform-kamaji-" + node)["metadata"].(map[string]any)["annotations"] = map[string]any{kamaji.AnnotationMaxSize: fmt.Sprint(max)}
+}
+
+// nodeGroups is what the platform cluster's Application asks for: nil before a run has written it (narrowing).
+func (p *platform) nodeGroups() any {
+	return dig(p.seed.obj(appsPath+ClusterName), "spec", "source", "helm", "valuesObject", "nodeGroups")
 }
 
 // grow adds machine n of the kamaji group on pve2 with its Node, or takes both away again.
@@ -63,7 +77,7 @@ func scaledPlatform(t *testing.T, runs int) *platform {
 		p.size(p.seed, ClusterName, group, node, 1, 1)
 		m := p.seed.obj(capiNS + "machines/pc-platform-" + group + "-" + node + "-x")
 		labels := maps.Clone(m["metadata"].(map[string]any)["labels"].(map[string]any))
-		labels[nodeGroupLabel] = group
+		labels[nodeGroupLabel], labels["proxcloud.io/machine-deployment"] = group, "pc-platform-"+group+"-"+node
 		m["metadata"].(map[string]any)["labels"] = labels
 	}
 	p.size(p.seed, ClusterName, groupKamaji, "pve2", runs, runs)
@@ -169,8 +183,8 @@ func TestRunNotesAFailedMachineAboveTheMinimum(t *testing.T) {
 	p.size(p.seed, ClusterName, groupKamaji, "pve2", 2, 1)
 	failed := p.seed.obj(capiNS + "machines/pc-platform-kamaji-pve2-2")
 	failed["status"] = map[string]any{"phase": "Failed", "failureMessage": "clone failed: no memory"}
-	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Its group has its minimum without it, and the autoscaler removes it.") ||
-		!strings.Contains(s.Message, "Being scaled: kamaji (1 of 2 machines ready)") || item(s, "pc-platform-kamaji-pve2-2").State != "Failed" {
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Its group has its minimum on that node without it, and the autoscaler removes it.") ||
+		!strings.Contains(s.Message, "4 of 5 machines are Running") || item(s, "pc-platform-kamaji-pve2-2").State != "Failed" {
 		t.Fatalf("above the minimum: %s %+v", end, s)
 	}
 	if _, in, _ := p.state.snapshot(); in.Status.Clusters[0].Autoscale != nil {
@@ -189,6 +203,39 @@ func TestRunNotesAFailedMachineAboveTheMinimum(t *testing.T) {
 	}
 	if end := p.once(); end != "fail:"+CodeMachineFailed {
 		t.Fatalf("below the minimum: %s %+v", end, p.stage(stageCluster))
+	}
+}
+
+// The exception above the minimum is for a machine the autoscaler added. The refused replacement of a resize ends the
+// run, although the machine it was to replace still makes the minimum.
+func TestRunFailsOnARefusedReplacementInAScaledGroup(t *testing.T) {
+	const md = "pc-platform-kamaji-pve2"
+	p := scaledPlatform(t, 1)
+	p.asks(md, "new")
+	p.madeFrom(md+"-x", md, "old", "Running")
+	p.madeFrom(md+"-2", md, "new", "Provisioning")
+	p.refuse(md + "-2")
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("a replacement: %s: %+v", end, s)
+	}
+	p = scaledPlatform(t, 1)
+	p.asks(md, "new")
+	p.madeFrom(md+"-x", md, "new", "Running")
+	p.madeFrom(md+"-2", md, "new", "Provisioning")
+	p.refuse(md + "-2")
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "the autoscaler removes it") {
+		t.Fatalf("a scale-up: %s: %+v", end, s)
+	}
+	// The first machine on a node that joined the group is none the autoscaler removes, however many run elsewhere.
+	p = scaledPlatform(t, 2)
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.group(groupKamaji).Autoscale, in.group(groupKamaji).Nodes = scale(2, 4), []string{"pve2", "pve3"}
+	})
+	p.size(p.seed, ClusterName, groupKamaji, "pve3", 1, 0)
+	p.madeFrom("pc-platform-kamaji-pve3-1", "pc-platform-kamaji-pve3", "new", "Provisioning")
+	p.refuse("pc-platform-kamaji-pve3-1")
+	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
+		t.Fatalf("the first machine of a node: %s: %+v", end, s)
 	}
 }
 
@@ -464,7 +511,7 @@ func TestRunScalesTheSandboxCluster(t *testing.T) {
 	p.size(p.wl, SandboxClusterName, SandboxSystemGroup, "pve1", 1, 1)
 	p.size(p.wl, SandboxClusterName, SandboxGroup, "pve1", 3, 2) // a third is on its way
 	p.upTo(stageSeedPlatform)
-	if end, s := p.until(4), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "3 of 4 machines are Running (3 exist). Being scaled: sandbox (2 of 3 machines ready)") {
+	if end, s := p.until(4), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "3 of 4 machines are Running (3 exist). Not settled: sandbox (2 of 3 machines ready)") {
 		t.Fatalf("on its way: %s %+v", end, s)
 	}
 	// A machine more than the maximum has room for: the Application is not written, or Cluster API would cut one at once.
@@ -475,6 +522,7 @@ func TestRunScalesTheSandboxCluster(t *testing.T) {
 	p.again(stageWorkloadPlatform)
 	machine("c", true)
 	p.size(p.wl, SandboxClusterName, SandboxGroup, "pve1", 3, 3)
+	p.size(p.wl, SandboxClusterName, SandboxSystemGroup, "pve1", 1, 0) // of a fixed size: its node need not be Ready here
 	if end := p.until(10); end != "complete" {
 		t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
 	}
@@ -797,6 +845,7 @@ func narrowing(t *testing.T, runs int, set func(g *NodeGroup), had AutoscaleStat
 	app := meta(ClusterName, nil)
 	app["spec"] = map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"autoscaler": map[string]any{"enabled": true, "paused": false}}}}}
 	p.seed.put(appsPath+ClusterName, app)
+	p.limit("pve2", evenShare(had.Max, strings.Count(had.Nodes, ",")+1, 0))
 	p.pod(true)
 	return p
 }
@@ -871,11 +920,139 @@ func TestApplyStopsTheAutoscalerForNewLimits(t *testing.T) {
 	}
 }
 
+// A run that failed after ArgoCD had synced its limits recorded none of them: whether the next one narrows them is read
+// from the MachineDeployments, in both directions.
+func TestNewLimitsAreComparedWithTheLiveOnes(t *testing.T) {
+	const pausing = "New limits of a group: the autoscaler is being paused for them."
+	run := func(live, recorded int) *platform {
+		p := narrowing(t, 2, func(g *NodeGroup) { g.Autoscale = scale(1, 2) }, AutoscaleStatus{Min: 1, Max: recorded, Nodes: "pve2"})
+		p.limit("pve2", live)
+		return p
+	}
+	// The record says 2, and the autoscaler builds up to 4: a third machine must meet a run that has written nothing.
+	p := run(4, 2)
+	if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || s.Message != pausing || p.autoscaler("paused") != true || p.nodeGroups() != nil {
+		t.Fatalf("a maximum no run recorded: %s, paused %v, node groups %v: %+v", end, p.autoscaler("paused"), p.nodeGroups(), s)
+	}
+	p.pod(false)
+	p.size(p.seed, ClusterName, groupKamaji, "pve2", 3, 3)
+	if end := p.once(); end != "fail:"+CodePreflightFailed || p.autoscaler("paused") != false || p.nodeGroups() != nil {
+		t.Fatalf("a machine more: %s, paused %v, node groups %v", end, p.autoscaler("paused"), p.nodeGroups())
+	}
+	p = run(4, 2)
+	p.once()
+	p.pod(false)
+	if end := p.until(10); end != "complete" || p.autoscaler("paused") != false {
+		t.Fatalf("lowered: %s, paused %v: %+v", end, p.autoscaler("paused"), p.stage(stageCluster))
+	}
+	// The sync is held back: the autoscaler stays paused until the lower maximum is on the cluster.
+	p = run(4, 2)
+	p.once()
+	p.pod(false)
+	p.seed.unsynced[ClusterName] = true
+	for range 2 {
+		if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || p.autoscaler("paused") != true || !strings.Contains(s.Message, "Waiting for ArgoCD to sync pc-platform") {
+			t.Fatalf("before the sync: %s, paused %v: %+v", end, p.autoscaler("paused"), s)
+		}
+	}
+	delete(p.seed.unsynced, ClusterName)
+	if end := p.until(10); end != "complete" || p.autoscaler("paused") != false {
+		t.Fatalf("after the sync: %s, paused %v: %+v", end, p.autoscaler("paused"), p.stage(stageCluster))
+	}
+	// The record says 3, and 2 is there already.
+	p = run(2, 3)
+	if end := p.until(10); end != "complete" || p.receipt(stageCluster).PauseStep != 0 {
+		t.Fatalf("limits that are there: %s: %+v", end, p.stage(stageCluster))
+	}
+	if _, in, _ := p.state.snapshot(); in.Status.Clusters[0].Autoscale[groupKamaji].Max != 2 {
+		t.Fatalf("the record: %+v", in.Status.Clusters[0].Autoscale)
+	}
+}
+
+// Setting the old size again after a refused replacement goes with new limits in the same apply: the pause of the
+// autoscaler does not wait for the group of the refused machine to settle, which only the sync of these settings brings.
+func TestNewLimitsDoNotHoldTheWayBack(t *testing.T) {
+	const kamajiMD, dbaasMD = "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"
+	lower, had := func(g *NodeGroup) { g.Autoscale = scale(1, 2) }, AutoscaleStatus{Min: 1, Max: 3, Nodes: "pve2"}
+	move := func(g *NodeGroup) { g.Nodes = []string{"pve3"} }
+	for _, c := range []struct {
+		what, md string
+		set      func(g *NodeGroup)
+	}{
+		{"a lower maximum, another group refused", dbaasMD, lower},
+		{"a lower maximum, the group itself refused", kamajiMD, lower},
+		{"another node", kamajiMD, move},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			p := narrowing(t, 1, c.set, had)
+			md := p.seed.obj(capiNS + "machinedeployments/" + c.md)
+			md["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"infrastructureRef": map[string]any{"name": "large"}}}
+			md["status"].(map[string]any)["upToDateReplicas"] = 0
+			p.madeFrom(c.md+"-x", c.md, "small", "Running")
+			p.madeFrom(c.md+"-new", c.md, "large", "Provisioning")
+			p.refuse(c.md + "-new")
+			if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || p.autoscaler("paused") != true || p.nodeGroups() != nil {
+				t.Fatalf("not paused first: %s, paused %v: %+v", end, p.autoscaler("paused"), s)
+			}
+			p.pod(false)
+			p.seed.unsynced[ClusterName] = true
+			for range 2 {
+				if end, s := p.once(), p.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, "Waiting for ArgoCD to sync pc-platform") ||
+					p.nodeGroups() == nil || p.autoscaler("paused") != true || p.seed.obj(capiNS+"machinedeployments/"+c.md) == nil {
+					t.Fatalf("the settings are not on their way: %s, paused %v: %+v", end, p.autoscaler("paused"), s)
+				}
+			}
+			delete(p.seed.unsynced, ClusterName)
+			if _, in, _ := p.state.snapshot(); in.group(groupKamaji).Nodes[0] == "pve3" {
+				p.size(p.seed, ClusterName, groupKamaji, "pve3", 1, 1)
+				p.madeFrom("pc-platform-kamaji-pve3-x", "pc-platform-kamaji-pve3", "small", "Running")
+				p.once() // deletes the MachineDeployment, and its machines drain
+				p.unmachine(c.md + "-x")
+			} else {
+				dig(md, "spec", "template", "spec", "infrastructureRef").(map[string]any)["name"] = "small"
+				md["status"].(map[string]any)["upToDateReplicas"] = 1
+			}
+			p.unmachine(c.md + "-new")
+			if end := p.until(10); end != "complete" || p.autoscaler("paused") != false {
+				t.Fatalf("the way back: %s, paused %v: %+v", end, p.autoscaler("paused"), p.stage(stageCluster))
+			}
+		})
+	}
+}
+
+// New limits narrow a group when one of its MachineDeployments may go above its share: one of a node that left the group
+// has none, until its deletion has begun.
+func TestNarrows(t *testing.T) {
+	g := NodeGroup{Name: groupKamaji, Nodes: []string{"pve2", "pve3"}, Autoscale: scale(2, 5)}
+	md := func(node, max, deleted string) map[string]any {
+		m := meta("pc-platform-kamaji-"+node, map[string]any{nodeGroupLabel: groupKamaji})
+		m["metadata"].(map[string]any)["annotations"] = map[string]any{kamaji.AnnotationMaxSize: max}
+		m["metadata"].(map[string]any)["deletionTimestamp"] = deleted
+		return m
+	}
+	for _, c := range []struct {
+		what string
+		mds  []map[string]any
+		want bool
+	}{
+		{"the shares", []map[string]any{md("pve2", "3", ""), md("pve3", "2", "")}, false},
+		{"above one share", []map[string]any{md("pve2", "3", ""), md("pve3", "3", "")}, true},
+		{"no autoscaler sizes it", []map[string]any{md("pve2", "", "")}, false},
+		{"a node that left", []map[string]any{md("pve2", "3", ""), md("pve1", "1", "")}, true},
+		{"a node that left, in deletion", []map[string]any{md("pve2", "3", ""), md("pve1", "1", "2026-12-23T00:00:00Z")}, false},
+	} {
+		if got := narrows(g, c.mds); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
+	}
+}
+
 // The stage waits for the machines of a node that left an autoscaled group: until they are drained and gone the change is
 // not recorded, and the message names what still drains.
 func TestApplyWaitsForTheMachinesOfADroppedNode(t *testing.T) {
 	p := narrowing(t, 1, func(g *NodeGroup) { g.Autoscale = scale(1, 6) }, AutoscaleStatus{Min: 2, Max: 6, Nodes: "pve2,pve3"})
 	p.size(p.seed, ClusterName, groupKamaji, "pve3", 1, 1)
+	p.limit("pve3", 3)
 	const old = capiNS + "machines/pc-platform-kamaji-pve3-x"
 	m := meta("pc-platform-kamaji-pve3-x", map[string]any{"cluster.x-k8s.io/cluster-name": ClusterName, nodeGroupLabel: groupKamaji})
 	m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": "pc-platform-kamaji-pve3-x"}}, map[string]any{"phase": "Running"}

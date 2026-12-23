@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -422,12 +423,14 @@ type groupLive struct {
 	Nodes           map[string]int // Proxmox node -> the replicas its MachineDeployment asks for
 	Replicas, Ready int
 	Settled         bool
+	Current         bool     // Settled but for ready and available, which no node is before stage 9 installs Cilium
 	moving          []string // the MachineDeployments that have not settled
 }
 
 // ownerState reads a MachineDeployment or a KubeadmControlPlane: the replicas it asks for (-1: none named), whether it
-// has seen its last change and counts as many replicas, up to date, ready and available, and the counts for a message.
-func ownerState(owner map[string]any) (want int, settled bool, counts string) {
+// has seen its last change and counts as many replicas, all up to date (current), and besides ready and available
+// (settled), and the counts for a message.
+func ownerState(owner map[string]any) (want int, current, settled bool, counts string) {
 	num := func(path ...string) int {
 		if f, ok := dig(owner, path...).(float64); ok {
 			return int(f)
@@ -436,12 +439,15 @@ func ownerState(owner map[string]any) (want int, settled bool, counts string) {
 	}
 	want = num("spec", "replicas")
 	settled = owner != nil && want >= 0 && num("metadata", "generation") >= 0 && num("metadata", "generation") == num("status", "observedGeneration")
+	current = settled
 	for _, f := range []string{"replicas", "upToDateReplicas", "readyReplicas", "availableReplicas"} {
 		n := max(num("status", f), 0) // Cluster API leaves a zero count out
-		settled = settled && n == want
+		if settled = settled && n == want; f == "replicas" || f == "upToDateReplicas" {
+			current = current && n == want
+		}
 		counts += fmt.Sprintf(", %d %s", n, strings.TrimSuffix(f, "Replicas"))
 	}
-	return want, settled, counts
+	return want, current, settled, counts
 }
 
 // groupsOf sums the MachineDeployments of a cluster by node group.
@@ -451,12 +457,13 @@ func groupsOf(cluster string, mds []map[string]any) map[string]groupLive {
 		group, name := str(md, "metadata", "labels", nodeGroupLabel), str(md, "metadata", "name")
 		g, seen := out[group]
 		if !seen {
-			g = groupLive{Nodes: map[string]int{}, Settled: true}
+			g = groupLive{Nodes: map[string]int{}, Settled: true, Current: true}
 		}
-		want, settled, _ := ownerState(md)
+		want, current, settled, _ := ownerState(md)
 		ready, _ := dig(md, "status", "readyReplicas").(float64)
 		g.Nodes[strings.TrimPrefix(name, cluster+"-"+group+"-")] = max(want, 0)
 		g.Replicas, g.Ready = g.Replicas+max(want, 0), g.Ready+int(ready)
+		g.Current = g.Current && current
 		if !settled {
 			g.Settled, g.moving = false, append(g.moving, name)
 		}
@@ -489,16 +496,22 @@ func sandboxDeployments(ctx context.Context, wl *kamajik8s.Client) ([]map[string
 }
 
 // machinesOf is how many machines groups have when nothing is on its way: the count of a fixed group, and what the
-// autoscaler asks for of the others, at least their minimum. unsettled names the autoscaled groups on their way.
-func machinesOf(groups []NodeGroup, live map[string]groupLive) (total int, unsettled []string) {
+// autoscaler asks for of the others, at least their minimum. unsettled names the groups on their way:
+// autoscaled ones, and fixed ones whose machines are being built or replaced by ones of another size. ready asks the
+// machines of an autoscaled group to be Ready as well. The platform cluster's are not asked: on a first install no node
+// is Ready before stage 9 installs Cilium, and an apply that repairs Cilium has to get there.
+func machinesOf(groups []NodeGroup, live map[string]groupLive, ready bool) (total int, unsettled []string) {
 	for _, g := range groups {
 		if !scaled(g) {
 			total += g.Count
+			if l, seen := live[g.Name]; seen && !l.Current {
+				unsettled = append(unsettled, g.Name+" (machines being built or replaced)")
+			}
 			continue
 		}
 		l := live[g.Name]
 		total += max(l.Replicas, g.floor())
-		if !l.Settled || l.Replicas < g.floor() {
+		if !l.Current || ready && !l.Settled || l.Replicas < g.floor() {
 			unsettled = append(unsettled, fmt.Sprintf("%s (%d of %d machines ready)", g.Name, l.Ready, max(l.Replicas, g.floor())))
 		}
 	}
@@ -790,11 +803,24 @@ func (x *acq) autoscaleChecks(ctx context.Context) error {
 	return nil
 }
 
-// narrows reports a group whose next maximum may be below what its autoscaler still builds up to on a node: a smaller
-// one, or the same split over other nodes. Such an apply stops the autoscaler first (cluster, pauseAutoscaler).
-func (in *Installation) narrows(g NodeGroup) bool {
-	had := in.built()[g.Name]
-	return scaled(g) && had.Nodes != "" && (had.Max > g.ceiling() || had.Nodes != splitOver(g))
+// narrows reports a group that may grow above its next share of the maximum on a node: a MachineDeployment carries a larger
+// limit, or is of a node the settings no longer name. Such an apply stops the autoscaler first (cluster,
+// pauseAutoscaler). Asked of the live objects and not of the record, which a run that failed after ArgoCD had synced its
+// limits did not write.
+// ponytail: limits an earlier run wrote on the Application and ArgoCD has yet to sync are not seen. Read the Application's
+// maxima as well if that shows.
+func narrows(g NodeGroup, mds []map[string]any) bool {
+	return scaled(g) && slices.ContainsFunc(mds, func(md map[string]any) bool {
+		if str(md, "metadata", "labels", nodeGroupLabel) != g.Name || str(md, "metadata", "deletionTimestamp") != "" {
+			return false
+		}
+		share := 0 // of a node the settings no longer name
+		if i := slices.Index(g.Nodes, strings.TrimPrefix(str(md, "metadata", "name"), ClusterName+"-"+g.Name+"-")); i >= 0 {
+			share = evenShare(g.Autoscale.Max, len(g.Nodes), i)
+		}
+		most, err := strconv.Atoi(str(md, "metadata", "annotations", kamaji.AnnotationMaxSize))
+		return err == nil && most > share // without the annotation no autoscaler sizes it
+	})
 }
 
 // leftBehind names the live MachineDeployments the settings do not name: of a node that left its group, or of a group
@@ -868,7 +894,7 @@ func withoutPaused(app map[string]any) any {
 
 // pauseAutoscaler stands before every step of a roll: the platform cluster's autoscaler is stopped until the last unit
 // is done (roll). It also stands before an apply without a roll that gives a group other shares of a maximum (narrows),
-// as step 1: there until ArgoCD has synced them (cluster).
+// as step 1: there until ArgoCD has synced them (cluster), and without the waits for a group on its way.
 // It removes no machine of a group that rolls, but it adds them, and on a full node that takes the room of the one
 // more machine a step makes first, which CAPMOX then gives up on. Its state is read live at every look:
 //
@@ -901,7 +927,9 @@ func (x *acq) pauseAutoscaler(ctx context.Context, seed, wl *kamajik8s.Client, a
 	}
 	head, reason := fmt.Sprintf("Step %d: ", step), "the replacement of the machines"
 	if !x.rolls {
-		head, reason = "New limits of a group: ", "them"
+		// What runs is counted by what the groups ask for, settled or not, and the pause ends with ArgoCD's sync. Waiting for
+		// a group to settle would wait for a refused replacement, which only that sync takes away.
+		head, reason, moving = "New limits of a group: ", "them", nil
 	}
 	wait := func(format string, args ...any) error {
 		if x.receipt().PauseStep < step {
@@ -1204,10 +1232,14 @@ func statesRequests(d map[string]any) bool {
 	return unavailable(d) == "" && n("status", "updatedReplicas") == n("status", "replicas")
 }
 
-// scalingNote is what a waiting message adds while the autoscaler sizes a group.
-func scalingNote(moving []string) string {
+// scalingNote is what a waiting message adds while machines are added, removed or replaced.
+func scalingNote(groups []NodeGroup, moving []string) string {
 	if len(moving) == 0 {
 		return ""
 	}
-	return " Being scaled: " + strings.Join(moving, ", ") + ". Above its minimum the autoscaler removes a machine that never joined after 25 minutes (45 for sandbox machines)."
+	note := " Not settled: " + strings.Join(moving, ", ") + "."
+	if autoscales(groups) {
+		note += " Above its minimum the autoscaler removes a machine that never joined after 25 minutes (45 for sandbox machines)."
+	}
+	return note
 }
