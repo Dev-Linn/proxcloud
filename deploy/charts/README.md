@@ -266,8 +266,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.0`, platform
-`0.1.4`, sandbox `0.2.6` and services gateway `0.3.2`. Services gateway `0.3.2` takes the chunked
-uploads of current AWS clients. Database `0.6.2` keeps the machine of a database that an eviction would stop. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
+`0.1.5`, sandbox `0.2.6` and services gateway `0.3.2`. Services gateway `0.3.2` takes the chunked
+uploads of current AWS clients. Platform `0.1.5` names the machines that answer for the load balancer addresses
+(`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered). Database `0.6.2` keeps the machine of a database that an eviction would stop. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.6` gives
@@ -276,10 +277,8 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM of `main` names Kubernetes `0.2.0` (tenant clusters,
-`pc-sandbox` and the platform cluster) and database `0.6.2` as `pending` until their tags publish them, and
-pins the published versions of the others (sandbox: see above;
-platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
-node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
+`pc-sandbox` and the platform cluster), database `0.6.2` and platform `0.1.5` as `pending` until their tags publish
+them, and pins the published versions of the others (sandbox: see above);
 they are independent of the app's `0.16.1`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands

@@ -1056,7 +1056,7 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		return chart, rows
 	}
 	// The tenant chart's record (to 0.2.0; the database chart's to 0.6.2 too, the plugin and the three
-	// rows of the platform chart (0.1.3 to 0.1.4) of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4) follow).
+	// rows of the platform chart, to 0.1.5, follow).
 	// images.clusterctl and images.capmox too: every kept BOM pins clusterctl v1.14.4-1 or older and no provider image.
 	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")"}
 	if old.TenantCharts.Kubernetes.Version != cur.TenantCharts.Kubernetes.Version {

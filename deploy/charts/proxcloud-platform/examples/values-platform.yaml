@@ -3,3 +3,7 @@ platform:
   enabled: true
   metallb:
     addresses: [192.0.2.240-192.0.2.250]
+    # A group system of two or more machines; with one, the other groups of a fixed size are named too.
+    nodeSelectors:
+      - matchExpressions:
+          - {key: node-restriction.kubernetes.io/proxcloud-node-group, operator: In, values: [system]}

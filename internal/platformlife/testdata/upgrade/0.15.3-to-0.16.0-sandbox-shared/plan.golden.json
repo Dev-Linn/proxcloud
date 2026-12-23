@@ -47,6 +47,16 @@
     },
     {
       "cluster": "seed",
+      "name": "capi",
+      "from": "0.1.4",
+      "to": "0.1.5",
+      "class": "chart",
+      "stage": "seed-platform",
+      "wave": 2,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs, and runs the chart's clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "seed",
       "name": "pc-platform",
       "from": "0.1.19",
       "to": "0.2.0",
@@ -66,6 +76,16 @@
     },
     {
       "cluster": "workload",
+      "name": "capi-tenant",
+      "from": "0.1.4",
+      "to": "0.1.5",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 2,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs, and runs the chart's clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
+    },
+    {
+      "cluster": "workload",
       "name": "objectstore",
       "to": "1.0.7",
       "class": "added",
@@ -81,6 +101,16 @@
       "stage": "workload-platform",
       "wave": 2,
       "impact": "New in this release, and rendered only when the settings ask for it (feature objectstore, spec.objectStore): nothing is synced for it on a platform whose settings do not. No pod of a tenant restarts and no machine is replaced."
+    },
+    {
+      "cluster": "workload",
+      "name": "platform",
+      "from": "0.1.4",
+      "to": "0.1.5",
+      "class": "chart",
+      "stage": "workload-platform",
+      "wave": 3,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs only the objects the new chart renders differently, and starts no sync when there is none. No pod of a tenant restarts."
     },
     {
       "cluster": "workload",

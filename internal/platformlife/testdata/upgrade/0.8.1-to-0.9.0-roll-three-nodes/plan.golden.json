@@ -65,7 +65,7 @@
       "to": "1.35.11",
       "class": "machines",
       "stage": "cluster",
-      "impact": "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. A MetalLB address may move to another node (seconds). Tenant API servers, tenant workloads and databases keep running. Not measured on a lab yet."
+      "impact": "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. Its machines answer for the load balancer addresses: they move to another machine, and the new one can disturb every address for some seconds. Tenant API servers, tenant workloads and databases keep running. Not measured on a lab yet."
     },
     {
       "cluster": "pc-platform",

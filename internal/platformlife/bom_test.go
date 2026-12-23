@@ -410,7 +410,8 @@ func TestValidate(t *testing.T) {
 				// Each case states its own pending pins, and the build of the provider when it is about it.
 				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
 				b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@" + sha
-				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart} {
+				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart,
+					&comp(t, b, "seed", "capi").Chart, &comp(t, b, "workload", "capi-tenant").Chart, &comp(t, b, "workload", platformComponent).Chart} {
 					c.Digest = sha
 				}
 			}

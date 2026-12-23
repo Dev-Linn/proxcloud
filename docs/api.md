@@ -1604,7 +1604,9 @@ are several, `errors.details.problems`.
   invalid_installation` otherwise. A run records what it built: `status.clusters[].autoscale` and
   `status.sandbox.autoscale` (separate sandbox cluster) map a group to `{min, max, nodes, memoryMiB, cores, ready}` (a group switched off
   again stays, with its count as both; `nodes` are the nodes the two were split over, comma-separated; `ready`, on `kamaji` only: every hosted control plane states the memory it needs, so
-  the group may shrink), and `autoscaler: true` beside each once the cluster has had such a group. A plan has one row
+  the group may shrink), and `autoscaler: true` beside each once the cluster has had such a group.
+  `status.clusters[].announcers` are the node groups whose machines answer for the load balancer addresses, as the last
+  run named them; absent: every machine. A plan has one row
   `autoscale/<group>` per change, with `blocking` when the site does not allow it (more machines run on a node than its
   share of the new maximum, customer clusters on an older chart, a `kamaji` group too small for its control planes).
   `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not
@@ -1946,6 +1948,10 @@ are several, `errors.details.problems`.
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says
   whether ArgoCD restarts, the address MetalLB announces and the networks let in. It holds
+  `{cluster: "pc-platform", name: "announcers", from, to, class: "chart", stage, impact}` when the
+  next run names other groups to answer for the load balancer addresses (`from` "the machines of every group", `to` "the
+  machines of system"), or changes machines of a group that answers (both the same). `stage` is `cluster` when it changes
+  machines, else `workload-platform`. The row is in `upgrade.changes` when the upgrade does it; an upgrade alone has none. It holds
   `{cluster, name: "object-store", to, class: "added", stage: "workload-platform", impact}` while the settings enable
   the store pair, the BOM has it and no apply has finished with it yet. It also holds
   `{cluster, name: "sandbox", from, to, class: "machines", stage: "cluster", impact}` with

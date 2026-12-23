@@ -20,4 +20,8 @@ metadata:
   namespace: metallb-system
 spec:
   ipAddressPools: [services]
+  {{- with .Values.platform.metallb.nodeSelectors }}
+  nodeSelectors:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}

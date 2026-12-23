@@ -822,6 +822,12 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 			seed, workload := platformlife.RollClients(r.Context(), in, sec)
 			return platformlife.ReadAutoscale(r.Context(), in, seed, workload)
 		})
+		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the cluster's
+		// Application on the seed, as stage 7 of the run reads it again.
+		plan.NeedAnnouncers(in, func() ([]string, error) {
+			sec, _ := h.platform.Secrets(r.Context(), in.ID)
+			return platformlife.ReadChangedGroups(r.Context(), in, sec)
+		})
 	}
 	httpx.OK(w, plan)
 }

@@ -1362,7 +1362,10 @@ a sandbox that runs there is lost, and the plan says so, for a group of a fixed 
 **What each group does when it is turned on, and what stays on its machine.**
 
 - **`system`.** With object storage each of the two stores restarts once. From then on a machine with a store is not
-  removed. ArgoCD, cert-manager and the operators may be moved.
+  removed. ArgoCD, cert-manager and the operators may be moved. Its machines answer for the load balancer addresses, and
+  one that is added can disturb every address for some seconds
+  ([which machines answer](#which-machines-answer-for-the-addresses)). A machine added to another group does not, when
+  `system` has two or more.
 - **`kamaji`.** Each tenant API server is replaced by one that states the memory it needs, one after the other;
   without that the group would never grow. A machine is removed only when no tenant API server runs on it, and never
   the machine of `kamaji-etcd`. Turning it on does not restart `kamaji-etcd`: its pod got the mark with the etcd move
@@ -2794,6 +2797,81 @@ minute 10 seconds; the Service was a `ClusterIP` again and nobody announced the 
 on a lab: the sign-in, an address a tenant load balancer holds (`argocd_address_unavailable`), and a
 site with SNAT ([Not verified on a lab yet](#not-verified-on-a-lab-yet)).
 
+#### Which machines answer for the addresses
+
+MetalLB answers for each address of the load balancer range from one machine of the platform cluster (layer 2): tenant
+cluster APIs, databases, ArgoCD, the S3 gateway and `sandbox-proxy`. Traffic goes through that machine, also when the pod
+runs on another one.
+
+A MetalLB speaker that starts answers for every address until it has found the other speakers. Before platform chart
+0.1.5 every machine that joined `system`, `kamaji` or `dbaas` did this. On a test site a customer cluster with
+three control planes lost about 340 requests in 25 seconds that way, although none of its pods moved (#1202). With
+platform chart 0.1.5 a run names the groups whose machines answer (the L2Advertisement `services`, by the label
+`node-restriction.kubernetes.io/proxcloud-node-group`):
+
+| Settings | Machines that answer |
+|---|---|
+| `system` has two or more machines (its minimum, when it autoscales) | `system` |
+| `system` has one machine | `system`, and `kamaji` and `dbaas` where they have a fixed size, so that an address has another place to go |
+| `system` has one machine, `kamaji` and `dbaas` autoscale | `system` alone. **While that machine is away no address answers** |
+
+A sandbox machine never answers: no speaker runs there. **Give `system` two machines.** With one, a machine that joins
+`kamaji` or `dbaas` still disturbs the addresses, or there is no second machine to answer. When `system` alone answers, all
+traffic to these addresses enters through its machines: size their CPU and network for it.
+
+**When the machines are named:**
+
+- A new installation names them from the start.
+- **The upgrade to 0.17.0 moves no address.** A platform built with an older chart goes on as before: every machine of
+  `system`, `kamaji` and `dbaas` answers, and `status.clusters[].announcers` is absent.
+- The first run that changes machines of a group the table does not name then puts the table in place: another number of
+  machines, another size, node list, node template or boot store, autoscaling turned on, or an upgrade that replaces the
+  machines. It does so in stage 7 (`cluster`), waits until ArgoCD has synced it, and only then changes the machines. Each
+  address that a machine of another group answered for moves once, and none moves for the new machines. With two machines in
+  each of the three groups about two thirds of the addresses move (164 of 250 in MetalLB's own election code).
+- A connection open to an address that moves can be cut, and the client must open it again. **How many requests fail in
+  that moment was not measured on a site.** Choose a quiet hour for that run.
+- There is no action that only names the machines. A second `system` machine alone does not do it either: every machine goes
+  on answering until a run changes `kamaji` or `dbaas`.
+- **Do not change machines in the same apply as the upgrade to 0.17.0.** They change in stage 7, before stage 9 brings the
+  chart, so each new machine still disturbs every address. Upgrade first. The plan says so. If autoscaling was turned on in
+  that apply, the next apply puts the table in place, also when it changes no machine.
+
+When `system` moves to other nodes and none of its machines with a ready speaker stays, stage 7 keeps the machines of one
+old node until MetalLB's speaker is ready on a new `system` machine and its Node has the group label. For that time both are there, so the new node needs
+room for the new machine first. The stage message names what is kept. When groups trade places on nodes with little free
+memory, move one group per apply, `system` first.
+
+**When the machines of `system` are lost** (their Proxmox node is down), give `system` other nodes and apply. While no
+`system` machine has a ready speaker, stage 7 takes no group off and goes on to build the new machines. `kamaji` and
+`dbaas` still answer only when they are among the machines that answer (`status.clusters[].announcers` names them, or is
+absent). When it names `system` alone, **no address answers until a new `system` machine has a ready speaker**: apply at
+once, and do not wait for the addresses first. Of a group that moves in the same apply the last node with a ready speaker
+is kept as above. A machine that joins in that run can disturb every address. On a platform whose machines a run had
+named, stage 9 puts the table in place; on one where none had, the next run that changes `kamaji` or `dbaas` does.
+
+**What still moves or disturbs an address:**
+
+- A machine that answers is lost: its addresses go to another one that answers.
+- A machine is added to a group that answers: by the settings, replaced in an upgrade, repaired, or added by the autoscaler.
+  So choose a minimum for `system` that rarely needs more.
+- MetalLB's speaker restarts on a machine that answers.
+- The settings change which groups answer: `system` goes from one machine to two or back, or `kamaji` or `dbaas` starts or
+  stops to autoscale. A group whose machines the run changes stops answering in stage 7; a group is added, or dropped for
+  another reason, in stage 9 (`workload-platform`). When both happen in one run an address can move twice.
+
+The plan has the row `announcers` when the run changes which groups answer, or changes machines of a group that answers. To
+see the second it reads the seed; when the seed does not answer, the row can be missing.
+
+The S3 gateway and `sandbox-proxy` keep the caller's address (`externalTrafficPolicy: Local`): only a `system` machine
+that runs one of their pods answers for them, and a machine without such a pod does not disturb them.
+
+`status.clusters[].announcers` holds the groups a run last named. A platform on an older BOM is applied as before: its chart
+cannot name machines, and the plan says nothing of them.
+
+Customer clusters have a MetalLB of their own, in which every worker answers. A worker that joins there still disturbs the
+addresses of Services with `externalTrafficPolicy: Cluster` (#1206).
+
 ## 5. The stages of a run
 
 One run per installation at a time. The page reads the run every 3 seconds.
@@ -2807,8 +2885,8 @@ One run per installation at a time. The page reads the run every 3 seconds.
 | 5 | Secure the seed (`seed-identity`) | Reads the token of the service account `proxcloud-system/proxcloud-portal` with a bootstrap token, checks that it is cluster-admin, stores it encrypted, deletes the bootstrap token and its RBAC, then ejects the CD (the drive stays, empty: Proxmox removes no drive from a protected VM) and deletes it. The seed counts as ready from the moment its credential is stored; the stage is done only when the running seed's config no longer names the CD (an eject Proxmox took but left pending does not count, and the CD's file is kept until then) and no store lists it. | 10 min |
 | 5a | Upgrade the seed's k3s (`seed-k3s`) | Reads the seed's node and records the k3s it runs (`status.seed.k3sVersion`). Skipped on every run but an upgrade whose BOM names a newer k3s: then a privileged Job on the seed replaces the k3s binary and restarts k3s ([Upgrade between BOMs](#the-seeds-k3s)). It is 5a so that stages 6 to 11 keep the numbers this guide, the codes and the messages use. | 20 min |
 | 6 | Install the seed's components (`seed-platform`) | ArgoCD as a k3s HelmChart, the AppProject `proxcloud-platform` (BOM chart repositories only; the `default` project locked), then `cert-manager` and `capi` wave by wave. An Application counts when it is Synced and Healthy, compared against the chart version and values it has now, and its last sync operation ended `Succeeded`; when that sync was of another version or of other values, ArgoCD first compares again. ArgoCD shows Synced and Healthy from the resources alone while a hook of the sync still runs or fails. `capi` is done when, besides, the clusterctl inventory equals the BOM. The item of an Application names the resources and hooks its sync failed on, with their messages, and the stage's message repeats the first. Once an Application counts, its item has its state and no text: what ArgoCD still shows of an earlier attempt is left out. | 30 min |
-| 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret and the Application `pc-platform` on the seed; MachineDeployments of nodes no longer in a group are deleted once ArgoCD has synced the settings; then waits for the control plane, the admin kubeconfig and every Machine Running (of a group that [autoscales](#node-autoscaling), as many as the autoscaler asks for). A change of a group's cores, memory or disk replaces its machines one by one: the stage waits until ArgoCD has synced the settings and every machine of every group and of the control plane is Running and of the current size (`Not settled:` names what is missing), and its 60 minutes start again with each machine replaced. A replacement that Proxmox refuses, for example because the node has no memory for one machine more, fails the stage (`machine_failed`) with the reason; the old machine goes on running. An apply with the old size, or with one that fits, is a way out: Cluster API then removes the refused machine, and the stage waits for that. Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min, again with each machine replaced |
-| 8 | Reach the platform cluster (`workload-access`) | Creates the seed ArgoCD's service account on the cluster and a token for it (one year, renewed by any later apply when under 90 days are left), kept only in the seed's cluster Secret; writes the CSI token's Secret for proxmox-csi. | 10 min |
+| 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret on the seed; when the run changes machines of a group that is not to answer for the load balancer addresses, that group [stops answering](#which-machines-answer-for-the-addresses) first, if a `system` machine answers, and the stage waits for ArgoCD's sync of it; the Application `pc-platform`; MachineDeployments of nodes no longer in a group are deleted once ArgoCD has synced the settings, but the last ones that [answer for the addresses](#which-machines-answer-for-the-addresses) not before a new machine does; then waits for the control plane, the admin kubeconfig and every Machine Running (of a group that [autoscales](#node-autoscaling), as many as the autoscaler asks for). A change of a group's cores, memory or disk replaces its machines one by one: the stage waits until ArgoCD has synced the settings and every machine of every group and of the control plane is Running and of the current size (`Not settled:` names what is missing), and its 60 minutes start again with each machine replaced. A replacement that Proxmox refuses, for example because the node has no memory for one machine more, fails the stage (`machine_failed`) with the reason; the old machine goes on running. An apply with the old size, or with one that fits, is a way out: Cluster API then removes the refused machine, and the stage waits for that. Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min, again with each machine replaced |
+| 8 | Reach the platform cluster (`workload-access`) | Creates the seed ArgoCD's service account on the cluster and a token for it (one year, renewed by any later apply when under 90 days are left; stage 7 does this part first when it takes a group off the machines that [answer for the addresses](#which-machines-answer-for-the-addresses)), kept only in the seed's cluster Secret; writes the CSI token's Secret for proxmox-csi. | 10 min |
 | 9 | Install the platform components (`workload-platform`) | The cluster's components wave by wave, each wave only when the one before is Synced and Healthy with its sync `Succeeded` (as in stage 6). In an upgrade, the customers' PostgreSQL and FerretDB databases get the short shutdown before the first wave ([A database operator move](#a-database-operator-move)). After the first wave (Cilium) every node must be Ready with its group label, and a group that autoscales have its minimum. The platform's own volumes are recorded for Remove at every look of the stage, so also when it fails inside `kamaji-etcd`'s wave. | 20 min per wave |
 | 10 | Create the two providers (`register`) | Creates the Kubernetes and Databases providers, or updates the ones this installation created before, with a kubeconfig of the cluster's `proxcloud-system/proxcloud` service account. With `spec.objectStore` enabled it also proves the portal reaches the internal store's admin frontend (`https://s3.<site>:9444`) and registers the `rustfs` provider (its live check calls `:443` and `:9443`); while that path is missing the stage waits, and the gateway's DNS record, route and ports are in [managed-object-storage.md](managed-object-storage.md#network-and-dns). Makes the CSI gateway's Proxmox token while no run has succeeded yet and the gateway listener is on (item `block-volumes`; a warning, never a failure, when tenant clusters get no block volumes; a later apply only reports). Offers the BOM's Kubernetes version when its node image is published on the platform's nodes, and applies a changed `spec.tenants.attach` ([what a tenant can use](#what-a-tenant-can-use-after-the-install)). | 5 min |
 | 11 | Finish (`done`) | On a platform with an [autoscaler](#node-autoscaling), makes sure that it runs, and gives the tenant API servers their memory requests when the `kamaji` group was turned on. Then records the components and the BOM as installed. The phase becomes `ready`. | 5 min; while API servers are replaced, no change for 30 min ends the wait and not the run |
@@ -3673,7 +3751,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `release` | record only | Nothing is synced. The record and the label `proxcloud.io/bom-release` of the platform's objects name the new release |
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
-| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool |
+| platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)) |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.0, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
@@ -3719,14 +3797,14 @@ an unfinished replacement of the machines: an installation that stands in one to
 candidate of it goes on to that BOM with a Retry, and the move to this one is refused until the
 replacement is finished.
 
-The BOM on `main` moves eight third-party charts of the 0.16.0 BOM and nothing else of it: cert-manager v1.21.3 to
-v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12, `proxmox-csi` 0.5.15 to 0.5.17, `cnpg`
-0.29.1 to 0.29.2, `barman-cloud` 0.8.1 to 0.9.0, `kamaji-crds` and `kamaji` 26.11.2-edge to 26.12.4-edge, and
+The BOM on `main` moves eight third-party charts of the 0.16.0 BOM, and three of ProxCloud's own charts (below):
+cert-manager v1.21.3 to v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12, `proxmox-csi`
+0.5.15 to 0.5.17, `cnpg` 0.29.1 to 0.29.2, `barman-cloud` 0.8.1 to 0.9.0, `kamaji-crds` and `kamaji` 26.11.2-edge to 26.12.4-edge, and
 `kamaji-etcd` 0.18.1 to 0.19.0 ([A Cilium move](#a-cilium-move), [A proxmox-csi move](#a-proxmox-csi-move),
 [A cert-manager move](#a-cert-manager-move), [A Kamaji and etcd move](#a-kamaji-and-etcd-move),
 [A database operator move](#a-database-operator-move)). **It stops the API of every tenant cluster for a while and
 restarts every PostgreSQL and FerretDB database, each away for about half a minute: tell the tenants first.**
-From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, nine `chart` rows
+From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, for the third-party charts nine `chart` rows
 (`seed/cert-manager` in stage 6; in stage 9 `cilium` in wave 0, `cert-manager`, `cnpg`, `barman-cloud` and `proxmox-csi`
 in wave 1, `kamaji-crds` and `kamaji-etcd` in wave 2, `kamaji` in wave 3)
 and `workload/mariadb-operator` as `added`, with no seed part, no machine replaced and no Proxmox write.
@@ -4144,7 +4222,9 @@ The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.0 for the pla
 clusters, and `database-cluster` 0.6.2. Both charts are `pending` until their tags publish them, and the release that
 ships them also needs `images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
 does not validate. From `0.16.0` the plan has the release, both tenant charts and `mariadb-operator` (record only and
-added) and `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`), with no part and no seed, machines or site row. A
+added), `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`) and `proxcloud-platform` 0.1.4 to 0.1.5 on `capi`,
+`capi-tenant` and `platform` (chart), with no part and no seed, machines or site row. The row `announcers` comes on top only
+when the settings also change machines ([Which machines answer](#which-machines-answer-for-the-addresses)). A
 separate sandbox cluster keeps the chart it was built with until one of its groups, or the `kamaji` group, autoscales.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
@@ -4735,7 +4815,7 @@ have the detail.
 | Part "seed", stage 5a | Saves an etcd snapshot on the seed, writes the k3s config drop-in that turns leader election off in three components, replaces the k3s binary, restarts k3s. k3s moves its bundled containerd from 2.2 to 2.3 with it | The seed's API. Reconciliation only: no machine is repaired, the seed's ArgoCD syncs nothing, no platform run goes on. The platform cluster, tenant clusters, tenant API servers and databases keep serving | The stage took 2 minutes 1 second and the seed's API was away for 43 seconds (one lab's sample, 2026-11-20) |
 | Part "seed", stage 6 | The seed's charts are compared again, now on k3s 1.36 | Nothing | Not measured |
 | Part "platform", step 1: control plane (one machine) | A second machine is cloned from the 1.36.6 template and joins; the old one is removed. etcd moves from 3.6.6 to 3.6.8 with the machine | The platform cluster's API, from the removal of the old etcd member until the new machine holds the API address: no tenant cluster or database operation, no repair, no failover, stale status in the consoles. Running tenant API servers, workloads and databases keep answering. **On a node whose disk the control plane shares with the clone, the API can be away during the clone too, before anything has joined** | Clone 6 minutes 5 seconds; the platform API away for up to 2 minutes 21 seconds during the clone on the control plane's own node (kube-vip let the address go, the API server restarted), then for 65 seconds at the hand-over, from the removal of the old etcd member until the new machine held the address (the kube-vip lease is 60 seconds); about 11 minutes for the whole unit. Tenant API: single looks failed, 13 seconds at most. Database: no failed look, no failed insert (one lab's sample, 2026-11-20). One-node site: clone 8 seconds, the platform API away 67 seconds at the hand-over and never during the clone, the unit 3 minutes 46 seconds |
-| Step 2: `system` | The machine is replaced | The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB's controller, cert-manager, the CSI controller, CoreDNS) while they start on the new machine and pull their images; a MetalLB address may move | The operators were away for 3 to 5 minutes; the service addresses moved to another node in seconds, with no failed look at the platform API, a tenant API or the database. 8 minutes 50 seconds for the whole unit (one lab's sample, 2026-11-20) |
+| Step 2: `system` | The machine is replaced | The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB's controller, cert-manager, the CSI controller, CoreDNS) while they start on the new machine and pull their images; load balancer addresses move ([which machines answer](#which-machines-answer-for-the-addresses)) | The operators were away for 3 to 5 minutes; the service addresses moved to another node in seconds, with no failed look at the platform API, a tenant API or the database. 8 minutes 50 seconds for the whole unit (one lab's sample, 2026-11-20) |
 | Step 3: `kamaji` (one machine) | The machine is replaced; kamaji-etcd's disk follows | **Every tenant API server.** Tenant workloads keep running | **Tenant API servers away for 6 minutes 54 seconds.** During the unit's clone, on the node that also holds the control plane, single looks at the platform API and the tenant API failed for up to 10 seconds. Clone 6 minutes 7 seconds; 10 minutes 21 seconds for the whole unit (one lab's sample, 2026-11-20). One-node site: clone 7 seconds, the tenant API away 104 seconds |
 | Step 4: `dbaas` | The machine is replaced; each database's disk follows | **Every database with one instance** on the machine | **The database away for 4 minutes 8 seconds**: a writer that inserted every 2 seconds failed 53 times and lost no row. 11 minutes 20 seconds for the whole unit (one lab's sample, 2026-11-20). One-node site: clone 6 seconds, the database away 75 seconds |
 | Stages 8 to 11 | The platform cluster's charts are compared on 1.36, the providers are written, the record moves | Nothing | Not measured |
@@ -5092,7 +5172,7 @@ room: short now is `capacity_short` with nothing of the step applied.
 |---|---|
 | Control plane, one machine | A second machine is cloned and joins, then the old one is removed. From the removal of the old etcd member until the new machine holds the API address (the kube-vip lease, up to 60 seconds) the platform cluster's API does not answer: expected one to a few minutes. Meanwhile nothing on the platform can be created, changed, repaired or failed over: no tenant cluster or database operation, no restart of a failed tenant API server pod, no database failover, no ArgoCD sync, stale status in the consoles. Running tenant API servers, tenant workloads and databases are expected to keep answering: they are pods on the node groups, not on the control plane. Whether tenant API servers answer through the gap is for the lab to measure |
 | Control plane, three machines | No API gap expected |
-| `system` | The platform's operators restart; a MetalLB address may move to another node (seconds) |
+| `system` | The platform's operators restart. Its machines answer for the load balancer addresses ([which machines answer](#which-machines-answer-for-the-addresses)): they move to another machine that answers, and the new machine can disturb every address for some seconds. If it is the only machine that answers and is replaced delete-first, no address answers until the new one has joined |
 | `kamaji`, one machine | **All tenant API servers are away** while their pods restart on the new machine, and kamaji-etcd moves with its disk. Tenant workloads keep running |
 | `dbaas` | Every database with one instance on the machine is down while its pod moves and its disk is attached to the new machine; the plan counts them. Volumes are Proxmox disks on the node's store: the new machine is on the same Proxmox node, so the disk can follow |
 | Any unit that is delete-first | Everything on the machine is away for the whole clone and join, and stays away if the new machine fails to join, until a Retry succeeds |
@@ -5590,6 +5670,12 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **No per-namespace RBAC for the providers' service account** on the shared cluster.
 
 ## Not verified on a lab yet
+
+**The machines that answer for the load balancer addresses** (platform chart 0.1.5) ran on no lab. Which machine answers was
+checked with MetalLB 0.16.2's own election code; the renders, the plan and the record by tests. A lab must still count the
+failed requests, on new and on held connections, of a `kamaji` machine that joins and leaves while `kamaji` does not answer
+(0 expected), of the upgrade to 0.17.0 (0 expected), of the first change of machines after it, with the wait in stage 7 and
+the one move, and of a `system` machine that is added, replaced and lost.
 
 **Node autoscaling (`autoscale`)** ran on no lab. The settings, the plan, the pause of a roll and the wait for the
 tenant API servers ran against test doubles, the chart through `helm` and against the real Cluster API core and

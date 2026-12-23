@@ -89,6 +89,9 @@ type RenderCluster struct {
 	// that autoscale or once did (Installation.autoscaledOnce).
 	Autoscaler, Paused, HoldKamaji bool
 	Autoscaled                     []string
+	// EveryAnnounces: no run has named the machines that answer for the load balancer addresses yet
+	// (Installation.everyAnnounces), so none is named and every machine goes on answering.
+	EveryAnnounces bool
 }
 
 // Roll is one step of a roll. The units up to Step (rollOrder; 1 is the control plane) render at the BOM's Kubernetes
@@ -156,7 +159,9 @@ const (
 	// ManagedBy marks every object the renderers write.
 	ManagedBy     = "proxcloud-platform"
 	argoNamespace = "argocd"
-	argoServer    = "argocd-server" // the Service of chart argo-cd under release name argocd
+	// platformComponent is the BOM's component on the platform cluster that renders MetalLB's address pool.
+	platformComponent = "platform"
+	argoServer        = "argocd-server" // the Service of chart argo-cd under release name argocd
 	// argoAddressAnnotation asks MetalLB for one address of its pool; a Service that asks for a taken one stays pending.
 	argoAddressAnnotation = "metallb.io/loadBalancerIPs"
 	argoProject           = "proxcloud-platform"
@@ -212,6 +217,61 @@ func ClusterChartVersion(b *BOM) string {
 		}
 	}
 	return ""
+}
+
+// announcersChart is the first platform chart that takes the machines which answer for the load balancer addresses.
+const announcersChart = "0.1.5"
+
+// speakerGroups are the node groups whose machines run a MetalLB speaker, in the order announcers names them. None runs on
+// a sandbox machine, whose taint it does not tolerate, and a control plane machine answers for nothing (kubeadm's label
+// node.kubernetes.io/exclude-from-external-load-balancers).
+var speakerGroups = []string{GroupSystem, GroupDBaaS, groupKamaji}
+
+// announcers are the node groups whose machines answer for the load balancer addresses of the platform cluster (MetalLB,
+// layer 2): system, where the pods of every Service with externalTrafficPolicy Local run (the S3 gateway, sandbox-proxy).
+// A MetalLB speaker that starts answers for every address until it has found the others, so a machine that joins a
+// group named here disturbs them all (#1202), and a group that autoscales is never added. With one system machine the
+// other groups of a fixed size are: an address needs a second machine to go to. A group of sandboxes never is.
+// nil under a platform chart that cannot name them: every machine answers.
+func announcers(b *BOM, groups []RenderNodeGroup) []string {
+	if !slices.ContainsFunc(b.Components, func(c Component) bool {
+		return c.Cluster == ClusterWorkload && c.Name == platformComponent && versionAtLeast(c.Chart.Version, announcersChart)
+	}) {
+		return nil
+	}
+	out := []string{GroupSystem}
+	if slices.ContainsFunc(groups, func(g RenderNodeGroup) bool { return g.Name == GroupSystem && g.Count >= 2 }) {
+		return out
+	}
+	for _, g := range groups {
+		if g.Name != GroupSystem && g.Name != SandboxGroup && g.Max == 0 {
+			out = append(out, g.Name)
+		}
+	}
+	slices.Sort(out[1:]) // the order of the settings changes nothing
+	return out
+}
+
+// announcerSelectors is the platform chart's value platform.metallb.nodeSelectors for groups, and namedAnnouncers reads
+// the groups back from an Application that carries it (nil: it names none).
+func announcerSelectors(groups []string) []any {
+	return []any{map[string]any{"matchExpressions": []any{map[string]any{"key": GroupLabel, "operator": "In", "values": anyList(groups)}}}}
+}
+
+func namedAnnouncers(app map[string]any) (groups []string) {
+	selectors, _ := dig(app, "spec", "source", "helm", "valuesObject", "platform", "metallb", "nodeSelectors").([]any)
+	for _, s := range selectors {
+		exprs, _ := dig(s, "matchExpressions").([]any)
+		for _, e := range exprs {
+			values, _ := dig(e, "values").([]any)
+			for _, v := range values {
+				if name, ok := v.(string); ok {
+					groups = append(groups, name)
+				}
+			}
+		}
+	}
+	return groups
 }
 
 // ClusterValues are the proxmox-kamaji-cluster values of the workload cluster: controlPlane.kind kubeadm, its control
@@ -665,10 +725,14 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		}
 		v, err := gatewayChartValues(b, c, in)
 		return part{values: v}, err
-	case "workload/platform":
+	case "workload/" + platformComponent:
+		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
+		// Never sent to a chart that would drop it without a word.
+		if groups := announcers(b, in.Cluster.NodeGroups); groups != nil && !in.Cluster.EveryAnnounces {
+			metallb["nodeSelectors"] = announcerSelectors(groups)
+		}
 		return part{
-			values: map[string]any{"platform": map[string]any{"enabled": true, "chartRepository": b.TenantCharts.Kubernetes.Repo,
-				"metallb": map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}}},
+			values: map[string]any{"platform": map[string]any{"enabled": true, "chartRepository": b.TenantCharts.Kubernetes.Repo, "metallb": metallb}},
 			// The token controller fills these in.
 			ignore: []any{map[string]any{"kind": "Secret", "name": "proxcloud-token", "namespace": "proxcloud-system",
 				"jsonPointers": []any{"/data", "/metadata/annotations/kubernetes.io~1service-account.uid"}}},

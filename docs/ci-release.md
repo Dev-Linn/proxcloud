@@ -705,7 +705,8 @@ Managed charts use their own metadata versions and reject a mismatching tag.
 `proxmox-kamaji-cluster` `0.1.21` for new tenant clusters and the sandbox cluster (the Gateway API schema carriers
 synced with server-side apply, #824, on top of where Cilium's operator and MetalLB's controller may run) and `0.1.19`
 for the platform cluster (the load balancer controller's watch),
-`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group) and `proxcloud-sandbox` `0.2.6`
+`proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group; the BOM of `main` names `0.1.5`, the
+machines that answer for the load balancer addresses, `pending` until its tag publishes it) and `proxcloud-sandbox` `0.2.6`
 (the warming deny-all policy Cilium accepts, #857, on top of 0.2.5's proxy and runtime built with Go 1.27.5 and the
 runtime of `0.2.4` whose `sandbox-init` kills a command at its exec timeout),
 all published from their own tags and pinned by digest in the platform BOM, need separate

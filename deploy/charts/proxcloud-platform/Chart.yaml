@@ -8,4 +8,4 @@ type: application
 # Made for the platform BOM of ADR 0009, whose components capi, capi-tenant and platform are to pin this version.
 # internal/platformlife/chart_test.go pins the render of each and keeps the provider RBAC and the tenant
 # AppProjects equal to deploy/{mgmt,dbaas}-cluster/{rbac,appproject}.yaml.
-version: 0.1.4
+version: 0.1.5

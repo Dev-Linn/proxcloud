@@ -146,7 +146,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // differ per BOM: the tenant chart to 0.2.0 record only and seed/pc-platform, the platform's
 // own cluster chart to 0.2.0 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.2.6, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
-// the platform chart, to 0.1.4, up to 0.14.0. A newly kept BOM needs its line.
+// the platform chart, to 0.1.5, from every BOM. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	cur := embedded(t)
 	prev, err := Previous()
@@ -178,17 +178,13 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.16.0-rc.1", "0.16.0", "0.16.1",
 	} {
 		switch {
-		case strings.HasPrefix(release, "0.10.") || strings.HasPrefix(release, "0.11."):
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
-		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
-			// charts, the third-party charts, the platform's cluster chart, the services gateway and the component this BOM adds.
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", platformCluster}, thirdParty[1:], []string{gateway, engine})
+			// charts, the product's own charts, the third-party charts and the component this BOM adds.
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", "seed/capi", platformCluster},
+				early, []string{"workload/capi-tenant"}, kamaji, []string{"workload/kamaji", "workload/platform", gateway, engine})
 		default:
-			// From 0.14.1 the platform chart is this build's: the pinned rows, the cluster chart, the plugin and the sandbox row.
-			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", platformCluster}, early, stores, []string{gateway, engine, sandbox})
+			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		}
 	}
 	// The pair gate's sentence, naming what this BOM also changes and the pins the other upgrade must reach first.
@@ -229,8 +225,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.0", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 			}
 			if slices.Contains(own, row) {
-				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.4" || c.Blocking != "" {
-					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.4", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.5" || c.Blocking != "" {
+					t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.1.5", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 				}
 			}
 			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.2.6" || c.Blocking != "" ||

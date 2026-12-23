@@ -417,15 +417,16 @@ func TestAutoscalePlanRows(t *testing.T) {
 	// system restarts the stores once, and only with object storage.
 	in = builtPlatform(t)
 	in.group("system").Autoscale = scale(1, 3)
-	if row, _ = planRow(t, in, nil, "system"); row == nil || row.Impact != runs {
+	const answers = " Its machines answer for the load balancer addresses: one that is added can disturb every address for some seconds, so choose a minimum that rarely needs more."
+	if row, _ = planRow(t, in, nil, "system"); row == nil || row.Impact != runs+answers {
 		t.Fatalf("system: %+v", row)
 	}
 	in.Spec.ObjectStore = &ObjectStoreSpec{Enabled: true}
-	if c := in.autoscaleChanges(nil); len(c) != 1 || c[0].Impact != runs+" Both object stores restart once." {
+	if c := in.autoscaleChanges(nil); len(c) != 1 || c[0].Impact != runs+answers+" Both object stores restart once." {
 		t.Fatalf("system with object storage: %+v", c)
 	}
 	in.Status.Clusters[0].Autoscale = map[string]AutoscaleStatus{"system": {Min: 1, Max: 2, Nodes: "pve1"}}
-	if c := in.autoscaleChanges(nil); len(c) != 1 || c[0].Impact != runs {
+	if c := in.autoscaleChanges(nil); len(c) != 1 || c[0].Impact != runs+answers {
 		t.Fatalf("another maximum restarts no store: %+v", c)
 	}
 

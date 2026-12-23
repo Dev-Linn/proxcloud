@@ -26,3 +26,8 @@ platform:
   metallb:
     # -- Required: the platform network's MetalLB range, pool `services` (the providers' lbAddressPool).
     addresses: []
+    # -- The machines that answer for those addresses (nodeSelectors of the L2Advertisement, a list of label selectors:
+    # a machine that matches one of them does). Empty: every machine, and then each machine that joins disturbs every
+    # address for some seconds (#1202). A Service with externalTrafficPolicy Local is reachable only when its pods run on
+    # machines named here.
+    nodeSelectors: []

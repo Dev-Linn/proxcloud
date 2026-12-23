@@ -724,8 +724,11 @@ func (in *Installation) autoscaleChanges(r *AutoscaleRead) []PlanChange {
 				blocking = append(blocking, fmt.Sprintf("%d clusters run a cluster chart older than %s, whose control planes cannot state the memory they need: %s. Update them first.",
 					len(r.oldClusters), kamaji.AutoscaleChartVersion, clip(strings.Join(r.oldClusters, ", "))))
 			}
-		case g.Name == GroupSystem && !once && in.Spec.ObjectStore.enabled():
-			c.Impact += " Both object stores restart once."
+		case g.Name == GroupSystem:
+			c.Impact += " Its machines answer for the load balancer addresses: one that is added can disturb every address for some seconds, so choose a minimum that rarely needs more."
+			if !once && in.Spec.ObjectStore.enabled() {
+				c.Impact += " Both object stores restart once."
+			}
 		case g.Name == GroupDBaaS:
 			c.Impact += " A machine with an instance of PostgreSQL, FerretDB or Kafka, or with a MariaDB of one instance, is not removed."
 			if r != nil && len(r.oldDatabases) > 0 {

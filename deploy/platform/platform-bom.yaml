@@ -13,7 +13,7 @@
 #   value.
 # - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
 #   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither. Today
-#   the cluster chart 0.2.0 and the database chart 0.6.2 are pending: their own tags publish them. A third-party chart the mirror does not serve yet stays pinned to its upstream
+#   the cluster chart 0.2.0, the database chart 0.6.2 and the platform chart 0.1.5 are pending: their own tags publish them. A third-party chart the mirror does not serve yet stays pinned to its upstream
 #   https:// repository and its index digest (as `rustfs` does
 #   for the objectstore components until the mirror publishes it); a follow-up pin change moves it to the mirror with the manifest digest of that
 #   run (docs/ci-release.md, "Chart mirror").
@@ -102,8 +102,8 @@ components:
     cluster: seed
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
-    upgradeFrom: ["0.1.2", "0.1.3"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: pending}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
   - name: pc-platform              # the workload cluster
     cluster: seed
     wave: 3
@@ -163,8 +163,8 @@ components:
     cluster: workload
     wave: 2
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
-    upgradeFrom: ["0.1.2", "0.1.3"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: pending}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
     group: system
   - name: kamaji-crds
     cluster: workload
@@ -223,8 +223,8 @@ components:
     cluster: workload
     wave: 3
     namespace: proxcloud-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.4, digest: "sha256:5351624ffd0a90ce2ba803760a5e018bb7c6e7bad4591ec3635552036ec97e7a"}
-    upgradeFrom: ["0.1.2", "0.1.3"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: pending}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
   - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
     cluster: workload
     wave: 3
