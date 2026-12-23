@@ -1224,7 +1224,8 @@ because it would change every machine's size and so replace every machine.
 The sizes are the form's own: Homelab is the smallest machine the API takes, except the control plane,
 which needs [6 GiB for an upgrade](#memory-of-the-control-plane) (4 GiB up to v0.16, in both presets and in the form), and the `dbaas`
 machine, which also holds the operators of the [database engines](#database-engines-beyond-postgresql)
-(2 cores and 4 GiB up to v0.16). A saved installation keeps its sizes. Standard is what the form has
+(2 cores and 4 GiB up to v0.16). The one `kamaji` machine of Homelab, with 2 cores, is for a few customer clusters: look at its
+CPU usage [before an upgrade](#how-to-upgrade). A saved installation keeps its sizes. Standard is what the form has
 always started from. Disk sizes are left as they are (30 GiB for the seed and the control
 plane, 40 GiB for a group machine).
 
@@ -3846,7 +3847,15 @@ With several replicas on several machines it was not measured.
    - the [memory of the control plane](#memory-of-the-control-plane), when it is under 6 GiB: the upgrade is refused until it has that;
    - the `kamaji` machines, when customers are to get high availability and the group has fewer than three
      ([why before](#how-to-become-highly-available)), or when the plan says that three members of etcd do not fit. Each new
-     machine can [disturb every address](#which-machines-answer-for-the-addresses) for some seconds.
+     machine can [disturb every address](#which-machines-answer-for-the-addresses) for some seconds;
+   - the `kamaji` machines, when they are short of processor. **The plan does not check this.** Look in Proxmox at the CPU usage of the VMs
+     `pc-platform-kamaji-…`. When etcd [grows to three members](#three-members-of-etcd), the upgrade replaces the API servers of one
+     customer cluster after the other, and each has its old and its new ones side by side for some minutes. A site that keeps one
+     member has no such replacement. When a machine uses more than about half of its cores in normal work, give the group more
+     machines or more cores. More machines are better: more cores [replace the ones that run](#three-members-of-etcd). On slow
+     processors (2.0 GHz) 2 cores carried five API servers under load only at the limit, and then not the new ones beside them: API
+     servers restarted in a loop, and a cluster with one replica was away for 5 to 8 minutes. Cluster chart 0.2.1 gives API servers
+     more time; an existing customer cluster has it only after its own platform update.
 
    Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
    [what they notice](#memory-of-the-control-plane). Leave the machines as they are in the upgrade itself: with a change of
@@ -4636,7 +4645,7 @@ chart's default limits restart its controller in a loop once a tenant cluster ex
 clusters stays: [Three members of etcd](#three-members-of-etcd) has the order, what a run that stops means, and what a site
 does that keeps one member. With one member its restart is a gap for every tenant cluster: `kubectl` and every controller there
 fail for about 10 to 16 seconds, nothing is scheduled or scaled, and pods keep running and keep their network. Kubernetes restarts
-a tenant API server after three failed probes (about 30 seconds), with a growing back-off, so some can answer only later. The run
+a tenant API server after three failed probes (about 30 seconds; eight and about 80 seconds from cluster chart 0.2.1), with a growing back-off, so some can answer only later. The run
 pulls the new image to the machine first.
 
 **The data stays.** The volume stays bound to the pod's name. The chart's setup Jobs run at every sync and leave an existing
@@ -4660,7 +4669,7 @@ member defragments it answers nobody; with one member nothing takes over. So the
   volume is as large as the quota.
 
 On a workstation 500 MB of live data took 4.5 seconds, and 565 MB of dead data 0.14 seconds: the live part counts. Above
-about 30 seconds tenant API servers restart, and above about 45 the kubelet restarts etcd, which then starts again from the
+about 30 seconds tenant API servers restart (about 80 from cluster chart 0.2.1), and above about 45 the kubelet restarts etcd, which then starts again from the
 old file. A file past the 90 % is left alone and needs an operator. `kubectl get datastore default -o wide` shows the last
 result. For the CronJob Kamaji keeps a second Secret with etcd's root certificate in `kamaji-system`, next to the chart's.
 etcd 3.6.18 is also the first 3.6 that makes the end of a defragmentation safe against a power loss.

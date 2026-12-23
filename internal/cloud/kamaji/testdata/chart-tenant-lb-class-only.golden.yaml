@@ -250,7 +250,18 @@ spec:
     preferredAddressTypes: [InternalIP, Hostname]
   network:
     serviceType: LoadBalancer
+  deployment:
+    # From chart 0.2.1. kubeadm's times, for the API server, the controller manager and the scheduler alike. Kamaji's own
+    # are 1s an answer and three failures: on a busy machine that kills one that is still starting after 30 seconds, and
+    # each new start costs more than the one that ran.
+    probes:
+      startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
+      liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
   apiServer:
+    # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
+    # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
+    probes: {readiness: {timeoutSeconds: 15, periodSeconds: 1}}
     # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
     extraArgs:
       # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.

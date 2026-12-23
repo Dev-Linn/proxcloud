@@ -92,8 +92,14 @@ spec:
   {{- /* From chart 0.2.0. Kamaji requests nothing by default, and what requests nothing never grows a node group. */}}
   {{- $resources := .Values.kamajiControlPlane.resources | default dict }}
   {{- $several := gt (int .Values.kamajiControlPlane.replicas) 1 }}
-  {{- if or $resources $several }}
   deployment:
+    # From chart 0.2.1. kubeadm's times, for the API server, the controller manager and the scheduler alike. Kamaji's own
+    # are 1s an answer and three failures: on a busy machine that kills one that is still starting after 30 seconds, and
+    # each new start costs more than the one that ran.
+    probes:
+      startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
+      liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
+      readiness: {timeoutSeconds: 15}
     {{- if $resources }}
     # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
@@ -104,8 +110,10 @@ spec:
     topologySpreadConstraints:
       - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, matchLabelKeys: [pod-template-hash]}
     {{- end }}
-  {{- end }}
   apiServer:
+    # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
+    # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
+    probes: {readiness: {timeoutSeconds: 15, periodSeconds: 1}}
     {{- with $resources.apiServer }}
     resources: {{ toJson . }}
     {{- end }}

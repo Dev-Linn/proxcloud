@@ -21,7 +21,9 @@ cloudCredentialsSecretName: example-cloud-config
 kamajiControlPlane:
   # -- API server pods. From chart 0.2.0 more than one gets a hostname spread (ScheduleAnyway) and a disruption budget
   # that lets a drain take one at a time. Every API server serves for 10 seconds after it was told to stop
-  # (--shutdown-delay-duration). A change of the count replaces the pods once: the new ones start beside the old ones.
+  # (--shutdown-delay-duration). From chart 0.2.1 the control plane's containers have kubeadm's times: 240 seconds to
+  # start, and a restart after eight checks in a row that failed or took over 15 seconds. A change of the count replaces
+  # the pods once: the new ones start beside the old ones.
   replicas: 1
   dataStoreName: default
   # -- kube-apiserver admission plugins: Kamaji's default list plus NodeRestriction, which Kamaji leaves out. Without it

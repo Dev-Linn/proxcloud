@@ -271,6 +271,31 @@ Published charts:
   `internal/cloud/kamaji/chart_autoscaler_test.go` pins the render; `test/autoscaler` runs it every night against the
   real Cluster API core and each image of the map in kind (`.github/workflows/autoscaler.yml`).
 
+  0.2.1 gives the hosted control plane the time that kubeadm gives one (`spec.deployment.probes` and
+  `spec.apiServer.probes` of the `KamajiControlPlane`). Kamaji kills a container that is not live 30 seconds after its
+  start, and one whose answer takes longer than a second three times in a row. On a machine whose cores are busy, as when
+  an update starts a second set of API servers beside the first, the API servers then restarted in a loop, and each start
+  costs more than a running one.
+
+  | Check | Kamaji | From 0.2.1 |
+  |---|---|---|
+  | Startup | 3 failures, 1 s an answer: 30 s | after 10 s, 24 failures, 15 s an answer: 240 s |
+  | Liveness | 3 failures, 1 s an answer | after 10 s, 8 failures, 15 s an answer |
+  | Readiness | every 10 s, 3 failures, 1 s an answer | 15 s an answer; the API server is asked every second |
+
+  - **The controller manager and the scheduler have the same times**, as with kubeadm. Kamaji gives them the same short
+    ones, they are in the API server's pod, and the pod is Ready only when all of them are.
+  - **An API server that is only slow stays in the Service.** On a test site with a busy machine three answers slower than a second took the one API
+    server of a cluster out of it for 24 seconds while it served. One that refuses the connection is marked not Ready after about 3 seconds, where it was up to 30; the load
+    balancer follows after that.
+  - **One that hangs is noticed later**: not Ready after three answers of 15 seconds, and restarted after eight, about two minutes.
+  - **Older platforms take the chart too.** Every platform BOM names version v0.22.0 of the control plane provider, which passes the
+    times on. v0.21.0 dropped them unless each component had times of its own.
+  - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. A cluster that comes from a
+    chart below 0.2.0 has that one restart in any case, and with it what 0.2.0 changes (above). From 0.2.0 to 0.2.1 with the
+    same values no machine and no add-on changes. The portal's platform update can also move the load balancer
+    controller's image (above). The platform's own cluster (kubeadm) renders the same bytes.
+
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
   "false"`: an autoscaled node group keeps their machine while it is reachable. Valkey is left out, its CRD has no field
@@ -321,7 +346,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.0`, platform
+the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.1`, platform
 `0.1.5`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.5` names the machines that answer for the load balancer addresses
