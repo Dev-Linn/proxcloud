@@ -409,6 +409,7 @@ func TestValidate(t *testing.T) {
 				b.Release = "0.9.0-dev"
 				// Each case states its own pending pins, and the build of the provider when it is about it.
 				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
+				b.Images.Clusterctl = strings.Split(b.Images.Clusterctl, "@")[0] + "@" + sha
 				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart} {
 					c.Digest = sha
 				}

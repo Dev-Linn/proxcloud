@@ -111,7 +111,7 @@ ADD --checksum=sha256:d50a44ee0db2f0368699d15ff011b9b5a61d9969483de1c4f6e4e60463
 # go-proxmox v0.12.0. The counts make a manifest that names its image otherwise fail the build instead of keeping the
 # upstream image unseen. `@pending` is the BOM's word for a build no tag has published yet: the manifest then keeps the
 # upstream image, and .github/workflows/clusterctl.yml publishes no image from such a Dockerfile.
-ENV CAPMOX_IMAGE=ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:9563d2c50598a045eec0f16e1e092db9215e6b8946cbbc801dd751abcd751b69
+ENV CAPMOX_IMAGE=ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:c349eb0ae048229e3b8cf3c4b52177274187be076d725f9a05f00841df4f37c2
 RUN set -eu; f=/out/opt/clusterctl/repository/infrastructure-proxmox/v0.9.2/infrastructure-components.yaml; \
     upstream='image: ghcr\.io/ionos-cloud/cluster-api-provider-proxmox:v0\.9\.2'; \
     test "$(grep -cE "^ +$upstream\$" "$f")" = 1; test "$(grep -cF ionos-cloud/cluster-api-provider-proxmox "$f")" = 1; \
@@ -153,5 +153,5 @@ ENTRYPOINT ["/usr/local/bin/clusterctl-init"]
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/mutex-solutions/proxcloud" \
       org.opencontainers.image.description="ProxCloud clusterctl: Cluster API providers of the platform BOM, installed from a baked local repository" \
-      org.opencontainers.image.version="v1.14.4-2" \
+      org.opencontainers.image.version="v1.14.4-3" \
       org.opencontainers.image.revision="$REVISION"

@@ -5382,9 +5382,9 @@ use`, so the delete fails and is retried forever; the VM is never stopped. Seen 
 
 **This release ships a provider that deletes machines there.** go-proxmox v0.12.0 reads both answers, and no CAPMOX
 release carries it yet (upstream pull request 978 moves the provider to it). So the BOM names the image the
-provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1`, CAPMOX v0.9.2 built from the
-upstream source of its release tag with the two commits of that pull request and nothing else of the provider
-changed (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
+provider runs, `images.capmox`: `ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2`, CAPMOX v0.9.2 built from the
+upstream source of its release tag with the two commits of that pull request and, from `-pc.2` on, the check before a
+delete that is described below (`deploy/capmox`, built, scanned, published and attested by `.github/workflows/capmox.yml`,
 [ci-release.md](ci-release.md)). The provider version stays v0.9.2 everywhere: in `capi.seed.infrastructure` and
 `capi.workload.infrastructure`, in the clusterctl inventory, and in what an upgrade compares.
 

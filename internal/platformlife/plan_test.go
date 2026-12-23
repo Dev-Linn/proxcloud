@@ -132,7 +132,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12, proxmox-csi 0.5.15 -> 0.5.17, cnpg 0.29.1 -> 0.29.2,
 // barman-cloud 0.8.1 -> 0.9.0, kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. Only
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. Their plan is
-// the release, the rows of the cluster and database charts, the nine rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every
+// the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the nine rows as class chart and workload/mariadb-operator, which this BOM adds (class added from every
 // kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
 // other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows but barman-cloud, which it does
 // not have (class added): the pair gate's sentence names what else the pair changes and the pins the other upgrade must
@@ -183,9 +183,9 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		case strings.HasPrefix(release, "0.12.") || strings.HasPrefix(release, "0.13.") || strings.HasPrefix(release, "0.14.0"):
 			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", "seed/capi", platformCluster}, early, []string{"workload/capi-tenant"}, stores, []string{"workload/platform", gateway, engine, sandbox})
 		case strings.HasPrefix(release, "0.16."):
-			// The Kubernetes pins are this build's: the release line, the tenant charts, the third-party charts, the platform's
-			// cluster chart, the services gateway and the component this BOM adds.
-			rows[release] = slices.Concat([]string{"/release", platform, "/tenantCharts.database", "seed/cert-manager", platformCluster}, thirdParty[1:], []string{gateway, engine})
+			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
+			// charts, the third-party charts, the platform's cluster chart, the services gateway and the component this BOM adds.
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database", "seed/cert-manager", platformCluster}, thirdParty[1:], []string{gateway, engine})
 		default:
 			// From 0.14.1 the platform chart is this build's: the pinned rows, the cluster chart, the plugin and the sandbox row.
 			rows[release] = slices.Concat(pins[:11], []string{platform}, pins[11:], []string{"seed/cert-manager", platformCluster}, early, stores, []string{gateway, engine, sandbox})
@@ -219,8 +219,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 					t.Errorf("%s: %s refused with %q, want %q", b.Release, row, c.Blocking, want)
 				}
 			}
-			if c.Name == "images.capmox" && (c.Class != ClassProviderImage || c.From != "" || c.To != cur.Images.CAPMOX || c.Stage != stageCluster || c.Blocking != "") {
-				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want provider image from no image at stage cluster", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking)
+			if c.Name == "images.capmox" && (c.Class != ClassProviderImage || c.From != b.Images.CAPMOX || c.To != cur.Images.CAPMOX || c.Stage != stageCluster || c.Blocking != "") {
+				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want provider image from %q at stage cluster", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking, b.Images.CAPMOX)
 			}
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
@@ -636,7 +636,7 @@ func TestClassifyRefuses(t *testing.T) {
 }
 
 // capmoxPin is an images.capmox as a release holds it: our build of the provider version every kept BOM names.
-const capmoxPin = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const capmoxPin = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // The images of the Cluster API providers move at the provider versions the platform runs: images.capmox (the run
 // sets it on the provider's Deployment) and images.clusterctl (the hook's image, which installs nothing at equal
@@ -674,8 +674,13 @@ func TestClassifyProviderImages(t *testing.T) {
 	// From one build to a later one: what the later one adds, and the way back to the one that runs.
 	pc1, pc2 := copyBOM(cur.BOM), copyBOM(cur.BOM)
 	pc1.Images.CAPMOX, pc2.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@sha256:1", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:2"
-	if got := capmoxSwapImpact(pc1, pc2); !strings.Contains(got, "It also deletes no VM that is not the machine's") || !strings.Contains(got, "manager="+pc1.Images.CAPMOX+". ") || strings.Contains(c.Impact, "It also deletes") {
+	if got := capmoxSwapImpact(pc1, pc2); !strings.Contains(got, "It also deletes no VM that is not the machine's") || !strings.Contains(got, "manager="+pc1.Images.CAPMOX+". ") {
 		t.Errorf("the impact from build 1 to build 2: %s", got)
+	}
+	upstream := copyBOM(cur.BOM)
+	upstream.Images.CAPMOX = ""
+	if got := capmoxSwapImpact(upstream, pc1); strings.Contains(got, "It also deletes") || !strings.Contains(c.Impact, "It also deletes") {
+		t.Errorf("only build 2 looks before it deletes: %s", got)
 	}
 	ref := refOf(old)
 	if _, up, err := move(installed(&ref), cur.SHA256); err != nil || !up.Allowed || up.Confirm != "upgrade lab to 0.9.0" || len(up.Blocking) != 0 {
