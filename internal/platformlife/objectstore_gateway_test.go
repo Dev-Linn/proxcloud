@@ -92,7 +92,7 @@ func TestStoreGatewayDeclarations(t *testing.T) {
 	}
 	// Pending like our other charts: until its tag has published it, in a -dev BOM alone.
 	b = withStoreGateway(t, embedded(t))
-	b.Components[len(b.Components)-1].Chart.Digest = pendingDigest
+	b.Release, b.Components[len(b.Components)-1].Chart.Digest = "0.17.0-dev", pendingDigest
 	if err := b.Validate(); err != nil {
 		t.Errorf("pending in %s: %v", b.Release, err)
 	}

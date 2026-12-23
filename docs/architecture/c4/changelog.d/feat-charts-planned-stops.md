@@ -11,7 +11,7 @@
   the portal reads from the successful sync that no connection keeps the old right.
 - `proxcloud-services-gateway` 0.3.3: a `preStop` sleep of 5 s and a grace period of 300 s for the HAProxy pods.
 - `proxcloud-sandbox` 0.2.7: a newer `sandbox-proxy` image. The publish job of that chart refuses an image without a digest.
-- The platform BOM names the four versions as `pending` until their tags publish them.
+- The platform BOM pins the four versions by digest.
 
 **Why:** a platform upgrade replaces these pods, and each replacement refused requests, cut transfers or, on a replicated
 MariaDB, lost writes that a client had been told were stored (#1179).
