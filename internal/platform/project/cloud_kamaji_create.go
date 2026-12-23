@@ -838,6 +838,14 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks 
 	if kamaji.ChartHasPlacement(ks.Config().ChartVersion) {
 		if perr := kamajiPlaceCreate(d, spec, func() (*kamajiCapacity, *httpx.HTTPError) {
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
+		}, func() (bool, error) {
+			bridge := ""
+			if d.Shared != nil {
+				bridge = d.Shared.Bridge
+			} else if bridge, _, _ = h.kamajiNetwork(ctx, proj, compute, spec.NetworkID); bridge == "" {
+				return false, nil // refused below
+			}
+			return h.kamajiOneNode(ctx, compute, bridge)
 		}); perr != nil {
 			return sec, perr
 		}

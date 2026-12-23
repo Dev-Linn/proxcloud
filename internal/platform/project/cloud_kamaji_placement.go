@@ -38,6 +38,11 @@ var errPVEUnavailable = httpx.NewError(http.StatusServiceUnavailable, http.Statu
 // errKamajiUnavailable: the management cluster could not be read for a placement.
 var errKamajiUnavailable = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "managed kubernetes is not available")
 
+// errKamajiSpread: a cluster asks for more workers while those it has cannot reach each other (kamajiOneNode).
+var errKamajiSpread = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. "+
+		"It cannot get more workers. Create a new cluster, or lower the node groups until one Proxmox node has all workers and try again when the others are gone.")
+
 // What a request to autoscale answers on a chart that has no autoscaler: the cluster's own, or the provider's.
 var (
 	errAutoscaleClusterChart = httpx.NewError(http.StatusConflict, http.StatusConflict,
@@ -56,6 +61,7 @@ type kamajiCapacity struct {
 	reserve    map[string]int64
 	overcommit float64
 	headroom   float64
+	only       string // the one node that gets new workers, "" for any (kamajiApplyPlacement)
 }
 
 // freeMem is each node's memory after what is taken on it (pve.CommittedMem), for the scale-down order.
@@ -173,7 +179,7 @@ func (c *kamajiCapacity) holdsTemplate(node string, vmid int) bool {
 func (c *kamajiCapacity) place(g kamaji.GroupPlacement, have map[string]int, add int) (out map[string]int, fit, withStorage, allowed int) {
 	nodes, templates := map[string]bool{}, kamaji.ImageTemplates(g.Image)
 	for _, node := range g.Nodes() {
-		if !c.storage[node].Active {
+		if !c.storage[node].Active || (c.only != "" && node != c.only) {
 			continue
 		}
 		withStorage++
@@ -192,11 +198,16 @@ func (c *kamajiCapacity) place(g kamaji.GroupPlacement, have map[string]int, add
 // the maximum of a group that autoscales, or workers that are made now.
 func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, add int, most bool) (map[string]int, *httpx.HTTPError) {
 	refuse := func(format string, args ...any) (map[string]int, *httpx.HTTPError) {
+		if c.only != "" {
+			format += " All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes."
+		}
 		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Node group %q: ", g.Name)+fmt.Sprintf(format, args...))
 	}
 	out, fit, withStorage, allowed := c.place(g, have, add)
 	size := fmt.Sprintf("(flavor %s: %d vCPU, %d MB, %d GiB disk)", g.Flavor, g.Cores, g.MemoryMiB, g.DiskGiB)
 	switch {
+	case allowed == 0 && c.only != "":
+		return refuse("the Proxmox node of the cluster's workers does not have this version's image or the cluster's storage. Contact the operator.")
 	case withStorage == 0:
 		return refuse("no node that holds this version's image has the cluster's storage. Contact the operator.")
 	case allowed == 0:
@@ -208,6 +219,28 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 		return refuse("only %d of %d new workers fit %s. Reduce the count, choose a smaller flavor, or contact the operator.", fit, add, size)
 	}
 	return out, nil
+}
+
+// pickOnly sets only to the first node, in the order PickNode ranks them, on which all groups fit at their most.
+func (c *kamajiCapacity) pickOnly(groups []kamaji.GroupPlacement) *httpx.HTTPError {
+	free := c.freeMem()
+	rank := func(a, b pve.Node) int {
+		return cmp.Or(cmp.Compare(free[b.Node]-c.reserve[b.Node], free[a.Node]-c.reserve[a.Node]), cmp.Compare(a.Node, b.Node))
+	}
+	for _, n := range slices.SortedFunc(slices.Values(c.nodes), rank) {
+		try := *c
+		try.only, try.vms, try.storage = n.Node, slices.Clip(c.vms), maps.Clone(c.storage)
+		if !slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool {
+			_, fit, _, _ := try.place(g, nil, g.Most())
+			return fit < g.Most()
+		}) {
+			c.only = n.Node
+			return nil
+		}
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict,
+		"The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. "+
+			"A group that autoscales counts at its maximum. Ask for fewer or smaller workers, choose a network that connects the nodes, or contact the operator.")
 }
 
 // kamajiTakeHeld puts up to add more replicas next to have where the group holds room already (held, which the snapshot
@@ -291,11 +324,16 @@ func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kam
 // A maximum is held on the nodes: the snapshot counts every group's shares as used (kamajiPendingWorkers), this
 // cluster's too, so a group keeps the shares it holds and only what it asks for on top is placed. What does not fit is
 // refused, and so is a request that needs a place while Proxmox cannot be read.
-func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64, live kamajiLive) error {
+//
+// oneNode says whether the cluster's network ends at the Proxmox node (kamajiOneNode; nil: it does not). It is asked when
+// the request wants more (kamajiMore). New workers and shares then go to the node that has the cluster's, or at a create to
+// one that takes them all. A cluster on several nodes gets no more. The rest, a larger flavor too, is as usual.
+func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64, live kamajiLive, oneNode func() (bool, error)) error {
 	next := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})
 	if len(next) != len(rendered) {
 		return fmt.Errorf("kamaji: %d node groups rendered, %d read back", len(rendered), len(next))
 	}
+	asked := slices.Clone(next) // before kamajiTemporaryCounts
 	scales := func(g kamaji.GroupPlacement) bool { return g.Autoscale }
 	var running, most map[string]map[string]int
 	if live != nil && (slices.ContainsFunc(prev, scales) || slices.ContainsFunc(next, scales)) {
@@ -313,8 +351,15 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	// ponytail: until the edit is written the snapshot counts the old room next to the new one, so such an edit can be
 	// refused where it would just fit, and the machines that run are not checked at their new size, as in a fixed group.
 	grown := map[string]bool{}
+	more, named := kamajiMore(prev, asked, running)
+	home, spread := "", false // the node with a worker or a share of the cluster, and whether there are more of them
 	prev = slices.Clone(prev)
 	for i, p := range prev {
+		for node, n := range kamajiHeld(p, most[p.Name]) {
+			if n > 0 {
+				home, spread = node, spread || (home != "" && home != node)
+			}
+		}
 		if j := slices.IndexFunc(next, func(g kamaji.GroupPlacement) bool { return g.Name == p.Name }); j >= 0 {
 			prev[i].PlacementMax = kamajiHeld(p, most[p.Name])
 			if g := next[j]; g.Cores > p.Cores || g.MemoryMiB > p.MemoryMiB || g.DiskGiB > p.DiskGiB {
@@ -330,6 +375,26 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 		prev = kamajiLiveBaseline(prev, next, running, grown)
 	}
 	// The minimum of every group first, then the maxima on what is left of the same snapshot.
+	if oneNode != nil && (more || (named && !spread)) {
+		read := snapshot
+		switch one, err := oneNode(); {
+		case err != nil:
+			return errPVEUnavailable.WithCause(err)
+		case one && spread:
+			return errKamajiSpread
+		case one:
+			snapshot = func() (*kamajiCapacity, *httpx.HTTPError) {
+				snap, herr := read()
+				if herr != nil {
+					return nil, herr
+				}
+				if snap.only = home; home == "" {
+					herr = snap.pickOnly(next)
+				}
+				return snap, herr
+			}
+		}
+	}
 	snapshot = sync.OnceValues(snapshot)
 	for _, g := range next {
 		if grown[g.Name] && running != nil && (g.Autoscale || slices.ContainsFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name && p.Autoscale })) {
@@ -365,6 +430,42 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 		}
 	}
 	return nil
+}
+
+// kamajiMore says whether next asks for more workers, one more group or a higher maximum than prev, and whether it has a
+// name that prev has not. The API knows a group by its name only: a new name that asks for no more than a group that is
+// gone from next is that group renamed, and its workers are made again.
+func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[string]int) (more, named bool) {
+	in := func(groups []kamaji.GroupPlacement, name string) bool {
+		return slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool { return g.Name == name })
+	}
+	limit := func(g kamaji.GroupPlacement) int { // what is configured, without the shares that wait for workers to leave
+		if g.Autoscale {
+			return g.Max
+		}
+		return g.Count
+	}
+	left := slices.Clone(prev)
+	for _, g := range next {
+		added, best := !in(prev, g.Name), -1
+		for i, p := range left {
+			has := p.Count
+			if p.Autoscale {
+				_, runs := kamajiKept(p, running[p.Name])
+				has = max(has, runs)
+			}
+			if (p.Name == g.Name || (added && !in(next, p.Name))) && g.Count <= has && limit(g) <= limit(p) &&
+				(best < 0 || limit(p) < limit(left[best])) { // the smallest that will do, so the order of next does not matter
+				best = i
+			}
+		}
+		if named = named || added; best < 0 {
+			more = true
+		} else {
+			left = slices.Delete(left, best, best+1)
+		}
+	}
+	return more, named
 }
 
 // kamajiPlaceUnbuilt refuses the larger flavor of g where a machine its MachineDeployments ask for is not Ready and does
@@ -526,15 +627,33 @@ func kamajiAddresses(groups []kamaji.GroupPlacement, running, most map[string]ma
 
 // kamajiPlaceCreate places the node groups of a cluster about to be made and writes each decision into the spec,
 // from where BuildValues renders it.
-func kamajiPlaceCreate(d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec, snapshot func() (*kamajiCapacity, *httpx.HTTPError)) error {
+func kamajiPlaceCreate(d kamaji.ClusterDefaults, spec *kamaji.ClusterSpec, snapshot func() (*kamajiCapacity, *httpx.HTTPError), oneNode func() (bool, error)) error {
 	rendered := kamaji.NodeGroupValues(d, spec.Version, spec.NodeGroups)
-	if err := kamajiApplyPlacement(nil, rendered, snapshot, nil, nil, nil); err != nil {
+	if err := kamajiApplyPlacement(nil, rendered, snapshot, nil, nil, nil, oneNode); err != nil {
 		return err
 	}
 	for i, g := range kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered}) {
 		spec.NodeGroups[i].Placement, spec.NodeGroups[i].PlacementMax = g.Placement, g.PlacementMax
 	}
 	return nil
+}
+
+// kamajiOneNode reports whether the VMs on bridge reach only those on their own Proxmox node: it is a vnet of a simple
+// zone, which is a separate bridge on every node, on a site with more than one.
+func (h *Handler) kamajiOneNode(ctx context.Context, compute *externalservice.ExternalService, bridge string) (bool, error) {
+	ps, err := h.pveFor(compute)
+	if err != nil {
+		return false, err
+	}
+	nodes, err := ps.C.Nodes(ctx)
+	if err != nil || len(nodes) == 1 {
+		return false, err
+	}
+	zone, vnet, err := ps.SDNZoneOf(ctx, bridge)
+	if err == nil && vnet && zone == "" {
+		err = fmt.Errorf("proxmox does not list the zone of vnet %s", bridge)
+	}
+	return zone == "simple", err
 }
 
 // kamajiSnapshot reads the compute provider for a placement: nodes, VMs, the state of storage on each node, the
@@ -774,6 +893,8 @@ type kamajiPlacer struct {
 	unready func() map[string]map[string]int
 	// snapshot reads the compute provider for the storage the cluster's worker disks go to.
 	snapshot func(storage string) (*kamajiCapacity, *httpx.HTTPError)
+	// oneNode is kamajiOneNode for the bridge of the cluster's network; nil: no.
+	oneNode func(bridge string) (bool, error)
 	// freeMem is each node's free memory, for the scale-down order; nil when it could not be read.
 	freeMem func() map[string]int64
 	// live is kamaji.Service.LiveReplicas, read when a group autoscales.
@@ -802,7 +923,11 @@ func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, va
 	storage := digAnyStr(values, "proxmox", "storage")
 	groups := map[string]any{"nodeGroups": rendered}
 	asked := kamaji.GroupPlacements(groups)
-	if err := kamajiApplyPlacement(prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return p.snapshot(storage) }, p.unready(), p.freeMem, p.live); err != nil {
+	var oneNode func() (bool, error)
+	if p.oneNode != nil {
+		oneNode = func() (bool, error) { return p.oneNode(digAnyStr(values, "proxmox", "network", "bridge")) }
+	}
+	if err := kamajiApplyPlacement(prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return p.snapshot(storage) }, p.unready(), p.freeMem, p.live, oneNode); err != nil {
 		return err
 	}
 	held, total, more := 0, 0, false
@@ -848,6 +973,7 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 		snapshot: func(storage string) (*kamajiCapacity, *httpx.HTTPError) {
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
 		},
+		oneNode: func(bridge string) (bool, error) { return h.kamajiOneNode(ctx, compute, bridge) },
 		// Best effort: a scale-down must work while Proxmox does not answer.
 		freeMem: func() map[string]int64 {
 			ps, err := h.pveFor(compute)

@@ -521,7 +521,7 @@ func TestKamajiPlaceCreate(t *testing.T) {
 		return func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(mem...), nil }
 	}
 	s := spec(3, 1)
-	if err := kamajiPlaceCreate(d, s, site(64, 20)); err != nil {
+	if err := kamajiPlaceCreate(d, s, site(64, 20), nil); err != nil {
 		t.Fatal(err)
 	}
 	// pve2 has room for two 8 GiB workers: one of each group; the rest of "workers" goes to pve1.
@@ -534,7 +534,7 @@ func TestKamajiPlaceCreate(t *testing.T) {
 		t.Errorf("rendered placement %v", g.Placement)
 	}
 	s = spec(9)
-	if err := kamajiPlaceCreate(d, s, site(20, 20)); err == nil || s.NodeGroups[0].Placement != nil {
+	if err := kamajiPlaceCreate(d, s, site(20, 20), nil); err == nil || s.NodeGroups[0].Placement != nil {
 		t.Errorf("nine workers on room for four: err %v, placement %v", err, s.NodeGroups[0].Placement)
 	}
 }
@@ -871,7 +871,7 @@ func TestKamajiPlaceCreateAutoscale(t *testing.T) {
 	s := &kamaji.ClusterSpec{Version: "1.35.10", NodeGroups: []kamaji.NodeGroup{
 		{Name: "workers", FlavorID: "small", Autoscale: true, Min: 1, Max: 4, Cores: 2, MemoryMiB: 8192},
 		{Name: "batch", FlavorID: "small", Count: 1, Cores: 2, MemoryMiB: 8192}}}
-	if err := kamajiPlaceCreate(d, s, func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 4), nil }); err != nil {
+	if err := kamajiPlaceCreate(d, s, func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 4), nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if g := s.NodeGroups[0]; g.Placement["pve1"] != 1 || g.PlacementMax["pve1"] != 4 || g.PlacementMax["pve2"] != 0 {
@@ -982,7 +982,7 @@ func TestKamajiMaximumIsHeld(t *testing.T) {
 			pending, _ := kamajiPendingWorkers([]kamaji.ClusterValues{first}, c.vms, "az1", "local-zfs")
 			c.vms = append(c.vms, pending...)
 			return c, nil
-		})
+		}, nil)
 	}
 	// 33 GiB: three workers of the first cluster, of which none exists, and one more.
 	if err := create(1, placeSite(33)); err != nil {

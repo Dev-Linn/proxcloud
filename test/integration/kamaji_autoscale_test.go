@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -76,8 +77,10 @@ type scaleRig struct {
 	usedGiB int64
 	onVMs   func()
 	nodes   atomic.Bool
-	// pve2 adds a second node with room and the node image 9201.
-	pve2 bool
+	// pve2 adds a second node with room and the node image 9201, pve3 a third with 9202.
+	pve2, pve3 bool
+	// zone is the type of the zone of the network v1, evpn when empty; "unreadable": Proxmox answers 500 for the zones.
+	zone string
 }
 
 func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
@@ -88,7 +91,7 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 		path := strings.TrimPrefix(req.URL.Path, "/api2/json")
 		data := map[string]string{
 			"/cluster/sdn/vnets":            `[{"vnet":"v1","zone":"pc"}]`,
-			"/cluster/sdn/zones":            `[{"zone":"pc","type":"evpn"}]`,
+			"/cluster/sdn/zones":            fmt.Sprintf(`[{"zone":"pc","type":%q}]`, cmp.Or(r.zone, "evpn")),
 			"/cluster/sdn/vnets/v1/subnets": `[{"cidr":"10.100.0.0/24","gateway":"10.100.0.1"}]`,
 			"/cluster/replication":          `[]`,
 			"/storage":                      `[{"storage":"local","type":"dir","content":"iso,import"},{"storage":"nvme-u2","type":"zfspool","content":"images"}]`,
@@ -102,12 +105,13 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 			"/cluster/status":              `[{"type":"node","name":"pve1","online":1}]`,
 			"/nodes":                       fmt.Sprintf(`[{"node":"pve1","status":"online","maxcpu":64,"maxmem":274877906944,"mem":%d}]`, r.usedGiB<<30),
 		}
-		if r.pve2 {
+		for i, there := range []bool{r.pve2, r.pve3} {
+			node := fmt.Sprintf("pve%d", i+2)
 			more := map[string]string{
-				"/nodes": `,{"node":"pve2","status":"online","maxcpu":64,"maxmem":274877906944}]`,
-				"/cluster/resources": `,{"type":"storage","storage":"local","node":"pve2","status":"available","maxdisk":1099511627776},
-					{"type":"storage","storage":"nvme-u2","node":"pve2","status":"available","maxdisk":10995116277760},{"type":"qemu","template":1,"vmid":9201,"node":"pve2"}]`}
-			if s := more[path]; s != "" {
+				"/nodes": fmt.Sprintf(`,{"node":%q,"status":"online","maxcpu":64,"maxmem":274877906944}]`, node),
+				"/cluster/resources": fmt.Sprintf(`,{"type":"storage","storage":"local","node":%[1]q,"status":"available","maxdisk":1099511627776},
+					{"type":"storage","storage":"nvme-u2","node":%[1]q,"status":"available","maxdisk":10995116277760},{"type":"qemu","template":1,"vmid":%[2]d,"node":%[1]q}]`, node, 9201+i)}
+			if s := more[path]; there && s != "" {
 				data[path] = strings.TrimSuffix(data[path], "]") + s
 			}
 		}
@@ -118,6 +122,8 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 			f()
 		}
 		switch body, ok := data[path]; {
+		case r.zone == "unreadable" && path == "/cluster/sdn/zones":
+			http.Error(w, "the cluster is not ready", http.StatusInternalServerError)
 		case req.Method == http.MethodGet && ok:
 			fmt.Fprintf(w, `{"data":%s}`, body)
 		case req.Method == http.MethodPost && strings.HasPrefix(path, "/access/users/capmox@pve/token/"):
