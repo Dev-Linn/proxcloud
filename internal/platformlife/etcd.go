@@ -715,7 +715,7 @@ func (s *etcdStore) write(ctx context.Context, a appOf) error {
 func onlyDataStoreLeft(app map[string]any) bool {
 	resources, _ := dig(app, "status", "resources").([]any)
 	return onlyPruneLeft(app) && !slices.ContainsFunc(resources, func(r any) bool {
-		return dig(r, "status") != "Synced" && (dig(r, "kind") != "DataStore" || dig(r, "name") != defaultDatastore)
+		return dig(r, "status") != "Synced" && dig(r, "hook") != true && (dig(r, "kind") != "DataStore" || dig(r, "name") != defaultDatastore)
 	})
 }
 

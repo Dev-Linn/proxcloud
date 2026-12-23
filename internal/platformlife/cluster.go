@@ -338,7 +338,8 @@ func lastSyncIsCurrent(app map[string]any) bool {
 // "need to prune extra resources only but automated prune is disabled"), so a sync result of the new source never
 // comes, and none is needed: every object the chart renders is on the cluster as rendered. Read from ArgoCD's
 // controller source, not seen on a lab. A comparison that failed (Unknown: the chart did not render, for example) says
-// nothing: ArgoCD then lists every live object as one to prune, under the source it could not render.
+// nothing: ArgoCD then lists every live object as one to prune, under the source it could not render. The objects a hook
+// left on the cluster are in the list without a status, and ArgoCD does not count them for its own (seen on a lab).
 func onlyPruneLeft(app map[string]any) bool {
 	source := dig(app, "spec", "source")
 	resources, _ := dig(app, "status", "resources").([]any)
@@ -349,7 +350,7 @@ func onlyPruneLeft(app map[string]any) bool {
 		return false
 	}
 	for _, r := range resources {
-		if m, _ := r.(map[string]any); str(m, "status") != "Synced" && m["requiresPruning"] != true {
+		if m, _ := r.(map[string]any); str(m, "status") != "Synced" && m["requiresPruning"] != true && m["hook"] != true {
 			return false
 		}
 	}

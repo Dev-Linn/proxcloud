@@ -211,13 +211,18 @@ func (w *etcdWorld) applied(app map[string]any) {
 			endpoints = append(endpoints, etcdClient(etcdNS, i))
 		}
 		f.objs[dataStore] = map[string]any{"metadata": map[string]any{"name": "default"}, "spec": map[string]any{"endpoints": endpoints}}
-		app["status"].(map[string]any)["resources"] = []any{map[string]any{"kind": "StatefulSet", "name": "kamaji-etcd", "status": "Synced"}, map[string]any{"kind": "DataStore", "name": "default", "status": "Synced"}}
+		app["status"].(map[string]any)["resources"] = []any{map[string]any{"kind": "StatefulSet", "name": "kamaji-etcd", "status": "Synced"}, map[string]any{"kind": "DataStore", "name": "default", "status": "Synced"}, hook("ConfigMap", "kamaji-etcd-csr"), hook("ServiceAccount", "kamaji-etcd")}
 	} else { // left out and not pruned
 		st := app["status"].(map[string]any)
 		st["sync"].(map[string]any)["status"] = "OutOfSync"
 		st["resources"] = []any{map[string]any{"kind": "StatefulSet", "name": "kamaji-etcd", "status": "Synced"},
-			map[string]any{"kind": "DataStore", "name": "default", "status": "OutOfSync", "requiresPruning": true}}
+			map[string]any{"kind": "DataStore", "name": "default", "status": "OutOfSync", "requiresPruning": true}, hook("ConfigMap", "kamaji-etcd-csr"), hook("ServiceAccount", "kamaji-etcd")}
 	}
+}
+
+// hook is what ArgoCD lists for an object that a hook of the chart left on the cluster: no status.
+func hook(kind, name string) map[string]any {
+	return map[string]any{"kind": kind, "name": name, "hook": true, "requiresPruning": true}
 }
 
 func number(v any) float64 {
