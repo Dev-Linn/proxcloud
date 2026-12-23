@@ -7,6 +7,164 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0-rc.1] - 2026-12-24
+
+The first release candidate of 0.17.0, published as a prerelease and never as `latest`. It is not the release: `v0.16.1`
+stays the current stable release, and the app chart, the installer's ProxCloud pin and the Compose default still name
+it. The candidate is the first pull request into the release branch `release/v0.17`, cut from `main` at `f664a70b`. Its
+entries are the fragments of `docs/changelog.d/` (a candidate keeps them, and the release pull request of 0.17.0 joins
+them). In short: a platform upgrade that keeps customer APIs and databases running (three members of etcd, API servers
+that leave the load balancer before they stop, databases that do not restart), high availability for existing clusters
+and databases, node groups that grow and shrink, block volumes for Kubernetes clusters, tax settings that take
+effect, and an update check that is on by default. `docs/releases/v0.17.0-rc.1.md` has the upgrade steps, what stops
+meanwhile and the known issues. Not for a production site.
+
+### Upgrade notes
+
+- **The platform moves to this BOM from 0.16.0-rc.1, 0.16.0 or 0.16.1 only.** An older one moves to 0.16.1 first, by the
+  route in `docs/managed-services.md`, "Upgrade to Kubernetes 1.36.8". No machine is replaced and no load balancer
+  address moves.
+- **The platform upgrade is refused until each control plane machine has 6 GiB of memory** (#1179; the presets gave
+  4 GiB). Upgrade the portal first, then change the machines in one apply on the installed release, at a quiet hour. On
+  test sites that apply cut connections to customer APIs and databases for 3 to 12 seconds, and webhooks and the metrics
+  API for 20 to 63.
+- **It also makes room for three members of etcd**: 32 GiB on the boot store of each Proxmox node of the group `kamaji`,
+  and memory for its control planes, the largest one twice, and 768 MiB. Machines for high availability come before the
+  upgrade. A site without the room can keep one member (`etcdMembers: 1`), and every customer API then stops. That is
+  refused while a customer cluster has several control planes: check first, and let nobody turn on high availability
+  until the upgrade is finished.
+- **Look at the processor use of the `kamaji` machines first.** Where they were short of it the upgrade took 23 to 45
+  minutes in place of 15, and APIs with one replica failed or waited for up to 40 seconds, once, in three of
+  thirteen upgrades. The plan does not check it.
+- **Network changes can be paused after the portal upgrade** (`409`, #1167): while a node has a leg on the platform
+  bridge that was added by hand, or edits in Proxmox that nobody applied. Run the node leg command, or apply or revert
+  the edits, before. A file `interfaces.d/pc-tenant-leg` written by hand also needs the command.
+- **Set `config.region` on a provider with several regions** (#1148), after the query in the fragment
+  `provider-region.md`.
+- **The tax settings of a billing profile take effect** (#891). A profile with **Disable automatic tax calculation** on
+  is charged no tax, or its pinned rule only, from the next bill, deposit or order on. An unpaid order keeps the tax it
+  was made with, and its payment takes the tax of now: before the portal upgrade ask such a customer not to pay it, and
+  after the upgrade make it again, before it is paid. Tax rates that cannot be read stop billing.
+- **The portal asks for the newest version once a day**, by default, which lets the project count installations
+  (`docs/update-check.md`). The switch in System → Platform stops it, or `UPDATE_CHECK=off` in `.env`, set before the
+  upgrade or followed by `docker compose up -d api`. Signed-in customers see the installed version, unless you turn that
+  off.
+- **Answers that change:** a server power action answers when Proxmox accepts the task (#1044); `cost-info` leaves out
+  what it cannot read (#1134); the price preview can answer an error; `UPGRADE` and `SET_PARAMETERS` of a database can
+  answer `409` right after another change; a new PostgreSQL 14 database is refused; a save of an installation without
+  `spec.objectStore` no longer keeps the block; an organization with single sign-on or a domain claim cannot be deleted.
+- **`database-cluster` 0.6.2** reaches an existing database with `bump-chart`, not with the platform upgrade. A write to
+  a PostgreSQL or FerretDB database with three instances waits for a replica, 4.2 to 7.8 ms at the median in a test in
+  place of 2.0 to 4.1. MariaDB with several instances takes no restart, resize, upgrade or parameters before it has this
+  chart, and its `app` user loses `READ ONLY ADMIN`. Revoke that right (on 10.6 also `SUPER`) from users that a customer
+  gave all global rights, or their writes can be lost in a switchover. The update replaces the HAProxy pods of every
+  MariaDB, which closes its connections.
+- **The portal's own database restarts once** on a Helm install, on PostgreSQL 18.7 on Debian 13.
+- **With the installer** run `make install` of this release before a customer turns autoscaling on. A services cluster
+  it built keeps its one member of etcd, whose certificates end one year after the install.
+- **Do not start a portal of 0.16 on an upgraded platform.** Its apply puts older versions back and restarts every
+  customer database before it stops at etcd.
+
+### Added
+
+- **Three members of etcd for the customer clusters** (#1179), grown by the upgrade after a checked snapshot and
+  defragmented on Sundays, and `status.etcd` of an installation.
+- **What customers notice of an upgrade**, for each service, in step 4 and as `upgrade.effects` of the plan, with the
+  clusters and databases that have one replica.
+- **High availability for an existing cluster** (`SET_HA`), and several instances of a database on a small site
+  (`config.database.scheduling.antiAffinity`).
+- **Node autoscaling** for the node groups of customer clusters and for the groups `system`, `kamaji`, `dbaas` and
+  sandbox of the platform. Off until somebody turns it on.
+- **Block volumes and a default StorageClass for every new cluster** where the gateway listener is on (#1163). The first
+  install asks for it, and a site that runs turns it on in two steps. Existing clusters get them one by one, and one on
+  a chart before 0.1.7 needs its platform update first, which can replace workers.
+- **The node leg command** (#1167), the operator console's line for a newer version, the version in both consoles, the
+  project dashboard's amount due with tax (#1131), and a Check row for volumes in the way of the object stores (#1103).
+- **Admin API: delete of a project and of an organization** (#1046), and the customer API as an OpenAPI 3.1 document at
+  `/openapi.json` (#1045).
+- **The MariaDB operator as an optional component of the platform** (`spec.databases.engines`, API only). Databases of
+  the engine are not offered by it yet.
+
+### Changed
+
+- **The platform BOM's release is `0.17.0-rc.1`** (`deploy/platform/platform-bom.yaml`). Against `0.16.1` it moves
+  cert-manager to v1.21.4, Cilium to 1.19.12, the Proxmox storage driver to 0.5.17, CloudNativePG to 0.29.2, Kamaji and
+  its CRDs to 26.12.4-edge, `kamaji-etcd` to 0.19.0 with etcd v3.6.18, `proxmox-kamaji-cluster` to 0.2.1,
+  `database-cluster` to 0.6.2, `proxcloud-platform` to 0.1.5, `proxcloud-services-gateway` to 0.3.3, `proxcloud-sandbox`
+  to 0.2.7, `images.capmox` to `v0.9.2-pc.2` and `images.clusterctl` to `v1.14.4-3`. Kubernetes stays at 1.36.8 and
+  `barman-cloud` at 0.8.1. The build carries the 47 BOMs from `0.8.0` to `0.16.1`.
+- **New platforms get a control plane of 6 GiB**, and the Homelab preset a `dbaas` machine of 4 cores and 8 GiB.
+- **Databases with several instances switch over to a replica** at a planned restart: no writes for 4 to 9 seconds in
+  tests, up to 14 with backups. The platform's store takes the backups of FerretDB and MariaDB too, and a restore checks
+  its source for every engine.
+- **New managed PostgreSQL databases run on Debian 13 images.** Existing ones stay on theirs.
+- **Placement and quota count what is decided** and not built yet: workers of every cluster, servers in the queue, and
+  the maximum of a group that autoscales.
+- **Twenty-three dependency updates** (2026-12-23) in the Go modules, both consoles and one action.
+- **A candidate moves nothing a final moves.** The app chart, the installer's pin and `DEFAULT_VERSION` stay on
+  `v0.16.1`; `PortalVersion` stays `0.17.0-dev` and the catalog serial floor `20261216020216`.
+
+### Fixed
+
+- **Platform runs:** the Kamaji controller no longer restarts in a loop (#1094); a resize ends when the machines are
+  replaced (#1198); a machine that never joined is named, for a node group with the command that replaces it; an upgrade
+  that its first stage refused does not count as started; an old record can no longer put the platform back; a new
+  machine disturbs the load balancer addresses less (#1202); Remove deletes the tokens it made (#1041).
+- **Kubernetes:** a cluster's first load balancer no longer ends the API (#1195); API servers get kubeadm's time to
+  start; `kubectl logs`, webhooks and metrics come back after an address moved (#1204); a cluster in a `simple` zone
+  stays on one Proxmox node (#1215); a machine's delete can no longer destroy another VM.
+- **Databases:** on `database-cluster` 0.6.2 no confirmed write of a PostgreSQL or FerretDB database with three
+  instances on three machines is lost when the primary's machine fails while both replicas follow it (#1200); a planned
+  restart no longer takes over three minutes (#1168); a replicated MariaDB no longer loses writes in a switchover, from
+  that chart on.
+- **Object storage:** the gateway takes the default uploads of current AWS clients (#1166); a setting that no run built
+  can be taken back (#1104).
+- **Networks:** a customer's network change no longer cuts clusters and databases off the platform, or activates
+  somebody's unfinished edit in Proxmox (#1167); the installer works around gateway MAC changes in `simple` zones
+  (#1125).
+- **Billing:** the tax settings of a customer are used everywhere, a bill keeps the tax it was issued with, and saving a
+  tax rate keeps its window and levels (#891); snapshots and protection are billed up to their last started hour
+  (#1126); issued invoices round before tax (#1153); a charge without conversion details stays pending (#1071).
+- **Servers, sandboxes and consoles:** several servers created at once no longer end in `ERROR` (#1135); a sandbox that fits no machine answers `409` at once (#1042); server backups are
+  offered only where the store takes them (#1123); the API is back sooner after an upgrade (#1179); the links and the
+  logo of the consoles.
+
+### Security
+
+- **etcd v3.6.18** fixes two faults in the permission check that keeps the customers' data apart (CVE-2026-73499 and
+  etcd #22867), and each apply issues the certificates of that etcd again.
+- **The Proxmox storage driver** no longer formats a disk that is not ready yet.
+- **`es-toolkit` 1.54.0** (CVE-2026-144776) in both consoles and **`axios` 1.21.1** (CVE-2026-139876) in the template
+  `mcp-gateway`.
+- **Kamaji no longer reports to its vendor.**
+
+### Verified on test sites
+
+- On builds of `main` before the candidate: twenty-two platform upgrades from 0.16.1 to the end under about 40 streams of
+  requests and writes. No machine was replaced. Of about 4,800,000 records and 70,000 objects that were compared
+  afterwards none was missing or changed. Where the `kamaji` machines had processor time to spare, no new request to a
+  customer API and no database write failed. Where they were short of it, no database write failed, APIs with one
+  replica had the gap named above, and a few requests to one cluster with three failed for 17 seconds.
+- One fresh install with the highly available layout, one Remove with its stores, power cuts of a machine of each kind,
+  `SET_HA` under load and one run of a customer's autoscaling node group. The figures are in
+  `docs/managed-services.md`, "What stops, and for how long" and "When a machine or a Proxmox node stops".
+
+### Not verified
+
+- Anything of the candidate's own commit, its images and its tag's workflows, when these notes were written.
+- On a site: whether the start times of cluster chart 0.2.1 are enough on a machine without free cores, sandboxes and functions during an upgrade, autoscaling
+  of the platform's own groups, the first change of machines after the upgrade, the replacement of three control plane
+  machines and of a machine that never joined, server power actions, backups for an older FerretDB, MariaDB or MySQL
+  database, and the route from a platform older than 0.16.0. The tax settings ran against a fake payment gateway.
+
+### Known issues
+
+- All control plane machines of the platform are on one Proxmox node (#1225), and each object store is one pod.
+- A PostgreSQL or FerretDB database can lose its last confirmed writes in a failover with two instances, with three on a
+  chart before 0.6.2, and when the primary and the replica that had the write stop together, as on one machine.
+- An unpaid bill from before the upgrade follows an edit of its tax rate (#1235): end the rate and add a new one.
+- `docs/releases/v0.17.0-rc.1.md` lists the others.
+
 ## [0.16.1] - 2026-12-22
 
 The first patch of `v0.16`, on `release/v0.16`, without a release candidate. Managed object storage can be enabled on a

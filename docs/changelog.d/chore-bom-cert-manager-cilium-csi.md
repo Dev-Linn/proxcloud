@@ -8,7 +8,7 @@
   and checks the network policies on the cluster
   ([commands](docs/managed-services.md#a-cilium-move)).
   On `kamaji` machines short of processor time new requests to customer APIs with one
-  replica failed or waited for 24 to 31 seconds, once ([figures](docs/managed-services.md#what-stops-and-for-how-long)).
+  replica failed or waited for up to 40 seconds, once ([figures](docs/managed-services.md#what-stops-and-for-how-long)).
 - **Volumes stay mounted** while the Proxmox CSI driver is replaced. For that moment no volume is created, attached,
   detached, resized or deleted.
 
