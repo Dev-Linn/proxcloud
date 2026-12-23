@@ -70,7 +70,7 @@ func foreignRules() []FirewallRule {
 		{Type: "forward", Action: "DROP", Source: "10.120.0.0/16", Dest: "10.88.0.0/24,10.110.0.0/24", Enable: 1, Comment: other},
 		{Type: "forward", Action: "ACCEPT", Proto: "tcp", Source: "10.110.0.0/24", Dest: "10.88.0.41", DPort: "9000", Enable: 1, Comment: other},
 		{Type: "forward", Action: "DROP", Source: "10.110.0.0/24", Dest: "10.120.0.0/16,10.88.0.0/24", Enable: 1, Comment: other},
-		{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Source: "10.200.101.0/24", Enable: 1, Comment: "ops ssh"},
+		{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Source: "10.20.1.0/24", Enable: 1, Comment: "ops ssh"},
 	}
 }
 
@@ -189,7 +189,7 @@ func TestSandboxLayersOnTheDrillsPackets(t *testing.T) {
 		{out("tenant pool, any port", "10.121.44.7", "udp", 53), "drop", "drop"},
 		{out("MetalLB, free address", "10.90.0.100", "tcp", 443), "drop", "pass"},
 		{out("MetalLB, sandbox-proxy", "10.90.0.140", "tcp", 443), "drop", "pass"},
-		{out("management host outside the node networks", "10.200.101.211", "tcp", 22), "drop", "pass"},
+		{out("management host outside the node networks", "10.20.1.211", "tcp", 22), "drop", "pass"},
 		{out("old services cluster API", "10.89.0.200", "tcp", 6443), "drop", "pass"},
 		{out("old services cluster kubelet", "10.89.0.201", "tcp", 10250), "drop", "pass"},
 		{out("another stack's sandbox control plane", "10.89.0.214", "tcp", 6443), "drop", "pass"},

@@ -22,7 +22,7 @@ func TestServicesGatewayNamespaces(t *testing.T) {
 	if out, err := render("default"); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("the disabled gateway rendered resources: %v\n%s", err, out)
 	}
-	args := []string{"--set", "enabled=true", "--set-string", "address=192.0.2.10,tlsSecretName=edge-tls,s3.hostname=s3.example.invalid,s3.adminSources={192.168.33.0/24}",
+	args := []string{"--set", "enabled=true", "--set-string", "address=192.0.2.10,tlsSecretName=edge-tls,s3.hostname=s3.example.invalid,s3.adminSources={192.168.50.0/24}",
 		"--set-string", "image=registry.invalid/library/haproxy@sha256:" + strings.Repeat("a", 64)}
 	// A gateway and the paired stores cannot own one another's namespaces.
 	// Keep the backend service and port fixed and never infer either store
@@ -85,7 +85,7 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 	}
 	image := "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
 	preview := []string{"--set-string", "image=" + image + ",address=192.0.2.10,tlsSecretName=edge.tls," +
-		"s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.33.0/24}"}
+		"s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.50.0/24}"}
 	// What the preview returns renders nothing until activation sets enabled.
 	if out, err := exec.Command(helm, append([]string{"template", "platform-edge", chart, "--namespace", "platform-edge"}, preview...)...).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("preview values alone rendered resources: %v\n%s", err, out)
@@ -106,7 +106,7 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 	}
 	// The pinned default image is used when the preview's image is not overridden.
 	out, err = exec.Command(helm, "template", "platform-edge", chart, "--namespace", "platform-edge", "--set", "enabled=true",
-		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.33.0/24}").CombinedOutput()
+		"--set-string", "address=192.0.2.10,tlsSecretName=edge.tls,s3.hostname=s3.example.invalid,s3.tenantNamespace=store-green,s3.internalNamespace=store-blue,s3.adminSources={192.168.50.0/24}").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), values.Image) {
 		t.Fatalf("pinned default image not rendered: %v\n%s", err, out)
 	}

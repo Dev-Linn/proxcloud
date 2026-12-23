@@ -195,7 +195,7 @@ func TestFunctionsAreSharedOnly(t *testing.T) {
 		sb      *SandboxSpec
 		refused bool
 	}{
-		"separate with functions": {withFunctions(separateSandbox(), "https://192.168.33.10:8443"), true},
+		"separate with functions": {withFunctions(separateSandbox(), "https://192.168.50.10:8443"), true},
 		"separate, not enabled":   {separateSandbox(), false},
 		"shared with functions":   {withFunctions(sharedSandbox(), portalURL), false},
 	} {
@@ -235,7 +235,7 @@ func TestValidateFunctions(t *testing.T) {
 		{"a certificate that is not read while off is still checked", "portalCA is not PEM certificates", sharedSandbox(), &SandboxFunctions{PortalCA: "nonsense"}},
 		{"too large", "portalCA is not PEM certificates", sharedSandbox(), &SandboxFunctions{Enabled: true, PortalURL: portalURL, PortalCA: strings.Repeat(ca, 200)}},
 		{"shared takes an address too", "", sharedSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://10.200.200.70"}},
-		{"separate: an address", "", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://192.168.33.10:8443"}},
+		{"separate: an address", "", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://192.168.50.10:8443"}},
 		{"separate: a name", "its host is an IPv4 address", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://portal.example.org"}},
 		{"separate: IPv6", "its host is an IPv4 address", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://[2001:db8::1]"}},
 		{"separate: inside the sandbox range", "the portal answers at an address of its own", separateSandbox(), &SandboxFunctions{Enabled: true, PortalURL: "https://10.200.200.70"}},
@@ -691,7 +691,7 @@ func TestFunctionsRunRefusedUnderAChartWithoutThem(t *testing.T) {
 // stage cluster before it writes anything, and says that functions are offered with shared only.
 func TestSeparateFunctionsRunRefused(t *testing.T) {
 	functionsBOM(t)
-	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	sb := withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	sb.System.Nodes = []string{"pve1"}
 	p := sandboxPlatform(t, RunApply, sb)
 	fns := p.functions()
@@ -710,7 +710,7 @@ func TestSeparateFunctionsRunRefused(t *testing.T) {
 func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 	functionsBOM(t)
 	offerSeparate(t)
-	sb := withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	sb := withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	sb.System.Nodes = []string{"pve1"}
 	p := sandboxPlatform(t, RunApply, sb)
 	fns := p.functions()
@@ -734,7 +734,7 @@ func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 	}
 	app := p.seed.obj(appsPath + SandboxClusterName)
 	fn, _ := dig(app, "spec", "source", "helm", "valuesObject", "addons", "sandbox", "values", "functions").(map[string]any)
-	if fn["enabled"] != true || fn["wakeURL"] != "https://192.168.33.10:8443/api/v1/internal/functions" || fn["wakeTokenVersion"] != wake.Version || in.Status.Sandbox.Functions == nil {
+	if fn["enabled"] != true || fn["wakeURL"] != "https://192.168.50.10:8443/api/v1/internal/functions" || fn["wakeTokenVersion"] != wake.Version || in.Status.Sandbox.Functions == nil {
 		t.Fatalf("the add-on's functions block: %v, status %+v", fn, in.Status.Sandbox.Functions)
 	}
 	// Applied once without the block, before pc-sandbox answered, and again with it once the Secret was there.
@@ -745,7 +745,7 @@ func TestApplyBuildsTheFunctionSideOfTheSeparateCluster(t *testing.T) {
 		t.Fatal("no fence input was written")
 	}
 	for _, s := range p.sites {
-		if portal, _ := s.Config["portal"].(map[string]any); portal["address"] != "192.168.33.10" || portal["port"] != 8443 {
+		if portal, _ := s.Config["portal"].(map[string]any); portal["address"] != "192.168.50.10" || portal["port"] != 8443 {
 			t.Fatalf("the fence input's portal: %v", s.Config["portal"])
 		}
 	}
@@ -771,7 +771,7 @@ func TestSandboxOffEndsTheFunctionsFirst(t *testing.T) {
 	now := time.Now().UTC()
 	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
 		in.Status.Sandbox = &SandboxStatus{Placement: SandboxSeparate, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.150", Count: 1, BuiltAt: &now,
-			Functions: &FunctionsStatus{PortalURL: "https://192.168.33.10", TokenVersion: "pr-0"}}
+			Functions: &FunctionsStatus{PortalURL: "https://192.168.50.10", TokenVersion: "pr-0"}}
 		in.Status.Providers = &ProviderIDs{Kubernetes: "svc-kamaji", Database: "svc-dbaas", Sandbox: "svc-sandbox"}
 		sec.Sandbox = &TokenCredential{TokenID: "capmox@pve!pc-sandbox", Secret: "minted-0123456789"}
 		sec.FunctionWake = &FunctionWake{Token: "token-of-the-old-cluster", Version: "pr-0"}
@@ -907,17 +907,17 @@ func TestFunctionsPlanRows(t *testing.T) {
 		t.Fatalf("sandboxes and functions in one apply: %+v", r)
 	}
 	// Separate: the fence opens the portal's address and port; a rotation waits; a rebuild stops functions.
-	in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+	in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 	in.Status.Sandbox = &SandboxStatus{Placement: SandboxSeparate, NodeRange: "10.200.200.64/28", ProxyAddress: "10.200.200.150", Count: 1, Nodes: []string{"pve1"},
 		SystemCount: 1, SystemNodes: []string{"pve2"}, BuiltAt: &now}
 	c = rows()["sandbox-functions"]
-	for _, want := range []string{"the fence of the sandbox machines opens 192.168.33.10 port 8443 and nothing else new", "holds a machine rotation back", "A rebuild of pc-sandbox", "The sandbox chart on pc-sandbox"} {
+	for _, want := range []string{"the fence of the sandbox machines opens 192.168.50.10 port 8443 and nothing else new", "holds a machine rotation back", "A rebuild of pc-sandbox", "The sandbox chart on pc-sandbox"} {
 		if !strings.Contains(c.Impact, want) {
 			t.Errorf("on, separate: the row lacks %q: %s", want, c.Impact)
 		}
 	}
 	// Built and kept as it is: no row. The apply keeps the token and renders the chart as before.
-	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.33.10:8443", TokenVersion: "pr-1"}
+	in.Status.Sandbox.Functions = &FunctionsStatus{PortalURL: "https://192.168.50.10:8443", TokenVersion: "pr-1"}
 	if c, ok := rows()["sandbox-functions"]; ok {
 		t.Errorf("built, nothing changed: %+v", c)
 	}
@@ -933,10 +933,10 @@ func TestFunctionsPlanRows(t *testing.T) {
 		t.Errorf("built with this portalCA, nothing changed: %+v", c)
 	}
 	// Another URL: the proxy calls there with the same token.
-	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.11"
-	if c = rows()["sandbox-functions"]; c.From != "on (https://192.168.33.10:8443)" || c.To != "on (https://192.168.33.11)" ||
-		!strings.Contains(c.Impact, "calls the portal at https://192.168.33.11/api/v1/internal/functions from then on, with the same wake token") ||
-		!strings.Contains(c.Impact, "opens 192.168.33.11 port 443") || !strings.Contains(c.Impact, "is cut once") {
+	in.Spec.Sandbox.Functions.PortalURL = "https://192.168.50.11"
+	if c = rows()["sandbox-functions"]; c.From != "on (https://192.168.50.10:8443)" || c.To != "on (https://192.168.50.11)" ||
+		!strings.Contains(c.Impact, "calls the portal at https://192.168.50.11/api/v1/internal/functions from then on, with the same wake token") ||
+		!strings.Contains(c.Impact, "opens 192.168.50.11 port 443") || !strings.Contains(c.Impact, "is cut once") {
 		t.Errorf("another URL: %+v", c)
 	}
 	// Off, sandboxes stay.
@@ -1130,7 +1130,7 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	for _, ref := range []BOMRef{from, refOf(cur)} {
 		in := validInstallation(t)
 		in.Status.BOM, in.Status.Sandbox = &ref, separate
-		in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.33.10:8443")
+		in.Spec.Sandbox = withFunctions(separateSandbox(), "https://192.168.50.10:8443")
 		if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") || !strings.Contains(err.Error(), "Set placement shared for functions") {
 			t.Errorf("separate with the tick on %s: %v", ref.Release, err)
 		}
@@ -1747,7 +1747,7 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 			}
 			in.Spec.Sandbox.Functions = &SandboxFunctions{Enabled: true, PortalURL: portalURL}
 			if placement == SandboxSeparate {
-				in.Spec.Sandbox.Functions.PortalURL = "https://192.168.33.10:8443"
+				in.Spec.Sandbox.Functions.PortalURL = "https://192.168.50.10:8443"
 				if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "offers functions with placement shared only") {
 					t.Fatalf("separate, the tick after the upgrade: %v", err)
 				}

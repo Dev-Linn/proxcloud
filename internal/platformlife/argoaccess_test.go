@@ -12,7 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
-var testArgo = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.33.0/24", "10.8.0.0/24"}}
+var testArgo = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.50.0/24", "10.8.0.0/24"}}
 
 func workloadArgoValues(t *testing.T, in RenderInput) map[string]any {
 	t.Helper()
@@ -50,16 +50,16 @@ func TestArgoCDAccessValidate(t *testing.T) {
 		mut  func(*Installation)
 		want string // "" = valid
 	}{
-		"set":                   {set("10.200.200.210", "192.168.33.0/24"), ""},
+		"set":                   {set("10.200.200.210", "192.168.50.0/24"), ""},
 		"an empty block":        {set(""), ""},
-		"outside the range":     {set("10.200.200.50", "192.168.33.0/24"), "spec.access.argocd.address 10.200.200.50 is outside spec.clusters[0].metallbRange"},
+		"outside the range":     {set("10.200.200.50", "192.168.50.0/24"), "spec.access.argocd.address 10.200.200.50 is outside spec.clusters[0].metallbRange"},
 		"everyone":              {set("10.200.200.210", "0.0.0.0/0"), `spec.access.argocd.sources "0.0.0.0/0" is not an IPv4 CIDR narrower than /0`},
 		"no sources":            {set("10.200.200.210"), "spec.access.argocd.sources: one to 16 CIDRs"},
-		"no address":            {set("", "192.168.33.0/24"), `spec.access.argocd.address "" is not an IPv4 address`},
-		"IPv6 address":          {set("fd00::10", "192.168.33.0/24"), `spec.access.argocd.address "fd00::10" is not an IPv4 address`},
+		"no address":            {set("", "192.168.50.0/24"), `spec.access.argocd.address "" is not an IPv4 address`},
+		"IPv6 address":          {set("fd00::10", "192.168.50.0/24"), `spec.access.argocd.address "fd00::10" is not an IPv4 address`},
 		"IPv6 source":           {set("10.200.200.210", "fd00::/64"), `spec.access.argocd.sources "fd00::/64" is not an IPv4 CIDR`},
-		"a source not a CIDR":   {set("10.200.200.210", "192.168.33.7"), `spec.access.argocd.sources "192.168.33.7"`},
-		"a name for an address": {set("argocd.example", "192.168.33.0/24"), "spec.access.argocd.address"},
+		"a source not a CIDR":   {set("10.200.200.210", "192.168.50.7"), `spec.access.argocd.sources "192.168.50.7"`},
+		"a name for an address": {set("argocd.example", "192.168.50.0/24"), "spec.access.argocd.address"},
 	} {
 		in := validInstallation(t)
 		tc.mut(in)
@@ -111,7 +111,7 @@ func TestArgoCDAccessPlan(t *testing.T) {
 	}
 	c := row(testArgo, "", nil, true)
 	if c == nil || c.From != "" || c.To != "https://10.200.200.210" || c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Cluster != ClusterName ||
-		!strings.Contains(c.Impact, "ArgoCD restarts") || !strings.Contains(c.Impact, "Only 192.168.33.0/24, 10.8.0.0/24 are let in") ||
+		!strings.Contains(c.Impact, "ArgoCD restarts") || !strings.Contains(c.Impact, "Only 192.168.50.0/24, 10.8.0.0/24 are let in") ||
 		!strings.Contains(c.Impact, "self-signed") || !strings.Contains(c.Impact, CodeArgoCDAddressUnavailable) {
 		t.Errorf("set: %+v", c)
 	}
@@ -119,7 +119,7 @@ func TestArgoCDAccessPlan(t *testing.T) {
 		!strings.HasPrefix(c.Impact, "ArgoCD does not restart.") {
 		t.Errorf("another address: %+v", c)
 	}
-	if c := row(testArgo, testArgo.URL(), []string{"192.168.33.0/24"}, true); c == nil || c.From != c.To || !strings.Contains(c.Impact, "10.8.0.0/24") {
+	if c := row(testArgo, testArgo.URL(), []string{"192.168.50.0/24"}, true); c == nil || c.From != c.To || !strings.Contains(c.Impact, "10.8.0.0/24") {
 		t.Errorf("other sources: %+v", c)
 	}
 	if c := row(nil, testArgo.URL(), testArgo.Sources, true); c == nil || c.From != testArgo.URL() || c.To != "" || !strings.Contains(c.Impact, "ArgoCD restarts") {
@@ -252,7 +252,7 @@ func TestArgoCDAddressRecorded(t *testing.T) {
 // network contains a Proxmox node's address (the SNAT case) or the nodes were not read, ok otherwise.
 func TestArgoCDAccessCheck(t *testing.T) {
 	in := validInstallation(t)
-	nodes := []string{"192.0.2.11/24", "192.168.33.5/32"}
+	nodes := []string{"192.0.2.11/24", "192.168.50.5/32"}
 	if _, has := in.argoAccessCheck(nodes, false); has {
 		t.Fatal("a row without the block")
 	}
@@ -264,8 +264,8 @@ func TestArgoCDAccessCheck(t *testing.T) {
 	if c, _ := in.argoAccessCheck(nil, true); c.Status != CheckWarn || !strings.Contains(c.Message, "could not be read") {
 		t.Fatalf("unread: %+v", c)
 	}
-	in.Spec.Access.ArgoCD.Sources = []string{"192.168.33.0/24"}
-	if c, _ := in.argoAccessCheck(nodes, false); c.Status != CheckWarn || !strings.Contains(c.Message, "192.168.33.5 (in 192.168.33.0/24)") ||
+	in.Spec.Access.ArgoCD.Sources = []string{"192.168.50.0/24"}
+	if c, _ := in.argoAccessCheck(nodes, false); c.Status != CheckWarn || !strings.Contains(c.Message, "192.168.50.5 (in 192.168.50.0/24)") ||
 		!strings.Contains(c.Message, "SNAT") || strings.Contains(c.Message, "192.0.2.11") {
 		t.Fatalf("a node inside the operator network: %+v", c)
 	}
@@ -279,11 +279,11 @@ func TestArgoCDAccessCheck(t *testing.T) {
 		!strings.Contains(c.Message, "Kubernetes 1.36") {
 		t.Fatalf("a stored source with host bits: %+v", c)
 	}
-	in.Spec.Access.ArgoCD.Sources = []string{"192.168.33.5/24"}
-	if c, _ := in.argoAccessCheck(nodes, false); c.Status != CheckWarn || !strings.Contains(c.Message, "SNAT") || !strings.Contains(c.Message, "use 192.168.33.0/24") {
+	in.Spec.Access.ArgoCD.Sources = []string{"192.168.50.5/24"}
+	if c, _ := in.argoAccessCheck(nodes, false); c.Status != CheckWarn || !strings.Contains(c.Message, "SNAT") || !strings.Contains(c.Message, "use 192.168.50.0/24") {
 		t.Fatalf("host bits and a node inside: %+v", c)
 	}
-	in.Spec.Access.ArgoCD.Sources = []string{"192.168.33.0/24"}
+	in.Spec.Access.ArgoCD.Sources = []string{"192.168.50.0/24"}
 	in.Spec.Access.ArgoCD.Address = "10.200.200.50"
 	if c, _ := in.argoAccessCheck(nodes, false); c.Status != CheckFail || !strings.Contains(c.Message, "outside spec.clusters[0].metallbRange") {
 		t.Fatalf("an address Validate refuses: %+v", c)
@@ -314,15 +314,15 @@ func TestArgoSourceProblems(t *testing.T) {
 	if p := in.ArgoSourceProblems(nil); p != nil {
 		t.Fatalf("without the block: %v", p)
 	}
-	in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"10.8.0.0/24", "192.168.33.5/24"}}
-	if p := in.ArgoSourceProblems(nil); len(p) != 1 || p[0] != "spec.access.argocd.sources: 192.168.33.5/24 has host bits set: use 192.168.33.0/24" {
+	in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"10.8.0.0/24", "192.168.50.5/24"}}
+	if p := in.ArgoSourceProblems(nil); len(p) != 1 || p[0] != "spec.access.argocd.sources: 192.168.50.5/24 has host bits set: use 192.168.50.0/24" {
 		t.Fatalf("a create with host bits: %v", p)
 	}
 	stored := &Spec{}
 	if p := in.ArgoSourceProblems(stored); len(p) != 1 {
 		t.Fatalf("a stored spec without the block: %v", p)
 	}
-	stored.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.33.5/24"}}
+	stored.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.50.5/24"}}
 	if p := in.ArgoSourceProblems(stored); p != nil {
 		t.Fatalf("the stored entry beside a new canonical one: %v", p)
 	}

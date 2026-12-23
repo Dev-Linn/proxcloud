@@ -36,7 +36,7 @@ func validInstallation(t *testing.T) *Installation {
 		Storage:   Storage{Boot: "local-lvm", ISO: "local", Import: "nas-templates"},
 		Network:   Network{Bridge: "vmbr1", Prefix: "10.200.200.0/24", Gateway: "10.200.200.1", DNS: []string{"10.200.200.1"}},
 		Seed: SeedSpec{Node: "pve1", Address: "10.200.200.10", Cores: 2, MemoryMiB: 4096, DiskGiB: 30,
-			SSHKeys: []string{sshKey(t)}, APISources: []string{"192.168.33.0/24"}},
+			SSHKeys: []string{sshKey(t)}, APISources: []string{"192.168.50.0/24"}},
 		Clusters: []ClusterSpec{{Endpoint: "10.200.200.20", NodeRange: "10.200.200.30-10.200.200.49", MetalLBRange: "10.200.200.200-10.200.200.220",
 			ControlPlane: m("pve1"), NodeGroups: []NodeGroup{g("system", "pve1"), g("kamaji", "pve2"), g("dbaas", "pve3")}}},
 	}}

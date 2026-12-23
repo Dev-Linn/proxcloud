@@ -37,7 +37,7 @@ func TestStoreGatewayValues(t *testing.T) {
 				}
 				want := map[string]any{
 					"image": image, "address": addr, "tlsSecretName": "edge.tls", "tls": map[string]any{"mode": "internal"},
-					"s3": map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}},
+					"s3": map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.50.0/24"}},
 				}
 				ns, got, err := storeGatewayValues(b, in, " example.invalid. ", image)
 				if err != nil || ns != "platform-edge" || !reflect.DeepEqual(got, want) {
@@ -95,7 +95,7 @@ func TestStoreGatewayValuesRefused(t *testing.T) {
 		"still assigned to sandbox": func(in *Installation, s *ObjectStoreSpec) {
 			in.Status.Sandbox = &SandboxStatus{Placement: SandboxShared, ProxyAddress: s.GatewayIP}
 		},
-		"admin source host bits":  func(_ *Installation, s *ObjectStoreSpec) { s.AdminSources = []string{"192.168.33.5/24"} },
+		"admin source host bits":  func(_ *Installation, s *ObjectStoreSpec) { s.AdminSources = []string{"192.168.50.5/24"} },
 		"admin source open":       func(_ *Installation, s *ObjectStoreSpec) { s.AdminSources = []string{"0.0.0.0/0"} },
 		"admin source not a CIDR": func(_ *Installation, s *ObjectStoreSpec) { s.AdminSources = []string{"not-a-cidr"} },
 		"admin source IPv6":       func(_ *Installation, s *ObjectStoreSpec) { s.AdminSources = []string{"2001:db8::/32"} },

@@ -1070,7 +1070,7 @@ class EvidenceTests(unittest.TestCase):
     def test_nothing_private_from_any_record_gets_in(self):
         """Every record is stuffed with private-looking extras at every level; none may reach the output."""
         planted = {"node": NODE, "path": "/srv/pc-ci-images/images/105/base-105-disk-0.raw", "vmid": 105105105,
-                   "address": "10.200.242.50", "mac": "bc:24:11:aa:bb:cc", "token": "images@pve!packer",
+                   "address": "10.200.1.50", "mac": "bc:24:11:aa:bb:cc", "token": "images@pve!packer",
                    "guest": {"users": ["zz-guest-user"], "hostname": "zz-guest-host"}}
 
         whole = ("pins", "checks", "result", "distinct_identity")  # Taken as a whole: their key set must be exact.
@@ -1139,8 +1139,8 @@ class EvidenceTests(unittest.TestCase):
         places = list(strings(self.record))
         self.assertGreater(len(places), 40)
         hostile = ("/srv/pc-ci-images/images/105/base-105-disk-0.raw", "/home/gha-runner-01/_work/_temp/vm-export",
-                   "10.200.242.50", "10.200.242.50/24", "bc:24:11:aa:bb:cc", "images@pve!packer", "pve-node-01",
-                   "https://10.200.108.63:8006/api2/json", "../../etc/passwd", "pc-templates", "",
+                   "10.200.1.50", "10.200.1.50/24", "bc:24:11:aa:bb:cc", "images@pve!packer", "pve-node-01",
+                   "https://10.200.1.63:8006/api2/json", "../../etc/passwd", "pc-templates", "",
                    "ghcr.io/attacker/image:tag", "https://github.com/attacker/repo/actions/runs/1")
         for path in places:
             for value in hostile:
@@ -1153,12 +1153,12 @@ class EvidenceTests(unittest.TestCase):
                     evidence.check(record, self.plan)
 
     def test_scan_alone_refuses_addresses_paths_and_token_ids_whatever_the_schema_allows(self):
-        for value in ("10.200.242.50", "192.0.2.1/24", "host 10.0.0.1", "bc:24:11:aa:bb:cc", "BC:24:11:AA:BB:CC",
+        for value in ("10.200.1.50", "192.0.2.1/24", "host 10.0.0.1", "bc:24:11:aa:bb:cc", "BC:24:11:AA:BB:CC",
                       "/srv/pc-ci-images", "images/105/disk", "a\\b", "images@pve!packer", "user@pve", "a b", "..",
                       "https://example.test/x"):
             with self.subTest(value=value), self.assertRaises(evidence.EvidenceRefused):
                 evidence.scan({"field": value})
-        for key in ("10.200.242.50", "/input/source.raw", "a b", "", "x" * 65, 5):
+        for key in ("10.200.1.50", "/input/source.raw", "a b", "", "x" * 65, 5):
             with self.subTest(key=key), self.assertRaises(evidence.EvidenceRefused):
                 evidence.scan({key: True})
         for value in (1.5, b"bytes", ("tuple",)):
@@ -1207,10 +1207,10 @@ class EvidenceTests(unittest.TestCase):
                  (8, lambda r: r["cleanup"]["clones"].update(b="absent")), (8, lambda r: r["cleanup"].update(import_volume="unknown")),
                  (8, lambda r: r["protected_set"].update(unchanged=False)), (8, lambda r: r["storage_set"].update(unchanged=False)),
                  (8, lambda r: r.update(api_node_room="10.0.0.1")), (9, lambda r: r.update(source_commit="0" * 40)),
-                 (10, lambda b: b.replace(b"amd64", b"arm64")), (1, lambda r: r.update(upstream_url="https://10.200.108.63/image.iso")),
+                 (10, lambda b: b.replace(b"amd64", b"arm64")), (1, lambda r: r.update(upstream_url="https://10.200.1.63/image.iso")),
                  (1, lambda r: r.update(upstream_url="file:///srv/image.iso")), (1, lambda r: r.pop("upstream_checksum")),
                  # The URL pattern alone would admit these two: the address/path scan refuses them.
-                 (1, lambda r: r.update(upstream_url="https://releases.ubuntu.com/10.200.242.50/image.iso")),
+                 (1, lambda r: r.update(upstream_url="https://releases.ubuntu.com/10.200.1.50/image.iso")),
                  (1, lambda r: r.update(upstream_url="https://releases.ubuntu.com/a/../b.iso")),
                  (3, lambda r: r["pins"].update({"/bootstrap/sub/vm_sanitize.py": "0" * 64})),  # Same file name twice.
                  (0, lambda r: r.update(run_id="4242")), (0, lambda r: r.update(tool_image_id="sha256:" + "0" * 64)))

@@ -93,7 +93,7 @@ func TestSeedVMBuildsTheSeed(t *testing.T) {
 	for _, r := range e.pve.rules {
 		rules = append(rules, r.Type+" "+r.Action+" "+r.Proto+" "+r.Source+" "+r.DPort)
 	}
-	if !slices.Equal(rules, []string{"in ACCEPT tcp 192.168.33.0/24 6443", "in ACCEPT tcp 192.168.33.0/24 22"}) {
+	if !slices.Equal(rules, []string{"in ACCEPT tcp 192.168.50.0/24 6443", "in ACCEPT tcp 192.168.50.0/24 22"}) {
 		t.Fatalf("firewall rules %v", rules)
 	}
 	_, in, sec := e.state.snapshot()

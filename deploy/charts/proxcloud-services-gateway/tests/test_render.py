@@ -18,7 +18,7 @@ VALUES = {
     "image": "registry.invalid/library/haproxy@sha256:" + "a" * 64,
     "tlsSecretName": "gateway-tls",
     "s3": {"hostname": "s3.example.invalid", "tenantNamespace": "tenant-store",
-           "internalNamespace": "private-store", "adminSources": ["192.168.33.0/24"]},
+           "internalNamespace": "private-store", "adminSources": ["192.168.50.0/24"]},
 }
 
 
@@ -335,7 +335,7 @@ class GatewayTest(unittest.TestCase):
             host = VALUES["s3"]["hostname"]
             self.assertIn(f"acl tenant_host req.fhdr(host) -m str -i {host}:{public}\n", block)
             self.assertIn(f"bind 0.0.0.0:{port} ssl crt /etc/gateway/tls/server.pem", block)
-            self.assertIn("acl admin_src src 192.168.33.0/24", block)
+            self.assertIn("acl admin_src src 192.168.50.0/24", block)
             self.assertIn("http-request deny unless admin_src", block)
             self.assertIn("http-request deny unless tenant_sni tenant_host", block)
             self.assertEqual(re.search(r"use_backend (\S+) ", block).group(1), backend)

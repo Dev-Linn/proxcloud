@@ -89,7 +89,7 @@ class FakeGuestFS:
             self.put("/etc/cloud/cloud.cfg.d/" + name, b"# synthetic vendor drop-in\n")
         self.put("/etc/cloud/cloud.cfg.d/90-build.cfg", b"datasource_list: [NoCloud]\n")
         self.put("/etc/systemd/network/20-ethernet.network", b"[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n")
-        self.put("/etc/systemd/network/10-cloud-init-ens18.network", b"[Network]\nAddress=10.200.242.50/24\n")
+        self.put("/etc/systemd/network/10-cloud-init-ens18.network", b"[Network]\nAddress=10.200.1.50/24\n")
         self.put("/etc/pacman.d/mirrorlist", b"Server = https://mirror.example/$repo/os/$arch\n")
         self.put("/etc/pacman.d/gnupg/private-keys-v1.d/0A1B.key", b"(private-key synthetic build master key)\n")
         self.put("/etc/pacman.d/gnupg/trustdb.gpg", b"synthetic")
@@ -464,7 +464,7 @@ class SanitizeTests(unittest.TestCase):
         g.put("/boot/grub/fonts/unicode.pf2", bytes((1 << 20) + 1))
         s.cleanup(g, "ubuntu")
         s.verify(g, "ubuntu")
-        g.put("/boot/grub/grub.cfg", b"set build_ip=10.200.242.50\n")
+        g.put("/boot/grub/grub.cfg", b"set build_ip=10.200.1.50\n")
         with self.assertRaises(ValueError):
             s.verify(g, "ubuntu")
 
@@ -884,7 +884,7 @@ class KubernetesSanitizeTests(unittest.TestCase):
                     "/.dockercfg", "/root/.docker/config.json")
         self.assertTrue(set(registry) <= set(s.K8S_REGISTRY_FILES))
         changes = [lambda g, p=p: g.put(p, b"{}") for p in registry]
-        changes += [lambda g: g.put("/var/lib/kubelet/kubeadm-flags.env", b"KUBELET_KUBEADM_ARGS=--node-ip=10.200.242.50\n"),
+        changes += [lambda g: g.put("/var/lib/kubelet/kubeadm-flags.env", b"KUBELET_KUBEADM_ARGS=--node-ip=10.200.1.50\n"),
                     lambda g: g.put("/var/lib/kubelet/config.yaml.d/x", b"client-key-data: synthetic\n"),
                     lambda g: g.put("/etc/containerd/certs.d/r/hosts.toml",
                                     b'[host."https://r".header]\n  authorization = "Basic c3ludGhldGlj"\n'),

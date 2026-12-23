@@ -95,7 +95,7 @@ func TestJoinError(t *testing.T) {
 		"forbidden": {&pve.APIError{Status: http.StatusForbidden, Message: "Permission check failed (/vms/112, VM.GuestAgent.FileRead)"}, "VM.GuestAgent.Unrestricted"},
 		"stopped":   {&pve.APIError{Status: 500, Message: "VM 112 is not running on node pve"}, "may be stopped"},
 		"timeout":   {context.DeadlineExceeded, "in time"},
-		"transport": {errors.New("dial tcp 192.168.32.254:8006: connect: connection refused"), "did not answer"},
+		"transport": {errors.New("dial tcp 192.168.49.254:8006: connect: connection refused"), "did not answer"},
 	} {
 		je := joinError(ctx, files(nil, c.err))
 		if !strings.Contains(je.ReadError, c.want) || strings.Contains(je.ReadError, "192.168") || strings.Contains(je.ReadError, "/vms/") || je.Errors == nil {

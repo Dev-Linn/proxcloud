@@ -6,4 +6,4 @@ s3:
   hostname: s3.example.invalid
   tenantNamespace: tenant-store
   internalNamespace: private-store
-  adminSources: [192.168.33.0/24]
+  adminSources: [192.168.50.0/24]

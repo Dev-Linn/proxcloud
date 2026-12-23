@@ -145,7 +145,7 @@ func TestApplyPreset(t *testing.T) {
 			PVEAPIURL: "https://10.200.200.2:8006",
 			Storage:   Storage{Boot: "local-lvm", ISO: "local", Import: "nas-templates"},
 			Network:   Network{Prefix: "10.200.200.0/24", Gateway: "10.200.200.1", DNS: []string{"10.200.200.1"}},
-			Seed:      SeedSpec{Node: "pve1", Address: "10.200.200.10", APISources: []string{"192.168.33.0/24"}},
+			Seed:      SeedSpec{Node: "pve1", Address: "10.200.200.10", APISources: []string{"192.168.50.0/24"}},
 			Clusters:  []ClusterSpec{{Endpoint: "10.200.200.20", NodeRange: "10.200.200.30-10.200.200.49", MetalLBRange: "10.200.200.200-10.200.200.220"}},
 		}}
 		mut(&in.Spec)

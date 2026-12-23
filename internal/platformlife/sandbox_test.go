@@ -283,7 +283,7 @@ func TestValidateSandbox(t *testing.T) {
 		}},
 		{"proxy outside MetalLB", "is outside the cluster's metallbRange", func(in *Installation) { in.Spec.Sandbox.ProxyAddress = "10.200.200.150" }},
 		{"proxy is ArgoCD's", "is spec.access.argocd.address", func(in *Installation) {
-			in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.33.0/24"}}
+			in.Spec.Access.ArgoCD = &ArgoCDAccess{Address: "10.200.200.210", Sources: []string{"192.168.50.0/24"}}
 		}},
 		{"no domain", "is not a DNS name", func(in *Installation) { in.Spec.Sandbox.Domain = "" }},
 		{"a domain with a wildcard", "is not a DNS name", func(in *Installation) { in.Spec.Sandbox.Domain = "*.sbx.example.org" }},

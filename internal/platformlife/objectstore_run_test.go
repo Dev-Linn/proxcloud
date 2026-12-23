@@ -187,7 +187,7 @@ func TestGatewayChartValues(t *testing.T) {
 	}
 	if v["enabled"] != true || v["image"] != servicesGatewayDefaultImage || v["address"] != "10.200.200.205" || v["tlsSecretName"] != "edge.tls" ||
 		!reflect.DeepEqual(v["tls"], map[string]any{"mode": "internal"}) ||
-		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.33.0/24"}}) {
+		!reflect.DeepEqual(v["s3"], map[string]any{"hostname": "s3.example.invalid", "tenantNamespace": "store-green", "internalNamespace": "store-blue", "adminSources": []string{"192.168.50.0/24"}}) {
 		t.Fatalf("gateway values %v", v)
 	}
 	// A separate adminSources list wins over the seed's API sources; a malformed one is refused.
@@ -200,7 +200,7 @@ func TestGatewayChartValues(t *testing.T) {
 		t.Fatalf("own admin sources: %v %v", v2, err)
 	}
 	for name, src := range map[string][]string{
-		"open /0": {"0.0.0.0/0"}, "host bits": {"192.168.33.5/24"}, "not a CIDR": {"nope"}, "too many": repeatCIDRs(17),
+		"open /0": {"0.0.0.0/0"}, "host bits": {"192.168.50.5/24"}, "not a CIDR": {"nope"}, "too many": repeatCIDRs(17),
 	} {
 		s3 := *in.Spec.ObjectStore
 		s3.AdminSources = src
@@ -373,7 +373,7 @@ func TestObjectStoreProviderBodyGatewayAdminAndTLS(t *testing.T) {
 }
 
 func TestStoreFencePolicy(t *testing.T) {
-	sources := []string{"192.168.33.0/24"}
+	sources := []string{"192.168.50.0/24"}
 	ports := func(r map[string]any) []any {
 		return r["toPorts"].([]any)[0].(map[string]any)["ports"].([]any)
 	}
@@ -392,7 +392,7 @@ func TestStoreFencePolicy(t *testing.T) {
 			t.Fatalf("port %v", p)
 		}
 		if cs, ok := r["fromCIDRSet"].([]any); ok {
-			if cs[0].(map[string]any)["cidr"] != "192.168.33.0/24" {
+			if cs[0].(map[string]any)["cidr"] != "192.168.50.0/24" {
 				t.Fatalf("cidr %v", cs)
 			}
 			sawCIDR = true
