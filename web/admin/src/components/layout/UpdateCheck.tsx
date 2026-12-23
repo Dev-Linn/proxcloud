@@ -89,7 +89,7 @@ export function UpdateCheckNotice() {
           {check.lastAt ? "the next request" : "the first request"} leaves on {fmtDateTime(check.nextAt)} or a few minutes
           later. It carries a random installation id, the version and the install method, so that the project can count
           installations. It carries no domain, address, account or resource name. The project keeps it under a pseudonymous
-          id, a hash of the random one, and sends a copy to PostHog, an analytics service in the EU.
+          id, a hash of the random one, and sends a copy to PostHog, an analytics service in the US.
         </p>
         <Payload check={check} />
         <DocsLink />

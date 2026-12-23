@@ -113,7 +113,7 @@ small database, on the project's own Kubernetes cluster.
 | One row per jump | The day, the version and how many new ids it had | For good |
 | One row per hour | How many new ids came | A day or two |
 
-- **A copy goes to PostHog**, an analytics service, in its cloud in the EU. The project reads its statistics there. The copy
+- **A copy goes to PostHog**, an analytics service, in its cloud in the US. The project reads its statistics there. The copy
   is the row per installation and day, sent once the installation was seen on a second day. It goes under the hash, which is
   a pseudonymous id: PostHog can tell that two requests come from one installation, not which one. The receiver never sends
   the id itself or an address, asks PostHog to look up no location, and asks for no profile of a person.

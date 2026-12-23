@@ -2,7 +2,7 @@
 # .github/workflows/app-updates.yml, on an app-updates-v* tag. The build context is this directory.
 
 # The version of the image, of its tag and of the binary. A published version is never replaced: a change needs a new one.
-ARG VERSION=v1.0.0
+ARG VERSION=v1.0.1
 
 # The multi-platform index digest. The Go version is the one of go.mod's toolchain line and of deploy/Dockerfile.
 FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build

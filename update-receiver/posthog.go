@@ -19,7 +19,7 @@ import (
 
 const (
 	// Capture v1, https://posthog.com/docs/api/capture-v1
-	posthogURL = "https://eu.i.posthog.com/i/v1/analytics/events"
+	posthogURL = "https://us.i.posthog.com/i/v1/analytics/events"
 	pageSize   = 500
 	old        = 48 * hour // events this old go as a historical migration
 	maxPause   = time.Hour

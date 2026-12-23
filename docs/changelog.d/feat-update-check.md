@@ -12,7 +12,7 @@
     row per installation and day, with the version and the method, for 90 days; daily totals for good. The receiver does
     not read or store an IP address. It also serves other apps of the project; each has its own key, and its rows are kept
     apart.
-  - **A copy goes to PostHog**, an analytics service, in its cloud in the EU: the row per installation and day, under the
+  - **A copy goes to PostHog**, an analytics service, in its cloud in the US: the row per installation and day, under the
     hash and never under the id. It stays there as long as the project's plan at PostHog keeps events (one year on the
     free plan), not for 90 days.
   - **To turn it off:** the switch in System → Platform; `UPDATE_CHECK=off` in the `.env` of a Compose install, then

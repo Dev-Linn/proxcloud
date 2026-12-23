@@ -235,7 +235,7 @@ address a request comes from.
 
 ## PostHog
 
-For an app with `posthog: true`, a copy of `events` goes to PostHog Cloud in the EU. The rows go after an installation is
+For an app with `posthog: true`, a copy of `events` goes to PostHog Cloud in the US. The rows go after an installation is
 [counted](#what-counts), so a new one appears there a day late, and a jump when it is accepted.
 
 The event is `installation_checked`. Its `distinct_id` is the hash, never the id. It has no person profile, and
