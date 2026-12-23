@@ -4,7 +4,7 @@ application:
   metadata:
     labels:
       app.kubernetes.io/managed-by: proxcloud-platform
-      proxcloud.io/bom-release: 0.17.0-dev
+      proxcloud.io/bom-release: 0.17.0-drill.1
       proxcloud.io/component: mariadb-operator
       proxcloud.io/platform-installation: pi-0123abcd
     name: pc-platform-mariadb-operator
