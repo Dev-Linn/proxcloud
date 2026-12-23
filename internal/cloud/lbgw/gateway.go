@@ -71,6 +71,7 @@ const (
 	ReasonIPFamilyNotSupported     = "IPFamilyNotSupported"
 	ReasonTooManySourceRanges      = "TooManySourceRanges"
 	ReasonPublicNetworkUnavailable = "PublicNetworkUnavailable"
+	ReasonBalancerNotReady         = "LoadBalancerNotReady" // an Event of a Service that is building while the cluster's balancer is in ERROR: why
 	ReasonTooLarge                 = "TooLarge"
 	ReasonInvalid                  = "Invalid"
 	ReasonNotAWorker               = "NotAWorker"

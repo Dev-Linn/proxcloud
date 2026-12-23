@@ -5,6 +5,7 @@ package lock
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -116,50 +117,69 @@ func (l *ShedLock) Lock(ctx context.Context, name string, atMostFor time.Duratio
 // Wait is Lock retried for up to wait. It returns the release, or acquired false when the lock stayed busy. The release
 // still works once ctx is cancelled.
 func (l *ShedLock) Wait(ctx context.Context, name string, atMostFor, wait time.Duration) (release func(), acquired bool, err error) {
-	at, ok, err := l.waitLock(ctx, name, atMostFor, wait)
+	at, _, ok, err := l.waitLock(ctx, name, atMostFor, wait)
 	if err != nil || !ok {
 		return nil, false, err
 	}
 	return func() { _ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx)) }, true, nil
 }
 
-// waitLock is Lock retried for up to wait; at is the acquisition, which Unlock and the extends of Hold name.
-func (l *ShedLock) waitLock(ctx context.Context, name string, atMostFor, wait time.Duration) (at time.Time, acquired bool, err error) {
+// waitLock is Lock retried for up to wait; at is the acquisition, which Unlock and the extends of Hold name. asked is
+// this process's time before the try that got the lock: atMostFor runs from then, not from the database's answer.
+func (l *ShedLock) waitLock(ctx context.Context, name string, atMostFor, wait time.Duration) (at, asked time.Time, acquired bool, err error) {
 	const step = 100 * time.Millisecond // a server create waits here for the one before it
 	for left := wait; ; left -= step {
+		asked := time.Now()
 		now := l.Now(ctx)
 		ok, err := l.Lock(ctx, name, atMostFor, now)
 		if err != nil || ok {
-			return now, ok, err
+			return now, asked, ok, err
 		}
 		if left <= 0 {
-			return now, false, nil
+			return now, asked, false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return now, false, ctx.Err()
+			return now, asked, false, ctx.Err()
 		case <-time.After(step):
 		}
 	}
 }
 
 // Hold is Wait for work whose length nobody knows in advance (a build of minutes, or a pass of seconds): the lock is
-// taken for lease only and extended to lease from now every third of it, for as long as the holder works. Wait has to
+// taken for lease only and extended to lease from now every quarter of it, for as long as the holder works. Wait has to
 // be given the longest the work can take, and a holder that dies (an API restart) keeps everyone out for all of it;
 // here a dead holder stops extending, and the next taker waits lease at most. The release stops the extends and frees
 // the lock; so does the end of ctx, without freeing it.
-// ponytail: a holder that cannot reach the database for a whole lease loses the lock while it still works, as a
-// holder that outlives atMostFor does with Wait. Hand the work a context that ends with the lease if two holders at
-// once ever cost more than a repeated pass.
+//
+// A holder that cannot reach the database for a whole lease loses the lock while it still works, as a holder that
+// outlives atMostFor does with Wait. Work that must not run twice at once takes HoldWork.
 func (l *ShedLock) Hold(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error) {
-	at, ok, err := l.waitLock(ctx, name, lease, wait)
+	_, release, acquired, err = l.HoldWork(ctx, name, lease, wait)
+	return release, acquired, err
+}
+
+// HoldWork is Hold with a context for the work: it ends with the release, when the lock is found lost, and five sixths
+// of a lease after the last extend that held was asked for, before another taker can have the lock. Two extends in a
+// row can fail before that. A lock the database granted later than that is given back, and is an error: its lease is
+// all but over before the work begins.
+func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.Duration) (work context.Context, release func(), acquired bool, err error) {
+	at, asked, ok, err := l.waitLock(ctx, name, lease, wait)
 	if err != nil || !ok {
-		return nil, false, err
+		return nil, nil, false, err
 	}
+	safe := lease * 5 / 6
+	left := safe - time.Since(asked)
+	if left <= 0 {
+		_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx))
+		return nil, nil, false, fmt.Errorf("lock %s: the database took %s to grant it, of a lease of %s", name, time.Since(asked).Round(time.Millisecond), lease)
+	}
+	work, cancel := context.WithCancel(ctx)
+	expire := time.AfterFunc(left, cancel)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(lease / 3)
+		tick := time.NewTicker(lease / 4)
 		defer tick.Stop()
 		for {
 			select {
@@ -169,19 +189,27 @@ func (l *ShedLock) Hold(ctx context.Context, name string, lease, wait time.Durat
 				return
 			case <-tick.C:
 			}
-			owned, err := l.col.SetFieldsOne(ctx, pgdoc.M{"_id": name, "lockedBy": l.host, "lockedAt": acquisition(at)},
+			began := time.Now()
+			try, giveUp := context.WithTimeout(ctx, lease/4) // one that gets no answer must not take the place of the next
+			owned, err := l.col.SetFieldsOne(try, pgdoc.M{"_id": name, "lockedBy": l.host, "lockedAt": acquisition(at)},
 				pgdoc.M{"lockUntil": l.Now(ctx).Add(lease)}, nil)
+			giveUp()
 			if err != nil {
 				slog.Warn("lock: extend a held lock, tried again", "lock", name, "err", err)
 			} else if !owned { // it expired and someone took it: nothing left to extend
 				slog.Warn("lock: a holder lost its lock while it worked", "lock", name, "acquiredAt", at)
+				cancel()
 				return
+			} else {
+				expire.Reset(safe - time.Since(began))
 			}
 		}
 	}()
 	var once sync.Once
-	return func() {
+	return work, func() {
 		once.Do(func() {
+			expire.Stop()
+			cancel()
 			close(stop)
 			<-done
 			_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx))

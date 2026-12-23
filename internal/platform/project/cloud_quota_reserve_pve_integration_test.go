@@ -49,10 +49,10 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 	// the database there, must make them and reserve: before, the first attempt was the only one.
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, herr := h.reservePVEServer(gone, proj, es, demand, "", 0); herr == nil || herr.Status != http.StatusServiceUnavailable {
+	if _, _, herr := h.reservePVEServer(gone, proj, es, demand, "", 0, ""); herr == nil || herr.Status != http.StatusServiceUnavailable {
 		t.Fatalf("a create without a database answered %v, want 503", herr)
 	}
-	if _, release, herr := h.reservePVEServer(ctx, proj, es, demand, "", 0); herr != nil {
+	if _, release, herr := h.reservePVEServer(ctx, proj, es, demand, "", 0, ""); herr != nil {
 		t.Fatalf("the create after a failed first one answered %d: %s", herr.Status, herr.Msg)
 	} else {
 		release()
@@ -67,6 +67,24 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 		t.Fatalf("the row write after a failed first one: %v", err)
 	}
 
+	// What the platform builds by itself it tries again by itself: attempts whose process died before the release
+	// hold one server between them, not one each (issue #1195). Another holder's, and a tenant's create, count.
+	for range 5 {
+		if _, _, herr := h.reservePVEServer(ctx, other, es, demand, "", 0, "lb1"); herr != nil {
+			t.Fatalf("the next attempt was refused for the ones before: %s", herr.Msg)
+		}
+	}
+	for _, holder := range []string{"lb2", ""} {
+		if _, _, herr := h.reservePVEServer(ctx, other, es, demand, "", 0, holder); herr == nil {
+			t.Fatalf("holder %q passed a quota of 1 server that another build holds", holder)
+		}
+	}
+	if _, release, herr := h.reservePVEServer(ctx, other, es, demand, "", 0, "lb1"); herr != nil {
+		t.Fatal(herr.Msg)
+	} else {
+		release()
+	}
+
 	run := func(n int) (passed int64, releases []func()) {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
@@ -74,7 +92,7 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, release, herr := h.reservePVEServer(ctx, proj, es, demand, "", 0)
+				_, release, herr := h.reservePVEServer(ctx, proj, es, demand, "", 0, "")
 				if herr != nil {
 					if herr.Status != http.StatusConflict {
 						t.Errorf("a refused create answered %d: %s", herr.Status, herr.Msg)
@@ -95,7 +113,7 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 		t.Fatalf("%d of 50 parallel creates passed a quota of 3 servers", passed)
 	}
 	// Another project's quota is its own: the three reservations are not counted against it.
-	if _, release, herr := h.reservePVEServer(ctx, other, es, demand, "", 0); herr != nil {
+	if _, release, herr := h.reservePVEServer(ctx, other, es, demand, "", 0, ""); herr != nil {
 		t.Fatalf("another project was refused: %s", herr.Msg)
 	} else {
 		release()
@@ -141,7 +159,7 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{}, "nvidia-p40", 1)
+			id, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{}, "nvidia-p40", 1, "")
 			if herr != nil {
 				return
 			}

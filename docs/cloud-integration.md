@@ -1370,13 +1370,22 @@ rows **and** the reservations of the creates still building, and writes its own 
 job ends, after the server's rows are written or the build failed. A create that answered `202` holds it for as long
 as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is queued), so a create that waits in the
 queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
-dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
+dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. So does
+one of a load balancer's appliance whose build ended with its process; the next attempt for that balancer takes its place
+(`holder`), so attempts do not add up. One build runs at a time per balancer (the lock `lb-build-<external id>`): a
+replace of the appliances answers 409 while the platform builds one, and so does a delete of the balancer; the release
+of a cluster's balancer is run again until the build or the replace has ended. An appliance whose `SERVER` row
+cannot be written is removed and its build fails; the quota would not count it. While it cannot be removed, its
+reservation stands, and goes with it when a later try removes it. A server's disk counts from its own row until its
+`VOLUME` rows are there (`pveUsageOf`): Proxmox lists a new server under its build name for some seconds, and its
+disks are read only after that. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
 still being cloned has none in its config yet. A check reads the reservations first, then the rows, then what the project's
 clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
 may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
 placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
-cluster's node group) counts the reservations too, but is itself still a check followed by an act. The table is
+cluster's node group) counts the reservations too, but is itself still a check followed by an act. A public address is
+checked against `floatingIps` and taken in one step per project (`pveTakePublicIP`). The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
 not create it (the database away for a moment) answers 503, and the next create tries again.
 

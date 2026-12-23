@@ -3,8 +3,8 @@ package project
 // cloud_lb_pair_pve.go — a load balancer on two appliances (field ha, the default for a new balancer). The address
 // is a VIP owned by the balancer (a pvePublicIp row of owner "lb:<id>", net1), which keepalived moves between two
 // VMs built from the stock OS template; both run the same HAProxy config. Placement: the soft spread group
-// "lb-<id>", and both on the first one's node when the tenant network is a simple zone, whose traffic stays on its
-// node. What HA means here is active-standby: one VM carries the traffic, and a switch cuts open connections. A
+// "lb-<id>", and both on one node when the tenant network is a simple zone, whose traffic stays on its node: a
+// cluster's workers' node, else the first one's. What HA means here is active-standby: one VM carries the traffic, and a switch cuts open connections. A
 // balancer without ha is the single appliance of cloud_lb_pve.go, unchanged.
 
 import (
@@ -118,6 +118,13 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, err)
 		return
 	}
+	// The first appliance may serve before the second is built, and the row then takes a replace.
+	work, built, ok, err := h.lbBuildLock(ctx, "lb-"+id)
+	if err != nil || !ok {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
+		return
+	}
+	defer built()
 	now := time.Now().UTC()
 	row := &cloud.CloudResource{
 		ExternalID: "lb-" + id, ServiceID: es.ID, ProjectID: proj.ID, Region: h.pveRegion(proj, es),
@@ -133,7 +140,7 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, err)
 		return
 	}
-	vip, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, LBAddressOwner(id), publicNIC, *pn)
+	vip, err := h.pveTakePublicIP(ctx, proj, es, LBAddressOwner(id), pn, h.publicIPs.Allocate)
 	if err != nil {
 		if derr := h.cloud.DeleteAndArchive(ctx, row, time.Now().UTC()); derr != nil {
 			slog.Error("load balancer: drop row after a failed address", "project", proj.ID, "err", derr)
@@ -148,13 +155,13 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 		return
 	}
 	for range 2 {
-		app, berr := h.lbBuildAppliance(ctx, u, proj, es, ps, lb)
+		app, berr := h.lbBuildAppliance(work, u, proj, es, ps, lb)
 		if berr == nil {
 			lb.Appliances = append(lb.Appliances, *app)
 			if lb.ServerID == "" { // what the legacy fields name: the subnet members must be on, and "created"
 				lb.ServerID, lb.PrivateIP = app.ServerID, app.PrivateIP
 			}
-			berr = h.lbSave(ctx, row, lb)
+			berr = h.lbSave(work, row, lb) // not once the lock is lost: the row may be another builder's
 		}
 		if berr != nil {
 			h.lbAbandon(ctx, es, proj, row, lb)
@@ -167,21 +174,45 @@ func (h *Handler) pveCreateLBPair(w http.ResponseWriter, r *http.Request, u *use
 	httpx.OK(w, *row)
 }
 
-// lbBuildAppliance builds one VM of a pair. The second of a pair on a simple zone goes to the first one's node: a
-// simple zone's traffic never leaves its node (C9).
-func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, ps *pve.Service, lb *loadBalancer) (*lbAppliance, error) {
+// lbBuildAppliance builds one VM of a pair. On a simple zone, whose traffic never leaves its node (C9), the second goes
+// to the first one's node, and the first of a cluster's pair to its workers' (lbWorkersNode). u is nil when the platform builds it by itself. A build that
+// fails leaves its reason in the log, with the cause no tenant is told. The caller holds lbBuildLock since it read lb,
+// and until the row names the VM.
+func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, ps *pve.Service, lb *loadBalancer) (_ *lbAppliance, err error) {
+	started := time.Now()
+	slog.Info("load balancer: building an appliance", "project", proj.ID, "lb", lb.ID, "has", len(lb.Appliances))
+	defer func() {
+		if err != nil {
+			var cause error
+			if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
+				cause = he.Cause
+			}
+			slog.Warn("load balancer: an appliance could not be built", "project", proj.ID, "lb", lb.ID, "err", err, "cause", cause)
+		}
+	}()
+	defer lbRecover("appliance build", lb.ID, &err)
+	// First, whatever becomes of this build: what a stopped one left is billed, and its hold counts on its node.
+	if err := h.lbRemoveLeft(ctx, es, proj, ps, lb); err != nil {
+		return nil, err
+	}
 	pn := pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID)
 	if pn == nil {
 		return nil, httpx.BadRequest("Public network is not available")
 	}
 	pin := ""
-	if len(lb.Appliances) > 0 {
+	if len(lb.Appliances) > 0 || lb.Cluster != nil {
 		zone, _, err := ps.SDNZoneOf(ctx, lb.NetworkID)
 		if err != nil {
 			return nil, upstreamErr(computeBackend, err)
 		}
-		if zone == "simple" {
+		switch {
+		case zone != "simple":
+		case len(lb.Appliances) > 0:
 			pin = lb.Appliances[0].Node
+		default:
+			if pin, err = lbWorkersNode(ctx, ps, proj, lb.Cluster.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	app := &lbAppliance{State: lbAppBuilding}
@@ -201,13 +232,103 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 		"spreadGroup": "lb-" + lb.ID,
 	}, ap); err != nil {
 		if ap.left != nil { // a VM the failed build could not remove: no pair has a use for it
-			if derr := h.lbDestroyVM(ctx, es, proj, strconv.Itoa(ap.left.VMID)); derr != nil {
+			if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, strconv.Itoa(ap.left.VMID)); derr != nil {
 				slog.Error("load balancer: remove an appliance whose build failed", "lb", lb.ID, "vm", ap.left.VMID, "err", derr)
+			} else if ap.releaseLeft != nil {
+				ap.releaseLeft()
 			}
 		}
 		return nil, err
 	}
+	slog.Info("load balancer: appliance built", "project", proj.ID, "lb", lb.ID, "vm", app.ServerID, "node", app.Node, "took", time.Since(started).Round(time.Second).String())
 	return app, nil
+}
+
+// lbWorkersNode is the node most of a cluster's running workers are on, the first by name of equals: on a simple zone
+// an appliance elsewhere reaches none of them. With no worker that runs there is no right place, and the build is
+// refused.
+func lbWorkersNode(ctx context.Context, ps *pve.Service, proj *Project, clusterID string) (string, error) {
+	vms, err := lbVMs(ctx, ps)
+	if err != nil {
+		return "", upstreamErr(computeBackend, err)
+	}
+	on, node := map[string]int{}, ""
+	for _, vm := range vms {
+		if vm.Pool == ps.PoolFor(proj.ID) && vm.Template != 1 && vm.Status == "running" && pve.HasTag(vm.Tags, pve.WorkerTagPrefix+clusterID) {
+			on[vm.Node]++
+		}
+	}
+	for n, workers := range on {
+		if node == "" || workers > on[node] || (workers == on[node] && n < node) {
+			node = n
+		}
+	}
+	if node == "" {
+		return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster has no worker that is up. On this network the load balancer has to run on the same host as the workers")
+	}
+	return node, nil
+}
+
+// lbSweepLeft is lbRemoveLeft for a pair that is complete, so that no build comes to do it: a VM that was left while its
+// node was down is billed until it goes. It leaves a pair alone that is being built.
+func (h *Handler) lbSweepLeft(ctx context.Context, es *externalservice.ExternalService, proj *Project, ps *pve.Service, externalID string) error {
+	work, release, ok, err := h.lbBuildLock(ctx, externalID)
+	if err != nil || !ok {
+		return err
+	}
+	defer release()
+	lb, err := h.lbEdit(work, es, externalID, nil)
+	if err != nil || len(lb.Appliances) < 2 {
+		return err
+	}
+	return h.lbRemoveLeft(work, es, proj, ps, lb)
+}
+
+// lbLeft are the ids of the whole VMs of the balancer that its row does not name.
+func lbLeft(vms map[string]pve.ClusterResource, pool string, lb *loadBalancer) (out []string) {
+	for id, vm := range vms {
+		if vm.Pool == pool && vm.Template != 1 && pve.LBOfTags(vm.Tags) == lb.ID && !pve.IsBuildName(vm.Name) &&
+			!slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool { return a.ServerID == id }) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// lbRemoveLeft destroys the whole VMs of the balancer that its row does not name: a build whose process stopped
+// between the VM's last step and the row left one, which is billed, holds the server's quota and serves nothing. A
+// clone under its build name is the sync's to remove (pve.RemoveStaleBuilds), and holds no quota. What the stopped
+// build held goes with its VM. The caller holds lbBuildLock, and ctx ends with it.
+func (h *Handler) lbRemoveLeft(ctx context.Context, es *externalservice.ExternalService, proj *Project, ps *pve.Service, lb *loadBalancer) error {
+	vms, err := lbVMs(ctx, ps)
+	if err != nil {
+		return upstreamErr(computeBackend, err)
+	}
+	stays := false
+	for _, id := range lbLeft(vms, ps.PoolFor(proj.ID), lb) {
+		slog.Warn("load balancer: remove an appliance its balancer does not name", "project", proj.ID, "lb", lb.ID, "vm", id, "nodeDown", vms[id].NodeDown)
+		if vms[id].NodeDown { // the next build or apply looks again; the pair does not wait for the node
+			stays = true
+			continue
+		}
+		if err := h.lbDestroyVM(ctx, es, proj, id); err != nil {
+			return fmt.Errorf("remove appliance %s, which a stopped build left: %w", id, err)
+		}
+	}
+	if !stays {
+		h.lbDropHold(ctx, es, proj, lb.ID)
+	}
+	return nil
+}
+
+// lbDropHold gives back the quota that builds of a balancer left held, once none is at work and no VM of one is left.
+func (h *Handler) lbDropHold(ctx context.Context, es *externalservice.ExternalService, proj *Project, lbID string) {
+	if h.pveReservations == nil || lbID == "" { // "" is a tenant's own create
+		return
+	}
+	if err := h.pveReservations.dropHolder(ctx, es.ID, proj.ID, lbID); err != nil {
+		slog.Warn("load balancer: release what a build held; it runs out by itself", "project", proj.ID, "lb", lbID, "err", err)
+	}
 }
 
 // lbPlugPairPublic gives an appliance of a pair its public NIC before first boot: no address and no cloud-init
@@ -337,6 +458,13 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		return err // nothing is known, so nothing changes
 	}
 	pool := ps.PoolFor(proj.ID)
+	if len(lb.Appliances) >= 2 && slices.ContainsFunc(lbLeft(vms, pool, lb), func(id string) bool { return !vms[id].NodeDown }) {
+		defer func() { // after the appliances that serve
+			if err := h.lbSweepLeft(ctx, es, proj, ps, cr.ExternalID); err != nil {
+				slog.Warn("load balancer: remove what a build left", "project", proj.ID, "lb", lb.ID, "err", err)
+			}
+		}()
+	}
 	lb.waiting = false
 	var running []*lbAppliance
 	for i := range lb.Appliances {
@@ -457,6 +585,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			named = certs
 		}
 		reads.Go(func() {
+			defer lbRecover("state read", lb.ID, nil)
 			if st, err := ps.ReadVRRPState(ctx, a.Node, vmid, vip, named...); err == nil {
 				read[i] = &st
 			}
@@ -656,13 +785,22 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				udp = ""
 			}
 		default:
-			both.Go(func() { wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, haproxy, certs...) })
+			both.Go(func() {
+				defer lbRecover("HAProxy push", lb.ID, &herr)
+				wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, haproxy, certs...)
+			})
 		}
 		switch udp {
 		case "remove":
-			both.Go(func() { uerr = ps.RemoveLVS(ctx, a.Node, vmid) })
+			both.Go(func() {
+				defer lbRecover("UDP removal", lb.ID, &uerr)
+				uerr = ps.RemoveLVS(ctx, a.Node, vmid)
+			})
 		case "push":
-			both.Go(func() { uerr = ps.PushLVS(ctx, a.Node, vmid, lvs, a.TenantIface) })
+			both.Go(func() {
+				defer lbRecover("UDP push", lb.ID, &uerr)
+				uerr = ps.PushLVS(ctx, a.Node, vmid, lvs, a.TenantIface)
+			})
 		}
 		both.Wait()
 		if pushHAProxy {
@@ -725,6 +863,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		}
 		vmid, _ := strconv.Atoi(a.ServerID)
 		reads.Go(func() {
+			defer lbRecover("state read", lb.ID, nil)
 			if st, err := ps.ReadVRRPState(ctx, a.Node, vmid, vip); err == nil {
 				again[i] = &st
 			}
@@ -791,7 +930,12 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	case lb.HeldSince == "":
 		lb.HeldSince = time.Now().UTC().Format(time.RFC3339)
 	}
-	lb.Status, lb.StatusMessage = lbPairStatus(lb.Appliances, lbStuck(cr), lbReplacing(lb, time.Now().UTC()))
+	stuck := lbStuck(cr)
+	if lb.Cluster != nil { // its appliances may be built long after its row: the first builds failed
+		built, perr := time.Parse(time.RFC3339, lb.Cluster.BuiltAt)
+		stuck = stuck && (perr != nil || time.Since(built) > lbBuildTimeout)
+	}
+	lb.Status, lb.StatusMessage = lbPairStatus(lb.Appliances, stuck, lbReplacing(lb, time.Now().UTC()))
 	if refused != nil {
 		lb.Status, lb.StatusMessage = lbStatusError, refused.Error()
 	}
@@ -866,6 +1010,7 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (waiting bo
 	}
 	go func() {
 		defer h.lbRetries.Delete(key)
+		defer lbRecover("retry", key, nil)
 		for range lbRetryTries {
 			time.Sleep(lbRetryEvery)
 			if !pass(context.Background()) {
@@ -1191,11 +1336,22 @@ func (h *Handler) pveLBReplace(ctx context.Context, u *user.User, es *externalse
 	case lbReplacing(lb, time.Now().UTC()):
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The appliances are already being replaced")
 	}
-	lb.Replacing = time.Now().UTC().Format(time.RFC3339)
-	if err := h.lbSave(ctx, fresh, lb); err != nil {
+	work, built, ok, err := h.lbBuildLock(context.WithoutCancel(ctx), cr.ExternalID)
+	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
 	}
-	go h.lbReplace(context.WithoutCancel(ctx), u, es, proj, cr.ExternalID)
+	if !ok {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "An appliance of this load balancer is being built. Try again in a few minutes")
+	}
+	lb.Replacing = time.Now().UTC().Format(time.RFC3339)
+	if err := h.lbSave(ctx, fresh, lb); err != nil {
+		built()
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Load balancers cannot be changed right now")
+	}
+	go func() {
+		defer built()
+		h.lbReplace(work, u, es, proj, cr.ExternalID)
+	}()
 	return nil
 }
 
@@ -1231,8 +1387,9 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 // lbReplace is the replace: for each old appliance, the standby first, a planned switch away from it if it holds the
 // address (keepalived stopped: the peer takes over in about 0.6 s), its VM destroyed, a new one built and waited for
 // until it runs the current configs. A missing appliance is built first. It stops, with a message on the row, at the
-// first step that fails; what was replaced stays replaced.
+// first step that fails; what was replaced stays replaced. The caller holds lbBuildLock.
 func (h *Handler) lbReplace(ctx context.Context, u *user.User, es *externalservice.ExternalService, proj *Project, externalID string) {
+	defer lbRecover("replace", externalID, nil)
 	ctx, cancel := context.WithTimeout(ctx, lbReplaceMaxFor)
 	defer cancel()
 	fail := ""
@@ -1327,7 +1484,7 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 	}
 	if _, err := h.lbEdit(ctx, es, externalID, func(lb *loadBalancer) { lbPutIn(lb, *app) }); err != nil {
 		// The balancer went meanwhile: the new VM is nobody's.
-		if derr := h.lbDestroyVM(ctx, es, proj, app.ServerID); derr != nil {
+		if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, app.ServerID); derr != nil {
 			slog.Error("load balancer: remove an appliance built for a balancer that went", "lb", externalID, "vm", app.ServerID, "err", derr)
 		}
 		return err.Error()

@@ -529,11 +529,7 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if fresh {
-		if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{FloatingIPs: 1}); herr != nil {
-			h.fail(w, herr)
-			return true
-		}
-		if ip, err = h.publicIPs.Allocate(ctx, es.ID, proj.ID, cr.ExternalID, publicNIC, *pn); err != nil {
+		if ip, err = h.pveTakePublicIP(ctx, proj, es, cr.ExternalID, pn, h.publicIPs.Allocate); err != nil {
 			h.fail(w, err)
 			return true
 		}

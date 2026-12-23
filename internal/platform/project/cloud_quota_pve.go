@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -233,8 +234,17 @@ func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, 
 	return u, nil
 }
 
+// pveUsageOf sums the rows of one provider. The disk of a server without a VOLUME row counts from the server's own row:
+// the rows of the disks come from a read of Proxmox after the create, which fails while Proxmox still lists the server
+// under its build name, and then wait for the next sync.
 func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 	var u pveQuotaDemand
+	listed := map[string]bool{} // the servers whose disks have rows, by vmid
+	for i := range rows {
+		if vol, ok := rows[i].Data["volume"].(map[string]any); ok && rows[i].ServiceID == svcID && rows[i].Type == cloud.TypeVolume {
+			listed[strconv.Itoa(intAny(vol["vmid"]))] = true
+		}
+	}
 	for i := range rows {
 		// A server still being built is held by its reservation, and one whose create failed holds nothing.
 		if rows[i].ServiceID != svcID || rows[i].PendingCreate() {
@@ -247,6 +257,9 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 				if fl, ok := srv["flavor"].(map[string]any); ok {
 					u.VCPUs += intAny(fl["vcpus"])
 					u.RAMMb += intAny(fl["ram"])
+					if !listed[rows[i].ExternalID] {
+						u.DiskGb += intAny(fl["disk"])
+					}
 				}
 			}
 		case cloud.TypeNetwork:

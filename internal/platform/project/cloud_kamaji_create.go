@@ -640,7 +640,8 @@ func kamajiUnapplied(c kamaji.ClusterValues, next []kamaji.NodeGroup, workers fu
 
 // kamajiWorkerRows are the rows the usage counts for a cluster's workers: the SERVER rows named after the cluster's id
 // (<cluster id>-<group>-<node>-<hash>) that the portal did not create, and each one's root disk, which is a VOLUME row
-// of its own tied to the server by vmid. A SERVER row adds no disk to the usage; a worker's other disks are not what a
+// of its own tied to the server by vmid. A SERVER row adds its disk to the usage only while no disk of the server has a
+// row (pveUsageOf); a worker's other disks are not what a
 // node group asks for. The row keeps no tag of the VM, so the cluster's own tag cannot be asked here: Cluster API
 // clones a worker off the node template, which carries no creation stamp, while every server the portal creates does.
 // A server for which staying is true is left out.
@@ -726,7 +727,7 @@ func (h *Handler) kamajiHoldQuota(ctx context.Context, proj *Project, compute *e
 		return release, check(ctx)
 	}
 	var checked error
-	_, held, herr := h.holdPVEQuota(ctx, proj, compute, more, "", 0, func(ctx context.Context) *httpx.HTTPError {
+	_, held, herr := h.holdPVEQuota(ctx, proj, compute, more, "", 0, "", func(ctx context.Context) *httpx.HTTPError {
 		if checked = check(ctx); checked == nil {
 			return nil
 		}

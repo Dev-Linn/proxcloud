@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -107,6 +108,10 @@ type lbCluster struct {
 	Kept []string `json:"kept,omitempty"`
 	// BuildFailedAt is when an appliance build last failed, RFC 3339; the next one waits lbClusterBuildRetry.
 	BuildFailedAt string `json:"buildFailedAt,omitempty"`
+	// BuildFault is what went wrong with that build, in words the tenant may read (lbBuildFault).
+	BuildFault string `json:"buildFault,omitempty"`
+	// BuiltAt is when the last appliance was built, RFC 3339: it gets lbBuildTimeout from then to become ready.
+	BuiltAt string `json:"builtAt,omitempty"`
 }
 
 // lbClusterSvc is one Service as the balancer has it, in the order the balancer first saw them: when the config is
@@ -299,6 +304,10 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 			status.Events = said.Events
 		}
 		status.Events = append(status.Events, lbClusterAddressEvents(kept, s, status)...)
+		// Still building, and the balancer is in ERROR: the Service says why, as the balancer's row does.
+		if lb != nil && lb.Status == lbStatusError && lb.StatusMessage != "" && status.State == lbgw.StateBuilding {
+			status.Events = append(status.Events, lbgw.Event{Type: "Warning", Reason: lbgw.ReasonBalancerNotReady, Message: lb.StatusMessage})
+		}
 		ans.Services = append(ans.Services, status)
 	}
 	return ans, nil
@@ -419,6 +428,7 @@ func lbClusterStatus(lb *loadBalancer, uid string) lbgw.ServiceStatus {
 // ponytail: the mark is this process's. Behind a second API replica that holds the lock, such a state still waits
 // for the controller's next send; the mark goes on the lock's row if replicas ever make that gap matter.
 func (h *Handler) lbClusterConverge(ctx context.Context, clusterID string, force bool) {
+	defer lbRecover("cluster converge", clusterID, nil)
 	h.lbChanged.Store(clusterID, struct{}{})
 	release, ok, err := h.sdnLock.Hold(ctx, "lbc-"+clusterID, lbcLease, 0)
 	if err != nil {
@@ -511,7 +521,7 @@ func (h *Handler) lbClusterPass(ctx context.Context, clusterID string, force boo
 		return fmt.Errorf("load balancer row %s is not cluster %s's", ext, clusterID)
 	}
 	if err := h.lbClusterBuild(ctx, es, proj, ext); err != nil {
-		slog.Warn("load balancer: cluster appliance", "cluster", clusterID, "err", err)
+		slog.Warn("load balancer: record a cluster's appliances", "cluster", clusterID, "err", err)
 	}
 	settled, waiting, err := h.lbClusterApply(ctx, es, proj, ext, st)
 	h.lbPasses.Store(clusterID, lbPass{digest: digest, at: time.Now(), settled: settled, waiting: waiting})
@@ -524,12 +534,18 @@ func (h *Handler) lbClusterPass(ctx context.Context, clusterID string, force boo
 }
 
 // lbClusterBuild builds the appliances the pair lacks, one at a time, outside the row's lock so that the gateway's PUTs
-// and the applies of the other appliance go on. A failed build waits lbClusterBuildRetry; a replace builds its own.
+// and the applies of the other appliance go on. A failed build is on the row and in the log (lbBuildAppliance), and
+// waits lbClusterBuildRetry; a replace builds its own, and keeps this out while it runs (lbBuildLock).
 func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.ExternalService, proj *Project, ext string) error {
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return err
 	}
+	ctx, built, ok, err := h.lbBuildLock(ctx, ext)
+	if err != nil || !ok {
+		return err
+	}
+	defer built()
 	for {
 		lb, err := h.lbEdit(ctx, es, ext, nil)
 		if err != nil {
@@ -543,36 +559,46 @@ func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.Extern
 		app, berr := h.lbBuildAppliance(ctx, nil, proj, es, ps, lb)
 		if berr != nil {
 			_, err := h.lbEdit(ctx, es, ext, func(lb *loadBalancer) {
-				lb.Cluster.BuildFailedAt = time.Now().UTC().Format(time.RFC3339)
-				lb.StatusMessage = "An appliance could not be built, it is tried again in a few minutes: " + berr.Error()
-				if len(lb.Appliances) == 0 {
-					lb.Status = lbStatusError
+				lb.Cluster.BuildFailedAt, lb.Cluster.BuildFault = time.Now().UTC().Format(time.RFC3339), lbBuildFault(berr)
+				if len(lb.Appliances) == 0 { // with one, the apply that follows says it
+					lb.Status, lb.StatusMessage = lbStatusError, "The cluster's load balancer could not be built: "+lb.Cluster.BuildFault+
+						". The portal tries again every "+strconv.Itoa(int(lbClusterBuildRetry/time.Minute))+" minutes. If this stays, ask your operator."
 				}
 			})
-			return errors.Join(berr, err)
+			return err
 		}
 		prefix := lb.PrivatePrefix // the appliance's network, read during its build
 		full := false
 		if _, err := h.lbEdit(ctx, es, ext, func(lb *loadBalancer) {
-			// The build ran outside the row's lock, and the converge lock is a lease: a holder cut off from the
-			// database for a whole lease works on while the next one builds too. The row takes two appliances.
+			// The build ran outside the row's lock. The row takes two appliances, whatever happened meanwhile.
 			if full = len(lb.Appliances) >= 2; full {
 				return
 			}
 			lb.Appliances = append(lb.Appliances, *app)
-			lb.Cluster.BuildFailedAt, lb.StatusMessage = "", ""
+			lb.Cluster.BuildFailedAt, lb.Cluster.BuildFault, lb.StatusMessage = "", "", ""
+			lb.Cluster.BuiltAt = time.Now().UTC().Format(time.RFC3339)
 			lbPairLegacyFields(lb)
 			if lb.PrivatePrefix == 0 {
 				lb.PrivatePrefix = prefix
 			}
 		}); err != nil || full {
 			// The row went meanwhile, or has its pair already: the new VM is nobody's.
-			if derr := h.lbDestroyVM(ctx, es, proj, app.ServerID); derr != nil {
+			if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, app.ServerID); derr != nil {
 				slog.Error("load balancer: remove an appliance built for a balancer that went or is complete", "lb", ext, "vm", app.ServerID, "err", derr)
 			}
 			return err
 		}
 	}
+}
+
+// lbBuildFault says why an appliance of a cluster's balancer could not be built, for the tenant: on the balancer's
+// row and in the Services' Events. An answer the platform gives a tenant's own create too (a quota, no capacity) is
+// said as it is; anything else is the operator's to read in the log.
+func lbBuildFault(err error) string {
+	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status < http.StatusInternalServerError {
+		return strings.TrimSuffix(he.Msg, ".")
+	}
+	return "its virtual machine could not be made"
 }
 
 // lbClusterApply brings the row in line with the state and the appliances with the row, under the row's lock. settled
@@ -630,6 +656,9 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	// builds itself (lbClusterBuild): the row says so, where a tenant's own pair is told to replace its appliances.
 	if err == nil && len(lb.Appliances) == 1 && lb.Status == lbStatusDegraded && !lbReplacing(lb, time.Now().UTC()) {
 		lb.StatusMessage = "One appliance carries the traffic, with no standby yet. The platform builds the second one itself; after a build that failed it tries again in a few minutes."
+		if lb.Cluster.BuildFault != "" {
+			lb.StatusMessage += " The last build failed: " + lb.Cluster.BuildFault + "."
+		}
 	}
 	if err == nil && lb.settled && len(lb.Cluster.Releasing) > 0 {
 		err = h.lbReleaseVIPs(ctx, es, proj, lb)
@@ -703,6 +732,21 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 	for _, s := range st.Services {
 		want[s.UID] = s
 	}
+	// An address of the balancer that its row does not name: a pass that stopped between the allocation and the row's
+	// save left it, counted and billed. A Service that needs one takes it, and what is over goes back to the pool.
+	var left []string
+	if h.publicIPs != nil {
+		held, err := h.publicIPs.ForServer(ctx, es.ID, LBAddressOwner(lb.ID))
+		if err != nil {
+			return err
+		}
+		for _, a := range held {
+			if !slices.Contains(lb.Cluster.Kept, a.IP) && !slices.Contains(lb.Cluster.Releasing, a.IP) &&
+				!slices.ContainsFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.VIP == a.IP }) {
+				left = append(left, a.IP)
+			}
+		}
+	}
 	// An address no Service has any more is kept for the cluster when its Service asked so and the cluster has room
 	// for one more, and given back otherwise.
 	giveUp := func(ip string, keep bool) {
@@ -768,24 +812,29 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 				refuse(lbgw.ReasonPublicNetworkUnavailable, "Public network "+lb.PublicNetworkID+" is not available to this project any more")
 				continue
 			}
-			if herr := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{FloatingIPs: 1}); herr != nil {
-				refuse(lbgw.ReasonQuotaExceeded, "A Service takes one public address, and this project cannot take another: "+herr.Msg)
-				continue
-			}
-			ip, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, LBAddressOwner(lb.ID), publicNIC, *pn)
-			if err != nil {
-				var herr *httpx.HTTPError
-				if !errors.As(err, &herr) {
-					return err
+			if len(left) > 0 { // allocated and counted already
+				s.VIP, left = left[0], left[1:]
+			} else {
+				ip, err := h.pveTakePublicIP(ctx, proj, es, LBAddressOwner(lb.ID), pn, h.publicIPs.Allocate)
+				if err != nil {
+					if over := (*addressOverQuota)(nil); errors.As(err, &over) {
+						refuse(lbgw.ReasonQuotaExceeded, "A Service takes one public address, and this project cannot take another: "+over.Msg)
+						continue
+					}
+					var herr *httpx.HTTPError
+					if !errors.As(err, &herr) {
+						return err
+					}
+					refuse(lbgw.ReasonPublicNetworkUnavailable, herr.Msg)
+					continue
 				}
-				refuse(lbgw.ReasonPublicNetworkUnavailable, herr.Msg)
-				continue
+				s.VIP = ip.IP
 			}
-			s.VIP = ip.IP
 			trial = lbClusterServiceSpecTLS(spec, w, s.VIP, st.Nodes, lb.Cluster.ID, certs)
 		}
 		spec, vips = trial, append(vips, s.VIP)
 	}
+	lb.Cluster.Releasing = append(lb.Cluster.Releasing, left...)
 	lb.Cluster.Services, lb.LBSpec, lb.VIPs = svcs, spec, vips
 	lb.PublicIP = ""
 	if len(vips) > 0 {
@@ -1060,7 +1109,7 @@ func (h *Handler) LBReleaseCluster(ctx context.Context, computeID, projectID, cl
 		if err != nil {
 			return err
 		}
-		if err := h.lbDestroy(ctx, ps, es, proj, lb); err != nil {
+		if err := h.lbDestroyIdle(ctx, ps, es, proj, ext, lb); err != nil {
 			return err
 		}
 		if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {

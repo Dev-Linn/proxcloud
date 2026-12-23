@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,27 @@ var lbLease = time.Minute
 // lbLock takes a balancer's lock, waiting up to wait for it.
 func (h *Handler) lbLock(ctx context.Context, externalID string, wait time.Duration) (release func(), acquired bool, err error) {
 	return h.sdnLock.Hold(ctx, "lb-"+externalID, lbLease, wait)
+}
+
+// lbBuildLock is held by whoever builds appliances of a balancer, from the read of its row until the row names the new
+// VM: a second builder would take the first one's hold on the quota (reservePVEServer), and take its VM for one that a
+// stopped build left (lbRemoveLeft). Nobody waits for it, a build takes minutes. work ends when the lock is lost.
+func (h *Handler) lbBuildLock(ctx context.Context, externalID string) (work context.Context, release func(), acquired bool, err error) {
+	return h.sdnLock.HoldWork(ctx, "lb-build-"+externalID, lbLease, 0)
+}
+
+// lbRecover, deferred first in every goroutine that works on a balancer, turns a panic there into one error line, as
+// the scheduler does for its jobs: nothing else recovers it, and it would end the API for everyone (issue #1195). err,
+// when the work answers one, says that it failed.
+func lbRecover(what, id string, err *error) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	slog.Error("load balancer: panic", "in", what, "id", id, "panic", r, "stack", string(debug.Stack()))
+	if err != nil {
+		*err = errors.New("the portal met an internal error; its log has the details")
+	}
 }
 
 // loadBalancer is the row's data.loadbalancer.
@@ -297,7 +319,7 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	}
 	id := strconv.Itoa(vmid)
 	lb.ServerID = id
-	ip, err := h.publicIPs.AllocateBeforeRow(ctx, es.ID, proj.ID, id, publicNIC, *pn)
+	ip, err := h.pveTakePublicIP(ctx, proj, es, id, pn, h.publicIPs.AllocateBeforeRow)
 	if err != nil {
 		return err
 	}
@@ -335,6 +357,7 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 // lbConverge pushes the first config as soon as the appliance can take it. The sync's reconcile is the
 // backstop if this process dies first.
 func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) {
+	defer lbRecover("converge", externalID, nil)
 	ctx, cancel := context.WithTimeout(ctx, lbBuildTimeout)
 	defer cancel()
 	for {
@@ -874,11 +897,25 @@ func (h *Handler) pveDeleteLoadBalancer(ctx context.Context, es *externalservice
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is being changed. Try again in a moment")
 	}
 	defer release()
-	return h.lbDestroy(ctx, ps, es, proj, lb)
+	return h.lbDestroyIdle(ctx, ps, es, proj, cr.ExternalID, lb)
+}
+
+// lbDestroyIdle is lbDestroy for a balancer nothing is being built for. The VM of a build at work, a replace's too, has
+// no tag yet: it would be missed, and the quota it holds given back while it is being made. The caller holds lbLock.
+func (h *Handler) lbDestroyIdle(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, externalID string, lb *loadBalancer) error {
+	work, built, ok, err := h.lbBuildLock(ctx, externalID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "An appliance of this load balancer is being built. Try again in a few minutes")
+	}
+	defer built()
+	return h.lbDestroy(work, ps, es, proj, lb)
 }
 
 // lbDestroy destroys every VM carrying the balancer's tag in the project's pool, then gives its addresses back and
-// drops their rows. The caller holds the balancer's lock, or is the create that failed.
+// drops their rows. The caller holds lbBuildLock: lbDestroyIdle, or the create that failed.
 func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, lb *loadBalancer) error {
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
@@ -901,6 +938,7 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 			return err
 		}
 	}
+	h.lbDropHold(ctx, es, proj, lb.ID)
 	if lb.HA {
 		// The VIPs are the balancer's, not a VM's: they go with it.
 		return h.lbGiveBack(ctx, es, proj, LBAddressOwner(lb.ID))

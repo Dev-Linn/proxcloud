@@ -35,19 +35,24 @@ func TestRestoreVolumesOfOneServer(t *testing.T) {
 // A retry after a failed restore: rows that still count the server, or that a sync already removed, add up the same.
 func TestRowsDemandAfterAFailedRestore(t *testing.T) {
 	archive := pve.VMConfig{"cores": "2", "memory": "2048", "scsi0": "z:a,size=8G", "scsi1": "z:b,size=4G"}
-	srv := func(cpu, ram int) *cloud.CloudResource {
-		return &cloud.CloudResource{ExternalID: "101", Data: map[string]any{"server": map[string]any{"flavor": map[string]any{"vcpus": cpu, "ram": ram}}}}
+	srv := func(cpu, ram, disk int) *cloud.CloudResource {
+		return &cloud.CloudResource{ExternalID: "101", ServiceID: "svc", Type: cloud.TypeServer,
+			Data: map[string]any{"server": map[string]any{"flavor": map[string]any{"vcpus": cpu, "ram": ram, "disk": disk}}}}
 	}
-	vols := []cloud.CloudResource{
-		{Data: map[string]any{"volume": map[string]any{"vmid": 101, "size": 8}}},
-		{Data: map[string]any{"volume": map[string]any{"vmid": 101, "size": 4}}},
-		{Data: map[string]any{"volume": map[string]any{"vmid": 202, "size": 100}}},
+	vol := func(vmid, size int) cloud.CloudResource {
+		return cloud.CloudResource{ServiceID: "svc", Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"vmid": vmid, "size": size}}}
 	}
-	if v, r, d := pveRowsDemand(srv(2, 2048), vols, archive); v != 0 || r != 0 || d != 0 {
+	vols := []cloud.CloudResource{vol(101, 8), vol(101, 4), vol(202, 100)}
+	if v, r, d := pveRowsDemand(srv(2, 2048, 8), vols, archive); v != 0 || r != 0 || d != 0 {
 		t.Fatalf("rows still there: %d %d %d", v, r, d)
 	}
-	if v, r, d := pveRowsDemand(srv(1, 128), vols[2:], archive); v != 1 || r != 1920 || d != 12 {
+	if v, r, d := pveRowsDemand(srv(1, 128, 0), vols[2:], archive); v != 1 || r != 1920 || d != 12 {
 		t.Fatalf("rows gone: %d %d %d", v, r, d)
+	}
+	// The disks' rows went first (ReconcileVolumeRows), and the server's row still says what it was: the usage counts
+	// its disk from there, so the restore asks for the rest.
+	if v, r, d := pveRowsDemand(srv(2, 2048, 8), vols[2:], archive); v != 0 || r != 0 || d != 4 {
+		t.Fatalf("the disks' rows gone, the server's as it was: %d %d %d", v, r, d)
 	}
 }
 
@@ -162,5 +167,20 @@ func TestPVEResizeDemand(t *testing.T) {
 	shrink := pveResizeDemand(cr, &pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10})
 	if herr := checkPVEQuota(map[string]any{"vcpus": float64(0), "ramMb": float64(0), "diskGb": float64(0)}, shrink, usage, nil); herr != nil {
 		t.Fatalf("shrink: got %v, want allowed", herr)
+	}
+}
+
+// A server's disk counts once: from its own row until the disks have rows, from those after.
+func TestPVEUsageCountsAServersDiskOnce(t *testing.T) {
+	server := func(id string) cloud.CloudResource {
+		return cloud.CloudResource{ServiceID: "s", Type: cloud.TypeServer, ExternalID: id,
+			Data: map[string]any{"server": map[string]any{"flavor": map[string]any{"vcpus": 1, "ram": 1024, "disk": float64(10)}}}}
+	}
+	disk := func(svc string, vmid any, size int) cloud.CloudResource {
+		return cloud.CloudResource{ServiceID: svc, Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"vmid": vmid, "size": size}}}
+	}
+	rows := []cloud.CloudResource{server("301"), server("302"), disk("s", float64(301), 12), disk("s", float64(301), 5), disk("other", float64(302), 50)}
+	if u := pveUsageOf(rows, "s"); u.Servers != 2 || u.DiskGb != 12+5+10 {
+		t.Fatalf("usage %+v: want 17 GB of 301's rows and 10 of 302", u)
 	}
 }

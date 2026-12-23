@@ -182,3 +182,94 @@ func TestShedLockHoldOutlivesItsLeaseAndADeadHolderDoesNot(t *testing.T) {
 		t.Fatalf("the lock was held after its release: ok=%v err=%v", ok, err)
 	}
 }
+
+// The context HoldWork gives the work lasts as long as the lock: past a lease while it is extended, to the end when
+// the lock is released or someone else has it, and no longer than a lease when the database does not answer.
+func TestShedLockHoldWorkEndsWithItsLock(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	l := lock.New(db)
+	const lease = 3 * time.Second
+	hold := func(name string) (context.Context, func()) {
+		t.Helper()
+		work, release, ok, err := l.HoldWork(ctx, name, lease, 0)
+		if err != nil || !ok {
+			t.Fatalf("%s: ok=%v err=%v", name, ok, err)
+		}
+		return work, release
+	}
+	ended := func(what string, work context.Context) {
+		t.Helper()
+		select {
+		case <-work.Done():
+		case <-time.After(lease):
+			t.Fatalf("%s: the work goes on", what)
+		}
+	}
+
+	work, release := hold("released")
+	time.Sleep(2 * lease)
+	if work.Err() != nil {
+		t.Fatal("work that holds its lock was ended")
+	}
+	release()
+	ended("released", work)
+
+	work, release = hold("taken")
+	if _, err := db.C("shedLock").SetByID(ctx, "taken", pgdoc.M{"lockedBy": "other-host"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ended("taken by another", work)
+	release()
+
+	// One extend that fails is tried again in time: the lock is this holder's until its lease is over.
+	for _, sql := range []string{
+		`CREATE FUNCTION no_extend() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'away'; END $$`,
+		`CREATE TRIGGER no_extend BEFORE UPDATE ON "shedLock" FOR EACH ROW EXECUTE FUNCTION no_extend()`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work, release = hold("one extend fails")
+	time.Sleep(lease * 2 / 5)
+	if _, err := db.Pool.Exec(ctx, `DROP FUNCTION no_extend CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(lease)
+	if work.Err() != nil {
+		t.Fatal("one failed extend ended the work")
+	}
+	release()
+
+	// A grant that comes when its lease is all but over is none, and leaves the lock free.
+	late, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = late.Rollback(ctx) }()
+	if _, err := late.Exec(ctx, `LOCK TABLE "shedLock" IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(lease, func() { _ = late.Rollback(ctx) })
+	if _, _, ok, err := l.HoldWork(ctx, "late", lease, 0); err == nil || ok {
+		t.Fatalf("a grant after a whole lease: ok=%v err=%v", ok, err)
+	}
+	_, release = hold("late")
+	release()
+
+	work, release = hold("cut off")
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // a failed check must not leave the table locked
+	if _, err := tx.Exec(ctx, `LOCK TABLE "shedLock" IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ended("no answer from the database", work)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release()
+}

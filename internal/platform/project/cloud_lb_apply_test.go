@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"maps"
 	"net/http/httptest"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -764,5 +766,86 @@ func TestLBHAProxyWaitsForKeepalived(t *testing.T) {
 	}
 	if k, hp := f.first("301 keepalived reload"), f.first("301 haproxy reload"); lb.Status != lbStatusDegraded || a.State != lbAppUp || !a.HoldsVIP || k < 0 || k > hp {
 		t.Fatalf("with its public network again: %s %q, %+v\n%s", lb.Status, lb.StatusMessage, *a, strings.Join(f.log, "\n"))
+	}
+}
+
+// panicIn is a context that panics when it is asked for its deadline inside the function named in: a fault in the
+// middle of what a pass runs in a goroutine of its own.
+type panicIn struct {
+	context.Context
+	in string
+}
+
+func (c panicIn) Deadline() (time.Time, bool) {
+	if strings.Contains(string(debug.Stack()), c.in+"(") {
+		panic("a fault in " + c.in)
+	}
+	return c.Context.Deadline()
+}
+
+// A panic in a push or a state read of a pass, each in a goroutine of its own, ended the API. It is an appliance that
+// did not take the push, or did not answer: nothing is recorded as loaded, and the next pass does it.
+func TestLBPairPassSurvivesAPanic(t *testing.T) {
+	h, _, es, lb := lbApplyFixture(t)
+	proj, cr := &Project{ID: "p1"}, &cloud.CloudResource{}
+	apply := func(in string) {
+		t.Helper()
+		var ctx context.Context = context.Background()
+		if in != "" {
+			ctx = panicIn{ctx, in}
+		}
+		if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("")
+	tcp, udp := lb.LBSpec, pve.LBSpec{Listeners: append(slices.Clone(lb.Listeners), pve.LBListener{Port: 53, Pool: "dns", Protocol: "udp"}),
+		Pools: append(slices.Clone(lb.Pools), pve.LBPool{Name: "dns", Protocol: "udp", Algorithm: "roundrobin",
+			Members: []pve.LBMember{{Node: true, Address: "10.0.0.250", Port: 30053, Weight: 1}}})}
+	more := pve.LBSpec{Listeners: append(slices.Clone(lb.Listeners), pve.LBListener{Port: 81, Pool: "web"}), Pools: lb.Pools}
+	for _, c := range []struct {
+		in   string
+		spec pve.LBSpec
+		says string
+	}{
+		{"PushPairHAProxy", more, "the portal met an internal error"},
+		{"PushLVS", udp, "the portal met an internal error"},
+		{"RemoveLVS", tcp, "the portal met an internal error"},
+		{"ReadVRRPState", tcp, lbReasonNoAnswer},
+	} {
+		lb.LBSpec = c.spec
+		if apply(c.in); lb.Status == lbStatusActive || !strings.Contains(lb.StatusMessage, c.says) {
+			t.Fatalf("a panic in %s: %s %q", c.in, lb.Status, lb.StatusMessage)
+		}
+		if apply(""); lb.Status != lbStatusActive || lb.StatusMessage != "" {
+			t.Fatalf("the pass after a panic in %s: %s %q", c.in, lb.Status, lb.StatusMessage)
+		}
+	}
+}
+
+// The goroutines behind a request or a pass end with their panic and not with the API: called here as they are, on a
+// handler that lacks what they need.
+func TestLBBackgroundWorkSurvivesAPanic(t *testing.T) {
+	var logs bytes.Buffer
+	was, every := slog.Default(), lbRetryEvery
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	lbRetryEvery = time.Millisecond
+	defer func() { slog.SetDefault(was); lbRetryEvery = every }()
+	h, proj, es := &Handler{}, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}
+	h.lbConverge(context.Background(), es, proj, "lb-abc")
+	h.lbReplace(context.Background(), nil, es, proj, "lb-abc")
+	h.lbRetry("lb-abc", func(context.Context) bool { panic("a fault of the test") })
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, running := h.lbRetries.Load("lb-abc"); !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the retries hold on after a panic")
+		}
+	}
+	for _, in := range []string{"in=converge", "in=replace", "in=retry"} {
+		if strings.Count(logs.String(), in) != 1 {
+			t.Fatalf("%s: want one error line in\n%s", in, logs.String())
+		}
 	}
 }

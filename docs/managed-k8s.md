@@ -1372,8 +1372,10 @@ call for its own cluster, and minting it again rotates it.
   provider sync is not needed for either, and finds the row as it would have made it. The cluster's row says what a
   pass decided (each Service's address, the kept addresses, the ones on their way back) before the appliances are
   pushed, so the cluster page's kept list and `quota-usage` follow a Service's delete at the start of that pass,
-  not at its end. Only the addresses are
-  checked against the quota (`floatingIps`); the appliances are not checked against the server quota. **The quota
+  not at its end. The addresses are checked against `floatingIps`, and each appliance against `servers`, `vcpus`,
+  `ramMb` and `diskGb` before it is built, as a server's create is: a project with room for one gets a balancer on
+  one appliance. A pass that stopped with its API leaves nothing behind for good: the next build removes an appliance
+  the balancer does not name, and the next pass uses or gives back such an address. **The quota
   caps the cluster's Services**: a project's public addresses count together (its servers', its own load balancers',
   each Service's), and the quota the seed gives a provider is 5 (`deploy/seed`, `floatingIps`), so a cluster in
   default mode gets at most five Services of type LoadBalancer, each NGINX Gateway Fabric Gateway included; the next
@@ -1532,6 +1534,12 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   appliances in the pass after). And the Events the portal's answer carries for the Service's annotations:
   `AnnotationNotSupported`, `InvalidAnnotation`, `LoadBalancerLbMethodUnknown`, `LoadBalancerIPIgnored`,
   `KeepAddressLimit`, each once while it stands.
+  `LoadBalancerNotReady` (Warning) says why a Service is still building when the cluster's balancer reads `ERROR`: an
+  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) and that
+  the portal tries again every five minutes, or appliances that did not become ready or refused the config, in the
+  words of the balancer's `statusMessage`. The API log has the whole reason: `load balancer: an appliance could
+  not be built`, with `err` and `cause`. A build that goes well is the two lines `building an appliance` and
+  `appliance built`.
 - It sends `ProxCloud-LB-Protocol: 2` (v0.11.0's controller: 1); a portal that needs a newer controller answers
   `ControllerTooOld`, and a chart bump gives the cluster the portal's image. The portal says its own protocol on
   every answer. A portal older than the controller (a portal rolled back) refuses a field it does not know with
@@ -1689,10 +1697,11 @@ The seventeen places where a Service behaves differently than with OCCM, on
 purpose:
 
 1. **One pair per cluster.** All Services of a cluster share one appliance pair; each still has an address of its
-   own, so a user sees what OCCM shows, one external IP per Service. The pair is built one appliance at a time, and
-   the first one serves as soon as it is ready: an address a Service shows answers, also while the second appliance
-   is still being built or could not be built yet (the platform tries again every five minutes; the balancer reads
-   `DEGRADED` meanwhile, with no standby). See "One appliance of a pair" in
+   own, so a user sees what OCCM shows, one external IP per Service. The pair is built one appliance at a time. An
+   address a Service shows answers, also while the second appliance could not be built yet (the platform tries again
+   every five minutes; the balancer reads `DEGRADED` meanwhile, with no standby). On a network in a `simple` zone,
+   whose traffic stays on its host, the first appliance goes to the host with most of the cluster's running workers,
+   and is not built while no worker runs. The second one goes to the host of the first. See "One appliance of a pair" in
    [cloud-integration.md](cloud-integration.md).
 2. **No objects of OCCM's load balancer.** Names, ids, tags, flavors and zones of load balancers, listeners and pools do not exist,
    so there is no annotation about them.

@@ -366,7 +366,7 @@ func serverJobHandler(ctx context.Context, t *testing.T, db *pgdoc.DB, jobs *dur
 func queueServerJob(ctx context.Context, t *testing.T, h *Handler, project, name string, change ...func(*pveServerPlan)) (*cloud.CloudResource, string) {
 	t.Helper()
 	proj, es := &Project{ID: project}, &externalservice.ExternalService{ID: "svc"}
-	reservation, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{VCPUs: 1, RAMMb: 512, Servers: 1, DiskGb: 10}, "", 0)
+	reservation, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{VCPUs: 1, RAMMb: 512, Servers: 1, DiskGb: 10}, "", 0, "")
 	if herr != nil {
 		t.Fatal(herr.Msg)
 	}
@@ -651,7 +651,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 	if _, err := db.C("pveQuotaReservation").SetByID(ctx, reservation, pgdoc.M{"expiresAt": res.ExpiresAt.Add(-pve.BuildingGrace() - time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, herr := h.reservePVEServer(ctx, proj1, es, pveQuotaDemand{VCPUs: 1, RAMMb: 512, Servers: 1, DiskGb: 10}, "", 0); herr == nil {
+	if _, _, herr := h.reservePVEServer(ctx, proj1, es, pveQuotaDemand{VCPUs: 1, RAMMb: 512, Servers: 1, DiskGb: 10}, "", 0, ""); herr == nil {
 		t.Fatal("a second server passed a quota of one while the first is still being created")
 	}
 

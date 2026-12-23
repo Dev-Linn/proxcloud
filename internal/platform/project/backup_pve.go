@@ -131,18 +131,18 @@ func (h *Handler) pveRestoreGuard(proj *Project, es *externalservice.ExternalSer
 	}
 }
 
-// pveRowsDemand is what a restore adds to a server as its rows count it: usage + demand must come to the others + the archive.
+// pveRowsDemand is what a restore adds to a server as its rows count it (pveUsageOf, which counts a server's disk from
+// its own row while no disk of it has one): usage + demand must come to the others + the archive.
 func pveRowsDemand(srv *cloud.CloudResource, volumes []cloud.CloudResource, archive pve.VMConfig) (vcpus, ramMb, diskGb int) {
-	disk := 0
+	rows := []cloud.CloudResource{*srv}
 	for i := range volumes {
 		vol, _ := volumes[i].Data["volume"].(map[string]any)
 		if fmt.Sprint(intAny(vol["vmid"])) == srv.ExternalID {
-			disk += intAny(vol["size"])
+			rows = append(rows, volumes[i])
 		}
 	}
-	s, _ := srv.Data["server"].(map[string]any)
-	fl, _ := s["flavor"].(map[string]any)
-	return pve.RestoreDemandOver(intAny(fl["vcpus"]), intAny(fl["ram"]), disk, archive)
+	has := pveUsageOf(rows, srv.ServiceID)
+	return pve.RestoreDemandOver(has.VCPUs, has.RAMMb, has.DiskGb, archive)
 }
 
 // pveRestoreVolumes maps one server's VOLUME rows by volid.
