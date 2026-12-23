@@ -1145,7 +1145,7 @@ function UpgradePlan({ installation, upgrade, replaces, canManage, dirty, pendin
             <DialogDescription>
               {twoPart && asking?.part === "" && noWayBack ? noWayBack + " " : ""}
               The run applies the changes of the plan in the order of its stages and waits after each step until the platform's components and the tenants that
-              were healthy before are healthy again. If it fails, Retry continues to release {to.release}: the platform does not go back to release {from.release}.
+              were healthy before are healthy again. If it fails after its first stage, Retry continues to release {to.release}: the platform does not go back to release {from.release}.
               Take a backup of the seed VM and a dump of the portal database first; the guide's section “Credentials and the seed backup” has the commands.
             </DialogDescription>
           </DialogHeader>

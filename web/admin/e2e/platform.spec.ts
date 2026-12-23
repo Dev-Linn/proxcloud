@@ -533,6 +533,21 @@ test("an upgrade the plan allows: the changes, the typed confirmation, the run a
   await expect(page.getByRole("heading", { name: /Upgrade to release|has not finished|stays on release/ })).toHaveCount(0)
 })
 
+test("an upgrade that stage 1 refuses did not start: the platform is ready and step 4 offers it again", async ({ page }) => {
+  await open(page, "upgrade")
+  await mock(page, "mockPlatform.refuseNext = true")
+  const start = page.getByRole("button", { name: "Upgrade to release 0.7.0" })
+  await start.click()
+  const dialog = page.getByRole("dialog", { name: /Upgrade “lab” to release 0\.7\.0/ })
+  await dialog.getByLabel(/to confirm/).fill("upgrade lab to 0.7.0")
+  await dialog.getByRole("button", { name: "Upgrade", exact: true }).click()
+  await expect(page.getByText(/The upgrade did not start and nothing was changed: start it again in step 4/)).toBeVisible({ timeout: 20_000 })
+  await expect(headerState(page)).toHaveAttribute("data-platform-state", "ready")
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0)
+  await expect(start).toBeEnabled()
+  await expectAccessible(page)
+})
+
 test("an upgrade that replaces the seed's k3s: the plan says what is away and written, and asks for a backup of the seed", async ({ page }) => {
   await open(page, "upgradek3s")
   await recordCalls(page)

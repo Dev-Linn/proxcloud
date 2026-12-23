@@ -53,6 +53,7 @@ export const mockPlatform = {
   secrets: {} as Record<string, { capi?: boolean; csi?: boolean; enrolledAt?: number; sandboxCert?: Doc; storeCert?: Doc; storeAcme?: boolean; storeRoots?: boolean }>, // which secrets are stored (and when the last enrollment line was printed, and what the stored certificate says); never their values
   runs: [] as Doc[],
   applies: 0,
+  refuseNext: false, // the next apply is refused in stage 1
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
   leftStoreVolume: "", // a volume an earlier store left in the platform cluster: the row object-store-claims fails on it
   machines: {} as Record<string, number>, // the machines of an autoscaled group, as its autoscaler left them
@@ -232,7 +233,9 @@ function seedStatus(in_: Doc) {
 }
 
 function newRun(in_: Doc, kind: string, startedAt = Date.now()): Doc {
-  const failAt = kind === "apply" && ++mockPlatform.applies === 1 ? "seed-api" : ""
+  const first = kind === "apply" && ++mockPlatform.applies === 1
+  const failAt = kind === "apply" && mockPlatform.refuseNext ? "validate" : first ? "seed-api" : ""
+  mockPlatform.refuseNext = false
   const run = {
     id: db.nextId("run"), installationId: in_.id, kind, bom: bomRef, requestedBy: "admin@example.com", state: "queued", createdAt: new Date(startedAt).toISOString(),
     stages: (kind === "apply" ? APPLY : REMOVE).map((id) => ({ id, state: "pending", retries: 0 })),
@@ -283,6 +286,12 @@ function tick(run: Doc): Doc {
       { id: "token-capi", state: "deleted", message: "The token capmox@pve!capi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
       { id: "token-csi", state: "deleted", message: "The token csi@pve!csi carries the comment proxcloud:pi-00000001 of this installation: it was deleted." },
     ]
+    if (s.id === "validate" && run.failAt === "validate") { // nothing was changed: an upgrade that began here did not start
+      Object.assign(s, { state: "failed", finishedAt: t(i + 1), code: "preflight_failed", message: "etcd.members: Three members of etcd do not fit the group kamaji. Add machines to the group." })
+      end("failed", "ready", s.code, s.message)
+      delete in_.status.targetBom
+      return run
+    }
     if (s.id === run.failAt) {
       Object.assign(s, { state: "failed", finishedAt: t(i + 1), retries: 3, code: "seed_api_unreachable", message: `The seed's API at ${in_.spec.seed.address}:6443 did not answer in time: dial tcp: i/o timeout.` })
       end("failed", "failed", s.code, s.message)

@@ -2151,7 +2151,7 @@ are several, `errors.details.problems`.
   part's phrase, whether the apply starts the upgrade (`targetBom`) or continues it (none). The run carries the
   units replaced delete-first as `deleteFirst`. Once the roll has begun an apply takes neither.
   The run's `bom` is the target and `fromBom` the installed BOM; the installation
-  records the target as `status.targetBom`. From then until a run succeeds,
+  records the target as `status.targetBom`. It goes away when that run ends in stage `validate`, which changes nothing. Else, until a run succeeds,
   every apply (Retry) continues to that target without `targetBom` or `confirm`,
   and the installed BOM as `targetBom` is `409 upgrade_refused`: nothing goes
   back. `status.bom` names the BOM the platform left until the last stage of a

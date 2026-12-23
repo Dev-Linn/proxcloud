@@ -171,7 +171,7 @@ type Status struct {
 	Phase string  `json:"phase"`
 	BOM   *BOMRef `json:"bom,omitempty"` // the BOM of the last successful apply; nil = never succeeded
 	// TargetBOM is the BOM an upgrade is moving the platform to: set when its first run starts, cleared by the run that
-	// succeeds (which sets BOM to it). While it is set BOM still names the BOM the platform left, Components say per
+	// succeeds (which sets BOM to it) and when that first run ends in stage validate. While it is set BOM still names the BOM the platform left, Components say per
 	// component what has moved, and every apply continues to it.
 	TargetBOM *BOMRef `json:"targetBom,omitempty"`
 	// TenantsDownBefore are the tenants that were not healthy when the upgrade first reached the workload's waves

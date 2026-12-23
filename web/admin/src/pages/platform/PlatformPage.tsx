@@ -249,6 +249,8 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
   const active = runActive(run)
   const remove = run.kind === "remove"
   const ended = run.state === "failed" || run.state === "cancelled"
+  // The first run of an upgrade ended in stage 1, which changes nothing: the API forgot the target.
+  const notStarted = ended && !remove && !!run.fromBom && !installation.status.targetBom
   const seedCD = run.code === "job_dead" && installation.status.seed?.cdVolume
   // The run's own failure repeats its failed stage's; show it only when no stage carries it (job_dead, a cancel).
   const stageFailed = run.stages?.some((s) => s.state === "failed" && s.code === run.code)
@@ -266,9 +268,10 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
           This run upgrades the platform from release <span className="font-mono">{run.fromBom.release}</span> to release <span className="font-mono">{run.bom.release}</span>.
           {run.part === "seed"
             ? " It is the first of two actions: it imports the node image and moves the seed, and replaces no machine. The record names release " + run.fromBom.release + " until the second action, Platform cluster in step 4, has succeeded."
-            : ` The record names release ${run.fromBom.release} until the last stage is done${ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
+            : ` The record names release ${run.fromBom.release} until the last stage is done${notStarted ? "" : ended ? `; ${roll ? "Resume" : "Retry"} continues to release ${run.bom.release}` : ""}.`}
         </p>
       ) : null}
+      {notStarted ? <p className="text-sm">The upgrade did not start and nothing was changed: start it again in step 4.</p> : null}
       {active ? <p className="text-sm text-muted-foreground">This page reads the run every few seconds. You can leave it: the run goes on.</p> : null}
       <ol aria-label="Stages">
         {(run.stages ?? []).map((s, i, all) => <StageRow key={s.id} stage={s} n={stageNumbers(all)[i]} kind={run.kind} />)}
@@ -284,7 +287,7 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
         />
       ) : null}
       {seedCD ? <p className="text-sm">The seed's start-up disc is still on <span className="font-mono">{seedCD}</span>. Retry or Remove deletes it.</p> : null}
-      {ended && (remove || !blocked) ? (
+      {ended && !notStarted && (remove || !blocked) ? (
         <p className="text-sm text-muted-foreground">
           {remove
             ? "A removal that stops keeps what it already deleted. Remove again goes on from there."
@@ -301,8 +304,8 @@ function RunCard({ run, installation, blocked, canManage, dirty, focus, onRetry,
             <span className="text-sm text-muted-foreground">{roll ? "Pause stops the run between two looks: the machine being replaced is finished by Cluster API, and no further unit starts until Resume. Nothing goes back to the old version. " : ""}A cancel usually takes effect within about 15 seconds, and up to 5 minutes while a stage pauses after repeated errors; a task Proxmox has started finishes first. While the etcd of the tenant clusters gets its third member, or the API servers of a tenant cluster are being replaced, it waits a minute or two for that, and up to 20 minutes when new API servers do not start.</span>
           </>
         ) : null}
-        {ended && !remove ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
-        {ended && !blocked && !remove && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
+        {ended && !remove && !notStarted ? <Button disabled={!canManage || blocked || retrying || dirty} aria-describedby={blocked ? "stored-s3-blocked" : undefined} onClick={onRetry}>{retrying ? "Starting…" : roll ? "Resume" : "Retry"}</Button> : null}
+        {ended && !blocked && !remove && !notStarted && dirty ? <span className="text-sm text-muted-foreground">Save the settings first: Retry runs with what is saved.</span> : null}
         {ended && remove ? <Button variant="destructive" disabled={!canManage} onClick={onRemove}>Remove again</Button> : null}
       </div>
     </Section>

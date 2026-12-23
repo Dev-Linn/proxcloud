@@ -5778,7 +5778,7 @@ The stages of an apply, rendered from the target BOM:
 | Field | During the upgrade | After the last stage |
 |---|---|---|
 | `status.bom` | The BOM the platform left: "last fully applied" | The target |
-| `status.targetBom` | The target, from the start of the first run | Absent |
+| `status.targetBom` | The target, from the start of the first run (absent again when that run ends in stage 1) | Absent |
 | `status.tenantsDownBefore` | From the first time a run reaches stage 9, or stage 7 on a run that replaces machines: what the tenants run on that was not there then, one text per object (`Deployment <namespace>/<name> (0 of 1 replicas available)`, `Database <namespace>/<name> (0 of 1 instances Ready)`, `Application <name> (Degraded)`, `TenantControlPlane <namespace>/<name> (NotReady)`, `Operator <namespace>/<name> (...)`) | Absent |
 | `status.tenantsBaselineAt` | When that note was taken. A tenant cluster or database made later does not hold the upgrade. Absent on an upgrade that an earlier release began: every tenant then holds it | Absent |
 | `status.clusters[0].roll` | On an upgrade that replaces machines, from the moment stage 7 begins the roll: `step` (the unit being replaced, counted from 1, the control plane; one more than the number of units when all are done) and `deleteFirst` | Absent |
@@ -5787,11 +5787,13 @@ The stages of an apply, rendered from the target BOM:
 | The run's `bom`, `fromBom` | The target, and the BOM the platform left | The same |
 
 The page shows it in the run card ("This run upgrades the platform from release A to release B")
-and, after a run that did not succeed, in step 4 ("The upgrade to release B has not finished").
+and, after a run that passed stage 1 and did not succeed, in step 4 ("The upgrade to release B has not finished").
 
 ### Failure, Retry, Cancel and Remove
 
-- A failed or cancelled upgrade run keeps `status.targetBom`. Every later apply, **Retry** and
+- The run that begins an upgrade and ends in stage 1 (refused, cancelled or out of time) has changed nothing: `status.targetBom` goes away, the platform has the phase it
+  had, and an apply on the installed release can make what the check asked for. Then start the upgrade again in step 4.
+- Any other failed or cancelled upgrade run keeps `status.targetBom`. Every later apply, **Retry** and
   **Apply this release** alike, continues to the target without a new confirmation. No apply goes
   back to the BOM the platform left: an apply that names it as `targetBom` is `409 upgrade_refused`.
   Before this release a Retry would have run with the installed BOM again and written the old

@@ -61,6 +61,7 @@ export type Installation = {
   status: {
     phase: string
     bom?: { release: string; sha256: string }
+    targetBom?: { release: string; sha256: string }
     seed?: { vmid?: number; node?: string; apiServer?: string; cdVolume?: string; tokenSecret?: string; readyAt?: string }
     // controlPlaneReplicas: the count above one a run handed to the cluster; absent means one
     // autoscale: what a run built of each group that autoscales or once did, by name

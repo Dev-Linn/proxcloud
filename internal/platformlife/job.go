@@ -225,6 +225,7 @@ func startApply(run *Run, in *Installation, targetBOM, confirm, part string, bac
 	}
 	if run.BOM = refOf(to); up != nil {
 		from, target := *in.Status.BOM, run.BOM
+		run.Began = in.Status.TargetBOM == nil
 		run.FromBOM, in.Status.TargetBOM = &from, &target
 	}
 	return nil

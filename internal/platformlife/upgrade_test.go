@@ -105,12 +105,12 @@ func TestStartApply(t *testing.T) {
 		}
 	}
 	if err := startApply(run, in, cur.SHA256, "upgrade lab to 0.9.0", "", SeedBackup{}, RollRead{}); err != nil || run.BOM != refOf(cur) || run.FromBOM == nil || *run.FromBOM != ref ||
-		in.Status.TargetBOM == nil || *in.Status.TargetBOM != refOf(cur) || *in.Status.BOM != ref {
+		in.Status.TargetBOM == nil || *in.Status.TargetBOM != refOf(cur) || *in.Status.BOM != ref || !run.Began {
 		t.Fatalf("the upgrade's first run: %+v, status %+v, %v", run, in.Status, err)
 	}
 	// Retry: no target, no confirmation, the same target.
 	retry := &Run{}
-	if err := startApply(retry, in, "", "", "", SeedBackup{}, RollRead{}); err != nil || retry.BOM != refOf(cur) || *retry.FromBOM != ref {
+	if err := startApply(retry, in, "", "", "", SeedBackup{}, RollRead{}); err != nil || retry.BOM != refOf(cur) || *retry.FromBOM != ref || retry.Began {
 		t.Fatalf("Retry: %+v %v", retry, err)
 	}
 
