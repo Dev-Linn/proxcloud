@@ -57,10 +57,10 @@ ln -s lib/node_modules/.bin /opt/mcp/npm/bin
 find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/sdk/package.json' \
   -o -path '*/node_modules/basic-ftp/package.json' -o -path '*/node_modules/unzipper/package.json' \
   -o -path '*/node_modules/zod/package.json' -o -path '*/node_modules/minimatch/package.json' \
-  -o -path '*/node_modules/glob/package.json' -o -path '*/node_modules/uuid/package.json' \
+  -o -path '*/node_modules/glob/package.json' -o -path '*/node_modules/uuid/package.json' -o -path '*/node_modules/axios/package.json' \
   | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
-const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3" };
+const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3", "axios": "1.21.1" };
 // The one exception package.json makes: minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
 const allowed = (f, n, v) => v === want[n] || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};
