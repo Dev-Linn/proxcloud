@@ -348,7 +348,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
         cell: ({ row }) => {
           const d = database(row.original)
           return (
-            <span className="whitespace-nowrap">
+            <span>
               {engineLabel(String(d.engine ?? "")) || "—"}{" "}
               <span className="font-mono text-xs text-muted-foreground">{String(d.version ?? "")}</span>
             </span>
@@ -381,7 +381,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
         id: "size",
         accessorFn: (r) => Number(database(r).cpu) || 0,
         header: sortableHeader("Size"),
-        cell: ({ row }) => <span className="text-sm whitespace-nowrap">{sizeOf(database(row.original)) || "—"}</span>,
+        cell: ({ row }) => <span className="text-sm">{sizeOf(database(row.original)) || "—"}</span>,
       },
       {
         id: "created",
