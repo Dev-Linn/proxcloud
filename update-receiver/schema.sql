@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS installs (
   method        TEXT NOT NULL,
   PRIMARY KEY (app, id_hash)
 ) WITHOUT ROWID;
+-- For the hourly delete: without it, each run reads the whole table.
+CREATE INDEX IF NOT EXISTS installs_last_seen ON installs (last_seen);
 -- New ids of an app per hour (Unix time / 3600), up to the limit of the Worker. Kept for a day.
 CREATE TABLE IF NOT EXISTS arrivals (
   app  TEXT NOT NULL,
@@ -45,4 +47,11 @@ CREATE TABLE IF NOT EXISTS release (
   app        TEXT PRIMARY KEY,
   version    TEXT NOT NULL,
   checked_at INTEGER NOT NULL
+) WITHOUT ROWID;
+-- The newest version of an app whose own CI publishes it, and the answer it gets.
+CREATE TABLE IF NOT EXISTS published (
+  app     TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  body    TEXT NOT NULL,
+  set_at  INTEGER NOT NULL
 ) WITHOUT ROWID;

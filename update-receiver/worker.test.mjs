@@ -1,6 +1,6 @@
 // node --test update-receiver/worker.test.mjs   (no package; D1 is SQLite, so node:sqlite stands in for it)
 import assert from "node:assert/strict"
-import { createHmac } from "node:crypto"
+import { createHmac, createSign, generateKeyPairSync } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
@@ -19,7 +19,11 @@ const APP = "proxcloud", OTHER_MASTER = "ff".repeat(32)
 
 const { stats } = receiver
 const check = (request, env, now, app = APP) => receiver.check(request, env, app, now)
-const fold = (env, now, app = APP) => receiver.fold(env, app, now)
+// As in the hourly run: count, then delete.
+const fold = async (env, now, app = APP) => {
+  await receiver.fold(env, app, now)
+  await receiver.sweep(env, now)
+}
 const refresh = (env, fetcher, now = T, app = APP) => receiver.refresh(env, app, now, fetcher)
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
@@ -451,18 +455,48 @@ test("an app that fails does not hold back the other, and the run still fails", 
   }
 })
 
-test("the rows of an app that is no longer served are deleted on time too", async (t) => {
-  const { db, env, rows } = setup()
+test("the rows of an app that is no longer counted or served are deleted on time too", async (t) => {
   t.mock.method(globalThis, "fetch", github("v0.17.0"))
-  const daily = (d) => worker.scheduled({ scheduledTime: (T + d * DAY) * 1000 }, env)
+  const pushes = { publish: { repository_id: "42", workflow_ref: "w", url_prefix: "https://dl.example.org/" } }
+  const counted = setup().env.APPS.other
+  for (const [name, left] of Object.entries({ "another app is counted": { other: counted }, "no app is counted": { other: pushes },
+    "it only publishes": { proxcloud: pushes }, "no app at all": {} })) {
+    const { db, env, rows } = setup()
+    const daily = (d) => worker.scheduled({ scheduledTime: (T + d * DAY) * 1000 }, env)
+    await ask(env, [1], T)
+    env.APPS = left
+    await daily(2)
+    assert.equal(db.prepare("SELECT count(*) AS n FROM arrivals").get().n, 0, name)
+    await daily(90) // exactly 90 days silent is kept
+    assert.equal(rows().length, 1, name)
+    await daily(91)
+    assert.deepEqual(rows(), [], name)
+  }
+})
+
+test("a GitHub that never answers holds back neither the delete nor the next app", async (t) => {
+  const { db, env, rows } = setup()
   await ask(env, [1], T)
-  delete env.APPS.proxcloud
-  await daily(2)
-  assert.equal(db.prepare("SELECT count(*) AS n FROM arrivals").get().n, 0)
-  await daily(90) // exactly 90 days silent is kept
-  assert.equal(rows().length, 1)
-  await daily(91)
-  assert.deepEqual(rows(), [])
+  const limit = new AbortController(), waits = []
+  t.mock.method(AbortSignal, "timeout", (ms) => (waits.push(ms), limit.signal))
+  let left
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    if (!url.includes("/proxcloud/")) return Response.json([{ tag_name: "v1.2.3" }])
+    left = [rows().length, db.prepare("SELECT count(*) AS n FROM arrivals").get().n]
+    return new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason))
+      setImmediate(() => limit.abort(new Error("too slow")))
+    })
+  })
+  await assert.rejects(worker.scheduled({ scheduledTime: (T + 91 * DAY) * 1000 }, env), { message: "too slow" })
+  assert.deepEqual(left, [0, 0]) // already while GitHub is asked
+  assert.ok(waits.length && waits.every((ms) => ms > 0 && ms <= 5000), String(waits))
+  assert.equal(db.prepare("SELECT version FROM release WHERE app = 'other'").get().version, "1.2.3")
+})
+
+test("the hourly delete does not read the whole table", () => {
+  const plan = setup().db.prepare("EXPLAIN QUERY PLAN DELETE FROM installs WHERE last_seen < 1").all()
+  assert.match(plan[0].detail, /^SEARCH installs USING .*INDEX installs_last_seen/)
 })
 
 test("the numbers need the token, and show no installation and no group under five", async () => {
@@ -506,4 +540,192 @@ test("no id is kept, and neither the code nor the settings touch an address or a
   assert.match(settings, /^workers_dev = false$/m)
   assert.match(settings, /^preview_urls = false$/m)
   assert.doesNotMatch(settings, /logpush|tail_consumers/)
+})
+
+// Publishing: the token GitHub signs for a job, made here with a key of the test.
+const [GITHUB, STRANGER] = [0, 1].map(() => generateKeyPairSync("rsa", { modulusLength: 2048 }))
+const PREFIX = "https://dl.example.org/pushed/"
+const WORKFLOW = "mutex-solutions/pushed/.github/workflows/publish-update.yml@refs/heads/main"
+const CLAIMS = { iss: "https://token.actions.githubusercontent.com", aud: "https://updates.mutex.solutions", nbf: T, exp: T + 1,
+  repository_id: "42", workflow_ref: WORKFLOW }
+const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url")
+const token = (claims = {}, header = {}, sign = (data) => createSign("RSA-SHA256").update(data).sign(GITHUB.privateKey)) => {
+  const data = `${part({ alg: "RS256", typ: "JWT", kid: "k1", ...header })}.${part({ ...CLAIMS, ...claims })}`
+  return `${data}.${Buffer.from(sign(data)).toString("base64url")}`
+}
+const keyList = (kid = "k1") => Response.json({ keys: [{ kid: "k0", kty: "EC" }, { ...GITHUB.publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" }] })
+const good = (version, more = {}) => ({ version, url: `${PREFIX}${version}`, ...more })
+const put = (bearer, body, app = "pushed") => new Request(`https://updates.mutex.solutions/v1/${app}/release`,
+  { method: "PUT", headers: bearer ? { authorization: `Bearer ${bearer}` } : {}, body: typeof body === "string" ? body : JSON.stringify(body) })
+let copies = 0
+// A Worker of its own for each test, because the key list is kept in memory. counted: also has a method and a master key.
+async function pushing({ keys = async () => keyList(), counted = false } = {}) {
+  const { publish } = await import(`./worker.mjs?copy=${++copies}`)
+  const entry = (repository_id, url_prefix) => ({ publish: { repository_id, workflow_ref: WORKFLOW, url_prefix } })
+  const box = setup()
+  Object.assign(box.env.APPS, { pushed: { ...entry("42", PREFIX), ...(counted && { methods: ["helm"], blocked_versions: [] }) },
+    second: entry("43", "https://dl.example.org/second/") })
+  box.env.MASTERS = JSON.stringify({ proxcloud: MASTER, other: OTHER_MASTER, ...(counted && { pushed: "aa".repeat(32) }) })
+  const send = async (bearer, body, app = "pushed", now = T) => (await publish(put(bearer, body, app), box.env, app, now, keys)).status
+  const stored = () => box.db.prepare("SELECT * FROM published").all().map((r) => ({ ...r }))
+  return { ...box, send, stored, publish }
+}
+
+test("only the token of the app's own workflow publishes", async () => {
+  const { send, stored } = await pushing()
+  const signature = token().split(".")[2]
+  const refused = {
+    "no token": "", "no token of this kind": "a.b.c", "no signature": token().replace(/[^.]+$/, ""), "a broken signature": token().replace(/[^.]+$/, "AAAAA"),
+    "another audience": token({ aud: "https://github.com/mutex-solutions" }), "a list of audiences": token({ aud: [CLAIMS.aud] }),
+    "another issuer": token({ iss: "https://token.actions.example.org" }),
+    "expired": token({ exp: T }), "no expiry": token({ exp: undefined }), "not valid yet": token({ nbf: T + 1 }), "no start": token({ nbf: undefined }),
+    "another repository": token({ repository_id: "43" }), "a repository id that is a number": token({ repository_id: 42 }),
+    "another workflow": token({ workflow_ref: WORKFLOW.replace("publish-update", "test") }),
+    "another branch": token({ workflow_ref: WORKFLOW.replace("main", "dev") }), "a tag": token({ workflow_ref: WORKFLOW.replace("heads", "tags") }),
+    "a key GitHub does not have": token({}, { kid: "k2" }), "no key named": token({}, { kid: undefined }), "a key of another type": token({}, { kid: "k0" }),
+    "signed by a stranger": token({}, {}, (data) => createSign("RSA-SHA256").update(data).sign(STRANGER.privateKey)),
+    "alg none": token({}, { alg: "none" }), "alg none, not signed": token({}, { alg: "none" }, () => ""),
+    "alg HS256 with the public key": token({}, { alg: "HS256" }, (data) => createHmac("sha256", GITHUB.publicKey.export({ type: "spki", format: "pem" })).update(data).digest()),
+    "the claims of another token": `${part({ alg: "RS256", kid: "k1" })}.${part({ ...CLAIMS, exp: T + 9 })}.${signature}`,
+  }
+  for (const [name, bearer] of Object.entries(refused)) assert.equal(await send(bearer, good("1.4.0")), 401, name)
+  // A good token of one app is worth nothing for another, and an app that is read from GitHub takes no push.
+  assert.equal(await send(token(), { version: "1.4.0", url: "https://dl.example.org/second/1.4.0" }, "second"), 401)
+  assert.equal(await send(token(), good("1.4.0"), "proxcloud"), 404)
+  assert.deepEqual(stored(), [])
+  assert.equal(await send(token(), good("1.4.0")), 204)
+  assert.deepEqual(stored(), [{ app: "pushed", version: "1.4.0", body: JSON.stringify(good("1.4.0")), set_at: T }])
+})
+
+test("a published version has the four fields, and a url under the prefix of the app", async () => {
+  const { send, stored } = await pushing()
+  for (const body of ["", "null", "[]", "{", "1", '"1.4.0"', { version: "1.4.0" }, { url: `${PREFIX}1` }, good("v1.4.0"), good("1.4"), good("1.4.0-rc.1"), good("1.04.0"),
+    good("1.4.0", { version: 1 }), good("1.4.0", { url: 1 }), good("1.4.0", { url: "" }), good("1.4.0", { url: "https://evil.example/pushed/1" }),
+    good("1.4.0", { url: "http://dl.example.org/pushed/1" }), good("1.4.0", { url: "https://dl.example.org/pushed" }), good("1.4.0", { url: `${PREFIX}../second/1` }),
+    good("1.4.0", { url: `${PREFIX}%2e%2e/second/1` }), good("1.4.0", { url: `${PREFIX}a b` }), good("1.4.0", { url: `${PREFIX}1\n` }),
+    good("1.4.0", { notes: 1 }), good("1.4.0", { notes: null }), good("1.4.0", { rollback: "true" }), good("1.4.0", { min_version: "1.0.0" }),
+    '{"version":"1.4.0","url":"https://dl.example.org/pushed/1","__proto__":{}}']) {
+    assert.equal(await send(token(), body), 400, JSON.stringify(body))
+  }
+  // 4096 bytes, not letters.
+  const rest = JSON.stringify(good("1.4.0", { notes: "" })).length
+  assert.equal(await send(token(), good("1.4.0", { notes: "n".repeat(4097 - rest) })), 400)
+  assert.equal(await send(token(), good("1.4.0", { notes: "\u00e9".repeat(2100) })), 400)
+  assert.deepEqual(stored(), [])
+  assert.equal(await send(token(), good("1.4.0", { notes: "n".repeat(4096 - rest) })), 204)
+})
+
+test("a lower version needs rollback", async () => {
+  const { env, send, stored, publish } = await pushing()
+  const put1 = async (version, more) => [await send(token(), good(version, more)), stored()[0].version]
+  assert.deepEqual(await put1("1.4.0"), [204, "1.4.0"])
+  assert.deepEqual(await put1("1.3.9"), [409, "1.4.0"])
+  assert.deepEqual(await put1("1.3.9", { rollback: false }), [409, "1.4.0"])
+  assert.deepEqual(await put1("1.4.0", { notes: "again" }), [204, "1.4.0"])
+  assert.equal(stored()[0].body, JSON.stringify(good("1.4.0", { notes: "again" })))
+  assert.deepEqual(await put1("1.10.0"), [204, "1.10.0"])
+  assert.deepEqual(await put1("1.4.0", { rollback: true }), [204, "1.4.0"])
+  assert.equal(stored()[0].body, JSON.stringify(good("1.4.0"))) // rollback is an order, not a part of the answer
+  // Two at once: 1.6.0 is stored after 1.5.0 was compared with 1.4.0.
+  const prepare = (sql) => {
+    const statement = env.DB.prepare(sql)
+    if (!sql.startsWith("SELECT version")) return statement
+    return { bind: (...args) => ({ first: async () => {
+      const row = await statement.bind(...args).first()
+      await send(token(), good("1.6.0"))
+      return row
+    } }) }
+  }
+  const late = await publish(put(token(), good("1.5.0")), { ...env, DB: { prepare } }, "pushed", T, async () => keyList())
+  assert.deepEqual([late.status, stored()[0].version], [409, "1.6.0"])
+})
+
+test("GitHub's keys are asked for once in ten minutes, and never for a stranger", async () => {
+  let asked = [], kid = "k1"
+  const { send } = await pushing({ keys: async (url) => (asked.push(url), keyList(kid)) })
+  for (const bearer of ["", token({ repository_id: "43" }), token({ exp: T }), token({}, { alg: "none" })]) assert.equal(await send(bearer, good("1.4.0")), 401)
+  assert.deepEqual(asked, [])
+  for (const _ of range(0, 3)) assert.equal(await send(token({}, { kid: "k9" }), good("1.4.0")), 401)
+  assert.equal(await send(token({ exp: T + 700 }), good("1.4.0"), "pushed", T + 599), 204)
+  assert.deepEqual(asked, ["https://token.actions.githubusercontent.com/.well-known/jwks"])
+  // GitHub changed its keys: the old one is refused, the new one works.
+  kid = "k2"
+  assert.equal(await send(token({ exp: T + 700 }), good("1.4.0"), "pushed", T + 600), 401)
+  assert.equal(await send(token({ exp: T + 700 }, { kid }), good("1.4.0"), "pushed", T + 601), 204)
+  assert.equal(asked.length, 2)
+})
+
+test("without a good key list nothing is published: 503, and the next request asks again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: T * 1000 })
+  let keys
+  t.mock.method(globalThis, "fetch", (...args) => keys(...args))
+  const { env, stored } = await pushing()
+  const { default: fresh } = await import(`./worker.mjs?copy=${++copies}`)
+  const send = async () => {
+    const answer = await fresh.fetch(put(token(), good("1.4.0")), env)
+    return [answer.status, await answer.text()]
+  }
+  // The first one answers only as long as nobody gives up; the Worker does so after five seconds at most.
+  const waits = []
+  t.mock.method(AbortSignal, "timeout", (ms) => (waits.push(ms), AbortSignal.abort()))
+  for (const [name, failure] of Object.entries({
+    "too slow": async (url, init) => (init?.signal?.throwIfAborted(), keyList()), "no answer": async () => { throw new TypeError("fetch failed") },
+    "500 with a list": async () => new Response(keyList().body, { status: 500 }), "no JSON": async () => new Response("<html>"),
+    "no list": async () => Response.json({}), "an empty list": async () => Response.json({ keys: [] }),
+  })) {
+    keys = failure
+    assert.deepEqual(await send(), [503, ""], name)
+  }
+  assert.ok(waits.length && waits.every((ms) => ms > 0 && ms <= 5000), String(waits))
+  assert.deepEqual(stored(), [])
+  keys = async () => keyList()
+  assert.deepEqual(await send(), [204, ""])
+  // The list it has is ten minutes old, and GitHub does not answer: the old list is not good for longer.
+  t.mock.timers.setTime((T + 600) * 1000)
+  keys = async () => new Response(null, { status: 500 })
+  const later = await fresh.fetch(put(token({ exp: T + 700 }), good("1.5.0")), env)
+  assert.deepEqual([later.status, stored()[0].version], [503, "1.4.0"])
+})
+
+test("a published version is what latest, check and the numbers show", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: T * 1000 })
+  t.mock.method(globalThis, "fetch", async () => keyList())
+  const { env, rows } = await pushing({ counted: true })
+  const get = (path) => worker.fetch(new Request(`https://updates.mutex.solutions/v1/${path}`), env)
+  const daily = () => worker.fetch(new Request("https://updates.mutex.solutions/v1/pushed/check?method=helm",
+    { headers: signed(install(1), T, "1.3.0", "helm", "aa".repeat(32)).headers }), env)
+  assert.equal((await get("pushed/latest")).status, 204)
+  const sent = good("1.4.0", { notes: "Faster." })
+  assert.equal((await worker.fetch(put(token(), sent), env)).status, 204)
+  const latest = await get("pushed/latest")
+  assert.deepEqual([latest.status, latest.headers.get("cache-control"), latest.headers.get("content-type"), await latest.text()],
+    [200, "public, max-age=300", "application/json", JSON.stringify(sent)])
+  const answer = await daily()
+  assert.deepEqual([answer.status, answer.headers.get("cache-control"), await answer.json()], [200, "no-store", sent])
+  assert.deepEqual(rows().map((r) => r.app), ["pushed"])
+  assert.deepEqual((await readStats(env, T, "pushed")).newest, { version: "1.4.0", set_at: T })
+  // The workflow to copy reads it back past any cache, under an address of its own.
+  assert.match(read("README.md"), /"\$SERVICE\/latest\?run=\$GITHUB_RUN_ID"/)
+  assert.deepEqual(await (await get("pushed/latest?run=1")).json(), sent)
+  assert.equal((await get("second/latest")).status, 204)
+  // Nothing else takes a PUT, and release takes nothing else.
+  for (const [path, method] of [["pushed/release", "GET"], ["pushed/release", "POST"], ["pushed/latest", "PUT"], ["pushed/check", "PUT"], ["stats", "PUT"],
+    ["healthz", "PUT"], ["nobody/release", "PUT"], ["constructor/release", "PUT"], ["proxcloud/release", "PUT"]]) {
+    const refused = await worker.fetch(new Request(`https://updates.mutex.solutions/v1/${path}`, { method, headers: { authorization: `Bearer ${token()}` } }), env)
+    assert.equal(refused.status, 404, `${method} ${path}`)
+  }
+})
+
+test("an app without methods is not counted, and one that pushes is not read from GitHub", async (t) => {
+  const { db, env, rows } = await pushing()
+  const asked = []
+  t.mock.method(globalThis, "fetch", async (url) => (asked.push(url), Response.json([{ tag_name: "v1.2.3" }])))
+  assert.equal(await status(signed(ID, T), env, T, "pushed"), 404)
+  assert.deepEqual(rows(), [])
+  const now = Math.floor(Date.now() / 1000)
+  await worker.scheduled({ scheduledTime: now * 1000 }, env)
+  assert.deepEqual(asked.map((url) => url.split("/")[5]), ["proxcloud", "other"])
+  assert.deepEqual(db.prepare("SELECT DISTINCT app FROM daily ORDER BY app").all().map((r) => r.app), ["other", "proxcloud"])
+  // The watcher waits for no app that pushes.
+  assert.equal((await worker.fetch(new Request("https://updates.mutex.solutions/v1/healthz"), env)).status, 200)
 })

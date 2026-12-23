@@ -11,13 +11,17 @@ service.
 |---|---|---|
 | `/v1/<app>/check` | GET | Signed. The newest version, and the installation is counted |
 | `/v1/<app>/latest` | GET | The same answer. No key, never counted, may be cached for 5 minutes |
+| `/v1/<app>/release` | PUT | The CI of an app publishes a version ([how](#publish-a-version-from-an-apps-own-ci)) |
 | `/v1/stats` | GET | The numbers of all apps, with the project's token |
-| `/v1/healthz` | GET | 200, or 503 when the releases of an app were not read for a day |
+| `/v1/healthz` | GET | 200, or 503 when the releases of an app on GitHub were not read for a day |
+
+The version of an app comes from one of two places, never both: the Worker reads the app's GitHub releases every hour, as
+for ProxCloud, or the app's own CI publishes it.
 
 | File | What it is |
 |---|---|
 | `worker.mjs` | The whole Worker, no package |
-| `schema.sql` | The five tables, and `counted`, the view that says what counts as an installation |
+| `schema.sql` | The six tables, and `counted`, the view that says what counts as an installation |
 | `wrangler.toml` | Settings for a run on your machine |
 | `worker.test.mjs` | `node --test update-receiver/worker.test.mjs` (Node 24, no install; the job `update-receiver` of `test.yml`) |
 
@@ -27,11 +31,12 @@ Every row has the name of its app.
 
 | Table | Content | Kept |
 |---|---|---|
-| `installs` | A hash of the app and the installation id (HMAC with a secret of the server), first and last time seen, first and current version, install method | Until 90 days after the last request, then deleted by the next daily run, also when the app is no longer served |
+| `installs` | A hash of the app and the installation id (HMAC with a secret of the server), first and last time seen, first and current version, install method | Until 90 days after the last request, then deleted by the next hourly run, also when the app is no longer counted or served |
 | `daily` | One row a day: active installations in 24 hours, 7 and 30 days, new ones | For good |
 | `jumps` | Day, version and number of new ids that came in a jump, and whether the project accepted it | For good |
-| `arrivals` | How many new ids came in an hour | Deleted by the daily run when a day old |
+| `arrivals` | How many new ids came in an hour | Deleted by the hourly run when a day old |
 | `release` | The newest stable version, and when it was last read from GitHub | One row per app |
+| `published` | The newest version of an app that publishes it, the answer it gets, and when it was published | One row per app |
 
 The code reads no address, writes no log and answers every refusal with an empty body. Cloudflare runs the network, so it
 sees the address a request comes from, as it does for any site. D1 can be restored to any minute of the last 7 days (30 on
@@ -47,7 +52,7 @@ the paid plan), so a deleted row can be recovered from Cloudflare for that long.
 | 204 | The same, when the newest version is not known yet |
 | 400 | A field is malformed |
 | 401 | The signature is wrong, or the clock is more than an hour off |
-| 404 | The app is not known |
+| 404 | The app is not known, or is not counted |
 | 409 | Not later than the last request of this id: a replay. It is refused before any limit and writes nothing |
 | 503 | The database did not answer, or a secret is missing |
 
@@ -56,14 +61,80 @@ version all the same.
 
 `GET /v1/proxcloud/latest`: the same 200 or 204, for everybody. It needs no header and writes nothing.
 
-An answer always has `version` and `url`. Fields may be added, never removed or changed. The service never redirects.
+An answer always has `version` and `url`, and `notes` when the app published some. Fields may be added, never removed or
+changed. The service never redirects.
 
-`GET /v1/healthz` is for a watcher outside. The body is empty. It answers 503 until the releases of every
-app were read once.
+`GET /v1/healthz` is for a watcher outside. The body is empty. It answers 503 until the releases of every app that is read
+from GitHub were read once.
 
 `GET /v1/stats`, with `Authorization: Bearer <STATS_TOKEN>`: totals only, one block per app. A version or install method
 with fewer than five installations is added to `other`. Without the token it answers 404, like every other path. No
 request returns a row.
+
+## Publish a version from an app's own CI
+
+No key is stored anywhere: GitHub signs a short-lived token for the job (OIDC), and the Worker checks it. The app gets an
+entry in the infrastructure repository:
+
+```yaml
+<app>:
+  publish:
+    repository_id: "123456789"   # gh api repos/<owner>/<repo> --jq .id
+    workflow_ref: <owner>/<repo>/.github/workflows/publish-update.yml@refs/heads/main
+    url_prefix: https://<public page or download host>/<app>/
+```
+
+So only this file on this branch can publish, and whoever can change that branch can publish: protect it. A private
+repository needs a public page or download host, because its GitHub releases answer 404 to strangers. `methods`,
+`blocked_versions` and a master key are needed only when the installations of the app are counted too; without them
+`check` answers 404.
+
+Copy this to `.github/workflows/publish-update.yml` of the app, and fill in `<app>` and `<prefix>`:
+
+```yaml
+name: publish-update
+on:
+  workflow_dispatch:
+    inputs:
+      version: {description: "1.4.0, without v", required: true}
+      rollback: {description: "go back to a lower version", type: boolean, default: false}
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions: {id-token: write}
+    env:
+      SERVICE: https://updates.mutex.solutions/v1/<app>
+      URL: https://<prefix>/${{ inputs.version }}
+      VERSION: ${{ inputs.version }}
+      ROLLBACK: ${{ inputs.rollback }}
+    steps:
+      - run: |
+          set -euo pipefail
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://updates.mutex.solutions" | jq -er .value)
+          echo "::add-mask::$token"
+          jq -n --arg version "$VERSION" --arg url "$URL" --argjson rollback "$ROLLBACK" '$ARGS.named' |
+            curl -fsS -X PUT -H "Authorization: Bearer $token" --data-binary @- "$SERVICE/release"
+          test "$(curl -fsS "$SERVICE/latest?run=$GITHUB_RUN_ID" | jq -r .version)" = "$VERSION"
+```
+
+The release job starts it as its last step, with `actions: write`:
+`gh workflow run publish-update.yml --ref main -f version=1.4.0`.
+
+The body is JSON of at most 4096 bytes with `version` (a plain `X.Y.Z`), `url` (in normal form, under the app's
+`url_prefix`) and, if wanted, `notes` (text) and `rollback` (`true` allows a lower version). `PUT /v1/<app>/release` answers:
+
+| Answer | When |
+|---|---|
+| 204 | Published. The same version again replaces its `url` and `notes` |
+| 400 | The body is not as above, or has another field |
+| 401 | The token is not one of this workflow, or has expired |
+| 404 | The app does not publish: it is not known, or is read from GitHub |
+| 409 | Lower than the published version, without `rollback`; or another request came in between |
+| 503 | GitHub's keys could not be read within 5 seconds, or the database did not answer. Run the workflow again |
+
+The Worker keeps GitHub's keys for 10 minutes.
 
 ## What counts
 
@@ -123,7 +194,7 @@ curl http://localhost:8787/v1/proxcloud/latest
 ```
 
 - `newest` is the version that is answered and when GitHub last gave the list (Unix seconds), or `null` before the first
-  read.
+  read. For an app that publishes, it has `set_at`, the time of the last publish, instead of `checked_at`.
 - `active_24h` looks back 26 hours: a portal asks every 24 hours and up to 40 minutes, and its clock may be an hour late.
 - `new_per_week` starts on Monday, UTC, newest first. A day is added shortly after midnight and is complete two
   days later, when its installations had the time to come back.
@@ -180,3 +251,5 @@ UPDATE release SET version = '0.16.4' WHERE app = 'proxcloud';
 ```
 
 A portal that has already stored the higher version drops it with its next daily request.
+
+An app that publishes needs no SQL: run its workflow with the lower version and `rollback`.
