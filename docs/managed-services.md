@@ -6114,7 +6114,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
     stage 11 only. Any later change of the file, a digest filled in for an entry that said
     `pending` or a comment, is another BOM. Only the BOMs of releases are kept as previous ones. A
     platform installed on a `-dev` build (a `dev-<sha>` build of `main`, `0.8.0-dev`,
-    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev`, `0.14.0-dev`, `0.15.0-dev`, `0.16.0-dev` or `0.17.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
+    `0.9.0-dev`, `0.10.0-dev`, `0.11.0-dev`, `0.12.0-dev`, `0.13.0-dev`, `0.14.0-dev`, `0.15.0-dev`, `0.16.0-dev`, `0.17.0-dev` or `0.18.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
     differs, a release included: keep the build that installed it, or Remove and install again.
     Finish an install you want to keep only on a release.
   - An installation that never finished has no recorded BOM. **Retry** after a ProxCloud upgrade

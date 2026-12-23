@@ -5,4 +5,4 @@ package templateupdates
 // on the release branch, and main carries the next minor (X.(Y+1).0-dev). So a candidate and every build between tags
 // carry the core of the release they become. `release_policy.py line` refuses a tag vX.Y.Z or vX.Y.Z-rc.N whose
 // commit has another core here (docs/ci-release.md). No ldflags and no chart value set it.
-const PortalVersion = "0.17.0-dev"
+const PortalVersion = "0.18.0-dev"

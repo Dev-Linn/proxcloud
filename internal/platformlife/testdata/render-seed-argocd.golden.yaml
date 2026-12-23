@@ -4,7 +4,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: cert-manager
         proxcloud.io/platform-installation: pi-0123abcd
       name: cert-manager
@@ -41,7 +41,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: capi
         proxcloud.io/platform-installation: pi-0123abcd
       name: capi
@@ -85,7 +85,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: pc-platform
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform
@@ -200,7 +200,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: cilium
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-cilium
@@ -241,7 +241,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: cert-manager
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-cert-manager
@@ -281,7 +281,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: metallb
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-metallb
@@ -328,7 +328,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: argocd
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-argocd
@@ -609,7 +609,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: cnpg
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-cnpg
@@ -650,7 +650,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: barman-cloud
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-barman-cloud
@@ -684,7 +684,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: proxmox-csi
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-proxmox-csi
@@ -732,7 +732,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: capi-tenant
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-capi-tenant
@@ -780,7 +780,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: kamaji-crds
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-kamaji-crds
@@ -818,7 +818,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: kamaji-etcd
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-kamaji-etcd
@@ -900,7 +900,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: kamaji
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-kamaji
@@ -955,7 +955,7 @@ applications:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/component: platform
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-platform-platform
@@ -1010,7 +1010,7 @@ helmChart:
   metadata:
     labels:
       app.kubernetes.io/managed-by: proxcloud-platform
-      proxcloud.io/bom-release: 0.17.0-dev
+      proxcloud.io/bom-release: 0.18.0-dev
       proxcloud.io/component: argocd
       proxcloud.io/platform-installation: pi-0123abcd
     name: argocd
@@ -1043,7 +1043,7 @@ projects:
     metadata:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/platform-installation: pi-0123abcd
       name: proxcloud-platform
       namespace: argocd
@@ -1051,7 +1051,7 @@ projects:
       clusterResourceWhitelist:
         - group: '*'
           kind: '*'
-      description: The managed-services platform's own components, from the BOM of ProxCloud 0.17.0-dev.
+      description: The managed-services platform's own components, from the BOM of ProxCloud 0.18.0-dev.
       destinations:
         - namespace: '*'
           server: https://kubernetes.default.svc
@@ -1075,7 +1075,7 @@ projects:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
         argocd.argoproj.io/secret-type: repository
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-repo-ghcr-io-mutex-solutions-charts-mirror
       namespace: argocd
@@ -1091,7 +1091,7 @@ projects:
       labels:
         app.kubernetes.io/managed-by: proxcloud-platform
         argocd.argoproj.io/secret-type: repository
-        proxcloud.io/bom-release: 0.17.0-dev
+        proxcloud.io/bom-release: 0.18.0-dev
         proxcloud.io/platform-installation: pi-0123abcd
       name: pc-repo-ghcr-io-mutex-solutions-charts
       namespace: argocd
