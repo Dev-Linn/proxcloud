@@ -59,7 +59,7 @@ test("a group is autoscaled, applied, and switched off again from the machines i
   expect((await lastSave(page)).clusters[0].nodeGroups[1]).toEqual({ name: "kamaji", nodes: ["pve1"], count: 1, autoscale: { enabled: true, min: 1, max: 4 }, cores: 2, memoryMiB: 4096, diskGiB: 40 })
   await expect(page.getByText("The group runs between 1 and 4 machines.")).toBeVisible()
   await expect(page.getByText("3 worker machines, up to 6 with autoscaling, in the pool")).toBeVisible()
-  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("36 GiB with every autoscaled group at its maximum")
+  await expect(page.getByRole("list", { name: "Cores and memory per node" })).toContainText("40 GiB with every autoscaled group at its maximum")
   await apply(page)
 
   // The autoscaler grew the group to three. Off starts there, and on again keeps the limits.

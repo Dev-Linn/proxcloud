@@ -188,9 +188,14 @@ type fakeImports struct {
 	markErr    error
 	tries      map[string]int
 	lastCode   map[string]string
+	hang       bool // no answer until the caller gives up
 }
 
-func (f *fakeImports) ByKey(_ context.Context, svc, node, digest string) ([]templateupdates.Receipt, error) {
+func (f *fakeImports) ByKey(ctx context.Context, svc, node, digest string) ([]templateupdates.Receipt, error) {
+	if f.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	var out []templateupdates.Receipt
 	for _, r := range f.recs {
 		if r.Payload.ServiceID == svc && r.Payload.Node == node && r.Payload.Digest == digest {
@@ -1159,6 +1164,7 @@ func newEnv(t *testing.T, kind string) *env {
 	}
 	in := validInstallation(t)
 	in.ID, in.Status.Phase = "pi-0a1b2c3d", PhaseApplying
+	in.Spec.Clusters[0].ControlPlane.MemoryMiB = upgradeControlPlaneMiB // the start of an upgrade is refused with less
 	run := &Run{ID: "pr-1", InstallationID: in.ID, Kind: kind, State: RunQueued, BOM: BOMRef{Release: cur.Release, SHA256: cur.SHA256}}
 	for _, id := range stageIDs(kind, "") {
 		run.Stages = append(run.Stages, Stage{ID: id, State: StagePending})

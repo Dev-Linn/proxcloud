@@ -750,6 +750,39 @@ func TestPlatformRunOnAPreviousBOM(t *testing.T) {
 		t.Fatalf("the sandbox chart in the plan of the move: %v", last)
 	}
 	call(http.MethodPost, up+"/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256), http.StatusBadRequest)
+	// A control plane of 4 GiB: the plan and the run refuse the same move with the same reason, and the record does not
+	// say that an upgrade has started. The apply that raises the memory stays possible.
+	small := installed("svc-pve-4", "0.8.0", sha080)
+	smallID := strings.TrimPrefix(small, "/admin/platform/installations/")
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, smallID, pgdoc.M{"spec": pgdoc.M{"clusters": []pgdoc.M{{"controlPlane": pgdoc.M{"node": "pve1", "cores": 2, "memoryMiB": 4096, "diskGiB": 30}}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan = call(http.MethodGet, small+"/plan", "", http.StatusOK)["data"].(map[string]any)
+	held, _ := plan["upgrade"].(map[string]any)
+	reasons, _ := held["blocking"].([]any)
+	if held["allowed"] != false || held["confirm"] != nil || len(reasons) != 1 || !strings.HasPrefix(fmt.Sprint(reasons[0]), "controlPlane.memory: A control plane machine of the platform cluster has 4 GiB") {
+		t.Fatalf("the plan of a move with a control plane of 4 GiB: %v", held)
+	}
+	if a := fmt.Sprint(call(http.MethodPost, small+"/runs", apply, http.StatusConflict)); !strings.Contains(a, platformlife.CodeUpgradeRefused) || !strings.Contains(a, fmt.Sprint(reasons[0])) {
+		t.Fatalf("an upgrade with a control plane of 4 GiB: %v", a)
+	}
+	if in, err := store.Get(ctx, smallID); err != nil || in.Status.TargetBOM != nil || in.LastRunID != "" {
+		t.Fatalf("the refused upgrade left %+v %v", in, err)
+	}
+	// The same while an approved switch-off of object storage waits for its apply: the plan shows no upgrade then, and the run
+	// would make one. The apply that deletes the stores names no target and stays possible.
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, smallID, pgdoc.M{"spec.objectStore": pgdoc.M{"enabled": false},
+		"status.components": []any{pgdoc.M{"name": "objectstore", "cluster": "workload"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const approval = `"kind":"apply","deleteData":"` + platformlife.DeleteDataApproval + `"`
+	if a := fmt.Sprint(call(http.MethodPost, small+"/runs", strings.Replace(apply, `"kind":"apply"`, approval, 1), http.StatusConflict)); !strings.Contains(a, fmt.Sprint(reasons[0])) {
+		t.Fatalf("an upgrade with a control plane of 4 GiB that also deletes the stores: %v", a)
+	}
+	if in, err := store.Get(ctx, smallID); err != nil || in.Status.TargetBOM != nil || in.LastRunID != "" {
+		t.Fatalf("the refused upgrade left %+v %v", in, err)
+	}
+	call(http.MethodPost, small+"/runs", "{"+approval+"}", http.StatusAccepted)
 	from, to := platformlife.BOMRef{Release: "0.8.0", SHA256: sha080}, platformlife.BOMRef{Release: "0.9.0", SHA256: cur.SHA256}
 	fail := func(runID any) {
 		t.Helper()

@@ -38,7 +38,8 @@ const (
 // settings make larger than the one a run built (Cluster is the platform cluster's name, Name controlPlane.replicas,
 // From and To the counts, with Stage and Impact), or the cluster firewall rule a run writes because Proxmox does not
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
-// access.argocd, class chart: From and To the URLs). From "" is an install, To "" a removal. Class and Wave
+// access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
+// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
 // the address.
 type PlanChange struct {
@@ -135,9 +136,10 @@ type Plan struct {
 
 // NeedRecord adds to p.Blocking why an apply without a target is refused on a platform that runs newer charts than its
 // record says (olderThanLive), as the run finds it before it writes a chart. The upgrade stays on offer: it is the way
-// out, unless the settings would take machines away (takesAway), which blocks every upgrade. A seed that does not answer
-// within five seconds adds nothing: the run asks again.
-func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets) {
+// out, unless the settings would take machines away (takesAway) or change machines that no apply has made yet (unapplied),
+// which blocks every upgrade. A seed that does not answer within five seconds adds nothing: the run asks again. Of site only
+// Portal and Imports are read, for the node templates; without them those are not compared.
+func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, site RollSite) {
 	b, ok := Lookup(p.Target.SHA256)
 	ctx, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
@@ -151,16 +153,37 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets) {
 	if p.Upgrade == nil && p.Replacement == nil {
 		return
 	}
-	machines, _ := takesAway(ctx, seed, wl, in)
-	if why := takesAwayText(machines); why != "" {
-		if p.Upgrade != nil && p.Upgrade.InProgress { // the next apply continues it
-			p.Blocking = append(p.Blocking, CodeUnexpectedRollout+": "+why)
+	fewer, _ := takesAway(ctx, seed, wl, in)
+	for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
+		if u == nil {
+			continue
 		}
-		for _, u := range []*Upgrade{p.Upgrade, p.Replacement} {
-			if u != nil && !u.InProgress {
-				u.Blocking, u.Allowed, u.Confirm = append(u.Blocking, CodeUnexpectedRollout+": "+why), false, ""
+		var images map[string]int
+		if to, ok := Lookup(u.To.SHA256); ok && !hasMachines(u.Changes) { // as keepsMachines
+			// A slow Proxmox must not use up the time the comparison of the sizes needs.
+			short, done := context.WithTimeout(ctx, 1500*time.Millisecond)
+			images, _ = nodeTemplates(short, site, in, to.BOM)
+			done()
+		}
+		changed, _ := unapplied(ctx, seed, in, images)
+		for _, why := range []string{takesAwayText(fewer), unappliedText(changed)} {
+			switch {
+			case why == "":
+			case u.InProgress: // the next apply continues it
+				p.Blocking = append(p.Blocking, CodeUnexpectedRollout+": "+why)
+			default:
+				u.refuse(CodeUnexpectedRollout + ": " + why)
 			}
 		}
+	}
+}
+
+// refuse holds the move for reason, both of its parts too: either one starts the upgrade.
+func (u *Upgrade) refuse(reason string) {
+	u.Blocking, u.Allowed, u.Confirm = append(u.Blocking, reason), false, ""
+	for i := range u.Parts {
+		p := &u.Parts[i]
+		p.Blocking, p.Allowed, p.Confirm = append(p.Blocking, reason), false, ""
 	}
 }
 

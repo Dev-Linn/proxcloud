@@ -703,6 +703,13 @@ func TestEtcdChecksComeFirst(t *testing.T) {
 			p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group(groupKamaji).MemoryMiB = 4096 })
 			w.tenant("pc-a", "a-kamaji-cp", 3, 3)
 		}, "Three members of etcd do not fit the group kamaji: 6 control planes and 3 etcd members need 5 GiB and the group holds 3.1 GiB. Add machines to the group. Larger machines also help, but an apply replaces the ones that run, and while the only one is replaced every tenant API server is away, for minutes. 1 tenant clusters have several control planes", ""},
+		// Stage 7 of the upgrade brings the machines that the settings add (TestUpgradeWaitsForAddedMachines).
+		"more machines, saved and not applied": {func(p *platform, w *etcdWorld) {
+			p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+				in.group(groupKamaji).MemoryMiB, in.group(groupKamaji).Count = 4096, 2
+			})
+			w.tenant("pc-a", "a-kamaji-cp", 3, 3)
+		}, "", "The group kamaji has 2 of the three machines"},
 		"one member, and nothing against it": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 1, 1); p.pve.avail = 0 }, "", ""},
 		"one member, and a cluster of three": {func(p *platform, w *etcdWorld) { one(p); w.tenant("pc-a", "a-kamaji-cp", 3, 3) },
 			"etcdMembers is 1, and 1 tenant clusters have several control planes, which a restart of the one etcd member stops all together: pc-a/a-kamaji-cp. Set etcdMembers to 3 and make room for 32 GiB", ""},

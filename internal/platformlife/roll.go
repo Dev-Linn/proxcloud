@@ -278,6 +278,8 @@ type RollRead struct {
 	Machines map[string]int
 	// Databases is the number of databases with one instance on the platform cluster (-1: not read).
 	Databases int
+	// ControlPlaneMiB is ReadControlPlaneMiB, read for every apply that names a target; 0 = not known.
+	ControlPlaneMiB int
 }
 
 // RollRefused is the 409 of an apply whose platform part a pre-check of the site refuses; Code is the first one's.
@@ -343,6 +345,16 @@ func RollClients(ctx context.Context, in *Installation, sec *Secrets) (seed, wor
 	return seed, workload
 }
 
+// nodeTemplates are the templates a run with b builds machines from, per node: the ones the settings name, or those of b's
+// node image. A node that is not in them gets a new import, and with it a new template.
+func nodeTemplates(ctx context.Context, s RollSite, in *Installation, b *BOM) (map[string]int, error) {
+	if in.Spec.NodeImage.Mode != ImageBOM {
+		return in.Spec.NodeImage.Templates, nil
+	}
+	found, _, err := nodeImageTemplates(ctx, s, in, b.Kubernetes.NodeImage)
+	return found, err
+}
+
 // nodeImageTemplates finds the template of image img on every node the cluster uses, as stage 2 does: an import
 // receipt of this provider, node and digest that finished and still has its template in the template pool.
 func nodeImageTemplates(ctx context.Context, s RollSite, in *Installation, img VMImage) (found map[string]int, missing []string, err error) {
@@ -359,6 +371,7 @@ func nodeImageTemplates(ctx context.Context, s RollSite, in *Installation, img V
 		if err != nil {
 			return nil, nil, err
 		}
+		slices.SortFunc(recs, func(a, b templateupdates.Receipt) int { return a.CreatedAt.Compare(b.CreatedAt) }) // the newest counts
 		for _, rec := range recs {
 			if rec.TemplateGone || (rec.Step != templateupdates.StepTemplated && rec.Step != templateupdates.StepSucceeded) {
 				continue

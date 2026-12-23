@@ -86,7 +86,7 @@ reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-syste
 | A platform network | A free IPv4 network from /8 to /29, a gateway and one to three DNS servers. It must not overlap the provider's tenant address pool (`cidrPool`), a sandbox network or a public network. Either an existing bridge on every node used, with an optional VLAN tag on the machines' NICs (mode `bridge`), or, on a one-node site, a network ProxCloud makes and the node routes (mode `routed`): [The platform network: bridge, VLAN tag or routed](#the-platform-network-bridge-vlan-tag-or-routed). |
 | Routes | The API (on Compose: the API container) reaches the Proxmox API, the seed address on 6443, the cluster's API address on 6443, and while `spec.objectStore` is enabled: the store gateway's address on 443 (tenant S3) and on its admin ports 9443 (tenant admin) and 9444 (internal admin), by the name `s3.<site>` (the API host's resolver must answer it, and the gateway certificate verifies for it; `spec.objectStore.caCert` supplies the CA when it is not from a public CA; [network and DNS](managed-object-storage.md#network-and-dns)); the admin ports admit only the admin sources (`spec.objectStore.adminSources`, default `spec.seed.apiSources`) in both the chart's admin Service `loadBalancerSourceRanges` (MetalLB allow-shared-ip on the gateway address) and HAProxy's `src` ACL, so tenants never reach them. The seed and the cluster machines reach the Proxmox API URL you enter, `github.com` and `raw.githubusercontent.com` (at first boot the seed downloads the k3s binary from the first and the k3s install script from the second, both checked by sha256; GitHub redirects a release download to another host of its own, which must be reachable too and is not named in the BOM) and the registries of the BOM (`ghcr.io`, which serves every chart: ours and the third-party ones of the chart mirror, `ghcr.io/mutex-solutions/charts-mirror`; and the image registries those charts pull from). Tenant networks must reach the load balancer range and nothing else of the platform network. |
 | Storage | A boot store that takes VM disks on every node used; an ISO store that is local to each node and takes ISOs (default `local`); an import store with `import` content on every node an image goes to (default: the provider's `importStorage`). The import store must not be the boot store: the portal token holds `PVEDatastoreAdmin` on the import store, which reaches every disk on it ([section 10](#10-security-boundaries)). The API refuses settings that name the same store for both; the form says so before it saves when you type the same store in both fields. An empty import store takes the provider's `importStorage`, so it is refused too when that is the boot store. The import store of the settings and the provider's `importStorage` must be one store: the script of step 2 is written for the store of the settings, and the `privileges:kubemint` check reads the provider's ([when the provider's import store is the boot store](#when-the-providers-import-store-is-the-boot-store)). |
-| Capacity | The smallest machine is 2 cores, 4 GiB of memory and a 20 GiB disk. The smallest layout (seed, control plane, one machine per group) is five VMs. The review step adds up cores and memory per node, with the one more machine an update of the control plane makes and with one more of each group, next to the memory Proxmox reports as free on that node; the Check row `capacity` counts as the machines are counted when they are cloned ([Presets and the control plane count](#presets-and-the-control-plane-count)). |
+| Capacity | The smallest machine is 2 cores, 4 GiB of memory and a 20 GiB disk; give the control plane [6 GiB](#memory-of-the-control-plane). The smallest layout (seed, control plane, one machine per group) is five VMs. The review step adds up cores and memory per node, with the one more machine an update of the control plane makes and with one more of each group, next to the memory Proxmox reports as free on that node; the Check row `capacity` counts as the machines are counted when they are cloned ([Presets and the control plane count](#presets-and-the-control-plane-count)). |
 | Root on one node | Once, for one pasted command: [the root command of step 2](#the-root-command-of-an-installation). It makes what only root can (roles, users, tokens, ACL rows, pools) and hands the two token secrets back in one line. The cluster firewall rule for the Proxmox API, the blocked networks and a new tenant zone without DHCP are no longer root steps: the install and the save of the settings do them with the portal token ([What ProxCloud does with the portal token](#what-proxcloud-does-with-the-portal-token)). |
 | A router for a VLAN tenant zone | Only when the provider's tenant zone is a `vlan` zone. Proxmox gives a VLAN no gateway, no DHCP and no SNAT: a tenant network there is a bare layer 2 segment, and ProxCloud writes and reports it so (`dhcp: false`, `snat: false`; asking for either is a `400`). The site's own router must hold the first address of each tenant subnet (the `gateway` the network shows; servers and cluster workers get it as their default route) on that VLAN, route it to the load balancer range and to whatever else tenants may reach, and keep tenants apart. Without it a worker on such a network never reaches its control plane and the cluster stays `PROGRESSING`. An EVPN zone needs none of this. |
 | A path from tenants to the platform network | Tenant cluster workers and database clients open TCP connections to the platform network. On a node that translates tenant traffic (a `simple` tenant zone, or an exit node of an EVPN zone) and also runs a platform machine, that connection is dropped unless the node itself routes the platform network. A one-node site with a `simple` tenant zone and the platform network on a VLAN behind the site's router is this case; a platform network of mode `routed` is not. The Check warns (`tenant-path`) and the install goes on, and **Test the tenant path** opens the path from a tenant network once the platform is installed: [The path from tenants to the platform](#the-path-from-tenants-to-the-platform). |
@@ -1217,13 +1217,14 @@ because it would change every machine's size and so replace every machine.
 
 | Preset | Control plane | Seed | Node groups | Platform network |
 |---|---|---|---|---|
-| **Homelab** | 1 machine, 2 cores, 4 GiB | 2 cores, 4 GiB | one machine per group, 2 cores, 4 GiB, the `dbaas` one 4 cores, 8 GiB; everything on the seed's node | While no bridge is named: `routed`, vnet `pcplat0` ([why](#the-path-from-tenants-to-the-platform)), in the page on a site with one node, through the API when every machine of the spec is on one node (the API does not count the site's nodes). Otherwise unchanged |
-| **Standard** | 3 machines on one node, 2 cores, 4 GiB each; 1 when the release builds one, or when the page reads less free memory on the node than three need | 2 cores, 6 GiB | two machines per group, 4 cores, 8 GiB; on a site with several nodes each group on two nodes | unchanged |
+| **Homelab** | 1 machine, 2 cores, 6 GiB | 2 cores, 4 GiB | one machine per group, 2 cores, 4 GiB, the `dbaas` one 4 cores, 8 GiB; everything on the seed's node | While no bridge is named: `routed`, vnet `pcplat0` ([why](#the-path-from-tenants-to-the-platform)), in the page on a site with one node, through the API when every machine of the spec is on one node (the API does not count the site's nodes). Otherwise unchanged |
+| **Standard** | 3 machines on one node, 2 cores, 6 GiB each; 1 when the release builds one, or when the page reads less free memory on the node than three need | 2 cores, 6 GiB | two machines per group, 4 cores, 8 GiB; on a site with several nodes each group on two nodes | unchanged |
 | **Custom** | nothing is filled in | | | |
 
-The sizes are the form's own: Homelab is the smallest machine the API takes, except the `dbaas`
+The sizes are the form's own: Homelab is the smallest machine the API takes, except the control plane,
+which needs [6 GiB for an upgrade](#memory-of-the-control-plane) (4 GiB up to v0.16, in both presets and in the form), and the `dbaas`
 machine, which also holds the operators of the [database engines](#database-engines-beyond-postgresql)
-(2 cores and 4 GiB up to v0.16; a saved installation keeps its sizes); Standard is what the form has
+(2 cores and 4 GiB up to v0.16). A saved installation keeps its sizes. Standard is what the form has
 always started from. Disk sizes are left as they are (30 GiB for the seed and the control
 plane, 40 GiB for a group machine).
 
@@ -1272,9 +1273,9 @@ time and decides per unit, when its plan is read, whether the node has room for 
 of that unit or the machine is deleted first
 ([The platform cluster's machines](#the-platform-clusters-machines)); every other upgrade replaces
 no machine (it stops with `unexpected_rollout` if it would). So the sum of all spares is never
-needed at once, and not at the install. Homelab therefore passes the row on a node with 28 GiB that can be
-reserved (four machines of 4 GiB, the `dbaas` one of 8 GiB and the control plane's spare), with a
-warning below 44 GiB. On a node with less, set the `dbaas` machine back to 2 cores and 4 GiB: that
+needed at once, and not at the install. Homelab therefore passes the row on a node with 32 GiB that can be
+reserved (three machines of 4 GiB, the `dbaas` one of 8 GiB, the control plane's of 6 GiB and its spare), with a
+warning below 48 GiB. On a node with less, set the `dbaas` machine back to 2 cores and 4 GiB: that
 is enough for PostgreSQL databases and small for another engine's operator and proxies beside them.
 
 **Changing the count.** From 1 to 3 on an installed platform: set it in step 1, save, and press
@@ -2273,6 +2274,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 |---|---|---|
 | `flags` | Template updates are off, or no GitHub integration is saved | `--managed-services`; save a GitHub token |
 | `spec` | The saved settings break a rule, for example an import store that is the boot store. Or they name a VLAN tag and the platform's BOM names a cluster chart older than 0.1.14, which cannot tag a NIC | Correct step 1 and save. For the tag: a bridge or vnet that carries the VLAN untagged, until a release whose BOM names chart 0.1.14 |
+| `control-plane-memory` | Never. Present, as a **warning**, while the settings give a control plane machine less than 6 GiB: it installs, and [no upgrade starts](#memory-of-the-control-plane) | Before the install: 6 GiB or more in step 1. On an installed platform an apply replaces the machine for it |
 | `bridge` | Mode `bridge`: a node the settings place a machine on has no bridge or vnet of that name, or did not report its networks. Mode `routed`: Proxmox already has a vnet of that name that the installation did not make, or a node has an interface of that name, or a node's interfaces could not be read. On an installed platform (the network is fixed and the machines run on it) the same finding is a **warning**, so that no apply stops on a read that went wrong | Correct the bridge or the nodes in step 1; apply a vnet you made (Datacenter, SDN, Apply). Mode `routed`: name another vnet |
 | `network` | The platform network overlaps a tenant, sandbox or public network, a seed API source is a tenant network, the load balancer range is inside a blocked or management network, or a node did not report its networks | Correct the network in step 1 |
 | `isolation` | The seed, the API address or part of the node range is in no blocked or management network, or the cluster firewall's isolation rules are not the ones a sync writes | Press **Save settings** in step 1: the save adds the CIDRs the message names to the provider's blocked networks. By hand: add them to **Networks tenants must not reach** on the provider's page (`blockedCidrs`). The message lists the smallest ranges that are missing; one network that covers them does the same (`10.90.0.0/26` for a seed on `.5`, an API address on `.10` and nodes on `.20` to `.60`), as long as the load balancer range stays outside it. Then **Run a provider sync, then check again**: with the installation saved (step 1), the sync writes the provider's rules whether or not it has a project. Check that the datacenter firewall is on. Five messages name a cause no sync of a provider without a project repairs: `cidrPool … overlaps the management network …` (choose another `cidrPool`), `rules … are for another pool`, `rules … drop … to …, which this provider's cidrPool, blockedCidrs and sandboxCidrs do not`, `rules … have an ACCEPT …` or `have no ACCEPT …` and `rules … are not this provider's set …, and a project's rules for cidrPool … are in place` (another portal or provider shares the rules: give this provider its own `poolPrefix`; the provider's own older rules: delete them under Datacenter > Firewall and sync). ([More](#the-isolation-check-and-the-provider-sync)) |
@@ -2841,7 +2843,7 @@ traffic to these addresses enters through its machines: size their CPU and netwo
 - **Do not change machines in the same apply as the upgrade to 0.17.0.** They change in stage 7, before stage 9 brings the
   chart, so each new machine still disturbs every address. Upgrade first. The plan says so. `kamaji` and `dbaas` machines for
   [high availability](#how-to-become-highly-available), or `kamaji` machines that `etcd.members` asks for, are the exception: add
-  them before the upgrade, with an apply of their own. Each one disturbs every address for some seconds, and the plan of the older
+  them with the apply before the upgrade. Each one disturbs every address for some seconds, and the plan of the older
   release does not say it: choose a quiet hour. If autoscaling was turned on in
   that apply, the next apply puts the table in place, also when it changes no machine.
 
@@ -3013,7 +3015,7 @@ stage is still trying.
 | `nodes_timeout` | 7, 9 | Not every node is Ready with its group label, or the cluster has another number of nodes than machines: after the first wave of stage 9, and in stage 7 between two units of a replacement of the machines ([The platform cluster's machines](#the-platform-clusters-machines)). The message names every node that is not Ready, and all of them when only the count is off | **Retry**. A Node that is not Ready and that no Machine owns (Cluster API removed its machine and gave up deleting the Node object) is deleted by the run at its next look, and the stage's items name it (`node/<name>`, state `deleted`): a run that stood in this wait on 0.10.1-rc.1 gets out with one Retry. A node that a Machine owns is never deleted: look at that machine with the seed kubeconfig |
 | `provider_conflict` | 10 | A provider with the same name exists that is not this installation's, two rows carry its marker, or the provider validation refused the row (an object-store row's live connection check is not a conflict: the run waits for it and fails the stage later as `component_unhealthy`, the gateway's DNS record, route or admin ports being the usual cause; [managed-object-storage.md](managed-object-storage.md#network-and-dns)) | Correct or rename that provider under Cloud providers, **Retry** |
 | `bom_unsupported` | start, plan | The installed BOM is not one this release carries: its own, or that of an earlier release from 0.8.0 on. A platform installed by a build of `main` (`dev-<sha>`) gets this after an upgrade | A platform moves only between BOMs a release carries ([Upgrade between BOMs](#upgrade-between-boms)). Go back to the ProxCloud release that installed the platform. Or, if no tenant cluster or database must be kept: delete them all (Remove refuses with `tenants_exist` otherwise), remove managed services, which deletes the platform cluster, and install again |
-| `upgrade_refused` | start | An apply names this release's BOM as its target (`targetBom`) and the two BOMs differ in something this release does not move, or the target is a `-dev` BOM. `409`, no run is made; `details.reasons` has one line per entry, the same lines as the plan | Nothing is wrong with the platform: it stays on its BOM, and **Apply this release** keeps working. The move needs a later release ([Upgrade between BOMs](#upgrade-between-boms)) |
+| `upgrade_refused` | start | An apply names this release's BOM as its target (`targetBom`) and the two BOMs differ in something this release does not move, or the target is a `-dev` BOM, or the control plane has [too little memory](#memory-of-the-control-plane) (`controlPlane.memory`). `409`, no run is made; `details.reasons` has one line per entry, the same lines as the plan | Nothing is wrong with the platform: it stays on its BOM, and **Apply this release** keeps working. For `controlPlane.memory`, raise the memory with an apply first. Otherwise the move needs a later release ([Upgrade between BOMs](#upgrade-between-boms)) |
 | `node_image_missing` | start, plan, 1 | The platform part of an upgrade that replaces machines, before its roll has begun: a node the cluster uses holds no template of the target BOM's node image (no finished import of this provider, node and digest whose template is still in `pc-templates`), or that could not be read. Nothing was changed | Run **Seed and node image** in step 4: it imports the image on every node. Then read the plan again |
 | `seed_not_upgraded` | start, plan | The same part: the target BOM names another k3s and the seed's recorded k3s is not it yet | Run **Seed and node image** first |
 | `capacity_short` | start, plan, 1, 7 | The control plane's node has no room for the one more machine its replacement makes first (memory by the count of the Check row `capacity`, own machines included, and one more full disk on the boot store), or that could not be read; the message has the numbers. In stage 7: the node of the step's unit had room when the plan was read and has none now. Nothing of that step was applied, every machine runs as before. Or a group [autoscales](#node-autoscaling), and the room for its new maximum was taken since stage 1: nothing of the platform cluster was changed | Free memory or space on the node (a stopped VM counts with its configured memory), then read the plan again, or **Retry**. A control plane is never replaced by deleting its machine first |
@@ -3024,7 +3026,7 @@ stage is still trying.
 | `bad_part` | start | `part` on `POST …/runs` is neither `seed` nor empty, or `seed` on an apply that is not an upgrade which replaces machines (`400`) | Send the part the plan lists |
 | `record_outdated` | plan, 6, 7, 9 | The platform runs newer charts than the release of its record has: the portal database came back from a backup of before an upgrade. An apply would put every chart back, the tenants' etcd included. The message names the charts. Nothing was written to the platform | First compare step 1 with what runs and save the differences: the upgrade applies the recorded settings. Then start the upgrade to this ProxCloud's release again (not **Retry**): it finds the charts in place and corrects the record. When the message says that ProxCloud itself is older than the platform, install the release it names first ([When the record is older than the platform](#when-the-record-is-older-than-the-platform)) |
 | `etcd_stopped` | 9 | The step that gives the tenants' etcd three members, or replaces them, could not go on: the message says what it waited for, or what does not fit the record. No member was taken away, and the tenant API servers keep serving, unless the message says that etcd has no majority: then they cannot write until the members it names are back. Clusters the run had paused cannot be changed or deleted until a Retry (`status.etcd.paused`) | Do what the message says. A member that is away needs its machine **and its volume** back: delete neither. Then **Retry** soon: it goes on where etcd stands ([Three members of etcd](#three-members-of-etcd)) |
-| `unexpected_rollout` | plan, 1, 7, 9 | An upgrade run only. The settings have fewer machines of the platform cluster, or of a separate sandbox cluster, than serve now (the message names each group and node), and the upgrade would delete them: no machine was changed. Or the cluster chart of the target BOM would create a machine or bootstrap template, or change the control plane: Cluster API would replace machines. On a run that replaces machines: the render of the step would also replace machines outside the step's own unit. Nothing of the cluster (of that step) was synced; the Application `pc-platform` is left at the new chart version without automated sync. Also on such a run: the record says every unit is replaced, and the Application does not carry what the run renders (the run moves to another release than the one the machines were replaced for, the settings changed since, or the record was edited); nothing was applied | Fewer machines in the settings: set step 1 to what runs, save, **Retry** ([When the record is older than the platform](#when-the-record-is-older-than-the-platform)). To make a group smaller, use an apply of its own, before or after the upgrade. If machine sizes, nodes or node groups were changed in the settings together with the upgrade, put them back, save, **Retry**. A run to another release than the one the machines were replaced for: finish that upgrade first (**Retry**, an apply without a target), then start the new one. Otherwise the release is at fault: see [Upgrade between BOMs](#upgrade-between-boms), "When the upgrade cannot finish" |
+| `unexpected_rollout` | plan, 1, 7, 9 | An upgrade run only. The settings have fewer machines of the platform cluster, or of a separate sandbox cluster, than serve now (the message names each group and node), and the upgrade would delete them: no machine was changed. Or the settings change the size, boot store, node image (its mode or its template), sandbox DNS or nodes of a group, and no apply has done it yet, or the machine template of a group is gone from the seed (the message names the group, the node and both sizes): no machine was changed. Or the cluster chart of the target BOM would create a machine or bootstrap template, or change the control plane: Cluster API would replace machines. On a run that replaces machines: the render of the step would also replace machines outside the step's own unit. Nothing of the cluster (of that step) was synced; the Application `pc-platform` is left at the new chart version without automated sync. Also on such a run: the record says every unit is replaced, and the Application does not carry what the run renders (the run moves to another release than the one the machines were replaced for, the settings changed since, or the record was edited); nothing was applied | Fewer machines in the settings: set step 1 to what runs, save, **Retry** ([When the record is older than the platform](#when-the-record-is-older-than-the-platform)). To make a group smaller, use an apply of its own, before or after the upgrade. If machine sizes, nodes or node groups were changed in the settings and not applied: press **Apply this release** before you start the upgrade; when it has started, put them back, save, **Retry**. A run to another release than the one the machines were replaced for: finish that upgrade first (**Retry**, an apply without a target), then start the new one. Otherwise the release is at fault: see [Upgrade between BOMs](#upgrade-between-boms), "When the upgrade cannot finish" |
 | `tenants_unhealthy` | 7, 9 | In stage 9 of any apply: the new API servers of the tenant cluster the message names did not get Ready; its old ones serve ([Three members of etcd](#three-members-of-etcd)). Otherwise an upgrade run only. After a wave of stage 9, and between two units of a replacement of machines in stage 7, something the tenants run on that was there when the upgrade first reached the platform cluster is not: a tenant control plane's Deployment has fewer available replicas than it asks for, a database has fewer Ready instance pods than `spec.instances`, a Deployment of the Kamaji or CloudNativePG operator is not available, a tenant's Application on the platform cluster's ArgoCD is not Healthy, or a TenantControlPlane is not Ready. The message names each. The stage waits for them up to the wave's 20 minutes (stage 9) or the unit's 30 minutes (stage 7) | Look at the tenant the message names. **Retry** goes on from the same wave and waits for it again: the list of tenants that were down before is taken once per upgrade (`status.tenantsDownBefore`), not per run, so a tenant a wave broke holds every run until it is healthy or deleted |
 | `portal_changed` | any | ProxCloud was upgraded during the run and no longer carries the run's BOM. The stage the run stood at reads `failed` with this code | **Retry** |
 | `job_dead` | any | The run's job ran out of attempts | **Retry**, or **Remove again** |
@@ -3837,17 +3839,62 @@ With several replicas on several machines it was not measured.
 
 1. Back up the seed VM and the portal database, and check that the databases have recent backups
    ([Before you start](#before-you-start)).
-2. When customers are to get high availability and the group `kamaji` has fewer than three machines, add them now, with an apply of its own
-   ([why before](#how-to-become-highly-available)) at a quiet hour: each new machine can
-   [disturb every address](#which-machines-answer-for-the-addresses) for some seconds. Leave the machines as they are in the
-   upgrade itself.
-3. Upgrade the portal when no server, image or load balancer is being made. Then go on with the platform soon: until it is
+2. Upgrade the portal when no server, image or load balancer is being made. Do this before the next step: a portal of 0.16 does not wait
+   until resized machines are replaced (#1199). Then go on with the platform soon: until it is
    upgraded a PostgreSQL or FerretDB database with clients connected is away for over three minutes when it restarts.
-4. Open step 4. Read **What customers notice** and make room where the plan asks for it (`etcd.members`). Tell the customers of each
+3. Change the machines now, in **one** apply on the installed release, at a quiet hour:
+   - the [memory of the control plane](#memory-of-the-control-plane), when it is under 6 GiB: the upgrade is refused until it has that;
+   - the `kamaji` machines, when customers are to get high availability and the group has fewer than three
+     ([why before](#how-to-become-highly-available)), or when the plan says that three members of etcd do not fit. Each new
+     machine can [disturb every address](#which-machines-answer-for-the-addresses) for some seconds.
+
+   Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
+   [what they notice](#memory-of-the-control-plane). Leave the machines as they are in the upgrade itself: with a change of
+   their size or their nodes that is saved and not applied the plan refuses the upgrade (`unexpected_rollout`).
+4. Open step 4. Read **What customers notice** and make room where the plan asks for it (`controlPlane.memory`, `etcd.members`). Tell the customers of each
    line that says so.
 5. Start the upgrade. Make no networks and no clusters meanwhile.
 6. When the run stops, press **Retry** soon: clusters that wait for their turn serve, but cannot be changed or deleted.
 7. Afterwards tell the owners of services with one replica that they can have several (below).
+
+#### Memory of the control plane
+
+A control plane machine of the platform cluster needs **6 GiB** of memory for an upgrade that moves a chart on the platform
+cluster. Until it has that, the plan shows the row `controlPlane.memory` and the upgrade does not start
+(`409 upgrade_refused`).
+
+**Why.** While Cilium moves, its agents and its operator list everything again and CRDs change. On two test sites of three nested
+nodes, with one control plane machine of 2 cores and 4 GiB, the API server grew from about 1.3 GB to 1.86 GB for about a
+minute; such a machine has 3.4 GB to use. One site got through with little memory to spare. On the other the machine read its own programs from
+the disk again and again, 550 MB each second for more than ten minutes, with no end: the platform cluster's API was away, and every customer
+API behind it.
+
+**What to do.** [Upgrade the portal first](#how-to-upgrade). Then set the memory of the control plane to 6 GiB or more in step 1, save, and
+press **Apply this release**. The apply stays on the installed release and is not refused. It replaces the machines, because a machine is
+made with its size:
+
+- **One control plane machine:** a second one joins, then the old one is removed. The platform's own API is away for about a minute
+  (57 and 65 seconds in two replacements on a lab): nothing is created, changed or failed over then. Customers' clusters and databases keep running.
+- **Three:** they are replaced one after the other, and the others are expected to keep the API (not measured).
+
+**What customers notice of this apply.** Measured on two test sites with a 0.17 portal, for one apply that gave the one control plane machine
+6 GiB in place of 4 and the group `kamaji` three machines in place of one. Each happened once:
+
+| Service | Away |
+|---|---|
+| Customer APIs and databases: connections were cut or refused | About 10 seconds |
+| Webhooks and metrics of a cluster with one worker | About 30 seconds |
+
+With 6 GiB the platform upgrade then failed no API request and no database query on these sites.
+
+The Proxmox node needs memory for one machine more of the new size meanwhile. Without it the apply ends with `machine_failed` and the
+old machine goes on running.
+
+**What counts** is the smaller of the settings and the machines that run, read from the seed: memory that is saved and not applied
+is not enough, because an upgrade that keeps the machines gives none another size (it would stop in stage 7 with `unexpected_rollout`). Memory
+that is lowered in the settings and not applied is set back and saved, without an apply. When the seed does not answer the
+settings count. An upgrade that has started goes on, whatever the memory: it takes no other size until it is done. The move to a
+newer release in the place of an unfinished upgrade is a new start and is refused.
 
 #### How to become highly available
 
@@ -3862,7 +3909,7 @@ runs already does not move to a machine that is added later.
   [managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)). After the upgrade that also moves a PostgreSQL or FerretDB
   database to the current database chart, which gives it the switchover. One with backups on a store that you configured
   yourself keeps its chart: move it with `bump-chart` before.
-- **The platform**, with an apply of its own before the upgrade, not together with it:
+- **The platform**, in the one apply after the portal's upgrade and before the platform's, not together with it:
   - three `kamaji` machines and three `dbaas` machines, each on a Proxmox node of its own. With two `kamaji` machines one of them holds
     two of the three etcd members, and without it every customer API stops;
   - two or more `system` machines. After the upgrade they alone answer for the load balancer addresses from the first change of
@@ -4668,7 +4715,10 @@ moves, when one of these is missing:
   needs 16 GiB for the two more members; its Check does not count them.
 - **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
-  three. Add a machine to the group with an apply before the upgrade: no machine is replaced for it, and the new one can
+  three. Machines that are saved and not applied count on a Proxmox node where the group already runs: stage 7 of the upgrade
+  adds them and waits for them before etcd grows. A node that is new to the group is refused until an apply has built the group there,
+  and a larger size that is saved and not applied does not count: the upgrade would stop in stage 7. Better in all
+  cases: add a machine to the group with an apply before the upgrade: no machine is replaced for it, and the new one can
   [disturb every address](#which-machines-answer-for-the-addresses) for some seconds. Larger machines help too, but an apply **replaces the
   ones that run**. When the group has one, every customer API is away for that: 104 seconds and 6 minutes 54 seconds where it was measured
   ([table](#what-stops-and-for-how-long)). Tell the customers before.
@@ -5012,6 +5062,7 @@ Every other difference refuses the whole upgrade, each with its own line in the 
 | An allow-listed third-party chart at a version that does not list the installed one in `upgradeFrom`, the same version with another digest, or values changed other than by the pair's sanctioned delta (`thirdPartyDeltas`) | As for a chart of the product; the values delta is one row per move |
 | A chart of the product at a version that does not list the installed one in `upgradeFrom`, or the same version with another digest | The release did not check that move |
 | A component added or removed, or changed in its wave, install mode, namespace, node group, chart source or values | A run moves only a chart version |
+| `controlPlane.memory` (without "not supported by this release") | A control plane machine has under 6 GiB: [raise it with an apply first](#memory-of-the-control-plane) |
 | The target's `release` ends in `-dev` | No later build carries a development BOM, so the platform could afterwards be applied by that one build alone |
 
 So a release whose cluster chart changes a machine or bootstrap template by itself (a NIC option
@@ -5654,8 +5705,11 @@ and does not guess.
   ([The seed's k3s](#the-seeds-k3s)); a run that meets the restart retries. The seed holds the Cluster API state of every machine of the
   platform cluster. Restoring both after a failed upgrade has not been tried. An upgrade that
   replaces the seed's k3s asks for the seed backup before it starts ([The seed's k3s](#the-seeds-k3s)).
+- Give the control plane [6 GiB of memory](#memory-of-the-control-plane) first when it has less.
 - Do not change machine sizes, nodes or node groups in the same step: apply such a change before
-  the upgrade or after it. Together with the upgrade it is refused in stage 7 (`unexpected_rollout`).
+  the upgrade or after it. The plan and stage 1 refuse the upgrade while a node group has another size, boot store, node image or node
+  than its machines were built with (`unexpected_rollout`), because stage 7 would stop there. A change of `nodeImage.mode` is such
+  a change. More machines on the nodes a group runs on are not refused.
 - What stops for tenants, and whom to tell: [What stops, and for how long](#what-stops-and-for-how-long). Tenants that are
   unhealthy before the upgrade do not stop it.
 
@@ -5813,7 +5867,8 @@ as after any failed run, and everything keeps running. The plan shows the same l
 An upgrade deletes no machine that serves. When a node group or the control plane is smaller in the settings than on the
 platform, the plan blocks the upgrade and names it, and a run ends with `unexpected_rollout` before it changes a machine. The
 machines of a separate sandbox cluster count too. So do not make a
-group smaller together with an upgrade; do it with an apply of its own, before or after it. Other settings are not compared. When ProxCloud itself was put back to an older release than the platform, the message names the
+group smaller together with an upgrade; do it with an apply of its own, before or after it. The size of a group's machines, their boot
+store and their nodes are compared too: where they differ, set them to what runs. Other settings are not compared. When ProxCloud itself was put back to an older release than the platform, the message names the
 release to install first.
 
 A portal of 0.16 or older does not know this rule: do not start it on a platform a newer one has upgraded.

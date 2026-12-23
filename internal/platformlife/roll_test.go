@@ -359,11 +359,13 @@ func rolling(t *testing.T) (p *platform, to BOMRef) {
 		return map[string]any{"observedGeneration": 1, "replicas": n, "upToDateReplicas": n, "readyReplicas": n, "availableReplicas": n}
 	}
 	p.seed.put(kcpPath, map[string]any{"metadata": map[string]any{"name": "pc-platform-cp", "generation": 1}, "spec": map[string]any{"replicas": 1}, "status": settled(1)})
-	for _, name := range []string{"pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"} {
+	_, in, _ := p.state.snapshot()
+	for i, name := range []string{"pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"} {
 		md := p.seed.obj(capiNS + "machinedeployments/" + name)
 		md["metadata"].(map[string]any)["generation"] = 1
 		md["spec"], md["status"] = map[string]any{"replicas": 1}, settled(1)
 		p.seed.put(capiNS+"machinedeployments/"+name, md)
+		p.builtFrom(in, in.Spec.Clusters[0].NodeGroups[i], name, 9101+i) // the old image's: the roll brings another
 	}
 	for _, owner := range []string{"pc-platform-cp", "pc-platform-system-pve1", "pc-platform-kamaji-pve2", "pc-platform-dbaas-pve3"} {
 		p.machine(owner, "1.35.10")
@@ -602,6 +604,13 @@ func TestRollPreChecksInTheRun(t *testing.T) {
 		})
 	}
 	p, _ := rolling(t)
+	_, in, sec := p.state.snapshot()
+	in.Status.TargetBOM = nil
+	plan, es := must(PlanFor(in, "")), must(p.r.Provider(t.Context(), ""))
+	plan.NeedRecord(t.Context(), in, sec, RollSite{Portal: must(TokenClient(es, sec.CAPI)), Imports: p.imports})
+	if why := strings.Join(plan.Upgrade.Blocking, " "); strings.Contains(why, CodeUnexpectedRollout) {
+		t.Fatalf("the plan takes the new node image for a change of the settings: %s", why)
+	}
 	validate(p)
 	if end, st := p.once(), p.stage(StageValidate); end != "fail:"+CodeNodeImageMissing || !strings.Contains(st.Message, `node pve1 has no template of node image `+newTag+`; run "Seed and node image" first`) {
 		t.Fatalf("without the image: %s %+v", end, st)
@@ -617,7 +626,7 @@ func TestRollPreChecksInTheRun(t *testing.T) {
 	imported(p)
 	validate(p)
 	p.pve.maxMem = 2 << 30
-	if end, st := p.once(), p.stage(StageValidate); end != "fail:"+CodeCapacityShort || !strings.Contains(st.Message, "one more machine of controlPlane needs 4 GiB") || len(p.appliedRevisions()) != 0 {
+	if end, st := p.once(), p.stage(StageValidate); end != "fail:"+CodeCapacityShort || !strings.Contains(st.Message, "one more machine of controlPlane needs 6 GiB") || len(p.appliedRevisions()) != 0 {
 		t.Fatalf("a control plane node without room: %s %+v, applied %v", end, st, p.appliedRevisions())
 	}
 	p, _ = rolling(t)
@@ -636,7 +645,7 @@ func TestRollPreChecksInTheRun(t *testing.T) {
 		t.Fatalf("a step without room: %s %+v, applied %v", end, st, p.appliedRevisions())
 	}
 	// rollRoom: one spare at a time, per unit: 5 GiB hold one more machine of 4 on each node, never the sum.
-	in := rollInstallation(t, nil)
+	in = rollInstallation(t, nil)
 	for i := range in.Spec.Clusters[0].NodeGroups {
 		in.Spec.Clusters[0].NodeGroups[i].Nodes = []string{"pve1"}
 	}

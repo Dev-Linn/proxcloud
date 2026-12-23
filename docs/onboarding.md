@@ -51,7 +51,7 @@ What our site had before the first command:
 - A GitHub personal access token (classic) with `read:packages`, for the OS image imports.
 - Room for the **Homelab** preset: the seed, one control plane machine and one machine per group `system`, `kamaji`
   and `dbaas`, each 2 cores and 4 GiB, plus one sandbox machine of 4 cores, 8 GiB and 40 GiB. From v0.17.0 the preset
-  gives the `dbaas` machine 4 cores and 8 GiB.
+  gives the control plane machine 6 GiB, which an upgrade of the platform needs, and the `dbaas` machine 4 cores and 8 GiB.
 
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
 

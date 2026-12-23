@@ -11,7 +11,7 @@
 // upgradek3s (the same, and the move also replaces the seed's k3s: the plan blocks with seed_backup_missing until the apply says seedBackupTaken) |
 // upgradek8s (the same, and the move names the next Kubernetes patch: the plan has two parts, the platform part blocked by node_image_missing until the seed part has run) |
 // replace (the same, with an unfinished upgrade toward the release of an earlier ProxCloud: the plan also offers the move to this one's in its place) |
-// onenode (nothing saved, and the provider has one node, pve1, with 36 GiB of which 28 are free: the presets on a small site) |
+// onenode (nothing saved, and the provider has one node, pve1, with 40 GiB of which 32 are free: the presets on a small site) |
 // sandboxes (nothing saved; the settings offer sandboxes, as this release's BOM has the sandbox chart: the same as none) |
 // nosandboxes (nothing saved, and this release's BOM has no sandbox chart, as every release before 0.12.0: the settings offer none) |
 // sandboxready (ready, with a shared sandbox group a run built and its sandbox provider, disabled: the first check of its release gates finds the VM firewall gate open, the second finds every gate holding) |
@@ -158,7 +158,7 @@ export const mockSpec: Doc = {
   seed: { mode: "vm", pool: "proxcloud-seed", node: "pve1", address: "10.90.0.5", cores: 2, memoryMiB: 4096, diskGiB: 30, apiSources: ["192.0.2.10/32"] },
   clusters: [{
     name: "pc-platform", roles: ["kamaji", "dbaas"], endpoint: "10.90.0.10", nodeRange: "10.90.0.20-10.90.0.60", metallbRange: "10.90.0.100-10.90.0.150",
-    controlPlane: { node: "pve1", replicas: 1, cores: 2, memoryMiB: 4096, diskGiB: 30 },
+    controlPlane: { node: "pve1", replicas: 1, cores: 2, memoryMiB: 6144, diskGiB: 30 },
     nodeGroups: ["system", "kamaji", "dbaas"].map((name) => ({ name, nodes: ["pve1"], count: 1, cores: 2, memoryMiB: 4096, diskGiB: 40 })),
   }],
   nodeImage: { mode: "bom" },
@@ -205,7 +205,7 @@ const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
 const SELF_API_URL = "https://cloud.example.org"
 const SANDBOX_SPEC = { placement: "shared", nodes: ["pve1"], count: 1, cores: 2, memoryMiB: 4096, diskGiB: 40, nodeRange: "10.90.0.64/28", proxyAddress: "10.90.0.140", domain: "sbx.example.org", tls: { mode: "selfsigned" } }
-if (preset === "onenode") db.proxmoxAuthResult.nodes = [{ node: "pve1", status: "online", maxmem: 36 * 2 ** 30, mem: 8 * 2 ** 30 }]
+if (preset === "onenode") db.proxmoxAuthResult.nodes = [{ node: "pve1", status: "online", maxmem: 40 * 2 ** 30, mem: 8 * 2 ** 30 }]
 
 const SCHEDULER_NOTE = "The job scheduler is off. Until it is on, a tenant cannot delete a project, the state of clusters, databases and servers is refreshed only when an operator runs a provider sync, and no usage is charged or billed. Turn it on where ProxCloud is installed: ./proxcloud-up.sh install --scheduler on a Compose install, PROXCLOUD_JOBS_SCHEDULER_ENABLED=true for the API elsewhere. It starts charging usage on a timer, so set the prices first."
 

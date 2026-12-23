@@ -34,11 +34,16 @@ func TestPlatformPlanSeesAnOldRecord(t *testing.T) {
 		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}))
 	}
 	seed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications" {
+		switch r.URL.Path {
+		case "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications":
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"pc-platform-kamaji-etcd"},"spec":{"source":{"targetRevision":"0.19.0"}}}]}`)
+		case "/apis/cluster.x-k8s.io/v1beta2/namespaces/pc-platform/machines":
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"cp-1","labels":{"cluster.x-k8s.io/control-plane":""}},"spec":{"infrastructureRef":{"name":"cp-1"}}}]}`)
+		case "/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines":
+			_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"cp-1"},"spec":{"memoryMiB":4096}}]}`)
+		default:
 			w.WriteHeader(http.StatusNotFound)
-			return
 		}
-		_, _ = io.WriteString(w, `{"items":[{"metadata":{"name":"pc-platform-kamaji-etcd"},"spec":{"source":{"targetRevision":"0.19.0"}}}]}`)
 	}))
 	t.Cleanup(seed.Close)
 	mustInsert(t, db, "adminPermission", pgdoc.M{"_id": "admin-sub", "role": "ADMIN"})
@@ -63,7 +68,8 @@ func TestPlatformPlanSeesAnOldRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := prev[slices.IndexFunc(prev, func(b platformlife.Embedded) bool { return b.Release == "0.16.1" })]
-	if err := store.Mutate(ctx, run.ID, func(_ *platformlife.Run, in *platformlife.Installation, sec *platformlife.Secrets) error {
+	if err := store.Mutate(ctx, run.ID, func(r *platformlife.Run, in *platformlife.Installation, sec *platformlife.Secrets) error {
+		r.State = platformlife.RunFailed
 		in.Status.BOM = &platformlife.BOMRef{Release: old.Release, SHA256: old.SHA256}
 		in.Status.Seed = &platformlife.SeedStatus{VMID: 120, APIServer: seed.URL, CACert: pemOf(seed)}
 		sec.SeedKubeconfig = &platformlife.SeedKubeconfig{Server: seed.URL, CA: pemOf(seed), Token: "seed-token-0123456789"}
@@ -74,13 +80,31 @@ func TestPlatformPlanSeesAnOldRecord(t *testing.T) {
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()),
 		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), "", "", "")
 	h.SetPlatform(store)
+	h.SetPlatformRuns(jobs)
 	router := chi.NewRouter()
 	h.Routes(router)
-	req := httptest.NewRequest(http.MethodGet, "/admin/platform/installations/"+in.ID+"/plan", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "admin-sub"})))
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/admin/platform/installations/"+in.ID+path, strings.NewReader(body))
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "admin-sub"})))
+		return w
+	}
+	w := call(http.MethodGet, "/plan", "")
 	want := fmt.Sprintf(`"blocking":["%s: The platform runs newer charts than release 0.16.1 has`, platformlife.CodeRecordOutdated)
 	if a := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(a, want) || !strings.Contains(a, `"upgrade":{"from":{"release":"0.16.1"`) {
 		t.Fatalf("the plan of an old record: %d %s", w.Code, a)
+	}
+
+	// The start of an upgrade reads the control plane machine that runs: 6 GiB in the settings are not enough.
+	cur, err := platformlife.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C(platformlife.InstallationCollection).SetByID(ctx, in.ID, pgdoc.M{"spec": pgdoc.M{"clusters": []pgdoc.M{{"controlPlane": pgdoc.M{"node": "pve1", "cores": 2, "memoryMiB": 6144, "diskGiB": 30}}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	w = call(http.MethodPost, "/runs", fmt.Sprintf(`{"kind":"apply","targetBom":%q}`, cur.SHA256))
+	if a := w.Body.String(); w.Code != http.StatusConflict || !strings.Contains(a, "has 4 GiB of memory") || !strings.Contains(a, "The settings say 6 GiB, and no apply has given it to the machines yet") {
+		t.Fatalf("an upgrade on a control plane machine of 4 GiB: %d %s", w.Code, a)
 	}
 }

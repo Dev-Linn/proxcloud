@@ -309,7 +309,7 @@ The services subnet must be reachable from tenant networks (it holds the API end
 
 A re-run of stage 50 from a release that changed the control plane's kubeadm configuration in `services-cluster.yml.j2` (the release with kube-vip's 60 s lease and the kubelet's `node-ip` does) **replaces the services cluster's control plane machine**: Cluster API joins a second control plane VM and then deletes the first. That needs one spare address in the services network's range and room for one more control plane VM on its node while it lasts, and the API address can be away for up to a minute when the old machine's kube-vip does not release it. This roll has not run on a lab.
 
-Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTemplate` is immutable, so a changed size, template or pool in `proxcloud.services` fails the apply. Moving an `allinone` site with a hand-built services cluster onto this stage means rebuilding that cluster.
+Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTemplate` is immutable, so a changed size, template or pool in `proxcloud.services` fails the apply. The default memory of the control plane machine is 6 GiB (4 GiB before release 0.17.0); a cluster that was built with 4 GiB keeps it, and the stage says so. A re-run of stage 50 that moves Cilium can take more memory than such a machine has ([measured on platform clusters of that size](managed-services.md#memory-of-the-control-plane)), and the stage does not check it. Moving an `allinone` site with a hand-built services cluster onto this stage means rebuilding that cluster.
 
 ## Sandbox cluster (split mode)
 

@@ -1889,6 +1889,7 @@ are several, `errors.details.problems`.
   On an installed platform it fails in one case: the settings ask for more control plane machines than a run built
   (`status.clusters[].controlPlaneReplicas`, absent means one) and their node has no room for them. The message
   names the node, the memory the settings place there, what can be reserved, and both counts.
+  `control-plane-memory` is a `warn` and is present only while the settings give a control plane machine less than 6144 MiB.
   `bridge` fails when a node the settings use has no bridge or vnet of that name, or (mode `routed`) when a vnet of
   that name exists and is not the installation's; on an installed platform the same finding is `warn`.
   `tenant-path` never fails either and is absent in the same case. It reads the layout (the default zone's kind,
@@ -1983,10 +1984,14 @@ are several, `errors.details.problems`.
   when the platform runs newer charts than the record's release has (a restored portal database): an apply without a
   target ends with that code and writes nothing, and `upgrade` is the way out. `unexpected_rollout: ...` blocks an upgrade
   whose settings have fewer machines than serve now, as those of a restored record can
-  ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)). `changes`, or `upgrade.changes`
+  ([managed-services.md](managed-services.md#when-the-record-is-older-than-the-platform)), or change the size, boot store, node
+  image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `changes` holds
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
+  upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
+  `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds
   `{cluster: "pc-platform", name: "access.argocd", from, to, class: "chart", stage: "workload-platform", impact}`
   when `spec.access.argocd` differs from what a run built (`status.argocdUrl`, `status.argocdSources`): `from` and
   `to` are the URLs (`to` empty: the address is removed; both equal: only the sources change), and `impact` says

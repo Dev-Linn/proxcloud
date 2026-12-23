@@ -196,6 +196,9 @@ type SeedBackup struct{ Seen, Taken bool }
 // delete-first decision with it (Run.DeleteFirst), so the run does what the operator confirmed.
 func startApply(run *Run, in *Installation, targetBOM, confirm, part string, backup SeedBackup, roll RollRead) error {
 	to, up, err := move(in, targetBOM)
+	if err == nil { // before the record says that it has started: from then on no apply gives a machine another size
+		(&Plan{Upgrade: up}).NeedControlPlaneMemory(in, func() int { return roll.ControlPlaneMiB })
+	}
 	allowed, blocking, phrase := up.part(part)
 	begins := part == "" && up.NeedsRollRead(in)
 	switch {

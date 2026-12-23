@@ -223,6 +223,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
 	spec = append(spec, in.ObjectStoreTLSProblems(&Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME}, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
+	if note := in.controlPlaneNote(); note != "" {
+		out = append(out, Check{ID: "control-plane-memory", Status: CheckWarn, Message: note})
+	}
 
 	mgmt, complete, err := p.Portal.C.ManagementCIDRs(ctx)
 	site := p.Site

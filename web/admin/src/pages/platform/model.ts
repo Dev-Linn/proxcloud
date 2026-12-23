@@ -277,7 +277,7 @@ export const emptyForm: Form = {
   networkMode: "bridge", bridge: "", vlan: "", prefix: "", gateway: "", dns: "", mtu: "",
   seedNode: "", seedAddress: "", seed: { cores: "2", memoryGiB: "6", diskGiB: "30" }, sshKeys: "", apiSources: "",
   endpoint: "", nodeRange: "", metallbRange: "",
-  cpNode: "", cpReplicas: "1", cp: { cores: "2", memoryGiB: "4", diskGiB: "30" },
+  cpNode: "", cpReplicas: "1", cp: { cores: "2", memoryGiB: "6", diskGiB: "30" },
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
   s3: emptyManagedS3Form(),
@@ -329,7 +329,7 @@ export const AUTOSCALE_HINT: Record<string, string> = {
 
 export type Preset = "homelab" | "standard" | "custom"
 export const PRESETS: { id: Preset; title: string; text: string }[] = [
-  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine, one small machine per group (4 cores and 8 GiB for dbaas), everything on one node. On a site with one node the platform network is one that node routes." },
+  { id: "homelab", title: "Homelab", text: "One Proxmox node or a small site. One control plane machine (6 GiB), one small machine per group (4 cores and 8 GiB for dbaas), everything on one node. On a site with one node the platform network is one that node routes." },
   { id: "standard", title: "Standard", text: "Three control plane machines on one node when that node has the memory, two machines per group, spread over two nodes when the site has several." },
   { id: "custom", title: "Custom", text: "Nothing is filled in: every count, size and node is yours to set." },
 ]
@@ -358,7 +358,7 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
   }))
   let form: Form = {
     ...f, seedNode, cpNode: seedNode, cpReplicas: home ? "1" : "3",
-    seed: { ...f.seed, cores: "2", memoryGiB: home ? "4" : "6" }, cp: { ...f.cp, cores: "2", memoryGiB: "4" }, groups,
+    seed: { ...f.seed, cores: "2", memoryGiB: home ? "4" : "6" }, cp: { ...f.cp, cores: "2", memoryGiB: "6" }, groups,
   }
   if (!home) {
     const node = site.nodes.find((n) => n.node === seedNode)
@@ -800,6 +800,7 @@ const CHECK_ACTION: Record<string, string> = {
   object_store_preserved: STORE_ACTION,
   flags: "Turn the switches on with ./proxcloud-up.sh install --managed-services, and save a GitHub token under Integrations.",
   spec: "Correct the settings in step 1 and save.",
+  "control-plane-memory": "Set the control plane's memory to 6 GiB or more in step 1 and save. On an installed platform, press Apply this release too, before the upgrade.",
   network: "Correct the platform network in step 1 and save.",
   bridge: "Name a bridge or vnet that exists on every node the settings use, or change the nodes, in step 1. For a routed network, name a vnet Proxmox does not have yet.",
   isolation: `${BLOCKED}, then run a provider sync: for a provider with a saved installation it writes the rules, with or without a project. Check too that the datacenter firewall is on. No sync helps when the message says that the tenant address pool overlaps a management network (choose another pool on the provider's page), or that the rules in place are for another pool, drop a network this provider does not name, accept other sandbox endpoints than this provider's, or are not this provider's set while a project's rules for the pool are in place (another ProxCloud or provider on this Proxmox cluster uses the same pool prefix: give this provider its own; if the rules are this provider's own older ones, delete them in Proxmox under Datacenter, Firewall, then sync).`,
@@ -848,8 +849,8 @@ const CODE_ACTION: Record<string, string> = {
   capmox_swap_failed: "The cluster manager's Proxmox provider did not start with this release's image before the time limit. No machine was replaced or deleted. Download the seed kubeconfig, look at kubectl -n capmox-system describe deploy/capmox-controller-manager (a pull that fails shows in the pod's events), correct what it names, then Retry. The upgrade plan's images.capmox row holds the way back.",
   workload_api_unreachable: "Add a route from the ProxCloud host to the API address, then Retry. When the message says the cluster's API refuses the credential: it does so for some seconds after it starts; if the run failed on it, Retry.",
   bom_unsupported: "The platform was installed by a ProxCloud whose platform release this one does not carry (a development build, or a release from before 0.8.0), and a platform moves only between releases this ProxCloud carries. Go back to the ProxCloud that installed it. Or, if no tenant cluster or database must be kept, delete them all, then remove managed services and install again: Remove deletes the platform cluster.",
-  upgrade_refused: "This ProxCloud cannot move the platform to its own platform release: step 4 lists why. The platform stays on its release, and Apply this release keeps working.",
-  unexpected_rollout: "The upgrade would replace or delete machines that it is not there to touch, so no machine was changed. If the message says that the settings have fewer machines than run, set step 1 to what runs, and make a group smaller with an apply of its own, before or after the upgrade. If machine sizes, nodes or node groups were changed together with the upgrade, put them back, save, then Retry. Otherwise install the ProxCloud release that corrects it: step 4 then offers the upgrade to that release in place of this one.",
+  upgrade_refused: "This ProxCloud cannot move the platform to its own platform release: step 4 lists why. The platform stays on its release, and Apply this release keeps working. For controlPlane.memory, raise the control plane's memory in step 1 and apply before the upgrade.",
+  unexpected_rollout: "The upgrade would replace or delete machines that it is not there to touch, so no machine was changed. If the message says that the settings have fewer machines than run, set step 1 to what runs, and make a group smaller with an apply of its own, before or after the upgrade. If machine sizes, nodes or node groups were changed and not applied, press Apply this release before you start the upgrade; when it has started, put them back, save, then Retry. Otherwise install the ProxCloud release that corrects it: step 4 then offers the upgrade to that release in place of this one.",
   argocd_address_unavailable: "MetalLB did not give the platform cluster's ArgoCD the address of the settings; the message names the Service that holds it when one does. The platform keeps serving. Put a free address of the load balancer range under Access in step 1 (or clear both fields), save, then Retry.",
   "argocd-access": "Under Access in step 1, name operator networks that no Proxmox node is in, or clear both fields. On a site where tenant traffic leaves under the node's address, a tenant VM reaches the ArgoCD login page from a network that contains that address.",
   node_image_missing: "A node the platform cluster uses holds no template of the release's node image. Run “Seed and node image” in step 4 first: it imports the image on every node and replaces no machine.",

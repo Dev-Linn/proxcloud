@@ -133,6 +133,7 @@ func checkMap(checks []Check) map[string]Check {
 func TestPreflight(t *testing.T) {
 	in := validInstallation(t)
 	in.Spec.Storage.Import = "local"
+	in.Spec.Clusters[0].ControlPlane.MemoryMiB = 6144
 	for i := range in.Spec.Clusters[0].NodeGroups {
 		in.Spec.Clusters[0].NodeGroups[i].Nodes = []string{"pve1"}
 	}
@@ -186,6 +187,12 @@ func TestPreflight(t *testing.T) {
 		t.Errorf("scheduler off: %+v", c)
 	}
 	pf.SchedulerOff = false
+	// A control plane an upgrade is refused for later installs, with a warning; with the memory there is no row.
+	in.Spec.Clusters[0].ControlPlane.MemoryMiB = 6143
+	if held := pf.Run(ctx); checkMap(held)["control-plane-memory"].Status != CheckWarn || !strings.Contains(checkMap(held)["control-plane-memory"].Message, "refused until it has 6 GiB") || !OK(held) {
+		t.Errorf("a control plane under 6 GiB: %+v", checkMap(held)["control-plane-memory"])
+	}
+	in.Spec.Clusters[0].ControlPlane.MemoryMiB = 6144
 	if c := checkMap(checks)["csi-vmid"]; c.Status != CheckOK {
 		t.Errorf("VM id 9999 free: %+v", c)
 	}

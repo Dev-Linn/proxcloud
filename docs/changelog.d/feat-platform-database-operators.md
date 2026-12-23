@@ -17,6 +17,6 @@
 
 ### Changed
 
-- **The Homelab preset gives the `dbaas` machine 4 cores and 8 GiB** (it was 2 cores and 4 GiB). Homelab now needs
-  28 GiB that can be reserved on its node, 24 before, and warns below 44 GiB. A saved installation keeps its sizes; on
+- **The Homelab preset gives the `dbaas` machine 4 cores and 8 GiB** (it was 2 cores and 4 GiB). With the control plane's 6 GiB Homelab now needs
+  32 GiB that can be reserved on its node, 24 before, and warns below 48 GiB. A saved installation keeps its sizes; on
   a smaller node set the machine back by hand.

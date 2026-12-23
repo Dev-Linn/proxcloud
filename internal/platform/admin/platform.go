@@ -804,10 +804,10 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.Installed() {
-		if sec, _ := h.platform.Secrets(r.Context(), in.ID); sec != nil {
-			plan.NeedRecord(r.Context(), in, sec)
-		}
 		portal := h.platformPortal(r.Context(), in)
+		if sec, _ := h.platform.Secrets(r.Context(), in.ID); sec != nil {
+			plan.NeedRecord(r.Context(), in, sec, h.imageSite(portal))
+		}
 		// What the run writes on the site and no BOM names: the cluster firewall rule, when Proxmox does not hold it.
 		if portal != nil {
 			plan.ListAPIAccess(r.Context(), in, portal)
@@ -818,6 +818,8 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		// A move that replaces the platform cluster's machines: whether the node image is on every node, where one more
 		// machine has room, what blocks a drain and whether the platform is healthy, as stage 1 of the run reads it again.
 		plan.NeedRoll(in, func(to platformlife.BOMRef) platformlife.RollRead { return h.rollRead(r.Context(), in, portal, to) })
+		// The memory of the platform cluster's control plane, of the settings and of the machines that run.
+		plan.NeedControlPlaneMemory(in, func() int { return h.controlPlaneMiB(r.Context(), in) })
 		// A change of what a group autoscales between: what runs now, and whether the hosted control planes and what runs on
 		// each node let it, as stage 1 of the run reads it again.
 		plan.NeedAutoscale(in, func() platformlife.AutoscaleRead {
@@ -877,6 +879,12 @@ func (h *Handler) platformPortal(ctx context.Context, in *platformlife.Installat
 	return portal
 }
 
+// controlPlaneMiB is the memory of the smallest control plane machine that runs; 0 when the seed does not say.
+func (h *Handler) controlPlaneMiB(ctx context.Context, in *platformlife.Installation) int {
+	sec, _ := h.platform.Secrets(ctx, in.ID)
+	return platformlife.ReadControlPlaneMiB(ctx, in, sec)
+}
+
 // rollRead makes the pre-checks of the platform part of a move to the BOM to that replaces machines, for the plan and
 // the run start. Whatever cannot be opened fails the checks that need it.
 func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, portal *pve.Service, to platformlife.BOMRef) platformlife.RollRead {
@@ -887,15 +895,20 @@ func (h *Handler) rollRead(ctx context.Context, in *platformlife.Installation, p
 	return platformlife.ReadRoll(ctx, in, bom.BOM, h.rollSite(ctx, in, portal))
 }
 
-// rollSite opens what those checks read; a member that cannot be opened stays nil.
-func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, portal *pve.Service) platformlife.RollSite {
-	var site platformlife.RollSite
+// imageSite is the part of rollSite that says which node templates are there.
+func (h *Handler) imageSite(portal *pve.Service) (site platformlife.RollSite) {
 	if portal != nil {
 		site.Portal = portal.C
 	}
 	if h.templateUpdates != nil {
 		site.Imports = platformlife.TemplateUpdates{Service: h.templateUpdates}
 	}
+	return site
+}
+
+// rollSite opens what those checks read; a member that cannot be opened stays nil.
+func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, portal *pve.Service) platformlife.RollSite {
+	site := h.imageSite(portal)
 	sec, _ := h.platform.Secrets(ctx, in.ID)
 	if h.esSvc != nil && sec != nil {
 		if es, _ := h.esSvc.Get(ctx, in.ServiceID); es != nil {
@@ -983,6 +996,9 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 				if req.Part == "" && up.Allowed && up.NeedsRollRead(in) && (req.TargetBOM != "" || up.InProgress) {
 					roll = h.rollRead(r.Context(), in, portal, up.To)
 				}
+			}
+			if req.TargetBOM != "" {
+				roll.ControlPlaneMiB = h.controlPlaneMiB(r.Context(), in)
 			}
 		}
 	}

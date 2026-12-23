@@ -1143,8 +1143,99 @@ func takesAwayText(machines []string) string {
 		"least what it runs, and turn autoscaling on again afterwards. To make a group smaller, use an apply of its own, before the upgrade or after it.", clip(strings.Join(machines, ", ")))
 }
 
-// keepsMachines ends an upgrade that would (takesAway): in stage 1, and right before stages 7 and 9 write the sizes, because
-// the autoscaler of a platform whose record knows none may have added one since.
+// unapplied names the machines of the platform cluster that the settings would have made anew: a node group on a Proxmox node
+// where it has no MachineDeployment, and one whose machine template is gone or has another size, store, node template or (the
+// sandboxes) DNS than the settings. More machines need no template: a MachineDeployment that is there takes them. images are
+// the node templates of the run (nodeTemplates; nil: not compared). The group of sandboxes is built by the run that finds it
+// in the settings.
+func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, images map[string]int) ([]string, error) {
+	if len(in.Spec.Clusters) == 0 {
+		return nil, nil
+	}
+	mds, err := seed.ListMachineDeployments(ctx, ClusterName, clusterSelector+","+nodeGroupLabel)
+	if err != nil && !kamajik8s.NotFound(err) {
+		return nil, classify(CodeSeedAPIUnreachable, err)
+	}
+	if len(mds) == 0 { // no cluster to compare with
+		return nil, nil
+	}
+	templates, err := seed.ListCRs(ctx, infraGroup, infraVersion, "proxmoxmachinetemplates", ClusterName, "")
+	if err != nil {
+		return nil, classify(CodeSeedAPIUnreachable, err)
+	}
+	named := func(objs []map[string]any, name string) map[string]any {
+		i := slices.IndexFunc(objs, func(o map[string]any) bool { return str(o, "metadata", "name") == name })
+		if i < 0 {
+			return nil
+		}
+		return objs[i]
+	}
+	var out []string
+	for _, g := range in.Spec.platformCluster().NodeGroups {
+		if st := in.Status.Sandbox; g.Name == SandboxGroup && (st == nil || st.BuiltAt == nil) {
+			continue
+		}
+		for _, node := range g.Nodes {
+			md := named(mds, ClusterName+"-"+g.Name+"-"+node)
+			if md == nil {
+				out = append(out, g.Name+" on "+node+" (not built there yet)")
+				continue
+			}
+			name := str(md, "spec", "template", "spec", "infrastructureRef", "name")
+			if name == "" { // Cluster API takes none without a reference
+				continue
+			}
+			t, _ := dig(named(templates, name), "spec", "template", "spec").(map[string]any)
+			if t == nil {
+				out = append(out, fmt.Sprintf("%s on %s (its machine template %s is gone, an apply makes it again)", g.Name, node, name))
+				continue
+			}
+			num := func(path ...string) int { f, _ := dig(t, path...).(float64); return int(f) }
+			size := func(cores, memoryMiB, diskGiB int, store string, vmid int, dns any) string {
+				s := fmt.Sprintf("%d cores, %s of memory and a disk of %d GiB on %s", cores, memoryText(memoryMiB), diskGiB, store)
+				switch {
+				case images == nil:
+				case vmid == 0:
+					s += ", from a node image that is not imported yet"
+				default:
+					s += fmt.Sprintf(", from template %d", vmid)
+				}
+				if g.Name == SandboxGroup {
+					s += fmt.Sprintf(", with DNS %v", dns)
+				}
+				return s
+			}
+			var hasDNS, wantDNS any
+			if g.Name == SandboxGroup {
+				if nics, _ := dig(t, "network", "networkDevices").([]any); len(nics) > 0 {
+					hasDNS = dig(nics[0], "dnsServers")
+				}
+				if wantDNS = in.Spec.Network.DNS; len(in.Spec.Sandbox.DNS) > 0 {
+					wantDNS = in.Spec.Sandbox.DNS
+				}
+			}
+			has := size(num("numCores"), num("memoryMiB"), num("disks", "bootVolume", "sizeGb"), str(t, "storage"), num("templateID"), hasDNS)
+			if want := size(g.Cores, g.MemoryMiB, g.DiskGiB, in.Spec.Storage.Boot, images[node], wantDNS); has != want {
+				out = append(out, fmt.Sprintf("%s on %s (built with %s; the settings say %s)", g.Name, node, has, want))
+			}
+		}
+	}
+	return out, nil
+}
+
+// unappliedText is why an upgrade does not go on with them ("": there are none). Stage 7 would refuse their new templates
+// (rolloutGate), after the record says that the upgrade has started, and from then on no apply can make them.
+func unappliedText(machines []string) string {
+	if len(machines) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The settings change machines, and no apply has done it yet: %s. An upgrade does not make this change. Press Apply this release before the upgrade, or set the groups "+
+		"and the node image back to what they were built with. When the upgrade has started already, set them back and save.", clip(strings.Join(machines, ", ")))
+}
+
+// keepsMachines ends an upgrade that would (takesAway), or that finds machines the settings change (unapplied): in stage 1,
+// and right before stages 7 and 9 write the sizes, because the autoscaler of a platform whose record knows none may have
+// added one since.
 func (x *acq) keepsMachines(ctx context.Context) error {
 	if x.from == nil || x.run.Part != "" {
 		return nil
@@ -1169,7 +1260,20 @@ func (x *acq) keepsMachines(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if why := takesAwayText(machines); why != "" {
+	why := takesAwayText(machines)
+	if why == "" && !x.r.SkipRolloutGate {
+		var images map[string]int
+		if !x.rolls { // a roll gives every machine the new image, and holds the ones it has not reached on theirs
+			if images, err = nodeTemplates(ctx, x.rollSite(ctx), x.in, x.bom); err != nil {
+				return classify(CodeImageImportFailed, err)
+			}
+		}
+		if machines, err = unapplied(ctx, seed, x.in, images); err != nil {
+			return err
+		}
+		why = unappliedText(machines)
+	}
+	if why != "" {
 		return permanent(CodeUnexpectedRollout, "%s No machine was changed.", why)
 	}
 	return nil

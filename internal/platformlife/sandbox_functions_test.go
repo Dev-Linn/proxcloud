@@ -1730,6 +1730,10 @@ func TestUpgradeMovesTheSandboxChart(t *testing.T) {
 				t.Fatalf("installed with sandbox chart %q", installed())
 			}
 			valuesBefore := chartValues()
+			if placement == SandboxSeparate { // where routed has put them, and the fake cluster made none
+				p.size(p.seed, ClusterName, groupKamaji, "pve1", 1, 1)
+				p.size(p.seed, ClusterName, GroupDBaaS, "pve1", 1, 1)
+			}
 			p.start(t, to.SHA256, "upgrade lab to "+cur.Release)
 			if end := p.until(30); end != "complete" {
 				t.Fatalf("the upgrade: %s: %+v\n%+v", end, p.stage(stageCluster), p.stage(stageWorkloadPlatform))

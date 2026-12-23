@@ -1,6 +1,5 @@
 {# The services cluster: kubeadm through CAPMOX, one pinned machine pool per PVE node, because a clone to local
-   storage stays on its template's node. #}
-{% set svc = pc.services %}
+   storage stays on its template's node. svc comes from stage 50: pc.services, with the memory a machine that is there keeps. #}
 {% set version = 'v' ~ svc.k8s_version %}
 {% macro machine(name, node, m) %}
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
