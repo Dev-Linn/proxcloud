@@ -862,6 +862,6 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 	if owner == nil {
 		counts = ", which the seed does not hold yet"
 	}
-	note = strings.TrimSpace(fmt.Sprintf("%d of %d machines are at %s and Running (%s %s asks for %d%s). %s", atTarget, max(want, 0), target, kind, cur.Owner, max(want, 0), counts, note))
+	note = strings.TrimSpace(fmt.Sprintf("%d of %d machines are at %s and Running (%s %s asks for %d%s).%s %s", atTarget, max(want, 0), target, kind, cur.Owner, max(want, 0), counts, neverJoined(machines, infra, vmids), note))
 	return items, done, note, failed, nil
 }

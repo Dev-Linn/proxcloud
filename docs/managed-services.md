@@ -5791,6 +5791,12 @@ and, after a run that passed stage 1 and did not succeed, in step 4 ("The upgrad
 
 ### Failure, Retry, Cancel and Remove
 
+- A machine can boot while the platform cluster's API is away, for example when one apply also replaces the only control plane
+  machine. Its `kubeadm join` runs once and fails, and the run waits for the machine. After 8 minutes the stage names it. For a machine of a
+  node group it also gives the command that helps, once the platform cluster's API answers again: with the
+  [seed's kubeconfig](#after-the-install), `kubectl -n pc-platform delete machine <name>`. Cluster API makes a new one, and the run goes on by itself, or with
+  **Retry** when its stage has run out of time. Do not delete a control plane machine that way: read
+  `/var/log/cloud-init-output.log` in it first, because it can have left a member in etcd.
 - The run that begins an upgrade and ends in stage 1 (refused, cancelled or out of time) has changed nothing: `status.targetBom` goes away, the platform has the phase it
   had, and an apply on the installed release can make what the check asked for. Then start the upgrade again in step 4.
 - Any other failed or cancelled upgrade run keeps `status.targetBom`. Every later apply, **Retry** and

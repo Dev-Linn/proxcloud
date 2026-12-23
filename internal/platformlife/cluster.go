@@ -1779,7 +1779,7 @@ func (x *acq) cluster(ctx context.Context) error {
 			note += " Being drained and removed: " + strings.Join(gone, ", ") + "."
 		}
 		note += machineNote + appNote + scalingNote(c.NodeGroups, moving)
-		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
+		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s%s", running, total, len(machines), initialized, neverJoined(machines, infra, vmids), clip(note))
 	}
 	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.
 	if err := x.sandboxGroupGone(ctx, seed); err != nil {
