@@ -61,8 +61,6 @@ PINNED = re.compile(r"@[0-9a-f]{40}$")
 # condition with != is true there: it is refused in a workflow that starts on merge_group, and the condition named
 # for such a workflow must be false in the queue as well.
 KEPT_OFF = {
-    ("app-updates.yml", "publish"): "github.event_name == 'push'",
-    ("app-updates.yml", "attest"): "github.event_name == 'push'",
     ("capmox.yml", "publish"): "github.event_name == 'push'",
     ("capmox.yml", "attest"): "github.event_name == 'push'",
     ("charts-mirror.yml", "publish"): "github.event_name == 'push'",
@@ -337,6 +335,13 @@ class RuleTests(unittest.TestCase):
         self.refused("docker.yml", docker, expression, expression.replace("UPDATE_CHECK_MASTER", "PVE_TOKEN_SECRET"),
                      "reads the secret PVE_TOKEN_SECRET")
         self.refused("docker.yml", docker, "${{ secrets.GITHUB_TOKEN }}", "${{ secrets.UPDATE_CHECK_MASTER }}", said)
+
+    def test_only_a_person_or_a_release_publishes_a_version_and_no_input_enters_the_script(self):
+        flow = real("publish-update.yml")
+        self.assertEqual(re.findall(r"^  (\w+):$", flow.split("\npermissions:", 1)[0], re.M), ["workflow_dispatch"])
+        self.assertEqual(re.findall(r"\w[\w-]*: write", flow), ["id-token: write"])
+        self.assertNotIn("${{", flow.split("        run: |\n", 1)[1])
+        self.assertNotIn("uses:", flow)
 
     def test_a_write_token_in_a_pull_request_workflow_needs_its_condition(self):
         read = "permissions:\n  contents: read\n"

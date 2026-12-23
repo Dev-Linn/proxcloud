@@ -3,10 +3,15 @@ package updatecheck
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,26 +19,51 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/version"
 )
 
-// testKey is HMAC-SHA256("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", "0.17.0"): the key of
-// release 0.17.0 under the master key of the tests.
-func testKey() []byte {
-	k, _ := hex.DecodeString("c144312423eed67980e1405f7b7544b00f58156297ba83dec63dc9e8b52909bb")
-	return k
+// testKey stands for the key of a release.
+func testKey() []byte { return bytes.Repeat([]byte{0xc1}, sha256.Size) }
+
+// The worked examples of the request. The code of the update service is not in this repository; its tests hold the first
+// example too, which keeps the two sides together. test_update_check_key.py derives the same keys.
+func TestRequest(t *testing.T) {
+	raw, err := os.ReadFile("testdata/request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Master  string
+		Vectors []struct {
+			Version, Method, Key, Message, Request string
+			Headers                                map[string]string
+		}
+	}
+	if err := json.Unmarshal(raw, &file); err != nil || len(file.Vectors) == 0 {
+		t.Fatalf("%d vectors, %v", len(file.Vectors), err)
+	}
+	for _, v := range file.Vectors {
+		m := hmac.New(sha256.New, []byte(file.Master))
+		m.Write([]byte(v.Version))
+		key := m.Sum(nil)
+		if hex.EncodeToString(key) != v.Key {
+			t.Errorf("%s: key %x", v.Version, key)
+		}
+		part := strings.Split(v.Message, ":") // the id, the time, the random number
+		at, err := strconv.ParseInt(part[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &Checker{Key: func() []byte { return key }, Version: v.Version, Method: v.Method, Endpoint: endpoint}
+		if got := "GET " + c.url(); got != v.Request {
+			t.Errorf("%s: %s", v.Version, got)
+		}
+		if got := c.headers(part[0], time.Unix(at, 0), part[2]); !maps.Equal(got, v.Headers) {
+			t.Errorf("%s: headers %v, want %v", v.Version, got, v.Headers)
+		}
+	}
 }
 
-// The worked example of the wire contract; update-receiver/helpers_test.go and
-// .github/scripts/tests/test_update_check_key.py hold the same one.
-func TestSignature(t *testing.T) {
-	c := &Checker{Key: testKey}
-	h := c.headers("3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34", time.Unix(1798000000, 0), strings.Repeat("abcd1234", 8))
-	if got := h["X-Request-Token"]; got != "2a46ef64adefc1921f07ff010bb1f6b1d17176112a4b7b26b7fca5dbec7f4901" {
-		t.Errorf("token %s", got)
-	}
-	if h["X-Request-Time"] != "1798000000" {
-		t.Errorf("time %s", h["X-Request-Time"])
-	}
+func TestTokenAndNonce(t *testing.T) {
 	// Without a key there is no token to show.
-	c.Key = nil
+	c := &Checker{}
 	if got := c.headers("x", time.Now(), nonce())["X-Request-Token"]; !strings.HasPrefix(got, "none: ") {
 		t.Errorf("a build without a key shows the token %q", got)
 	}

@@ -1,5 +1,6 @@
 name: publish-update
-# Tells the update service the newest version (update-receiver/README.md, "Publish a version from an app's CI").
+# Tells the update service (docs/update-check.md) the newest version. The service checks GitHub's identity token and takes
+# a version of ProxCloud only from this file on main, so a new name or path of it needs a change of the service first.
 # docker.yml starts it after the GitHub Release of a stable tag; start it by hand to repeat that or to roll back.
 on:
   workflow_dispatch:

@@ -29,5 +29,6 @@
   with a link to the release on GitHub. Nothing is downloaded or installed, and customers do not see it.
 - **`GET` and `PUT /api/v1/admin/update-check`**: the state, the exact request and the switch
   (`admin:platform_config:read` and `:update`). `proxcloud-api update-check` prints what a build would send.
-- **The receiver is in the repository** (`update-receiver/`, image `ghcr.io/mutex-solutions/app-updates`): one Go program
-  with a SQLite database, which the project runs on its own cluster.
+- **The service that answers is a separate project, and its code is not public.** [docs/update-check.md](docs/update-check.md)
+  says what it gets, what it does with that and what it keeps, how the request is signed, and how to look at the request of
+  your own portal.

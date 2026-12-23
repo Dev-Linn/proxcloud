@@ -33,7 +33,7 @@ IMAGES = {
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
 SPA = ("client", "admin")
-JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images", "sso_drill", "update_receiver")
+JOBS = ("go_test", "go_guest", "installer", "template_images", "base_images", "sso_drill")
 EVERYTHING = frozenset(JOBS) | {"filesystem"} | frozenset(IMAGES) | {"spa:" + app for app in SPA}
 
 GO_IMAGES = ("api", "sandbox-proxy", "sandbox-runtime")
@@ -91,9 +91,6 @@ RULES = (
             r"|internal/platform/(sso|user|org|projectinvite|account)/|pkg/auth/", ("sso_drill",)),
     ("installer", r"installer/", TESTS),
     ("images", r"images/", ("installer", "filesystem")),
-    # The update service (docs/update-check.md): a Go module of its own. Its image is built, scanned and published by
-    # app-updates.yml, which has a paths filter of its own.
-    ("update_receiver", r"update-receiver/", ("update_receiver", "filesystem")),
     ("web_client", r"web/client/", ("spa:client", "web-client", "filesystem")),
     # Read by TestMenuURLPlaceholders (internal/platform/admin): the API offers what the client portal fills.
     ("web_client", r"web/client/src/lib/menu-url-placeholders\.json$", ("go_test",)),

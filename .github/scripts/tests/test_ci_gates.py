@@ -251,7 +251,7 @@ class ReleaseLineTests(unittest.TestCase):
             if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
-        self.assertEqual(len(checked), 14, checked)
+        self.assertEqual(len(checked), 13, checked)
         self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
 
     def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):

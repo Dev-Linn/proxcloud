@@ -48,7 +48,7 @@ func updateSigned(r *http.Request) bool {
 	return r.Header.Get("X-Request-Token") == hex.EncodeToString(m.Sum(nil))
 }
 
-// updateReceiver is a stand-in for update-receiver/: it keeps every request and gives one answer.
+// updateReceiver is a stand-in for the update service: it keeps every request and gives one answer.
 type updateReceiver struct {
 	*httptest.Server
 	mu     sync.Mutex

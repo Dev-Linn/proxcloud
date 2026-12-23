@@ -100,10 +100,36 @@ It makes false installations expensive, not impossible, so the count is an estim
 - The receiver counts a new id only when it comes back on another day, takes a limited number of new ids an hour, and keeps
   a sudden jump of new ids of one version out of the count until a person has looked at it.
 
+### How the request is signed
+
+```
+key             = HMAC-SHA256(master key, X-Client-Version)                                 32 bytes, one key per version
+X-Request-Token = HMAC-SHA256(key, X-Client-Session ":" X-Request-Time ":" X-Request-Id)     in hexadecimal
+```
+
+So the signature covers the id, the time and the random number, and through the key the version. The install method is
+not signed. This signs the example of the table above by hand, with a master key made up for the tests:
+
+```sh
+master=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff version=0.17.0
+id=3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34 time=1798000000
+random=abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234
+key=$(printf %s "$version" | openssl dgst -sha256 -hmac "$master" | sed 's/.* //')
+printf %s "$id:$time:$random" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$key" | sed 's/.* //'
+# 2a46ef64adefc1921f07ff010bb1f6b1d17176112a4b7b26b7fca5dbec7f4901
+```
+
+[`internal/updatecheck/testdata/request.json`](../internal/updatecheck/testdata/request.json) holds whole requests with
+their keys and signatures; the tests of the portal use it.
+
 ## What the receiver does with it
 
-The receiver is open source, in [`update-receiver/`](../update-receiver/README.md) of this repository: one program with a
-small database, on the project's own Kubernetes cluster.
+The receiver is a service that the project runs on servers of its own, with one small database. **Its code is not public.**
+This page is the project's promise of what it does. What leaves your portal you can check yourself: the code that sends the
+request is in this repository, and there are [three ways to look at the request](#look-at-the-request-yourself).
+
+For each request the receiver checks the form of the fields, the time and the signature, notes the installation in the rows
+below, and answers with the newest version. This is all it keeps about installations:
 
 | Kept by the receiver | Content | For how long |
 |---|---|---|
@@ -120,13 +146,25 @@ small database, on the project's own Kubernetes cluster.
 - **The copy at PostHog is kept as long as the project's plan there keeps events** (one year on the free plan), not for
   the 90 days above.
 - **Shared.** The service also serves other apps of the project. Each app has its own key, and its rows are kept apart.
-- **No address.** The receiver's code does not read, store or log the address a request comes from, or a location.
-  Cloudflare, which carries the traffic, sees the connecting address, as it does for every site it serves.
+- **No address.** The receiver's code does not read, store or log the address a request comes from, or a location,
+  and it writes no log line per request. Cloudflare, which carries the traffic, sees the connecting address, as it does
+  for every site it serves.
 - **Backup.** The database is copied to private storage of the project at Cloudflare (R2). A deleted row can be in that copy
   for about 8 days more.
 - Only the project can read the numbers. The receiver has no public page with them.
 
+## Look at the request yourself
+
+- **Operator console**: **System → Platform → Update check** shows the request of your portal, id included.
+- **Log mode**: `PROXCLOUD_UPDATE_CHECK=log` writes the same to the API's log and sends nothing ([above](#turn-it-off)).
+- **Without a portal**: `proxcloud-api update-check` prints an example ([above](#builds-that-never-ask)).
+
+All three print what the sender itself uses (`headers` in `internal/updatecheck/updatecheck.go`).
+
 ## What the portal does with the answer
+
+A 200 has a JSON body, `{"version":"0.17.0","url":"https://..."}`, and may have a text `notes`, which the portal ignores. A
+204 has no body: no version is published yet.
 
 The answer is treated as text from a stranger: at most 4 KB, a plain `X.Y.Z` version, and exactly the address of that
 version under `https://github.com/mutex-solutions/proxcloud/releases/`. Anything else is dropped. The portal keeps the

@@ -51,7 +51,6 @@ jobs:
       installer: ${{ steps.classify.outputs.installer }}
       spa_smoke: ${{ steps.classify.outputs.spa_smoke }}
       sso_drill: ${{ steps.classify.outputs.sso_drill }}
-      update_receiver: ${{ steps.classify.outputs.update_receiver }}
       rebrand_gate: 'true'
       base_check: 'true'
       reason: ${{ steps.classify.outputs.reason }}
@@ -397,36 +396,6 @@ jobs:
       - run: npx playwright install --only-shell chromium
       - run: npm run test:smoke
 
-  # The update service (update-receiver/), a Go module of its own that `go test ./...` of this repository does not reach.
-  # Its image is built and scanned by app-updates.yml. The pins of that image are checked here too, because a change of
-  # update-receiver/ starts no other script test.
-  update-receiver:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.update_receiver == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.5'
-          cache: true
-          cache-dependency-path: update-receiver/go.sum
-      - name: gofmt, go vet and govulncheck
-        working-directory: update-receiver
-        run: |
-          test -z "$(gofmt -l . | tee /dev/stderr)"
-          go vet ./...
-          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - name: Tests under the race detector
-        run: (cd update-receiver && go test -json -race ./...) 2>&1 | python3 .github/scripts/go_test_report.py
-      - run: python3 .github/scripts/tests/test_app_updates.py
-
   # Fails on any old-brand string in file contents or file names. The pattern uses
   # character classes so this file never matches itself.
   installer:
@@ -457,6 +426,7 @@ jobs:
           .venv/bin/python ../.github/scripts/tests/test_go_test_split.py
           .venv/bin/python ../.github/scripts/tests/test_ci_gates.py
           .venv/bin/python ../.github/scripts/tests/test_ci_outside.py
+          .venv/bin/python ../.github/scripts/tests/test_update_check_key.py
           .venv/bin/python ../deploy/tests/test_clusterctl_image.py
           .venv/bin/python ../deploy/tests/test_capmox_image.py
           .venv/bin/python ../deploy/tests/test_sandbox_node_setup.py
@@ -557,7 +527,7 @@ jobs:
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-guest, go-platform, sso-drill, spa-smoke, update-receiver, installer, rebrand-gate, base-check]
+    needs: [changes, go-test, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

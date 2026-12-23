@@ -1,9 +1,9 @@
 ## 2026-12-22: the portal asks for the newest version once a day
 
-**What changed:** a new external system, the update receiver (`update-receiver/`, a Go program with a SQLite
-database on the project's own cluster), and one call to it from the API (`internal/updatecheck`, started by
-`cmd/api/main.go`). The table `updateCheck` holds one row: the installation's random id, the switch and the time of the next request. Every replica looks every 10 minutes; the
-scheduler's lock and one `UPDATE … WHERE next_at <= clock_timestamp()` let one of them ask. `GET` and
+**What changed:** a new external system, the update receiver (a service of the project; its code is private and not in
+this repository), and one call to it from the API (`internal/updatecheck`, started by `cmd/api/main.go`). The
+table `updateCheck` holds one row: the installation's random id, the switch and the time of the next request. Every replica
+looks every 10 minutes; the scheduler's lock and one `UPDATE … WHERE next_at <= clock_timestamp()` let one of them ask. `GET` and
 `PUT /api/v1/admin/update-check` serve the operator console. Each release has its own signing
 key, HMAC of a master key and the version: `update_check_key.py` derives it on a release tag, it enters `deploy/Dockerfile`
 as a build secret, and `internal/updatecheck/maskkey` writes it masked into the source before the compile. The receiver

@@ -14,10 +14,10 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "update_check_key.py"
-# The worked example of the contract: internal/updatecheck/updatecheck_test.go and update-receiver/helpers_test.go.
-MASTER = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-KEY = bytes.fromhex("c144312423eed67980e1405f7b7544b00f58156297ba83dec63dc9e8b52909bb")
-KEY_0_17_1 = bytes.fromhex("06c824bb86c2a5da2e6a090fe34eeda38fa84ccd36e92d8112817238de1ba399")
+# The worked examples of the request (internal/updatecheck/updatecheck_test.go), the first of release 0.17.0.
+EXAMPLES = json.loads((SCRIPT.parents[2] / "internal/updatecheck/testdata/request.json").read_text(encoding="utf-8"))
+MASTER = EXAMPLES["master"]
+KEY, KEY_0_17_1 = (bytes.fromhex(v["key"]) for v in EXAMPLES["vectors"])
 BINARY = b"\x7fELF https://updates.mutex.solutions/v1/proxcloud/check "
 CONFIG = b'{"config":{"Entrypoint":["/usr/local/bin/proxcloud-api"]},"history":[{"created_by":"RUN x"}]}'
 

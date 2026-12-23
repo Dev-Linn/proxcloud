@@ -1,0 +1,38 @@
+{
+  "about": "Worked examples of the update check's request (docs/update-check.md). The tests of the update service hold the first one too: change neither side alone. The master key is made up for the tests. key = HMAC-SHA256(master, version), X-Request-Token = HMAC-SHA256(the 32 bytes of key, message), in hexadecimal.",
+  "master": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "vectors": [
+    {
+      "version": "0.17.0",
+      "method": "helm",
+      "key": "c144312423eed67980e1405f7b7544b00f58156297ba83dec63dc9e8b52909bb",
+      "message": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34:1798000000:abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234",
+      "request": "GET https://updates.mutex.solutions/v1/proxcloud/check?method=helm",
+      "headers": {
+        "Accept": "application/json",
+        "User-Agent": "ProxCloud",
+        "X-Client-Session": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34",
+        "X-Client-Version": "0.17.0",
+        "X-Request-Id": "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234",
+        "X-Request-Time": "1798000000",
+        "X-Request-Token": "2a46ef64adefc1921f07ff010bb1f6b1d17176112a4b7b26b7fca5dbec7f4901"
+      }
+    },
+    {
+      "version": "0.17.1",
+      "method": "compose",
+      "key": "06c824bb86c2a5da2e6a090fe34eeda38fa84ccd36e92d8112817238de1ba399",
+      "message": "c0a8f6d2-51be-4e07-9b3c-2d94e7a1f058:1798086400:0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c",
+      "request": "GET https://updates.mutex.solutions/v1/proxcloud/check?method=compose",
+      "headers": {
+        "Accept": "application/json",
+        "User-Agent": "ProxCloud",
+        "X-Client-Session": "c0a8f6d2-51be-4e07-9b3c-2d94e7a1f058",
+        "X-Client-Version": "0.17.1",
+        "X-Request-Id": "0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c0f1e2d3c",
+        "X-Request-Time": "1798086400",
+        "X-Request-Token": "d281c24c71e91e8504e8513ec333cfdb9400f48d34d39a9aa62f155e9119b580"
+      }
+    }
+  ]
+}

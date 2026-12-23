@@ -14,27 +14,6 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The update service: a Go module and an image of its own. Its CI runs on every pull request that touches it.
-  # modernc.org/libc is left out: the SQLite driver works only with the version its own go.mod names, and moves it.
-  - package-ecosystem: "gomod"
-    directory: "/update-receiver"
-    schedule:
-      interval: "weekly"
-    groups:
-      go-minor-patch:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
-    ignore:
-      - dependency-name: "modernc.org/libc"
-  - package-ecosystem: "docker"
-    directory: "/update-receiver"
-    schedule:
-      interval: "weekly"
-    # The digests only: the Go version moves by hand, together with go.mod and the other images.
-    ignore:
-      - dependency-name: "golang"
-        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
-
   # Customer console (React SPA)
   - package-ecosystem: "npm"
     directory: "/web/client"
