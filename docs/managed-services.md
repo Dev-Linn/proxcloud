@@ -4373,7 +4373,7 @@ platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.func
 phrase is `upgrade <name> to 0.16.2-dev`.
 
 The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.0 for the platform cluster and for new tenant
-clusters, and `database-cluster` 0.6.2. Both charts are `pending` until their tags publish them, as are `proxcloud-platform`
+clusters, and `database-cluster` 0.6.2. Both charts are published and pinned by digest, as are `proxcloud-platform`
 0.1.5, `proxcloud-services-gateway` 0.3.3 and `proxcloud-sandbox` 0.2.7. The release that ships the cluster chart also needs
 `images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
 does not validate. From `0.16.0` the plan has, beside the rows of the third-party charts, the gateway and sandboxes given

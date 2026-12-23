@@ -708,7 +708,7 @@ Managed charts use their own metadata versions and reject a mismatching tag.
 synced with server-side apply, #824, on top of where Cilium's operator and MetalLB's controller may run) and `0.1.19`
 for the platform cluster (the load balancer controller's watch),
 `proxcloud-platform` `0.1.4` (deleting the MachineDeployment of a removed node group; the BOM of `main` names `0.1.5`, the
-machines that answer for the load balancer addresses, `pending` until its tag publishes it) and `proxcloud-sandbox` `0.2.6`
+machines that answer for the load balancer addresses) and `proxcloud-sandbox` `0.2.6`
 (the warming deny-all policy Cilium accepts, #857, on top of 0.2.5's proxy and runtime built with Go 1.27.5 and the
 runtime of `0.2.4` whose `sandbox-init` kills a command at its exec timeout),
 all published from their own tags and pinned by digest in the platform BOM, need separate
@@ -738,7 +738,7 @@ digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`
 `upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOMs of the
 candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
 
-Five versions the BOM of `main` names are `pending`, and a release needs each tag first: `proxmox-kamaji-cluster` `0.2.0`,
+Five versions the BOM of `main` names were published for `0.17.0`, each by its own tag: `proxmox-kamaji-cluster` `0.2.0`,
 `database-cluster` `0.6.2`, `proxcloud-platform` `0.1.5` (`upgradeFrom` `0.1.2` to `0.1.4`), `proxcloud-services-gateway` `0.3.3` (`upgradeFrom` `0.3.1` and `0.3.2`) and
 `proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`).
 

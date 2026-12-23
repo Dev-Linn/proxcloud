@@ -34,14 +34,14 @@
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.2.0@pending",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.2.0@sha256:6b79a0a994906c8ef2e845acffe5b0afc1f384bc2f900fce80bed1e83a30285a",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
     {
       "name": "tenantCharts.database",
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.2@sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c",
-      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@pending",
+      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@sha256:4c9d533ec0d99d13ae34895b976b794695acf9f91b39c6d22ca09983635377fd",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too."
     },
