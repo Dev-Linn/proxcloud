@@ -3993,7 +3993,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too ([managed-dbaas.md](managed-dbaas.md#chart-pin--platform-update)) |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)) |
-| seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.0, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
+| seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
 | platform cluster `mariadb-operator` (chart `mariadb-operator`, feature `db-mariadb`), new in the 0.17.0 BOM | added | Nothing, on a platform whose settings do not name `mariadb` in `spec.databases.engines`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
@@ -4047,7 +4047,7 @@ v1.21.4 on the seed and on the platform cluster, `cilium` 1.18.16 to 1.19.12, `p
 [What stops, and for how long](#what-stops-and-for-how-long). `barman-cloud` stays at 0.8.1, because a new version of it would restart
 every database with backups.
 From the BOMs of 0.16.0-rc.1, 0.16.0 and 0.16.1 the plan has the release row, the rows of the two tenant charts
-(record only), `images.clusterctl` and `images.capmox`, the rows of ProxCloud's own `pc-platform` (0.2.0), `capi`, `capi-tenant` and
+(record only), `images.clusterctl` and `images.capmox`, the rows of ProxCloud's own `pc-platform` (0.2.1), `capi`, `capi-tenant` and
 `platform` (chart `proxcloud-platform` 0.1.5), `services-gateway` (0.3.3, with object
 storage alone) and `sandbox` (0.2.7, with sandboxes built alone), eight rows of third-party charts
 (`seed/cert-manager` in stage 6; in stage 9 `cilium` in wave 0, `cert-manager`, `cnpg` and `proxmox-csi`
@@ -4462,13 +4462,13 @@ After the tag `v0.16.1` the branch keeps `0.16.1` as a previous BOM and moves to
 platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`. The
 phrase is `upgrade <name> to 0.16.2-dev`.
 
-The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.0 for the platform cluster and for new tenant
+The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.1 for the platform cluster and for new tenant
 clusters, and `database-cluster` 0.6.2. Both charts are published and pinned by digest, as are `proxcloud-platform`
 0.1.5, `proxcloud-services-gateway` 0.3.3 and `proxcloud-sandbox` 0.2.7. The release that ships the cluster chart also needs
 `images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
 does not validate. From `0.16.0` the plan has, beside the rows of the third-party charts, the gateway and sandboxes given
 above, the release, both tenant charts and `mariadb-operator` (record only and
-added), `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`) and `proxcloud-platform` 0.1.4 to 0.1.5 on `capi`,
+added), `pc-platform` 0.1.19 to 0.2.1 (chart, stage `cluster`) and `proxcloud-platform` 0.1.4 to 0.1.5 on `capi`,
 `capi-tenant` and `platform` (chart), with no part and no seed, machines or site row. The row `announcers` comes on top only
 when the settings also change machines, or let a group autoscale that is not to answer ([Which machines answer](#which-machines-answer-for-the-addresses)). A
 separate sandbox cluster keeps the chart it was built with until one of its groups, or the `kamaji` group, autoscales.

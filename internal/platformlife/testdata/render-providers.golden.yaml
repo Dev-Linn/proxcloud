@@ -52,7 +52,7 @@ kubernetes:
     argocd:
       chartName: proxmox-kamaji-cluster
       chartRepo: ghcr.io/mutex-solutions/charts
-      chartVersion: 0.2.0
+      chartVersion: 0.2.1
       namespace: argocd
       project: proxcloud-k8s
     attachToNewProjects: false

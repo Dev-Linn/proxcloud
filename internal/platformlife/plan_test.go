@@ -143,8 +143,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // The other rows of a refused plan are the ones the pair has all the same, and rows names them per release: the release
 // line, the two rows of the machines roll (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's
 // k3s with images.kubeVip, images.clusterctl and images.capmox (class provider image, from no image). Beyond those they
-// differ per BOM: the tenant chart to 0.2.0 record only and seed/pc-platform, the platform's
-// own cluster chart to 0.2.0 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.2.7, class added
+// differ per BOM: the tenant chart to 0.2.1 record only and seed/pc-platform, the platform's
+// own cluster chart to 0.2.1 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.2.7, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
 // the platform chart, to 0.1.5, from every BOM. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
@@ -221,8 +221,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if row == engine && (c.Class != ClassAdded || c.Blocking != "" || c.From != "" || c.Stage != stageWorkloadPlatform || !strings.Contains(c.Impact, "feature db-mariadb, spec.databases")) {
 				t.Errorf("%s: %s is class %s from %q (%q, %q), want added, only for settings that ask for it", b.Release, row, c.Class, c.From, c.Blocking, c.Impact)
 			}
-			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.2.0" || c.Blocking != "") {
-				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.0", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
+			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.2.1" || c.Blocking != "") {
+				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)
 			}
 			if slices.Contains(own, row) {
 				if from := comp(t, b.BOM, c.Cluster, c.Name).Chart.Version; c.Class != ClassChart || c.From != from || c.To != "0.1.5" || c.Blocking != "" {
@@ -235,8 +235,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5 or 0.2.6, to 0.2.7, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
-				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.2.0@")) {
-				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.2.0", b.Release, row, c.Class, c.From, c.To, from)
+				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.2.1@")) {
+				t.Errorf("%s: %s is class %s and moves %s to %s, want record only from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, from)
 			}
 		}
 		if !slices.Equal(moved, moves) {

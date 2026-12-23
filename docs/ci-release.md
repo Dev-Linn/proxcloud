@@ -736,7 +736,7 @@ digest `sha256:66e36fa6968c77a0be743b3b09a9674f3656417581434f2066945ee819d71f4b`
 `upgradeFrom` `0.1.0`, `0.2.1`, `0.2.2`, `0.2.3`, `0.2.4` and `0.2.5`) and is pinned by the platform BOMs of the
 candidate `0.16.0-rc.1`, of `0.16.0` and of `0.16.1`.
 
-Five versions the BOM of `main` names were published for `0.17.0`, each by its own tag: `proxmox-kamaji-cluster` `0.2.0`,
+Five versions the BOM of `main` names were published for `0.17.0`, each by its own tag: `proxmox-kamaji-cluster` `0.2.1` (and `0.2.0` before it, which no BOM of a release pins),
 `database-cluster` `0.6.2`, `proxcloud-platform` `0.1.5` (`upgradeFrom` `0.1.2` to `0.1.4`), `proxcloud-services-gateway` `0.3.3` (`upgradeFrom` `0.3.1` and `0.3.2`) and
 `proxcloud-sandbox` `0.2.7` (`upgradeFrom` as `0.2.6`, and `0.2.6`).
 

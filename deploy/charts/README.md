@@ -361,7 +361,7 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of `main` pins Kubernetes `0.2.0` (tenant clusters,
+existing providers. The platform BOM of `main` pins Kubernetes `0.2.1` (tenant clusters,
 `pc-sandbox` and the platform cluster), database `0.6.2`, platform `0.1.5`, services gateway `0.3.3` and sandbox `0.2.7`
 by digest;
 they are independent of the app's `0.16.1`. A published version is never replaced: a

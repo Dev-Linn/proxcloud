@@ -1,7 +1,7 @@
 ### Upgrade notes
 
 - **Node autoscaling of the platform is off until you turn it on**, group by group. An upgrade changes nothing for a
-  platform without it: `pc-platform` moves from cluster chart 0.1.19 to 0.2.0, which renders the same objects, and no
+  platform without it: `pc-platform` moves from cluster chart 0.1.19 to 0.2.1, which renders the same objects, and no
   machine is replaced. Before you turn it on:
   - `kamaji`: update every customer cluster to chart 0.2.0 first (the plan names the ones that are not). That replaces its
     API server once. When you turn autoscaling on, each tenant API server is replaced once more, one after the other.
@@ -44,7 +44,7 @@
 
 ### Changed
 
-- The platform BOM names `proxmox-kamaji-cluster` 0.2.0 for the platform cluster and for new customer clusters, and
+- The platform BOM names `proxmox-kamaji-cluster` 0.2.1 for the platform cluster and for new customer clusters, and
   `database-cluster` 0.6.2. A release BOM with that cluster chart does not validate with a build of the Proxmox provider
   before `v0.9.2-pc.2`.
 - A separate sandbox cluster keeps the cluster chart it was built with until one of its groups, or the `kamaji` group,
