@@ -156,6 +156,11 @@ type quotaRig struct {
 	call func(method, path, body string) (int, string)
 	kube *quotaKube
 	db   *pgdoc.DB
+	h    *project.Handler
+	// callOn is call for another service of the project than the Kubernetes provider.
+	callOn func(service, method, path, body string) (int, string)
+	// callWith is callOn for a client that leaves when ctx ends.
+	callWith func(ctx context.Context, service, method, path, body string) (int, string)
 }
 
 func newQuotaRig(t *testing.T, quota pgdoc.M) *quotaRig {
@@ -242,16 +247,20 @@ func newQuotaRig(t *testing.T, quota pgdoc.M) *quotaRig {
 			mustInsert(t, db, coll, d)
 		}
 	}
-	call := func(method, path, body string) (int, string) {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("x-service-id", "k8s")
+	callWith := func(ctx context.Context, service, method, path, body string) (int, string) {
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		req.Header.Set("x-service-id", service)
 		req.Header.Set("x-region-id", "r1")
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: owner}))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w.Code, strings.TrimSpace(w.Body.String())
 	}
-	return &quotaRig{call: call, kube: kube, db: db}
+	callOn := func(service, method, path, body string) (int, string) {
+		return callWith(context.Background(), service, method, path, body)
+	}
+	call := func(method, path, body string) (int, string) { return callOn("k8s", method, path, body) }
+	return &quotaRig{call: call, callOn: callOn, callWith: callWith, kube: kube, db: db, h: h}
 }
 
 // create posts a cluster create of p1 with count workers of s2-medium (2 vCPU, 4096 MiB, 30 GiB root).

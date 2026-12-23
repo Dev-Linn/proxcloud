@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -173,6 +174,10 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 	placement := placementValues(GroupSystem)
 	nodeSelector := placement["nodeSelector"]
 	tolerations := placement["tolerations"]
+	annotations := map[string]any{"proxcloud.io/root-credential-sum": in.StoreRootSums[c.Name]}
+	if slices.Contains(in.Cluster.Autoscaled, GroupSystem) { // a store keeps its machine
+		annotations[safeToEvict] = "false"
+	}
 	return map[string]any{
 		"fullnameOverride": c.Name,
 		"replicaCount":     1,
@@ -187,7 +192,7 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 			"initImage": map[string]any{"repository": repository, "tag": ref}},
 		"secret": map[string]any{"existingSecret": StoreRootSecretName(c.Name)},
 		// The pod reads the root Secret only at start: its sum rolls the pod when the run writes a new credential.
-		"podAnnotations": map[string]any{"proxcloud.io/root-credential-sum": in.StoreRootSums[c.Name]},
+		"podAnnotations": annotations,
 		"serviceAccount": map[string]any{"automount": false},
 		"ingress":        map[string]any{"enabled": false},
 		"nodeSelector":   nodeSelector,

@@ -812,31 +812,6 @@ func gatewayToken(doc pgdoc.M) (pair [2]string) {
 	return pair
 }
 
-// saveService writes a provider document that was read some time ago, with live checks in between. The CSI gateway's
-// token may have been minted or replaced meanwhile (csigw.Tokens.Ensure), and the write would put the old one back: so
-// under the row's lock the pair the row holds now goes into doc first, unless this change is about it (setsToken).
-// write stores doc, as a whole or in part.
-func (h *Handler) saveService(ctx context.Context, id string, doc pgdoc.M, setsToken bool, write func(ctx context.Context) error) error {
-	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
-		if !setsToken {
-			var now pgdoc.M
-			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now); err != nil {
-				return err
-			}
-			if pair := gatewayToken(now); pair != gatewayToken(doc) {
-				for i, at := range []struct{ block, key string }{{"config", "csiGatewayTokenId"}, {"secret", "csiGatewaySecret"}} {
-					if m := ensureMap(doc, at.block); pair[i] == "" {
-						delete(m, at.key)
-					} else {
-						m[at.key] = pair[i]
-					}
-				}
-			}
-		}
-		return write(ctx)
-	})
-}
-
 // setSecretLeaf applies the blank-keeps / "-"-clears convention to one encrypted secret
 // leaf: a non-blank value is encrypted and stored, blank leaves the stored value untouched,
 // and the literal "-" removes it (so an operator can revoke a credential without pasting a
@@ -896,7 +871,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		httpx.WriteError(w, herr)
 		return
 	}
-	if err := h.saveService(r.Context(), id, doc, gatewayToken(doc) != token, func(ctx context.Context) error {
+	if err := h.writeProvider(r.Context(), id, doc, gatewayToken(doc) != token, func(ctx context.Context) error {
 		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, doc)
 	}); httpx.WriteError(w, err) {
 		return
@@ -917,6 +892,61 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	// TODO(audit): CONFIGURE/UPDATE PLATFORM audit event {setting:...}
 	shapeExternalService(doc)
 	httpx.OK(w, doc)
+}
+
+// runOwnedConfig are the keys of a provider's config that a platform run alone writes for its autoscaled groups: the
+// memory every placement keeps free, the requests of new control planes and how many sandbox machines there may be. The
+// console sends a config block back as it read it, which may have been before the run.
+var runOwnedConfig = [][]string{{"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}}
+
+// writeProvider runs write, the write of an operator's change of a provider, with the run's keys in doc as they are stored
+// at that moment. The row is locked until then, so a run's own write (PlatformSandboxSite, PlatformRegister) comes before
+// or after: doc was read earlier, with live checks in between, and would take back what a run wrote since. The same holds
+// for the CSI gateway's token, which may have been minted or replaced meanwhile (csigw.Tokens.Ensure): the pair the row
+// holds now goes into doc too, unless this change is about it (setsToken). write stores doc, as a whole or in part.
+func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, setsToken bool, write func(ctx context.Context) error) error {
+	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+		var now pgdoc.M
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return serviceNotFoundErr(id)
+		}
+		stored, _ := now["config"].(map[string]any)
+		keepRunOwned(stored, ensureConfig(doc))
+		if pair := gatewayToken(now); !setsToken && pair != gatewayToken(doc) {
+			for i, at := range []struct{ block, key string }{{"config", "csiGatewayTokenId"}, {"secret", "csiGatewaySecret"}} {
+				if m := ensureMap(doc, at.block); pair[i] == "" {
+					delete(m, at.key)
+				} else {
+					m[at.key] = pair[i]
+				}
+			}
+		}
+		return write(ctx)
+	})
+}
+
+// keepRunOwned gives cfg the runOwnedConfig keys of stored, and takes away those that stored does not have.
+func keepRunOwned(stored, cfg map[string]any) {
+	for _, path := range runOwnedConfig {
+		from, to, key := stored, cfg, path[len(path)-1]
+		if len(path) == 2 {
+			from, _ = stored[path[0]].(map[string]any)
+			block, ok := cfg[path[0]].(map[string]any)
+			if !ok {
+				continue // the save took the block away, or it never had one
+			}
+			to = block
+		}
+		if v, ok := from[key]; ok {
+			to[key] = v
+		} else {
+			delete(to, key)
+		}
+	}
 }
 
 // ensureConfig returns the doc's `config` sub-map, creating an empty one when absent or non-map

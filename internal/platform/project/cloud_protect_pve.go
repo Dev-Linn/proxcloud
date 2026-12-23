@@ -24,7 +24,14 @@ func (h *Handler) pveProtectionAction(w http.ResponseWriter, r *http.Request, u 
 	var err error
 	switch action {
 	case "ENABLE_PROTECTION":
+		// One placement at a time, until the replication job that holds the second node's memory exists.
+		unlock, lerr := h.placeLockFresh(ctx, es, ps)
+		if lerr != nil {
+			h.fail(w, lerr)
+			return true
+		}
 		err = ps.EnableProtection(ctx, proj.ID, cr.ExternalID, es.PVEStorageHeadroomPct(), es.PVEOvercommitCPU())
+		unlock()
 	case "DISABLE_PROTECTION":
 		err = ps.DisableProtection(ctx, proj.ID, cr.ExternalID)
 	}

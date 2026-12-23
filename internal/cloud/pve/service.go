@@ -43,6 +43,35 @@ type Service struct {
 	LegBridges func(ctx context.Context, c *Client) (map[string]string, error)
 	// ApplyGuardOff is config.network.applyGuard "off": BeforeApply refuses nothing.
 	ApplyGuardOff bool
+	// ReservedPlatformMemory is the memory per node, in MiB, that the platform's own node groups may still grow into
+	// (config.reservedPlatformMemory, written by a platform run). ReserveMem keeps it free. Nil = none.
+	ReservedPlatformMemory map[string]int64
+	// PendingVMs, when set, reads what is promised on the nodes and Proxmox may have no VM of yet: the workers of clusters
+	// that are decided, those an autoscaler may still add, and the servers being built. It is called before Proxmox's list
+	// of VMs is read, and pending given that list then: what is built in between is in one of the two. A server create
+	// reads the same by itself.
+	PendingVMs func(ctx context.Context) (pending func(vms []ClusterResource) []ClusterResource, err error)
+}
+
+// HeldMem reads the VMs, and all the memory that is promised on each node and not taken yet: ReserveMem and that of
+// PendingVMs.
+func (s *Service) HeldMem(ctx context.Context) (vms []ClusterResource, held map[string]int64, err error) {
+	pending := func([]ClusterResource) []ClusterResource { return nil }
+	if s.PendingVMs != nil {
+		if pending, err = s.PendingVMs(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	if vms, err = s.C.ClusterResources(ctx, "vm"); err != nil {
+		return nil, nil, err
+	}
+	if held, err = s.ReserveMem(ctx, vms); err != nil {
+		return nil, nil, err
+	}
+	for _, r := range pending(vms) {
+		held[r.Node] += r.MaxMem
+	}
+	return vms, held, nil
 }
 
 func (s *Service) knownServers(ctx context.Context, projectID string) (map[string]bool, error) {
@@ -68,7 +97,7 @@ func NewService(cfg Config, serviceID, poolPrefix string) (*Service, error) {
 	if poolPrefix == "" {
 		poolPrefix = "pc-"
 	}
-	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix}
+	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix, ReservedPlatformMemory: cfg.ReservedPlatformMemory}
 	if cfg.SeedInventoryTokenID != "" && cfg.SeedInventorySecret != "" {
 		cfg.TokenID, cfg.Secret = cfg.SeedInventoryTokenID, cfg.SeedInventorySecret
 		s.SeedReader, err = New(cfg)

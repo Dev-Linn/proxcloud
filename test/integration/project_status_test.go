@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,11 +27,18 @@ func TestProjectStatusMachine(t *testing.T) {
 	svc := project.NewService(repo, nil, nil, nil, nil)
 	const iss, cid = "test-iss", "test-cid"
 	var paused []bool
+	var seen []string // the project's status at each walk of a disable
 	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil, nil, "", iss, cid)
 	h.SetProjectCloudOps(&admin.ProjectCloudOps{
-		PauseServers: func(_ context.Context, _ string, pause bool) error { paused = append(paused, pause); return nil },
-		CanDelete:    func(context.Context, string) error { return nil },
-		DeleteNow:    func(ctx context.Context, id string) error { _, err := svc.DeleteNow(ctx, id); return err },
+		PauseServers: func(ctx context.Context, id string, pause bool) error {
+			paused = append(paused, pause)
+			if p, err := repo.FindByID(ctx, id); pause && err == nil && p != nil {
+				seen = append(seen, p.Status)
+			}
+			return nil
+		},
+		CanDelete: func(context.Context, string) error { return nil },
+		DeleteNow: func(ctx context.Context, id string) error { _, err := svc.DeleteNow(ctx, id); return err },
 	})
 	router := chi.NewRouter()
 	h.Routes(router)
@@ -155,7 +163,12 @@ func TestProjectStatusMachine(t *testing.T) {
 			}
 		}
 		seed(pgdoc.M{"status": project.StatusEnabled})
+		seen = nil
 		do(http.MethodPost, "/admin/project/p1/DISABLED")
+		// Until the status is written a member can still turn autoscaling on: what the first walk missed, the second gets.
+		if !slices.Equal(seen, []string{project.StatusEnabled, project.StatusDisabled}) {
+			t.Errorf("a disable walked the servers while the project was %v, want ENABLED, then DISABLED", seen)
+		}
 		if !stored().DisabledByOperator {
 			t.Error("an operator's disable must be marked")
 		}

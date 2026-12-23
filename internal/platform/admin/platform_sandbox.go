@@ -30,25 +30,27 @@ import (
 // sandbox network other than the installation's range is never dropped: a write over either answers
 // platformlife.ErrProviderConflict and leaves the row as it was, and a removal takes away only what is the
 // installation's own.
+//
+// A site with ReservedMemory writes config.reservedPlatformMemory and nothing of the sandboxes.
 func (h *Handler) PlatformSandboxSite(ctx context.Context, in *platformlife.Installation, site *platformlife.SandboxSite) error {
 	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+in.ID); err != nil {
 			return err
 		}
-		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, in.ServiceID)
+		// Locked: an operator's save of the provider in between would be taken back.
+		var doc pgdoc.M
+		found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, in.ServiceID, &doc)
 		if err != nil {
 			return err
 		}
-		if doc == nil {
+		if !found {
 			return serviceNotFoundErr(in.ServiceID)
 		}
 		changed, err := applySandboxSite(doc, in.ID, site, func(secret pgdoc.M, value string) { setSecretLeaf(h, secret, "sandboxKubeconfig", value) })
 		if err != nil || !changed {
 			return err
 		}
-		return h.saveService(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
-			return h.repo.ReplaceDoc(ctx, externalServiceCollection, in.ServiceID, doc)
-		})
+		return h.repo.ReplaceDoc(ctx, externalServiceCollection, in.ServiceID, doc)
 	})
 }
 
@@ -141,6 +143,16 @@ func (h *Handler) PlatformSandboxOffRepair(ctx context.Context) ([]string, error
 // applySandboxSite makes the change on the provider document; changed is false when the document already says it.
 func applySandboxSite(doc pgdoc.M, installationID string, site *platformlife.SandboxSite, seal func(secret pgdoc.M, value string)) (changed bool, err error) {
 	cfg := ensureConfig(doc)
+	if site.ReservedMemory != nil {
+		const key = "reservedPlatformMemory"
+		have, had := cfg[key]
+		if len(site.ReservedMemory) == 0 {
+			delete(cfg, key)
+			return had, nil
+		}
+		cfg[key] = site.ReservedMemory
+		return !sameJSONValue(have, site.ReservedMemory), nil
+	}
 	network := ensureMap(cfg, "network")
 	var cidrs []string
 	switch raw := network["sandboxCidrs"].(type) {

@@ -159,38 +159,60 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 	return saved, err
 }
 
-// pveQueuedServers stands for the servers of the provider's create jobs whose VM is not in vms yet: a 202 answers
-// before the clone, so creates sent one after the other would all take the node the first one found the emptiest, and
-// several members of a strict spread group one node. Each counts on the node it was placed on, as PlaceReplicas counts
-// its picks. A read that fails counts none (the creates sent together before the jobs existed never counted either).
-// ponytail: CPU, memory and spread group; a queued disk is not taken off its storage's free space.
-func (h *Handler) pveQueuedServers(ctx context.Context, ps *pve.Service, serviceID string, vms []pve.ClusterResource) []pve.ClusterResource {
-	if h.serverBuilds == nil {
-		return nil
-	}
+// pveQueuedServers stands for the servers that are placed on the provider and not fully in vms yet: a 202 answers before
+// the clone, so creates sent one after the other would all take the node the first one found the emptiest, and several
+// members of a strict spread group one node. Each counts on the node it was placed on, as PlaceReplicas counts its picks:
+// from its pick on by its quota reservation (pvePlaced), then by its create job's record. A clone has its image's size
+// until it is configured, and counts for the rest. None of them is marked running: they take nothing of what the node
+// reports as used yet, so they come on top of it (pve.CommittedMem).
+//
+// It reads the records, and answers what to count beside a list of the VMs that is read after it: a build that ends in
+// between has its whole VM in the list, and read the other way round it would be in neither.
+// ponytail: CPU, memory and spread group; a queued disk is not taken off its storage's free space. A create that builds in
+// its request (an appliance) counts next to its own VM until its row is written.
+func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.ExternalService) (func(vms []pve.ClusterResource) []pve.ClusterResource, error) {
 	var builds []pveServerBuild
-	if err := h.serverBuilds.Find(ctx, pgdoc.M{"serviceId": serviceID}, &builds); err != nil {
-		slog.Warn("pve create: read the queued creates for placement", "serviceId", serviceID, "err", err)
-		return nil
-	}
-	listed := map[int]bool{}
-	for _, vm := range vms {
-		listed[vm.VMID] = true
-	}
-	var out []pve.ClusterResource
-	for _, b := range builds {
-		if b.VMID != 0 && listed[b.VMID] {
-			continue // its clone is counted already
+	if h.serverBuilds != nil {
+		if err := h.serverBuilds.Find(ctx, pgdoc.M{"serviceId": es.ID}, &builds); err != nil {
+			return nil, fmt.Errorf("the queued server creates: %w", err)
 		}
-		req := b.Plan.Req
-		vm := pve.ClusterResource{Type: "qemu", Node: req.TargetNode, Status: "running", Pool: ps.PoolFor(req.ProjectID),
-			MaxCPU: float64(req.Spec.VCPUs), MaxMem: int64(req.Spec.RAMMb) << 20}
-		if req.SpreadGroup != "" {
-			vm.Tags = pve.SpreadTag(req.SpreadGroup)
-		}
-		out = append(out, vm)
 	}
-	return out
+	var held []PVEReservation
+	if h.pveReservations != nil {
+		var err error
+		if held, err = h.pveReservations.active(ctx, pgdoc.M{"serviceId": es.ID}, time.Now().UTC()); err != nil {
+			return nil, fmt.Errorf("the servers being placed: %w", err)
+		}
+	}
+	return func(vms []pve.ClusterResource) (out []pve.ClusterResource) {
+		listed := map[int]pve.ClusterResource{}
+		for _, vm := range vms {
+			listed[vm.VMID] = vm
+		}
+		queued := map[string]bool{} // the reservations of the jobs
+		for _, b := range builds {
+			queued[b.Plan.ReservationID] = true
+			req := b.Plan.Req
+			vm := pve.ClusterResource{Type: "qemu", Node: req.TargetNode, Pool: es.PoolFor(req.ProjectID),
+				MaxCPU: float64(req.Spec.VCPUs), MaxMem: int64(req.Spec.RAMMb) << 20}
+			if clone, ok := listed[b.VMID]; ok && b.VMID != 0 {
+				vm.MaxCPU, vm.MaxMem = max(0, vm.MaxCPU-clone.MaxCPU), max(0, vm.MaxMem-clone.MaxMem)
+				if vm.MaxCPU == 0 && vm.MaxMem == 0 {
+					continue
+				}
+			}
+			if req.SpreadGroup != "" {
+				vm.Tags = pve.SpreadTag(req.SpreadGroup)
+			}
+			out = append(out, vm)
+		}
+		for _, r := range held {
+			if r.Node != "" && !queued[r.ID] {
+				out = append(out, pve.ClusterResource{Type: "qemu", Node: r.Node, Pool: es.PoolFor(r.ProjectID), MaxCPU: float64(r.VCPUs), MaxMem: int64(r.RAMMb) << 20})
+			}
+		}
+		return out
+	}, nil
 }
 
 // pendingServerData is the row of a server that does not exist yet: what was asked for, in the server's shape. It

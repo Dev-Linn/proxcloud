@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -13,6 +14,44 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 )
+
+// The memory held for the platform's autoscaled groups: read back by the placement, written only when it changed, taken
+// away by an empty map, and nothing of the sandbox settings touched on the way.
+func TestApplyReservedMemory(t *testing.T) {
+	sandboxes := map[string]any{"pool": "proxcloud-sandbox"} // another owner's
+	doc := pgdoc.M{"config": map[string]any{"provider": "proxmox", "sandbox": sandboxes}}
+	write := func(m map[string]int) bool {
+		t.Helper()
+		changed, err := applySandboxSite(doc, "pi-1", &platformlife.SandboxSite{ReservedMemory: m}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(doc) // as the store hands it back
+		doc = nil
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return changed
+	}
+	held := func() map[string]int64 {
+		return (&externalservice.ExternalService{Config: doc["config"].(map[string]any)}).PVEConfig().ReservedPlatformMemory
+	}
+	if !write(map[string]int{"pve1": 8192, "pve2": 4096}) || !reflect.DeepEqual(held(), map[string]int64{"pve1": 8192, "pve2": 4096}) {
+		t.Fatalf("held: %v", held())
+	}
+	if write(map[string]int{"pve1": 8192, "pve2": 4096}) {
+		t.Error("the same memory again is a change")
+	}
+	if !write(map[string]int{"pve2": 4096}) || len(held()) != 1 {
+		t.Errorf("a smaller maximum: %v", held())
+	}
+	if !write(map[string]int{}) || len(held()) != 0 || write(map[string]int{}) {
+		t.Errorf("none: %v", held())
+	}
+	if !reflect.DeepEqual(doc["config"].(map[string]any)["sandbox"], sandboxes) {
+		t.Errorf("the sandbox settings: %v", doc)
+	}
+}
 
 // The write of a run's sandbox settings on the provider document: its own block and range come and go, anything of
 // another owner refuses the write and stays.

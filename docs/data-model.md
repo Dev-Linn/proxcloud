@@ -658,7 +658,7 @@ encrypted at rest.
 | `type` | string | `CLOUD` / `CPANEL` / `PAYMENT` |
 | `status` | string | `PUBLIC` / `PRIVATE` / `DISABLED` |
 | `defaultPricePlan` | string | default plan for the service |
-| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox`. Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController, applyGuard}`, `networkChanges{ok, reason, at}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
+| `config` | object | provider document; `config.provider` ∈ `proxmox` / `ceph-s3` / `rustfs` / `truenas` / `powerdns` / `kamaji` / `dbaas` / `sandbox`. Proxmox: `region`, `regions`, `services{compute,network,volumev3,image}`, `apiUrl`, `tokenId`, `fingerprint`, `insecureTls`, `poolPrefix`, `network{defaultZone, zones, publicNetworks, cidrPool, blockedCidrs, isolation, evpnController, applyGuard}`, `networkChanges{ok, reason, at}`, `storageProfiles`, `defaultStorageProfile`, `capabilities{detectedAt, storages}`, `storageClasses{<storage>: {class, suggestedClass}}`, `storageHeadroomPct`, `backupStorage`, `importStorage`, `templates`, `gpus`, `overcommit`, `reservedPlatformMemory{<node>: MiB}` (written by a platform run only), `metrics{source}`, `provisioning.quota{…}` (full shape: [cloud-integration.md](cloud-integration.md#the-proxmox-provider-document)) |
 | `secret` | object (encrypted) | Proxmox: `tokenSecret`; ceph-s3: `adminAccessKey`, `adminSecretKey`; Prometheus credentials when configured |
 
 Referenced by `cloudResource.serviceId`, `cloudDownload.serviceId`,
@@ -841,6 +841,7 @@ inferred from read/write usage.
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |
 | `org_sso_domain` | yes | A verified email domain bound to an organization for SSO. |
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
+| `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |
 | `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert (`internal/cloud/meter.go`). |
 | `vmTaskEvent` | yes | One finished Proxmox task on a VM (`_id` = UPID): what `LIST_EVENTS` and the task-poll audit read. |

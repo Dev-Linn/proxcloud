@@ -698,12 +698,19 @@ func (h *Handler) projectUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		before := maps.Clone(existing)
 		if status == "DISABLED" {
 			// Suspend is SYNCHRONOUS: PVE suspend of every cached server (per-server errors
-			// swallowed inside), THEN the status flip persists.
+			// swallowed inside), THEN the status flip persists. Both also when the client is gone: stopping the
+			// autoscalers of the project's clusters first can take longer than a proxy waits for the answer.
+			r = r.WithContext(context.WithoutCancel(r.Context()))
 			if err := h.projectCloud.PauseServers(r.Context(), id, true); httpx.WriteError(w, err) {
 				return
 			}
 			if !h.setProjectStatus(w, r, id, current, pgdoc.M{"status": status, "disabledByOperator": true}) {
 				return
+			}
+			// Once more, now that no member can change anything: while the first walk waited, one could turn autoscaling on
+			// for a cluster or create a server. What is paused already is left alone.
+			if err := h.projectCloud.PauseServers(r.Context(), id, true); err != nil {
+				slog.Error("admin project disable: second pause", "project", id, "err", err)
 			}
 		} else {
 			// Resume runs asynchronously: the datastore flip persists immediately; PVE resume + the

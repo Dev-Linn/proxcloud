@@ -64,6 +64,7 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 			return nil, err
 		}
 		s.pruneReplaced(ctx, p.projectID, id, app, mds)
+		s.settleAutoscale(ctx, p.projectID, id, app, mds)
 		data := clusterData(app, tcp, mds)
 		c := data["cluster"].(map[string]any)
 		// What the tenant's page offers as an update beside a newer chart: the controller's image alone. Said only
@@ -84,7 +85,7 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 				addProgress(c, app, mds, *objs, time.Now())
 			}
 		}
-		if settledButProgressing(app, c) {
+		if settledButProgressing(app, c, mds) {
 			// A failed read keeps Argo's Progressing: the next sync tries again.
 			if parts, err := s.addonParts(ctx, ns); err == nil && readyPastResourceSet(app, parts, time.Now()) {
 				c["status"] = "READY"
@@ -261,10 +262,10 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 
 // settledButProgressing: Argo still says Progressing, but the control plane, every node group
 // and the sync are done. Only then are the add-on objects worth reading (readyPastResourceSet).
-func settledButProgressing(app, c map[string]any) bool {
+func settledButProgressing(app, c map[string]any, mds []map[string]any) bool {
 	groups, _ := c["node_groups"].([]any)
 	return digStr(app, "status", "health", "status") == "Progressing" && c["sync_status"] == "Synced" &&
-		c["cp_status"] == "Ready" && c["endpoint"] != nil && groupsReady(groups)
+		c["cp_status"] == "Ready" && c["endpoint"] != nil && groupsReady(groups, mds)
 }
 
 // resourceSetGrace bounds how long a cluster reads READY while its ClusterResourceSet has not
@@ -316,16 +317,35 @@ func conditionTrue(obj map[string]any, typ string) bool {
 	return false
 }
 
-// groupsReady: every node group runs its desired count of Ready nodes.
-func groupsReady(groups []any) bool {
+// groupsReady: every node group runs its desired count (desiredCount) of Ready nodes.
+func groupsReady(groups []any, mds []map[string]any) bool {
 	for _, raw := range groups {
 		g, _ := raw.(map[string]any)
 		ready, _ := g["ready_replicas"].(float64)
-		if g["phase"] != "Running" || ready < count(g["count"]) {
+		if g["phase"] != "Running" || int(ready) < desiredCount(g, mds) {
 			return false
 		}
 	}
 	return true
+}
+
+// desiredCount is how many nodes a group of the cached payload is meant to have now: its count, or for a group that
+// autoscales what its MachineDeployments ask for, which the autoscaler changes. The count (the minimum) stands in while
+// it has none yet.
+func desiredCount(g map[string]any, mds []map[string]any) int {
+	n, found := 0, false
+	if g["autoscale"] == true {
+		for _, md := range mds {
+			if digStr(md, "metadata", "labels", labelNodeGroup) == g["name"] {
+				want, _ := intAt(md, "spec", "replicas")
+				n, found = n+want, true
+			}
+		}
+	}
+	if found {
+		return n
+	}
+	return int(count(g["count"]))
 }
 
 // count reads a node count: float64 off JSON, int off Go-built values, 1 when unset.

@@ -47,6 +47,13 @@ func TestPVESandboxConfig(t *testing.T) {
 		cfg.KubeletSources[0] != "198.51.100.0/24" || cfg.UnsecuredMinAge != 30*time.Minute || cfg.Kubeconfig != "apiVersion: v1" || cfg.SNAT != "203.0.113.50" {
 		t.Fatalf("got %+v", cfg)
 	}
+	if cfg.MaxMachines != 0 {
+		t.Fatalf("machines that do not autoscale: %d", cfg.MaxMachines)
+	}
+	es.Config["sandbox"].(map[string]any)["maxMachines"] = float64(6)
+	if cfg, _ := es.PVESandboxConfig(); cfg.MaxMachines != 6 {
+		t.Fatalf("maxMachines: %d", cfg.MaxMachines)
+	}
 	delete(es.Config["sandbox"].(map[string]any), "unsecuredMinAgeMinutes")
 	if cfg, _ := es.PVESandboxConfig(); cfg.UnsecuredMinAge != 20*time.Minute {
 		t.Fatalf("default min age: %v (CABPK's bootstrap token TTL plus a margin)", cfg.UnsecuredMinAge)
@@ -60,5 +67,13 @@ func TestPVESandboxConfig(t *testing.T) {
 	es.Config["sandbox"].(map[string]any)["registry"] = map[string]any{"address": "198.51.100.226", "port": float64(443)}
 	if c, _ := es.PVESandboxConfig(); c.Registry != (PVESandboxRegistry{Address: "198.51.100.226", Port: 443}) {
 		t.Fatalf("registry: %+v", c.Registry)
+	}
+}
+
+// What a platform run wrote for its own groups reaches every Proxmox client of the provider.
+func TestPVEReservedPlatformMemory(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"reservedPlatformMemory": map[string]any{"pve1": float64(16384), "pve2": float64(0), "pve3": "x"}}}
+	if got := es.PVEConfig().ReservedPlatformMemory; len(got) != 1 || got["pve1"] != 16384 {
+		t.Fatalf("reserved %v, want 16384 MiB on pve1 alone", got)
 	}
 }

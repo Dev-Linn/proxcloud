@@ -3,7 +3,7 @@
 
   python3 deploy/tests/test_capmox_image.py
 
-No cluster, registry or Docker daemon: the Dockerfile, its two patches and .github/workflows/capmox.yml are read as
+No cluster, registry or Docker daemon: the Dockerfile, its patches and .github/workflows/capmox.yml are read as
 text and compared with the pins they must keep (the installer's versions, the BOM, the clusterctl image's builder and
 gate, the provenance action of the VM image export).
 """
@@ -23,7 +23,8 @@ CLUSTERCTL_WORKFLOW = (ROOT / ".github/workflows/clusterctl.yml").read_text()
 VERSIONS = yaml.safe_load((ROOT / "installer/playbooks/group_vars/all/versions.yml").read_text())["pc_versions"]
 BOM = yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())
 UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
-PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"]]
+PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
+           "capmox-%s-delete-identity.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -45,7 +46,7 @@ class PinTests(unittest.TestCase):
             self.assertNotIn(item, DOCKERFILE)
 
     def test_the_patches_are_the_pinned_bytes(self):
-        self.assertEqual(sorted(path.name for path in (IMAGE / "patches").iterdir()), PATCHES)
+        self.assertEqual(sorted(path.name for path in (IMAGE / "patches").iterdir()), sorted(PATCHES))
         self.assertIn("\nCOPY %s /src/\n" % " ".join("patches/" + name for name in PATCHES), DOCKERFILE)
         applied = []
         for name in PATCHES:
@@ -90,6 +91,20 @@ class PinTests(unittest.TestCase):
         for line in re.findall(r"^[+-](?![+-])(.*)$", text.split("--- a/go.sum")[0], flags=re.M):
             self.assertRegex(line, r"^\tgolang\.org/x/[a-z]+ v[0-9.]+ // indirect$")
 
+    def test_the_identity_patch_changes_only_the_delete_and_its_test(self):
+        text = (IMAGE / "patches" / PATCHES[2]).read_text()
+        self.assertEqual(re.findall(r"^\+\+\+ b/(\S+)$", text, flags=re.M),
+                         ["internal/service/vmservice/delete.go", "internal/service/vmservice/delete_test.go", "pkg/proxmox/client.go",
+                          "pkg/proxmox/goproxmox/api_client.go", "pkg/proxmox/goproxmox/api_client_test.go",
+                          "pkg/proxmox/proxmoxtest/mock_client.go"])
+        self.assertIn("\n+\tcsiDiskOwnerID = 9999\n", text)
+        # Its test runs in the build, with one case for each answer the machine's VM ID can give.
+        for case in ("vm 9999 is never deleted", "id is free", "another vm by its uuid", "no provider id, another name",
+                     "own vm, renamed by hand", "own vm, destroy still running", "own vm, destroy failed, no task",
+                     "destroy ends between the reads, by uuid", "another vm has the id",
+                     "not readable after an accepted delete"):
+            self.assertIn('{name: "%s"' % case, text)
+
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()
         for item in ("GOTOOLCHAIN=local", "GOWORK=off", 'GOFLAGS="-mod=readonly', '-trimpath"', "GONOSUMDB=", "GONOPROXY=",
@@ -98,7 +113,7 @@ class PinTests(unittest.TestCase):
         for item in ("go get", "go mod", "-mod=mod", "-mod=vendor", "GOFLAGS=-"):
             self.assertNotIn(item, DOCKERFILE)
         self.assertIn("tar -xzf ../capmox.tar.gz --strip-components=1; \\\n", DOCKERFILE)
-        self.assertIn("go test ./internal/inject/... ./pkg/proxmox/...; \\\n", DOCKERFILE)
+        self.assertIn("go test ./internal/inject/... ./internal/service/vmservice/... ./pkg/proxmox/...; \\\n", DOCKERFILE)
         self.assertIn('go build -o /out/manager -ldflags "-s -w" ./cmd/main.go; \\\n', DOCKERFILE)
         for module, variable in (("github.com/luthermonson/go-proxmox", "GO_PROXMOX"), ("golang.org/x/net", "X_NET"),
                                  ("golang.org/x/text", "X_TEXT")):
@@ -113,7 +128,12 @@ class PinTests(unittest.TestCase):
         self.assertTrue(label().startswith(VERSIONS["capmox"] + "-pc."))
         for side in ("seed", "workload"):
             self.assertEqual(BOM["capi"][side]["infrastructure"], "proxmox:" + VERSIONS["capmox"])
-        self.assertEqual(BOM["images"]["capmox"].split("@")[0], "ghcr.io/mutex-solutions/proxcloud-capmox:" + label())
+        # The pin follows the published build, so the source may be ahead of it and never behind.
+        package, tag = BOM["images"]["capmox"].split("@")[0].rsplit(":", 1)
+        self.assertEqual(package, "ghcr.io/mutex-solutions/proxcloud-capmox")
+        self.assertRegex(tag, VERSION)
+        self.assertEqual(tag.rsplit(".", 1)[0], label().rsplit(".", 1)[0])
+        self.assertLessEqual(int(tag.rsplit(".", 1)[1]), int(label().rsplit(".", 1)[1]))
 
 
 class WorkflowTests(unittest.TestCase):

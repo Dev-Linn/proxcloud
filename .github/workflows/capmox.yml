@@ -1,8 +1,8 @@
 name: capmox
 
 # Builds the proxcloud-capmox image (deploy/capmox: cluster-api-provider-proxmox v0.9.2 from the upstream source of its
-# release tag with go-proxmox v0.12.0, upstream pull request 978) that the platform runs as its Cluster API provider
-# for Proxmox, and publishes it to ghcr.io/mutex-solutions/proxcloud-capmox.
+# release tag with go-proxmox v0.12.0, upstream pull request 978, and the VM identity check before a delete) that the
+# platform runs as its Cluster API provider for Proxmox, and publishes it to ghcr.io/mutex-solutions/proxcloud-capmox.
 #   pull request                -> build (the upstream unit tests of the patched packages run in it) and scan with a
 #                                  read-only token: no login, nothing is pushed
 #   tag proxcloud-capmox-v<x>   -> the same, then push as tag v<x> once (replacing a tag is refused), record the
@@ -54,7 +54,7 @@ jobs:
           mkdir -p result tools
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           printf 'TRIVY_CACHE_DIR=%s/capmox-trivy\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          # The build checks the source archive and both patches against their sha256, runs the upstream unit
+          # The build checks the source archive and the patches against their sha256, runs the unit
           # tests of the patched packages, builds the manager and reads go-proxmox, x/net and x/text back from it.
           docker build --pull --platform linux/amd64 --provenance=false --load \
             --file deploy/capmox/Dockerfile --build-arg "REVISION=$SOURCE_SHA" \
@@ -144,7 +144,7 @@ jobs:
           mkdir -p result tools
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           printf 'TRIVY_CACHE_DIR=%s/capmox-trivy\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          # The build checks the source archive and both patches against their sha256, runs the upstream unit
+          # The build checks the source archive and the patches against their sha256, runs the unit
           # tests of the patched packages, builds the manager and reads go-proxmox, x/net and x/text back from it.
           docker build --pull --platform linux/amd64 --provenance=false --load \
             --file deploy/capmox/Dockerfile --build-arg "REVISION=$SOURCE_SHA" \

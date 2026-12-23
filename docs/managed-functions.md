@@ -514,6 +514,13 @@ known then: the machines may have no room, the namespace's quota or admission ma
 not pull, the container may keep exiting. A held request counts as activity, so the idle rule alone would keep
 such a function "running" for as long as its callers retry.
 
+Where the sandbox machines of a managed platform autoscale, instances that find no room make the autoscaler ask for a
+machine more within seconds, below the group's maximum. That machine takes instances only after 25 to 45 minutes. Until
+then the rules below hold as they are: an instance that is not placed is taken off the bill after about a minute, and the
+load asks for it again after the hold. When a machine is no longer needed its instances are stopped and started on
+another one, so a function with one instance is away for a moment; the proxy holds the requests. Nothing of this was
+run on a lab yet.
+
 - The record carries `readyAt` per running interval: stamped when a rollout finishes with instances running,
   and by the deploy sync when it sees a ready instance. A start removes it.
 - The deploy sync notes a running interval without a ready instance on one run (`unreadyAt`) and **ends it on

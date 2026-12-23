@@ -184,6 +184,7 @@ The shape is documented in the header of `proxmox.go`:
     "templates": {},                                     // optional pins or overlays on the discovered OS templates
     "gpus": {},                                          // {mappingId: {"alias": "nvidia-4090"}}
     "overcommit": {"cpu": 4},
+    "reservedPlatformMemory": {"pve1": 16384},           // MiB per node held for the platform's autoscaled groups; written by a platform run only, a save keeps it
     "metrics": {"source": "none"},
     "metadata": {                                        // server seeds, all optional (see "Server seeds")
       "url": "https://api.example.com",                  // the API as tenant vnets reach it; default its own base URL
@@ -394,7 +395,9 @@ by sync and the charge loop.
   storage (minus headroom) and free GPU slots. Memory taken on a node is the
   larger of the configured memory of the running VMs the token may audit and the
   node's own used memory, plus the VMs that do not run (`CommittedMem`), so VMs
-  hidden from the token still take room; their vCPUs are not counted.
+  hidden from the token still take room; their vCPUs are not counted. On top come the memory kept for failovers and for
+  the platform's own node groups (`ReserveMem`), and the workers of Kubernetes clusters that have no VM yet, up to the
+  maximum of a group that autoscales ([managed-k8s.md, section 9](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)).
 - **Storage capabilities** (`capability.go`, `volume.go`) — `DetectStorage`,
   `StorageHasRoom`, `TemplateShared`; see
   [Storage capabilities and placement](#storage-capabilities-and-placement).
@@ -1369,7 +1372,10 @@ as its row may stay pending (24 hours, `pve.PendingRowKeep`, set when the job is
 queue, on a busy clone or for the next process keeps its quota and its GPU mappings; a dead job's is released by the
 dead-job pass. A reservation of a create that runs inside its request runs out by itself after 25 minutes. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
 picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
-still being cloned has none in its config yet. Every other check of the same quota (a volume, a resize, a restore, a
+still being cloned has none in its config yet. A check reads the reservations first, then the rows, then what the project's
+clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
+may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
+placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a
 cluster's node group) counts the reservations too, but is itself still a check followed by an act. The table is
 created by the first create of each API pod, outside the transaction (a missing table aborts it); a create that could
 not create it (the database away for a moment) answers 503, and the next create tries again.
@@ -1395,7 +1401,8 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
 
 - **Availability.** The cluster needs quorum and three nodes, or two with a QDevice. Every disk must be on `zfspool`
   storage, or every disk on shared storage (RBD, NFS, shared LVM), not a mix. The VM must have no passthrough device, and
-  another node must have room for its memory, and for its disks on ZFS.
+  another node must have room for its memory, and for its disks on ZFS. Memory held for Kubernetes clusters and for the
+  platform's node groups is not room (`HeldMem`).
 - **Shared storage.** No job, no replica, `mode: shared` on the state, so it takes `Sys.Console` and not `VM.Replicate`. HA is
   added at enable and the state is `active` from there. Measured on RBD: back up on another node about 2.5 minutes after a
   hard power-off. A failover loses what the guest had not flushed, as a power cut does. Not billed: `server_protection` rates a

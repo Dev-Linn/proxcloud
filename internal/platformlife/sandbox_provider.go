@@ -42,10 +42,16 @@ const (
 // SandboxSite is what a run writes on the installation's Proxmox provider for its sandbox machines. Range is the one
 // entry of config.network.sandboxCidrs, Config the block config.sandbox, Kubeconfig secret.sandboxKubeconfig ("" leaves
 // the stored one: the identity exists only once the sandbox chart is deployed). A nil Config takes all three away.
+//
+// With ReservedMemory (not nil) the write is another one, and none of the three is touched:
+// config.reservedPlatformMemory, per Proxmox node the MiB that the platform's autoscaled groups may still add there.
+// Empty takes the key away.
 type SandboxSite struct {
 	Range      string
 	Config     map[string]any
 	Kubeconfig string
+
+	ReservedMemory map[string]int
 }
 
 var sandboxPins = sync.OnceValues(func() (map[string]string, error) {
@@ -114,6 +120,12 @@ func SandboxSiteConfig(in RenderInput) map[string]any {
 		ProviderMarker: in.ID, "mode": sb.Mode, "pool": pve.SandboxPool,
 		"nodes": []any{sb.NodeRange}, "dns": anyList(sb.DNS), "unsecuredMinAgeMinutes": sandboxUnsecuredMinutes,
 		"bridge": in.Network.Bridge, "vlan": in.Network.VLAN, "deny": []any{sb.PlatformPrefix},
+	}
+	// The autoscaler may add machines up to here: a create that no machine has room for then waits for one.
+	for _, g := range append(slices.Clone(in.Cluster.NodeGroups), sb.Groups...) {
+		if g.Name == SandboxGroup && g.Max > 0 {
+			cfg["maxMachines"] = g.Max
+		}
 	}
 	if sb.Mode == SandboxShared {
 		// The API server of the platform cluster runs on its control plane machines and calls the kubelet itself.
@@ -307,21 +319,26 @@ func (x *acq) sandboxKubeconfigs(ctx context.Context, wl *kamajik8s.Client) (por
 
 // sandboxClusterClient is a client of pc-sandbox from the admin kubeconfig Kamaji writes beside its control plane.
 func (x *acq) sandboxClusterClient(ctx context.Context, wl *kamajik8s.Client) (*kamajik8s.Client, error) {
+	c, kubeconfig, err := sandboxClusterAPI(ctx, wl)
+	x.hide(kubeconfig)
+	return c, err
+}
+
+// sandboxClusterAPI is sandboxClusterClient with the kubeconfig it read, which no message may carry.
+func sandboxClusterAPI(ctx context.Context, wl *kamajik8s.Client) (c *kamajik8s.Client, kubeconfig string, err error) {
 	secret := kamaji.AdminKubeconfigSecretName(SandboxClusterName)
 	data, err := wl.GetSecretData(ctx, SandboxClusterName, secret)
 	if err != nil && !kamajik8s.NotFound(err) {
-		return nil, classify(CodeWorkloadUnreachable, err)
+		return nil, "", classify(CodeWorkloadUnreachable, err)
 	}
-	raw := data["admin.conf"]
-	if len(raw) == 0 {
-		return nil, waiting(CodeControlPlaneTimeout, "The control plane of %s is not up yet: Kamaji has not written %s/%s.", SandboxClusterName, SandboxClusterName, secret)
+	raw := string(data["admin.conf"])
+	if raw == "" {
+		return nil, "", waiting(CodeControlPlaneTimeout, "The control plane of %s is not up yet: Kamaji has not written %s/%s.", SandboxClusterName, SandboxClusterName, secret)
 	}
-	x.hide(string(raw))
-	c, err := kamajik8s.New(string(raw))
-	if err != nil {
-		return nil, permanent(CodeWorkloadUnreachable, "The admin kubeconfig of %s is not usable.", SandboxClusterName)
+	if c, err = kamajik8s.New(raw); err != nil {
+		return nil, raw, permanent(CodeWorkloadUnreachable, "The admin kubeconfig of %s is not usable.", SandboxClusterName)
 	}
-	return c, nil
+	return c, raw, nil
 }
 
 // registerSandbox is the sandbox part of stage register: the firewall identity's kubeconfig to the Proxmox provider,

@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,8 @@ type SandboxMachines struct {
 	Cores     int      `json:"cores,omitempty"`
 	MemoryMiB int      `json:"memoryMiB,omitempty"`
 	DiskGiB   int      `json:"diskGiB,omitempty"`
+	// Autoscale is the group's, as NodeGroup.Autoscale.
+	Autoscale *Autoscale `json:"autoscale,omitempty"`
 }
 
 // SandboxSpec is spec.sandbox. With placement off nothing else is read. Fixed once a run built it: the placement
@@ -104,7 +107,8 @@ type SandboxTLS struct {
 }
 
 // SandboxStatus is what a run built for spec.sandbox, written before anything is built so that a later run and a
-// Remove know what to take away. Count and SystemCount are the machine counts the last run handed to Cluster API,
+// Remove know what to take away. Count and SystemCount are the machine counts the last run handed to Cluster API (the
+// maximum of a group that autoscales),
 // Nodes and SystemNodes the Proxmox nodes it placed them on: the capacity row fails for the machines the settings ask
 // for beyond them or on another node, which nothing has placed yet.
 type SandboxStatus struct {
@@ -117,7 +121,13 @@ type SandboxStatus struct {
 	SystemNodes  []string `json:"systemNodes,omitempty"`
 	// ChartVersion is the cluster chart the separate cluster was built with: its Application keeps that version on
 	// every later apply, whatever tenant chart the installation's BOM names by then.
+	// Only a group set to autoscale (or the kamaji group, which holds its control plane) moves a version that has no
+	// autoscaler to the BOM's (sandboxAccess).
 	ChartVersion string `json:"chartVersion,omitempty"`
+	// Autoscale and Autoscaler are the separate cluster's, as ClusterStatus has them of the platform cluster, which has
+	// the shared group's.
+	Autoscale  map[string]AutoscaleStatus `json:"autoscale,omitempty"`
+	Autoscaler bool                       `json:"autoscaler,omitempty"`
 	// Certificate is the self-signed certificate of sandbox-proxy (PEM, public), for clients to trust; its key is sealed.
 	Certificate string `json:"certificate,omitempty"`
 	// BuiltAt: every sandbox machine ran once. Until then an upgrade run lets new machine templates of the group through.
@@ -139,7 +149,7 @@ func (s Spec) sandboxMode() string {
 // sandboxGroups are the machines spec.sandbox places, as node groups: sandbox, and with separate sandbox-system.
 func (s Spec) sandboxGroups() []NodeGroup {
 	group := func(name string, m SandboxMachines) NodeGroup {
-		return NodeGroup{Name: name, Nodes: m.Nodes, Count: m.Count, Cores: m.Cores, MemoryMiB: m.MemoryMiB, DiskGiB: m.DiskGiB}
+		return NodeGroup{Name: name, Nodes: m.Nodes, Count: m.Count, Cores: m.Cores, MemoryMiB: m.MemoryMiB, DiskGiB: m.DiskGiB, Autoscale: m.Autoscale}
 	}
 	switch sb := s.Sandbox; {
 	case s.sandboxMode() == SandboxShared:
@@ -213,13 +223,11 @@ func (s Spec) validateSandbox(bad func(string, ...any), prefix netip.Prefix, poi
 		if len(slices.Compact(slices.Sorted(slices.Values(m.Nodes)))) != len(m.Nodes) {
 			bad("%s.nodes: a node is listed twice", f)
 		}
-		if m.Count < max(len(m.Nodes), 1) || m.Count > maxGroupCount {
-			bad("%s.count %d: at least one machine per chosen node, at most %d", f, m.Count, maxGroupCount)
-		}
+		checkSize(bad, f, m.Autoscale, m.Count, len(m.Nodes))
 		if m.Cores < minCores || m.Cores > maxCores || m.MemoryMiB < minMemMiB || m.MemoryMiB > maxMemMiB || m.DiskGiB < minDiskGiB || m.DiskGiB > maxDisk {
 			bad("%s: cores %d to %d, memoryMiB %d to %d, diskGiB %d to %d", f, minCores, maxCores, minMemMiB, maxMemMiB, minDiskGiB, maxDisk)
 		}
-		need += m.Count + len(m.Nodes) // each MachineDeployment surges by one in a rollout
+		need += m.ceiling() + len(m.Nodes) // each MachineDeployment surges by one in a rollout
 	}
 	machines("spec.sandbox", sb.SandboxMachines)
 	switch {
@@ -429,7 +437,7 @@ func sandboxFixed(old, next *Installation) []string {
 }
 
 // sandboxGrowth are the Proxmox nodes on which the settings place sandbox machines no run has handed to Cluster API
-// yet: all of the block's nodes before the first build, the nodes of a group whose count went up after it, and a node
+// yet: all of the block's nodes before the first build, the nodes of a group whose count (or maximum) went up after it, and a node
 // the last run placed no machine of the group on.
 func (in *Installation) sandboxGrowth() []string {
 	if !in.Installed() || in.Spec.sandboxMode() == "" {
@@ -440,7 +448,7 @@ func (in *Installation) sandboxGrowth() []string {
 		built = &SandboxStatus{}
 	}
 	unbuilt := func(m SandboxMachines, count int, on []string) []string {
-		if m.Count > count {
+		if m.ceiling() > count {
 			return m.Nodes
 		}
 		return slices.DeleteFunc(slices.Clone(m.Nodes), func(n string) bool { return slices.Contains(on, n) })
@@ -450,6 +458,20 @@ func (in *Installation) sandboxGrowth() []string {
 		nodes = append(nodes, unbuilt(*sb.System, built.SystemCount, built.SystemNodes)...)
 	}
 	return slices.Compact(slices.Sorted(slices.Values(nodes)))
+}
+
+// sandboxScalesOnly reports built sandboxes whose settings only let the autoscaler add machines: no minimum above what a
+// run built and no new node. The rows autoscale/<group> say it, and nothing is built for it.
+func (in *Installation) sandboxScalesOnly() bool {
+	built := in.Status.Sandbox
+	had := map[string]struct {
+		count int
+		nodes []string
+	}{SandboxGroup: {built.Count, built.Nodes}, SandboxSystemGroup: {built.SystemCount, built.SystemNodes}}
+	return !slices.ContainsFunc(in.Spec.sandboxGroups(), func(g NodeGroup) bool {
+		h := had[g.Name]
+		return g.floor() > h.count || slices.ContainsFunc(g.Nodes, func(n string) bool { return !slices.Contains(h.nodes, n) })
+	})
 }
 
 // sandboxRoom says in a plan row how many sandboxes a machine of cores holds by CPU.
@@ -514,12 +536,16 @@ func (in *Installation) sandboxChanges() []PlanChange {
 	case built != nil && built.Placement != want:
 		return []PlanChange{{Cluster: ClusterName, Name: "sandbox", From: built.Placement, To: want, Class: ClassRefused,
 			Blocking: later + "a run built placement " + built.Placement + ", and it does not become " + want + " in one apply: set placement off, apply, then set " + want}}
-	case built != nil && built.BuiltAt != nil && len(in.sandboxGrowth()) == 0:
-		return append(in.sandboxCertificateChange(), in.functionsChanges()...)
+	case built != nil && built.BuiltAt != nil && (len(in.sandboxGrowth()) == 0 || in.sandboxScalesOnly()):
+		return append(append(in.sandboxDroppedNodes(), in.sandboxCertificateChange()...), in.functionsChanges()...)
 	}
 	var machines []string
 	for _, g := range in.Spec.sandboxGroups() {
-		machines = append(machines, fmt.Sprintf("%s: %d x %d cores, %s, %d GiB disk on %s", g.Name, g.Count, g.Cores, gib(g.MemoryMiB), g.DiskGiB, strings.Join(g.Nodes, ", ")))
+		count := strconv.Itoa(g.floor())
+		if g.ceiling() > g.floor() {
+			count += " to " + strconv.Itoa(g.ceiling())
+		}
+		machines = append(machines, fmt.Sprintf("%s: %s x %d cores, %s, %d GiB disk on %s", g.Name, count, g.Cores, gib(g.MemoryMiB), g.DiskGiB, strings.Join(g.Nodes, ", ")))
 	}
 	impact := "A node group of " + ClusterName + " in pool " + pve.SandboxPool + ", with addresses from " + sb.NodeRange + ". Only gVisor sandboxes run on it; the sandbox chart " +
 		"(Application " + ClusterName + "-sandbox) installs runsc there and puts sandbox-proxy on the system group at " + sb.ProxyAddress + ". The proxmox-csi node plugin keeps off these machines: " + sandboxCSIRoll + " " +
@@ -540,6 +566,29 @@ func (in *Installation) sandboxChanges() []PlanChange {
 		site("sandbox-pool", "pool "+pve.SandboxPool, "The portal token creates the pool. The portal token holds its platform role there (through /pool), which is what lets the provider sync write the VM firewall of a sandbox machine; on "+pve.SystemPool+" it holds NoAccess."),
 		site("sandbox-access", row, why),
 	}, append(in.sandboxCertificateChange(), in.functionsChanges()...)...)
+}
+
+// sandboxDroppedNodes are the plan rows of a sandbox group of a fixed size that loses a node a run built machines on. A
+// group that autoscales says it in its own row (autoscaleChanges).
+func (in *Installation) sandboxDroppedNodes() (out []PlanChange) {
+	built := in.Status.Sandbox
+	for _, g := range in.Spec.sandboxGroups() {
+		had, impact := built.Nodes, " A running sandbox on them is lost."
+		if g.Name == SandboxSystemGroup {
+			had, impact = built.SystemNodes, ""
+		}
+		gone := slices.DeleteFunc(slices.Clone(had), func(n string) bool { return slices.Contains(g.Nodes, n) })
+		if len(gone) == 0 || scaled(g) {
+			continue
+		}
+		c := PlanChange{Cluster: ClusterName, Name: "nodes/" + g.Name, From: strings.Join(had, ", "), To: strings.Join(g.Nodes, ", "), Class: ClassChart, Stage: stageCluster,
+			Impact: "The machines of the group on " + strings.Join(gone, ", ") + " are drained and removed." + impact}
+		if built.Placement == SandboxSeparate {
+			c.Cluster, c.Stage = SandboxClusterName, stageWorkloadPlatform
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // sandboxCertificateChange is the plan row sandbox-certificate: the next apply makes a new certificate for
@@ -571,8 +620,10 @@ type RenderSandbox struct {
 	Domain         string
 	// Groups are the separate cluster's node groups (sandbox, sandbox-system); with shared the group is in
 	// RenderCluster.NodeGroups. ChartVersion is the cluster chart the separate cluster was built with ("" = the BOM's).
+	// Autoscaler: the separate cluster has, or once had, a group that autoscales.
 	Groups       []RenderNodeGroup
 	ChartVersion string
+	Autoscaler   bool
 	// Functions is spec.sandbox.functions as a run renders it (nil: the settings ask for none, and nothing of them is
 	// rendered anywhere).
 	Functions *RenderFunctions
@@ -655,6 +706,8 @@ func SandboxClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 		// Also the chart a cluster keeps from the build that began it (SandboxStatus.ChartVersion).
 		return nil, fmt.Errorf("platform: under cluster chart %s the sandbox cluster never comes up (%s): it needs chart %s or newer. A cluster that a run began under an older chart keeps that chart: set placement off, apply, then set separate again",
 			v, noOperatorTolerations, kamaji.OperatorTolerationsChartVersion)
+	} else if (sb.Autoscaler || slices.Contains(in.Cluster.Autoscaled, groupKamaji)) && !kamaji.ChartHasAutoscale(v) {
+		return nil, fmt.Errorf("platform: cluster chart %s has no node autoscaler: it needs chart %s or newer", v, kamaji.AutoscaleChartVersion)
 	}
 	groups := []any{}
 	for _, g := range sb.Groups {
@@ -671,6 +724,7 @@ func SandboxClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 			"machineCores": g.Cores, "machineMemoryMiB": g.MemoryMiB, "machineRootVolume": map[string]any{"diskSize": g.DiskGiB},
 			"machineTags": append(machineTags(in.ID), SandboxClusterName),
 		}
+		autoscaleValues(g, ng)
 		if g.Name == SandboxSystemGroup {
 			ng["nodeLabels"] = map[string]any{SandboxTaintKey: "system"}
 			ng["machineLabels"] = map[string]any{sandboxSystemLabel: "true"}
@@ -689,7 +743,11 @@ func SandboxClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 	if in.Network.VLAN > 0 {
 		network["vlan"] = in.Network.VLAN
 	}
-	return map[string]any{
+	controlPlane := map[string]any{"replicas": 1, "dataStoreName": defaultDatastore, "network": map[string]any{"serviceType": "LoadBalancer"}}
+	if slices.Contains(in.Cluster.Autoscaled, groupKamaji) { // it runs on that group, as every hosted control plane
+		controlPlane["resources"] = kamaji.ControlPlaneRequests()
+	}
+	out := map[string]any{
 		"kubernetesVersion": b.Kubernetes.Version,
 		"sandboxBandwidth":  true,
 		// Every node of this cluster joins with a taint, and its control plane is hosted, so there is no other node.
@@ -704,7 +762,7 @@ func SandboxClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 		// operator could be scheduled there.
 		"ciliumOperatorNodeSelector": map[string]any{sandboxSystemLabel: "true"},
 		"cloudCredentialsSecretName": SandboxCredentialsSecret,
-		"kamajiControlPlane":         map[string]any{"replicas": 1, "dataStoreName": defaultDatastore, "network": map[string]any{"serviceType": "LoadBalancer"}},
+		"kamajiControlPlane":         controlPlane,
 		"clusterNetwork":             map[string]any{"pods": "10.244.0.0/16", "services": "10.96.0.0/12"},
 		"proxmox": map[string]any{
 			"region": in.Region, "pool": pve.SandboxPool, "storage": in.BootStorage, "network": network,
@@ -724,7 +782,11 @@ func SandboxClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 			"metricsServer": map[string]any{"enabled": false}, "certManager": map[string]any{"enabled": false}, "ingress": map[string]any{"enabled": false},
 			"sandbox": map[string]any{"enabled": true, "values": sandboxChartValues(in)},
 		},
-	}, nil
+	}
+	if sb.Autoscaler {
+		out["autoscaler"] = map[string]any{"enabled": true, "extraArgs": map[string]any{"startup-taint": UnsecuredTaintKey, keepCustomPods: "true"}}
+	}
+	return out, nil
 }
 
 // noOperatorTolerations is why a cluster chart before kamaji.OperatorTolerationsChartVersion builds no sandbox

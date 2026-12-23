@@ -142,8 +142,9 @@ func refOf(b Embedded) BOMRef { return BOMRef{Release: b.Release, SHA256: b.SHA2
 // progress Target is its target and Upgrade that move: no apply goes back. When that target is the BOM of an earlier
 // build, Replacement is the move to this build's. An installed BOM this build does not embed blocks with
 // bom_unsupported. Changes of an installed platform are the control plane counts above what a run built (whether the
-// new machines fit needs a read of Proxmox, which the route adds to Blocking: Preflight.GrowthBlocking) and the
-// address of the platform cluster's ArgoCD where the settings differ from what a run built (argoAccessChange).
+// new machines fit needs a read of Proxmox, which the route adds to Blocking: Preflight.GrowthBlocking), the
+// address of the platform cluster's ArgoCD and the bounds of the groups that autoscale where the settings differ from
+// what a run built (argoAccessChange, autoscaleChanges; the route completes the latter with NeedAutoscale).
 func PlanFor(in *Installation, target string) (Plan, error) {
 	cur, err := Current()
 	if err != nil {
@@ -183,6 +184,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 	}
 	p.Changes = append(p.Changes, in.storeTLSChanges()...)
 	p.Changes = append(p.Changes, in.databaseChanges()...)
+	p.Changes = append(p.Changes, in.autoscaleChanges(nil)...) // NeedAutoscale adds what the site says
 	if _, ok := Lookup(in.Status.BOM.SHA256); !ok {
 		p.Blocking = append(p.Blocking, ErrBOMNotHere.Error())
 		return p, nil
@@ -420,15 +422,22 @@ func carries(from, mid, cur Embedded) bool {
 }
 
 // capmoxSwapImpact is the impact of the images.capmox row.
-func capmoxSwapImpact(to *BOM) string {
+func capmoxSwapImpact(from, to *BOM) string {
 	_, v, _ := strings.Cut(to.CAPI.Seed.Infrastructure, ":")
+	identity, back := "", "ghcr.io/ionos-cloud/cluster-api-provider-proxmox:"+v
+	if capmoxBuild(to) >= capmoxChecksIdentity {
+		identity = " It also deletes no VM that is not the machine's: one that took the number of a machine deleted a moment before stays."
+	}
+	if from.Images.CAPMOX != "" {
+		back = from.Images.CAPMOX
+	}
 	return "The Deployment " + capmoxNamespace + "/" + capmoxDeploy + " (the Cluster API provider for Proxmox) gets this image on the seed at the start of stage " +
 		stageCluster + " and on the platform cluster at the start of stage " + stageWorkloadPlatform + ". The provider version stays " + v + ": the image is that version " +
-		"built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream " + v + " image deletes none there). Each cluster starts " +
+		"built with go-proxmox v0.12.0, which deletes machines on pve-manager 9.2.30 and later (the upstream " + v + " image deletes none there)." + identity + " Each cluster starts " +
 		"one new provider pod and removes the old one when the new one is Ready; while they change, Cluster API creates, repairs and deletes no machine. " +
 		"No pod of a tenant restarts and no VM is touched. The run goes on only when the new pod is available: before it replaces or deletes any machine. " +
 		"The way back, by hand on each of the two clusters: kubectl -n " + capmoxNamespace + " set image deploy/" + capmoxDeploy + " " + capmoxContainer +
-		"=ghcr.io/ionos-cloud/cluster-api-provider-proxmox:" + v + ". Not tried on a lab."
+		"=" + back + ". Not tried on a lab."
 }
 
 // later ends the reason of every change this release does not make.
@@ -798,7 +807,7 @@ func Classify(from, to *BOM) []PlanChange {
 			"It finds every provider at its version and installs nothing: the provider versions do not change. No provider pod and no pod of a tenant restarts for it.")
 	// From "" is a BOM of the releases before the pin: the platform then runs the upstream image of the same version.
 	if f, t := from.Images.CAPMOX, to.Images.CAPMOX; f != t && t != "" {
-		out = append(out, PlanChange{Name: "images.capmox", From: f, To: t, Class: ClassProviderImage, Stage: stageCluster, Impact: capmoxSwapImpact(to)})
+		out = append(out, PlanChange{Name: "images.capmox", From: f, To: t, Class: ClassProviderImage, Stage: stageCluster, Impact: capmoxSwapImpact(from, to)})
 	} else {
 		pin("images.capmox", f, t, ClassRefused, "a platform that runs this release's build of the proxmox provider does not go back to a BOM without one")
 	}

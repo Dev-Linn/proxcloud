@@ -41,6 +41,9 @@ type Spec struct {
 	// AutoResume (with AutoPause) lets traffic through sandbox-proxy resume the paused sandbox.
 	AutoResume bool `json:"autoResume,omitempty"`
 
+	// AwaitsMachine: no sandbox machine has room, and the autoscaler is to add one (set by CheckCapacity).
+	AwaitsMachine bool `json:"-"`
+
 	// Custom is a project's own template, resolved by the caller (Template is then its name).
 	Custom *Template `json:"-"`
 	// Quota is the project's sandbox quota, set by the caller (nil = the provider limits only).
@@ -291,6 +294,9 @@ func BuildCR(cfg Config, serviceID string, s Spec, shutdown time.Time) map[strin
 		mbps = t.EgressMbps
 	}
 	podAnnotations := map[string]any{"kubernetes.io/egress-bandwidth": fmt.Sprintf("%dM", mbps)}
+	if s.AwaitsMachine {
+		podAnnotations[annotationAwaitsMachine] = "true"
+	}
 	podMeta := map[string]any{"labels": podLabels, "annotations": podAnnotations}
 	if s.trafficToken != "" {
 		podAnnotations[AnnotationTrafficToken] = s.trafficToken

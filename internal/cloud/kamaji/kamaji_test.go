@@ -68,11 +68,6 @@ func TestSpecValidate(t *testing.T) {
 	if err := bad.ValidateCreate(d); err == nil || !strings.Contains(err.Error(), "is not a CIDR") {
 		t.Errorf("not a cidr: %v", err)
 	}
-	bad = testSpec()
-	bad.NodeGroups[1].Autoscale = true
-	if err := bad.Validate(d); err == nil || !strings.Contains(err.Error(), "autoscaling") {
-		t.Errorf("autoscale: want a refusal, got %v", err)
-	}
 	// Flavor allowlist: when configured, only listed flavors pass.
 	allow := d
 	allow.Flavors = []string{"m5.large"}
@@ -464,6 +459,12 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[s
 		return nil, err
 	}
 	return f.crs[plural], f.crsErr
+}
+
+// ListCRsAllNamespaces answers the MachineDeployments alone, the one kind the package lists that way.
+func (f *fakeAPI) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
+	f.listed = append(f.listed, "all "+plural)
+	return f.mds, f.crsErr
 }
 
 func (f *fakeAPI) DeleteCR(_ context.Context, _, _, plural, ns, name string) error {

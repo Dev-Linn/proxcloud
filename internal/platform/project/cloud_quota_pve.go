@@ -25,6 +25,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -141,6 +142,16 @@ func (d pveQuotaDemand) byKey() map[string]int {
 		"diskGb": d.DiskGb, "networks": d.Networks, "floatingIps": d.FloatingIPs}
 }
 
+// pveQuotaAsks reports whether d asks for something that limits holds a key for.
+func pveQuotaAsks(limits map[string]any, d pveQuotaDemand) bool {
+	for key, n := range d.byKey() {
+		if _, limited := limits[key]; limited && n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // checkPVEQuota is the gate itself. usage (cached rows) and floatingUsed (pvePublicIp
 // rows) are only read when a limited key is actually requested; a read error fails
 // closed.
@@ -177,21 +188,46 @@ func checkPVEQuota(limits map[string]any, d pveQuotaDemand, usage func() (pveQuo
 }
 
 // pveQuotaUsage sums the project's cached rows on one provider, and what its servers that are still being built
-// hold: their rows do not exist yet (cloud_quota_reserve_pve.go).
+// hold: their rows do not exist yet (cloud_quota_reserve_pve.go). The room its autoscaled clusters may still grow into
+// counts too (kamajiReserve).
 func (h *Handler) pveQuotaUsage(ctx context.Context, projectID, svcID string) (pveQuotaDemand, error) {
-	rows, err := h.cloud.FindAllByProjectID(ctx, projectID)
+	held, rows, err := h.pveHeldAndRows(ctx, projectID, svcID)
 	if err != nil {
 		return pveQuotaDemand{}, err
 	}
-	return h.pveQuotaUsageOf(ctx, projectID, svcID, rows)
-}
-
-// pveQuotaUsageOf is pveQuotaUsage over rows the caller has read, for a check that takes something else from that read.
-func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, rows []cloud.CloudResource) (pveQuotaDemand, error) {
-	u := pveUsageOf(rows, svcID)
-	held, _, err := h.pveReserved(ctx, projectID, svcID)
+	u, err := h.pveQuotaUsageOf(ctx, projectID, svcID, held, rows)
 	if err != nil {
 		return pveQuotaDemand{}, err
+	}
+	reserve, err := h.kamajiReserve(ctx, projectID, svcID, rows)
+	return pveUsageWithGap(u, reserve), err
+}
+
+// pveHeldAndRows reads the project's reservations on one provider and then its rows. In this order: a server or a cluster
+// that is made gives its hold back once its row is there, and an edit of a cluster once its values are written, which are
+// read last, or under the place lock (kamajiReadOnce). Read the other way round, one that is finished in between would be
+// in neither.
+func (h *Handler) pveHeldAndRows(ctx context.Context, projectID, svcID string) (held pveQuotaDemand, rows []cloud.CloudResource, err error) {
+	if held, _, err = h.pveReserved(ctx, projectID, svcID); err == nil {
+		rows, err = h.cloud.FindAllByProjectID(ctx, projectID)
+	}
+	return held, rows, err
+}
+
+// pveQuotaUsageOf is pveQuotaUsage over what the caller has read (pveHeldAndRows), for a check that takes something else from that read.
+// It leaves the clusters' room to grow out: the checks of a cluster come here, and add their siblings' themselves.
+func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, held pveQuotaDemand, rows []cloud.CloudResource) (pveQuotaDemand, error) {
+	u := pveUsageOf(rows, svcID)
+	// A cluster's volume has its row at the next sync, and is in the CSI gateway's registry from its check on.
+	// ponytail: the larger of the two sums; disks from before the gateway that no registry row names yet, next to new ones
+	// without a row, count for less by the smaller sum until the sync.
+	if h.csiGW != nil && h.csiGW.Reg != nil {
+		n, err := h.csiGW.Reg.ProjectBytes(ctx, projectID, svcID)
+		if err != nil {
+			return pveQuotaDemand{}, err
+		}
+		cached := pveUsageOf(slices.DeleteFunc(slices.Clone(rows), func(r cloud.CloudResource) bool { return pve.CSIClusterOf(r.Data) == "" }), svcID)
+		u.DiskGb += max(0, gibUp(n)-cached.DiskGb)
 	}
 	u.VCPUs, u.RAMMb, u.DiskGb, u.Servers = u.VCPUs+held.VCPUs, u.RAMMb+held.RAMMb, u.DiskGb+held.DiskGb, u.Servers+held.Servers
 	return u, nil
@@ -230,7 +266,9 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 }
 
 // CSIDiskQuota gates disk the CSI gateway is about to create or grow for a tenant cluster's volume, against the
-// project's diskGb. The gateway's registry is not in the cache, so csiUsed adds its volumes to the cached usage.
+// project's diskGb. The gateway's registry is not in the cache, so csiUsed adds its volumes to the cached usage. What a
+// server create or a cluster edit holds counts too, and the check runs under the lock they check and hold under: ctx is
+// the transaction the gateway writes the volume in, so the lock lasts until that write is there for the next check.
 func (h *Handler) CSIDiskQuota(ctx context.Context, projectID, serviceID string, addGiB int, csiUsed func() (int, error)) error {
 	proj, err := h.svc.GetProjectByID(ctx, projectID)
 	if err != nil {
@@ -241,13 +279,30 @@ func (h *Handler) CSIDiskQuota(ctx context.Context, projectID, serviceID string,
 		return err
 	}
 	usage := func() (pveQuotaDemand, error) {
-		rows, err := h.cloud.FindAllByProjectID(ctx, proj.ID)
+		if h.pveReservations != nil {
+			// In a transaction a read of a missing table fails for good, so it is made first (holdPVEQuota).
+			if !h.pveReservations.ready.Load() {
+				for _, c := range []*pgdoc.Store{h.pveReservations.col, kamajiScaled(h.cloud.DB())} {
+					if err := c.Ensure(ctx); err != nil {
+						return pveQuotaDemand{}, err
+					}
+				}
+			}
+			if err := h.pveReservations.col.DB().LockXact(ctx, pveQuotaLock(es.ID, proj.ID)); err != nil {
+				return pveQuotaDemand{}, err
+			}
+		}
+		held, rows, err := h.pveHeldAndRows(ctx, proj.ID, es.ID)
 		if err != nil {
 			return pveQuotaDemand{}, err
 		}
 		// The registry counts the cluster disks itself, creating and just-grown ones too: not their cached rows again.
 		rows = slices.DeleteFunc(rows, func(r cloud.CloudResource) bool { return pve.CSIClusterOf(r.Data) != "" })
-		u := pveUsageOf(rows, es.ID)
+		reserve, err := h.kamajiReserve(ctx, proj.ID, es.ID, rows)
+		if err != nil {
+			return pveQuotaDemand{}, err
+		}
+		u := pveUsageWithGap(pveUsageWithGap(pveUsageOf(rows, es.ID), held), reserve)
 		n, err := csiUsed()
 		u.DiskGb += n
 		return u, err

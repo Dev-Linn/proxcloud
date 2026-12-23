@@ -206,6 +206,9 @@ func (x *acq) clusterRemoved(ctx context.Context) error {
 	if err := x.deleteVolumes(ctx); err != nil {
 		return err
 	}
+	if err := x.reserveMemory(ctx, map[string]int{}); err != nil { // no machine is added any more
+		return err
+	}
 	// The sandbox machines Cluster API did not delete (a separate cluster whose platform cluster no longer answered),
 	// then the ACL row or token and the pool. With the portal token: the pool is the one it holds its role on.
 	if x.in.Status.Sandbox != nil {

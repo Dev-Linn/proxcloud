@@ -34,16 +34,26 @@
     {
       "name": "tenantCharts.kubernetes",
       "from": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.20@sha256:a7e187f8504e88e321a43cd9a96172050e58d0c267f5b49b95963f51006caf32",
-      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.1.21@sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac",
+      "to": "ghcr.io/mutex-solutions/charts/proxmox-kamaji-cluster:0.2.0@pending",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
     },
     {
       "name": "tenantCharts.database",
       "from": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.2@sha256:8cd4be2e57f0b548767fe8fcb802240e78d23258b78c556031d8cb63c94a939c",
-      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.5.3@sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e",
+      "to": "ghcr.io/mutex-solutions/charts/database-cluster:0.6.2@pending",
       "class": "record only",
       "impact": "The run writes the chart on the provider: new tenants get it. An existing tenant keeps its chart until its own chart upgrade."
+    },
+    {
+      "cluster": "seed",
+      "name": "pc-platform",
+      "from": "0.1.19",
+      "to": "0.2.0",
+      "class": "chart",
+      "stage": "cluster",
+      "wave": 3,
+      "impact": "The Application moves to the new chart version. ArgoCD syncs only the Cluster API objects of the platform cluster that the new chart renders differently. Before any sync the run checks that no machine or bootstrap template is new and that the control plane is unchanged, and fails with unexpected_rollout otherwise: no machine is replaced."
     },
     {
       "cluster": "workload",

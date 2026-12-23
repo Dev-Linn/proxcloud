@@ -145,14 +145,16 @@ type Machine struct {
 // Count is the number of control plane machines: Replicas, and 1 for a spec stored before the field.
 func (m Machine) Count() int { return max(m.Replicas, 1) }
 
-// NodeGroup is one MachineDeployment per PVE node; Count is split across Nodes as the chart splits machineCount.
+// NodeGroup is one MachineDeployment per PVE node; Count is split across Nodes as the chart splits machineCount. With
+// Autoscale on, Count is not read and the minimum and the maximum are split the same way (autoscale.go).
 type NodeGroup struct {
-	Name      string   `json:"name"`
-	Nodes     []string `json:"nodes"`
-	Count     int      `json:"count"`
-	Cores     int      `json:"cores"`
-	MemoryMiB int      `json:"memoryMiB"`
-	DiskGiB   int      `json:"diskGiB"`
+	Name      string     `json:"name"`
+	Nodes     []string   `json:"nodes"`
+	Count     int        `json:"count"`
+	Cores     int        `json:"cores"`
+	MemoryMiB int        `json:"memoryMiB"`
+	DiskGiB   int        `json:"diskGiB"`
+	Autoscale *Autoscale `json:"autoscale,omitempty"`
 }
 
 // NodeImage: bom imports the BOM's node image; templates names a template per node (installer sites).
@@ -172,7 +174,11 @@ type Status struct {
 	// TenantsDownBefore are the tenants that were not healthy when the upgrade first reached the workload's waves
 	// (non-nil, also when empty: the list was taken). They do not hold its runs; every other tenant does, in every run
 	// of the upgrade, a Retry included. Cleared with TargetBOM.
-	TenantsDownBefore *[]string         `json:"tenantsDownBefore,omitempty"`
+	TenantsDownBefore *[]string `json:"tenantsDownBefore,omitempty"`
+	// TenantsBaselineAt is when that note was taken; written and cleared with it. What a tenant made later does not hold
+	// a run (tenantGate): during a roll it may need a machine that only the paused autoscaler adds. nil beside a note is
+	// an upgrade an earlier release started, whose runs wait for every tenant.
+	TenantsBaselineAt *time.Time        `json:"tenantsBaselineAt,omitempty"`
 	Seed              *SeedStatus       `json:"seed,omitempty"`
 	Clusters          []ClusterStatus   `json:"clusters,omitempty"`
 	Components        []ComponentStatus `json:"components,omitempty"`
@@ -262,6 +268,10 @@ type ClusterStatus struct {
 	ControlPlaneReplicas int            `json:"controlPlaneReplicas,omitempty"`
 	Templates            map[string]int `json:"templates,omitempty"`
 	ArgoCDTokenExpiresAt *time.Time     `json:"argocdTokenExpiresAt,omitempty"`
+	// Autoscale is what the last run built of each group that autoscales or once did, by group (AutoscaleStatus).
+	// Autoscaler is set by the first run that has such a group, before it renders one, and never cleared.
+	Autoscale  map[string]AutoscaleStatus `json:"autoscale,omitempty"`
+	Autoscaler bool                       `json:"autoscaler,omitempty"`
 	// Roll is set while an upgrade replaces the cluster's machines: from the moment stage 7 begins the roll until the
 	// run that succeeds (stage 11 clears it with status.targetBom). While it is set KubernetesVersion and Templates
 	// still name what the unreached units run, until the last unit is done.
@@ -679,11 +689,9 @@ func (in *Installation) validate(stored *Spec) error {
 			if len(slices.Compact(slices.Sorted(slices.Values(g.Nodes)))) != len(g.Nodes) {
 				bad("%s.nodes: a node is listed twice", gf)
 			}
-			if g.Count < len(g.Nodes) || g.Count > maxGroupCount {
-				bad("%s.count %d: at least one machine per chosen node, at most %d", gf, g.Count, maxGroupCount)
-			}
+			checkSize(bad, gf, g.Autoscale, g.Count, len(g.Nodes))
 			machine(gf, g.Cores, g.MemoryMiB, g.DiskGiB)
-			machines += g.Count
+			machines += g.ceiling()
 			surge += len(g.Nodes) // one MachineDeployment per node, each surging by one in a rollout
 		}
 		if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(NodeGroupNames))) {

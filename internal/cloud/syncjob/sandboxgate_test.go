@@ -80,6 +80,14 @@ func TestOpenWorkers(t *testing.T) {
 	if err != nil || len(open) != 2 || open["w1"] != "10.110.0.10" || open["w3"] != "10.110.0.12" {
 		t.Fatalf("open = %v %v: every Node without the unsecured taint", open, err)
 	}
+	// A machine the autoscaler removes is out; one that is cordoned, or that it only tainted, may still run a sandbox.
+	leaving := map[string]any{"key": "ToBeDeletedByClusterAutoscaler", "effect": "NoSchedule"}
+	gone, cordoned := node("w1", "10.110.0.10", leaving), node("w2", "10.110.0.11")
+	gone["spec"].(map[string]any)["unschedulable"], cordoned["spec"].(map[string]any)["unschedulable"] = true, true
+	open, err = openWorkers(context.Background(), fakeNodes{nodes: []map[string]any{gone, cordoned, node("w3", "10.110.0.12", leaving)}}, false)
+	if err != nil || len(open) != 2 || open["w2"] == "" || open["w3"] == "" {
+		t.Fatalf("open = %v %v: every machine but the one that leaves", open, err)
+	}
 }
 
 // A shared cluster: the platform's own machines carry no unsecured taint and are no sandbox machines. The gate asks

@@ -70,7 +70,8 @@ func TestNodeGroupEditWithARetiredFlavor(t *testing.T) {
 		return map[string]any{"name": name, "flavor_id": flavor, "count": count, "root_volume_gib": float64(30)}
 	}
 	edit := func(quota map[string]any, cr *cloud.CloudResource, groups ...kamaji.NodeGroup) error {
-		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: pid, Quota: quota}, compute, d, mgmt(), cr, groups)
+		_, err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: pid, Quota: quota}, compute, d, mgmt(), cr, groups)
+		return err
 	}
 	want4xx := func(what string, err error, status int) {
 		t.Helper()
@@ -593,7 +594,7 @@ func TestNodeGroupEditQuotaCountsFromTheWorkerRows(t *testing.T) {
 			if c.apps != nil {
 				apps = c.apps(projectID)
 			}
-			err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, mgmtApps(apps, c.mds...), c.row,
+			_, err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: projectID, Quota: c.quota}, compute, d, mgmtApps(apps, c.mds...), c.row,
 				[]kamaji.NodeGroup{{Name: "w", FlavorID: cmp.Or(c.flavor, "f"), Count: c.to}})
 			if c.wantLimit == "" {
 				if err != nil {
@@ -616,8 +617,10 @@ func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
 	flavors := pveflavor.New(db)
-	if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: "f", VCPUs: 2, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
-		t.Fatal(err)
+	for slug, vcpus := range map[string]int{"f": 2, "larger": 4} {
+		if err := flavors.Save(ctx, &pveflavor.Flavor{Slug: slug, VCPUs: vcpus, RAMMb: 2048, DiskGb: 20, Active: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows := cloud.NewRepo(db)
 	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, rows, externalservice.NewService(externalservice.NewRepo(db), nil), nil, nil, "")
@@ -632,14 +635,21 @@ func TestNodeGroupEditOverTheCountFailsClosedWithoutTheUsage(t *testing.T) {
 	row := &cloud.CloudResource{ExternalID: "pc-c-1", Data: map[string]any{"cluster": map[string]any{"node_groups": []any{map[string]any{
 		"name": "w", "flavor_id": "f", "count": float64(3), "replicas": float64(4), "root_volume_gib": float64(30)}}}}}
 	ks := mgmt()
+	flavor := "f"
 	edit := func(to int) error {
-		return h.KamajiCheckNodeGroups(ctx, &project.Project{ID: "p1", Quota: map[string]any{"servers": 10}},
+		_, err := h.KamajiCheckNodeGroups(ctx, &project.Project{ID: "p1", Quota: map[string]any{"servers": 10}},
 			&externalservice.ExternalService{ID: "svc", Config: map[string]any{"provider": "proxmox"}}, kamaji.ClusterDefaults{RootVolumeGiB: 30}, ks, row,
-			[]kamaji.NodeGroup{{Name: "w", FlavorID: "f", Count: to}})
+			[]kamaji.NodeGroup{{Name: "w", FlavorID: flavor, Count: to}})
+		return err
 	}
 	if err := edit(3); err != nil {
 		t.Errorf("the edit to the count of 3 was refused: %v", err)
 	}
+	flavor = "larger"
+	if err := edit(3); err != nil {
+		t.Errorf("the edit that raises the vCPUs alone, which have no limit, was refused: %v", err)
+	}
+	flavor = "f"
 	var he *httpx.HTTPError
 	if err := edit(4); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Errorf("the edit to 4 answered %v, want 503 Quota usage is temporarily unavailable", err)

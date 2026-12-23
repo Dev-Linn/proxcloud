@@ -12,8 +12,8 @@
 #   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.12.4-edge without a
 #   value.
 # - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
-#   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither, and
-#   this file holds neither today. A third-party chart the mirror does not serve yet stays pinned to its upstream
+#   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither. Today
+#   the cluster chart 0.2.0 and the database chart 0.6.2 are pending: their own tags publish them. A third-party chart the mirror does not serve yet stays pinned to its upstream
 #   https:// repository and its index digest (as `rustfs` does
 #   for the objectstore components until the mirror publishes it); a follow-up pin change moves it to the mirror with the manifest digest of that
 #   run (docs/ci-release.md, "Chart mirror").
@@ -44,8 +44,8 @@ capi:
   seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
   workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
 tenantCharts:                      # what the providers pin for new tenant clusters and databases
-  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.21, digest: "sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac"}
-  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.5.3, digest: "sha256:b674833a48b6a8374c319421b161c3c7f146b107980f74b263a1512e13ae6c7e"}
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.2.0, digest: pending}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.6.2, digest: pending}
 # Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
 # upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
 # group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
@@ -68,7 +68,9 @@ tenantCharts:                      # what the providers pin for new tenant clust
 # chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
 # at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
 # separate needs tenantCharts.kubernetes at 0.1.20 or newer, the first that lets Cilium's operator start on the
-# sandbox cluster's tainted system machine (pc-platform stays at 0.1.19: shared needs nothing of 0.1.20).
+# sandbox cluster's tainted system machine. Node autoscaling needs both at 0.2.0 or newer, and in a release
+# images.capmox at v0.9.2-pc.2 or newer (BOM.Validate): the autoscaler deletes machines all the time, and pc.2 is the
+# first build that does not delete a foreign VM which took a deleted machine's number.
 # Functions (spec.sandbox.functions, off unless the settings tick them, placement shared only) need the sandbox chart
 # at 0.2.0 or newer, the first with the function objects; 0.2.1 is the first whose sandbox-proxy drains when it stops;
 # 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts; 0.2.3 is the first
@@ -106,8 +108,8 @@ components:
     cluster: seed
     wave: 3
     namespace: pc-platform
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.1.19, digest: "sha256:476950b5e841c9460c47960b1841ceac17998b5c06c7358c9966585f6602d5fa"}
-    upgradeFrom: ["0.1.13", "0.1.14", "0.1.15", "0.1.16"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.2.0, digest: pending}
+    upgradeFrom: ["0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.19", "0.1.21"]
     stateful: true
   - name: cilium
     cluster: workload

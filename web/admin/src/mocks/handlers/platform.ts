@@ -55,6 +55,7 @@ export const mockPlatform = {
   applies: 0,
   synced: false, // a provider sync ran (handlers/setup.ts): the isolation preset's check passes after it
   leftStoreVolume: "", // a volume an earlier store left in the platform cluster: the row object-store-claims fails on it
+  machines: {} as Record<string, number>, // the machines of an autoscaled group, as its autoscaler left them
   probes: {} as Record<string, Doc>, // the last tenant path test per installation; it ends two reads after its start
 }
 
@@ -74,6 +75,7 @@ function strict(v: unknown, shape: Shape, at = "") {
     else if (want !== true) strict(x, want, `${at}${k}.`)
   }
 }
+const AUTOSCALE: Shape = { enabled: true, min: true, max: true }
 const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, memoryMiB: true, diskGiB: true }
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
@@ -134,14 +136,14 @@ const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   spec: {
     objectStore: OBJECT_STORE,
-    sandbox: { placement: true, nodes: true, count: true, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
-      tls: { mode: true }, system: { nodes: true, count: true, cores: true, memoryMiB: true, diskGiB: true },
+    sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
+      tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
       functions: { enabled: true, portalURL: true, portalCA: true } },
     pveApiUrl: true, storage: { boot: true, iso: true, import: true },
     network: { mode: true, bridge: true, vlan: true, prefix: true, gateway: true, dns: true, mtu: true },
     seed: { mode: true, pool: true, node: true, address: true, cores: true, memoryMiB: true, diskGiB: true, sshKeys: true, apiSources: true },
     clusters: [{ name: true, roles: true, endpoint: true, nodeRange: true, metallbRange: true, controlPlane: MACHINE,
-      nodeGroups: [{ name: true, nodes: true, count: true, cores: true, memoryMiB: true, diskGiB: true }] }],
+      nodeGroups: [{ name: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true }] }],
     nodeImage: { mode: true, templates: true },
     tenants: { attach: true },
     access: { argocd: { address: true, sources: true } },
@@ -173,8 +175,9 @@ const bom = {
     { name: "proxmox-csi", cluster: "workload", wave: 1, group: "all", chart: { version: "0.3.12", digest: "sha256:44dd55ee66ff77008899aabbccddeeff0011223344556677889900aabb1122cc" } },
     { name: "kamaji", cluster: "workload", wave: 2, group: "kamaji", chart: { version: "1.0.0", digest: "sha256:55ee66ff77008899aabbccddeeff0011223344556677889900aabb1122cc33dd" } },
     { name: "cloudnative-pg", cluster: "workload", wave: 2, group: "dbaas", chart: { version: "0.26.0", digest: "sha256:66ff77008899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee" } },
-    // The cluster chart, last so that the rows above keep their places: 0.1.14 builds one or three control plane machines.
-    { name: "pc-platform", cluster: "seed", wave: 3, group: "", chart: { version: "0.1.14", digest: "sha256:77008899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff" } },
+    // The cluster chart, last so that the rows above keep their places: 0.1.14 builds one or three control plane machines,
+    // 0.2.0 autoscales groups.
+    { name: "pc-platform", cluster: "seed", wave: 3, group: "", chart: { version: "0.2.0", digest: "sha256:77008899aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff" } },
   ],
 }
 const bomRef = { release: bom.release, sha256: bom.sha256 }
@@ -357,7 +360,8 @@ function ready(in_: Doc) {
   offerVersion(in_, k8s)
   Object.assign(in_.status, {
     phase: "ready", bom: in_.status.bom ?? bomRef, // an apply without a target stays on the installed release; tick moves an upgrade
-    clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
+    clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}),
+      ...builtNow(in_), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
     components: bom.components.filter((c) => in_.spec.objectStore?.enabled || !STORES.some((s) => s.name === c.name)).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
     providers: { kubernetes: k8s, database: dbs },
   })
@@ -368,31 +372,82 @@ function ready(in_: Doc) {
   else { delete in_.status.argocdUrl; delete in_.status.argocdSources }
 }
 
+// The groups of an installation by name, with the sandbox machines, and the machines each has now: an autoscaled one keeps
+// what mockPlatform.machines says (a spec sets it), within its limits; a fixed one has its count.
+const allGroups = (spec: Doc): Doc[] => [...spec.clusters[0].nodeGroups,
+  ...(spec.sandbox && spec.sandbox.placement !== "off" ? [{ ...spec.sandbox, name: "sandbox" }, ...(spec.sandbox.system ? [{ ...spec.sandbox.system, name: "sandbox-system" }] : [])] : [])]
+const machinesNow = (g: Doc, built?: Doc): number => (built ? Math.min(built.max, Math.max(mockPlatform.machines[g.name] ?? 0, built.min)) : g.count)
+const builtOf = (in_: Doc, name: string): Doc | undefined => in_.status.clusters?.[0]?.autoscale?.[name]
+const atMin = (g: Doc) => (g.autoscale?.enabled ? g.autoscale.min : g.count)
+const atMax = (g: Doc) => (g.autoscale?.enabled ? g.autoscale.max : g.count)
+// What an apply records: a group stays in the record once it was autoscaled, with its count as both limits.
+function builtNow(in_: Doc): Doc {
+  const groups = allGroups(in_.spec).filter((g) => g.autoscale?.enabled || builtOf(in_, g.name))
+  return groups.length ? { autoscaler: true, autoscale: Object.fromEntries(groups.map((g) => [g.name, { min: atMin(g), max: atMax(g) }])) } : {}
+}
+// Absent keeps what is stored: an older console does not know the block.
+function keepAutoscale(spec: Doc, old: Doc) {
+  const keep = (g?: Doc, was?: Doc) => { if (g && was?.autoscale && !g.autoscale) g.autoscale = structuredClone(was.autoscale) }
+  for (const g of spec.clusters[0].nodeGroups) keep(g, old.clusters[0].nodeGroups.find((o: Doc) => o.name === g.name))
+  keep(spec.sandbox, old.sandbox)
+  keep(spec.sandbox?.system, old.sandbox?.system)
+}
+// The rows autoscale/<group>: the settings against what a run built.
+function autoscaleRows(in_: Doc): { changes: Doc[]; blocking: string[] } {
+  const changes: Doc[] = [], blocking: string[] = []
+  for (const g of allGroups(in_.spec)) {
+    const built = builtOf(in_, g.name), want = g.autoscale?.enabled ? g.autoscale : undefined
+    if (built ? built.min === atMin(g) && built.max === atMax(g) : !want) continue
+    const running = machinesNow(g, built), share = want && Math.floor(want.max / g.nodes.length)
+    let why = ""
+    if (built && want && Math.ceil(running / g.nodes.length) > share) {
+      why = `Node ${g.nodes[0]} runs ${Math.ceil(running / g.nodes.length)} machines of group ${g.name} and its share of the new maximum is ${share}. Lower the minimum first, wait until the autoscaler has removed what is not needed, then lower the maximum.`
+      blocking.push(`autoscale/${g.name}: ${why}`)
+    }
+    const text = (lo: number, hi: number) => (lo === hi ? `${lo} machines` : `${lo} to ${hi} machines`)
+    changes.push({ cluster: "pc-platform", name: `autoscale/${g.name}`, ...(built ? { from: text(built.min, built.max) } : {}), to: text(atMin(g), atMax(g)), class: "chart", stage: "cluster", ...(why ? { blocking: why } : {}),
+      impact: want ? `The group runs between ${want.min} and ${want.max} machines. Machines are added when pods do not fit and removed when they are not needed. No machine is replaced by this apply. The memory up to the maximum is held on its nodes, also against customers' servers and clusters.`
+        : `The group becomes ${g.count} machines, spread evenly over its nodes. ${running} run now. Machines above that are drained and removed; Cluster API chooses them, whatever runs there.` })
+  }
+  return { changes, blocking }
+}
+
 // The capacity row (internal/platformlife/capacity.go), with the nodes' free memory in place of the scheduler's count:
 // a node without room for its machines and the control plane's one more of an update fails the row before the first
-// install and warns after it; one without room for the groups' spare machines as well warns. Absent while the CAPI
-// token is not stored.
+// install and warns after it; one without room for a maximum no run has built fails it, before and after; one without
+// room for the groups' spare machines as well warns. Absent while the CAPI token is not stored.
 function capacity(in_: Doc, stored: boolean): Doc[] {
   if (!stored) return []
-  const planned: Record<string, number> = {}, spare: Record<string, number> = {}
+  const planned: Record<string, number> = {}, spare: Record<string, number> = {}, grown: Record<string, number> = {}
   const add = (node: string, n: number, mib: number) => { planned[node] = (planned[node] ?? 0) + n * mib }
   const c = in_.spec.clusters[0]
   add(in_.spec.seed.node, 1, in_.spec.seed.memoryMiB)
   add(c.controlPlane.node, (c.controlPlane.replicas || 1) + 1, c.controlPlane.memoryMiB)
   for (const g of c.nodeGroups) g.nodes.forEach((n: string, i: number) => {
-    add(n, Math.floor(g.count / g.nodes.length) + (i < g.count % g.nodes.length ? 1 : 0), g.memoryMiB)
+    const share = (count: number) => Math.floor(count / g.nodes.length) + (i < count % g.nodes.length ? 1 : 0)
+    add(n, share(atMin(g)), g.memoryMiB)
+    grown[n] = (grown[n] ?? 0) + (share(atMax(g)) - share(atMin(g))) * g.memoryMiB
     spare[n] = (spare[n] ?? 0) + g.memoryMiB
   })
   const short: string[] = [], tight: string[] = []
+  const unbuilt = autoscaleRows(in_).changes.length > 0
+  let refused = false
   for (const [node, mib] of Object.entries(planned).sort()) {
     const at = (db.proxmoxAuthResult.nodes as Doc[]).find((n) => n.node === node)
     const room = at ? Math.floor((at.maxmem - at.mem) / 2 ** 20) : 0
+    const lack = grown[node] ? (mib + grown[node] - room) / 1024 : 0
+    if (mib <= room && lack > 0 && unbuilt) {
+      refused = true
+      short.push(`Node ${node} has room for the minimum and not for the maximum of the groups that autoscale: ${lack} GiB short. The maximum is held on the node, also against customers' servers: lower it or make room.`)
+      continue
+    }
+    if (mib <= room && lack > 0) tight.push(`Node ${node} no longer has room for the maximum of the groups that autoscale: ${lack} GiB short. They may stop growing before it.`)
     if (mib > room) short.push(`Node ${node}: the settings place ${mib / 1024} GiB of memory there, and ${room / 1024} GiB can be reserved.`)
     else if (mib + (spare[node] ?? 0) > room) tight.push(`Node ${node} holds the machines (${mib / 1024} GiB of ${room / 1024} GiB), and not the spare machine of every group on it as well (${(spare[node] ?? 0) / 1024} GiB more): a change that replaces a group's machines there needs that room, or the new machine is refused and not tried again.`)
   }
   if (!short.length && tight.length) return [{ id: "capacity", status: "warn", message: tight.join("\n") }]
   if (!short.length) return [{ id: "capacity", status: "ok", message: "Every node has the memory for its machines and their spares during an update." }]
-  return [{ id: "capacity", status: in_.status.bom ? "warn" : "fail", message: `${short.join("\n")}\nA machine that does not fit is refused and not tried again, at the install or at the first update of the control plane.` }]
+  return [{ id: "capacity", status: in_.status.bom && !refused ? "warn" : "fail", message: `${short.join("\n")}\nA machine that does not fit is refused and not tried again, at the install or at the first update of the control plane.` }]
 }
 
 // offerVersion is platformlife.NodeImageLine and OfferVersion over the mock's publish-all state: the BOM's version is
@@ -600,7 +655,8 @@ on("GET /admin/platform/installations/:id", ({ params, query }) => {
   if (preset === "silent") return { data: { ...view(in_), live: { phase: "degraded", components: [], code: "seed_api_unreachable", error: "The seed's API at https://10.90.0.5:6443 does not answer. The record still says ready: nothing stores this state. The platform cluster and what runs on it keep running, but an apply or a Remove waits on the seed and then fails. Check that seed VM 9100 runs on pve1 and open its console (qm terminal 9100): the guide's section 'When the seed does not answer' has the steps." } } }
   const components = (in_.status.components as Doc[]).map((c) => ({ name: c.name, cluster: c.cluster, sync: "Synced", health: "Healthy" }))
   if (preset === "degraded") Object.assign(components[2], { sync: "OutOfSync", health: "Progressing" })
-  return { data: { ...view(in_), live: { phase: preset === "degraded" ? "degraded" : "ready", components } } }
+  return { data: { ...view(in_), live: { phase: preset === "degraded" ? "degraded" : "ready", components,
+    ...(in_.status.clusters[0].autoscaler ? { groups: Object.fromEntries(allGroups(in_.spec).map((g) => [g.name, machinesNow(g, builtOf(in_, g.name))])) } : {}) } } }
 })
 
 on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
@@ -680,6 +736,7 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   const [was, is] = [in_.spec.seed.address, b.spec.seed?.address]
   const spec = structuredClone(b.spec)
   preserveStores(spec, in_)
+  keepAutoscale(spec, in_.spec)
   Object.assign(in_, { name: b.name, spec, rev: in_.rev + 1, updatedAt: now() })
   return { data: was === is ? view(in_) : { ...view(in_), siteChanges: { blockedCidrs: [`${is}/32`], blockedCidrsRemoved: [`${was}/32`] } } }
 })
@@ -809,7 +866,8 @@ on("GET /admin/platform/installations/:id/plan", ({ params }) => {
     impact: "The platform cluster's ArgoCD restarts: tenant clusters and databases keep running, their status in the consoles is stale for the restart. " +
       (argo ? `MetalLB announces ${argo.address} on the platform network. Only ${argo.sources.join(", ")} are let in. The certificate is self-signed (ArgoCD's own): the browser warns once.`
         : "MetalLB no longer announces the address and ArgoCD answers inside the cluster only, over plain HTTP, as before the address was set.") }] : []
-  return { data: { installed, target: bomRef, changes, blocking: [] } }
+  const autoscale = installed ? autoscaleRows(in_) : { changes: [], blocking: [] }
+  return { data: { installed, target: bomRef, changes: [...changes, ...autoscale.changes], blocking: autoscale.blocking } }
 })
 
 // The plan of the move from the previous release to this one, as platformlife.Classify answers it: the preset

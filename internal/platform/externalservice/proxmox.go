@@ -46,7 +46,8 @@ package externalservice
 //	                                                                         // its address on the sandbox vnet)
 //	      "registry": {"address": "198.51.100.226", "port": 443}  // the sandbox registry the workers pull from
 //	      // written by a managed platform's run for its own sandbox machines, which sit on the platform network:
-//	      // "platformInstallationId", "mode": "shared"|"separate", "bridge", "vlan", "deny": [...], "peers": [...]
+//	      // "platformInstallationId", "mode": "shared"|"separate", "bridge", "vlan", "deny": [...], "peers": [...],
+//	      // "maxMachines": 6             (its sandbox group autoscales up to 6 machines; absent or 0: it does not)
 //	    },                                     // + secret.sandboxKubeconfig (nodes get/list/patch)
 //	    "storageProfiles": {                   // Phase 5 — honest capability flags
 //	      "std": {"storages": {"*": "local-zfs"}, "shared": false, "snapshots": true,
@@ -76,6 +77,8 @@ package externalservice
 //	    "importUnknownSizeMaxGiB": 20,         // spool limit for a URL that states no size; absent = refuse such a URL
 //	    "gpus": {},                            // Phase 6 — {mappingId: {"alias": "nvidia-4090"}}
 //	    "overcommit": {"cpu": 4},              // scheduler capacity multiplier
+//	    "reservedPlatformMemory": {"pve1": 16384}, // MiB per node the platform's own node groups may still grow into,
+//	                                           // written by a platform run: kept free by every placement
 //	    "metrics": {"source": "none"},         // until prometheus-pve-exporter is wired
 //	    "provisioning": {"quota": {            // default project quota (PVEDefaultQuota), applied live to projects without their own
 //	      "servers": 10, "vcpus": 20, "ramMb": 51200, "diskGb": 500,
@@ -141,7 +144,25 @@ func (e *ExternalService) PVEConfig() pve.Config {
 		TimeoutSeconds:       intOf(e.Config["timeoutSeconds"]),
 		SeedInventoryTokenID: e.PVEMetadataSettings().SeedInventoryTokenID,
 		SeedInventorySecret:  str(e.secretMap()["seedInventoryTokenSecret"]),
+
+		ReservedPlatformMemory: reservedPlatformMemory(e.Config),
 	}
+}
+
+// reservedPlatformMemory reads config.reservedPlatformMemory: node → MiB. A value that is not a number above 0 holds
+// nothing.
+func reservedPlatformMemory(cfg map[string]any) map[string]int64 {
+	raw, _ := cfg["reservedPlatformMemory"].(map[string]any)
+	var out map[string]int64
+	for node, v := range raw {
+		if n := intOf(v); n > 0 {
+			if out == nil {
+				out = map[string]int64{}
+			}
+			out[node] = int64(n)
+		}
+	}
+	return out
 }
 
 // PVECSIGatewayConfig is PVEConfig with the CSI gateway's token (config.csiGatewayTokenId, secret.csiGatewaySecret)
@@ -555,6 +576,9 @@ type PVESandbox struct {
 	VLAN   int
 	Peers  []string
 	Deny   []string
+	// MaxMachines is config.sandbox.maxMachines, written by a platform run whose sandbox group autoscales: the most
+	// sandbox machines its autoscaler keeps. 0: they do not autoscale.
+	MaxMachines int
 	// ControlPlane is config.sandbox.controlPlane, "address:port": the API of the cluster the machines belong to, as
 	// a platform run writes it for mode shared before the first machine exists (no kubeconfig names it yet). The
 	// cluster isolation lets the sandbox range reach it and the peers (PVESandboxEndpoints). "" = not named.
@@ -587,7 +611,7 @@ func (e *ExternalService) PVESandboxConfig() (cfg PVESandbox, ok bool) {
 		DNS: strList(s["dns"]), KubeletSources: strList(s["kubeletSources"]), SNAT: str(s["snat"]),
 		UnsecuredMinAge: 20 * time.Minute, Kubeconfig: str(e.secretMap()["sandboxKubeconfig"]),
 		Owner: str(s["platformInstallationId"]), Mode: str(s["mode"]), Bridge: str(s["bridge"]), VLAN: intOf(s["vlan"]),
-		Peers: strList(s["peers"]), Deny: strList(s["deny"]), ControlPlane: str(s["controlPlane"]),
+		Peers: strList(s["peers"]), Deny: strList(s["deny"]), ControlPlane: str(s["controlPlane"]), MaxMachines: intOf(s["maxMachines"]),
 	}
 	if m := intOf(s["unsecuredMinAgeMinutes"]); m > 0 {
 		cfg.UnsecuredMinAge = time.Duration(m) * time.Minute

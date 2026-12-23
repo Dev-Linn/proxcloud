@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/deploy"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 )
 
 // BOM is the platform bill of materials. The YAML keys and the JSON keys of GET /admin/platform/bom are the same.
@@ -349,6 +350,11 @@ func (b *BOM) Validate() error {
 				bad("images.capmox: %q is not a build of %s (tag %sN)", b.Images.CAPMOX, p, tag)
 			}
 		}
+	}
+	// The autoscaler deletes machines all the time: only from this build on does the provider look whether the VM number of
+	// a machine it deletes is another VM's by now. A -dev BOM may name the build before it, until the next is published.
+	if v := ClusterChartVersion(b); !dev && kamaji.ChartHasAutoscale(v) && capmoxBuild(b) < capmoxChecksIdentity {
+		bad("images.capmox: %q with cluster chart %s: node autoscaling needs build -pc.%d or newer, which deletes no VM that is not the machine's", b.Images.CAPMOX, v, capmoxChecksIdentity)
 	}
 	providers("capi.seed", b.CAPI.Seed)
 	providers("capi.workload", b.CAPI.Workload)

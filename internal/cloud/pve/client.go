@@ -59,6 +59,8 @@ type Config struct {
 	// Same endpoints/TLS policy; never auto-minted or used for writes.
 	SeedInventoryTokenID string
 	SeedInventorySecret  string
+	// ReservedPlatformMemory is Service.ReservedPlatformMemory.
+	ReservedPlatformMemory map[string]int64
 }
 
 // Client is a thin transport over one PVE cluster's API.

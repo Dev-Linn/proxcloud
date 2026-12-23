@@ -36,7 +36,8 @@ type projectQuotaUsage struct {
 	Warnings  []string       `json:"warnings"`
 }
 
-// quotaMetric is one limit with its usage; a negative limit means unlimited.
+// quotaMetric is one limit with its usage; a negative limit means unlimited. Reserved is the room the project's
+// autoscaled clusters may still grow into (kamajiReserve): the quota check counts it as in use.
 type quotaMetric struct {
 	Used     int `json:"used"`
 	Reserved int `json:"reserved"`
@@ -158,15 +159,19 @@ func (h *Handler) pveNetworkQuota(ctx context.Context, projectID, svcID string, 
 	}, nil
 }
 
-// pveQuotaMetrics lays Proxmox limits and usage out in the console's quota shape.
-func pveQuotaMetrics(limits map[string]any, u pveQuotaDemand) (*computeQuota, *storageQuota) {
-	metric := func(key string, used int) quotaMetric { return quotaMetricOf(limits, key, used) }
+// pveQuotaMetrics lays Proxmox limits, usage and what is reserved out in the console's quota shape.
+func pveQuotaMetrics(limits map[string]any, u, reserved pveQuotaDemand) (*computeQuota, *storageQuota) {
+	metric := func(key string, used, reserved int) quotaMetric {
+		m := quotaMetricOf(limits, key, used)
+		m.Reserved = reserved
+		return m
+	}
 	return &computeQuota{
-		Instances: metric("servers", u.Servers),
-		Cores:     metric("vcpus", u.VCPUs),
-		RAMMb:     metric("ramMb", u.RAMMb),
+		Instances: metric("servers", u.Servers, reserved.Servers),
+		Cores:     metric("vcpus", u.VCPUs, reserved.VCPUs),
+		RAMMb:     metric("ramMb", u.RAMMb, reserved.RAMMb),
 	}, &storageQuota{
-		Gigabytes: metric("diskGb", u.DiskGb),
+		Gigabytes: metric("diskGb", u.DiskGb, reserved.DiskGb),
 	}
 }
 
@@ -210,7 +215,11 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	if isProxmox {
 		if rows, err := h.cloud.FindAllByProjectID(r.Context(), proj.ID); err == nil {
-			out.Compute, out.Storage = pveQuotaMetrics(limits, pveUsageOf(rows, svcID))
+			reserve, err := h.kamajiReserve(r.Context(), proj.ID, svcID, rows)
+			if err != nil {
+				out.Warnings = append(out.Warnings, "The room autoscaled clusters may still grow into is temporarily unavailable")
+			}
+			out.Compute, out.Storage = pveQuotaMetrics(limits, pveUsageOf(rows, svcID), reserve)
 			if out.Network, err = h.pveNetworkQuota(r.Context(), proj.ID, svcID, limits, rows); err != nil {
 				out.Warnings = append(out.Warnings, "Public address usage is temporarily unavailable")
 			}

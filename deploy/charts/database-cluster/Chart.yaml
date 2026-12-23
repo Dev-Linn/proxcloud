@@ -72,4 +72,12 @@ type: application
 # first backup starts once the restart that adds the plugin's sidecar is over.
 # An existing database that takes it does not restart. The portal must end a sync
 # that waits for wave 0 when it writes a newer change (dbaas.PatchDatabaseApp).
-version: 0.6.1
+#
+# 0.6.2 annotates the pods of a database that an eviction would stop (one instance)
+# or that no PodDisruptionBudget protects (mysql, opensearch) with
+# cluster-autoscaler.kubernetes.io/safe-to-evict: "false", so an autoscaled node
+# group keeps their node. Not for valkey, whose CRD has no pod annotations. An
+# existing database takes it by a chart bump, which restarts the pods of every
+# engine but the CloudNativePG ones (postgresql, ferretdb). The bump also restarts
+# the HAProxy of every mariadb: its checksum/config follows the chart version.
+version: 0.6.2

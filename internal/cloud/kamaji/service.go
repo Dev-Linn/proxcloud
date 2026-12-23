@@ -5,17 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -40,6 +45,7 @@ type K8sAPI interface {
 	ListTenantControlPlanes(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	ListMachineDeployments(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
+	ListCRsAllNamespaces(ctx context.Context, group, version, plural, labelSelector string) ([]map[string]any, error)
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	ListPersistentVolumes(ctx context.Context) ([]map[string]any, error)
 }
@@ -62,6 +68,9 @@ type Service struct {
 	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.Hold), see lockApp.
 	// Nil = no lock: tools and tests.
 	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+	// ProjectEnabled says, on a fresh read, whether a project is enabled. Only then does settleAutoscale start an
+	// autoscaler again that a suspension paused (PauseAutoscalers). Nil: it never does.
+	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
 }
 
 const (
@@ -77,11 +86,15 @@ const (
 // its read and its delete renders again. wait 0 does not wait for a lock that is held. Under a context of HoldApp for
 // the same cluster it takes nothing: the lock is held already.
 func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (release func(), acquired bool, err error) {
-	name := "k8s-app-" + s.serviceID + "-" + clusterID
+	name := s.appLockName(clusterID)
 	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
 		return func() {}, true, nil
 	}
 	return s.AppLock(ctx, name, appLockLease, wait)
+}
+
+func (s *Service) appLockName(clusterID string) string {
+	return "k8s-app-" + s.serviceID + "-" + clusterID
 }
 
 // heldApp is the context key of the cluster lock HoldApp holds (its name).
@@ -99,7 +112,7 @@ func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Contex
 	if !acquired {
 		return ctx, nil, errAppBusy()
 	}
-	return context.WithValue(ctx, heldApp{}, "k8s-app-"+s.serviceID+"-"+clusterID), release, nil
+	return context.WithValue(ctx, heldApp{}, s.appLockName(clusterID)), release, nil
 }
 
 // errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
@@ -758,6 +771,26 @@ func (s *Service) PatchClusterChartValues(ctx context.Context, clusterID string,
 type ClusterValues struct {
 	ID     string
 	Values map[string]any
+	// Live is the most machines the cluster's MachineDeployments ask for, or may be asked for by its autoscaler under the
+	// limits they carry now (liveReplicas), and LiveSize the size of a machine the autoscaler adds there. They can be more than the values say until ArgoCD has applied those. Read by ReadLive alone.
+	Live     map[string]map[string]int
+	LiveSize map[string]MachineSize
+}
+
+// MachineSize is the size of a node group's machine.
+type MachineSize struct{ Cores, MemoryMiB, DiskGiB int }
+
+// Groups are the cluster's node groups: those of its values, and after them those that left the values while their
+// MachineDeployments are still there (a delete that failed or has not run yet). The autoscaler still grows such a one.
+func (c ClusterValues) Groups() []GroupPlacement {
+	out := GroupPlacements(c.Values)
+	for _, name := range slices.Sorted(maps.Keys(c.Live)) {
+		if !slices.ContainsFunc(out, func(g GroupPlacement) bool { return g.Name == name }) {
+			size := c.LiveSize[name]
+			out = append(out, GroupPlacement{Name: name, Autoscale: true, Cores: size.Cores, MemoryMiB: size.MemoryMiB, DiskGiB: size.DiskGiB})
+		}
+	}
+	return out
 }
 
 // ListClusterValues lists the chart values of every cluster of this provider that is not being deleted: what each
@@ -775,6 +808,99 @@ func (s *Service) ListClusterValues(ctx context.Context) ([]ClusterValues, error
 		}
 	}
 	return out, nil
+}
+
+// ReadLive fills Live and LiveSize of clusters from one list of the MachineDeployments of the whole management cluster: of
+// those whose autoscaler was ever turned on, since it goes by the limits on the objects and not by the values. With no such
+// cluster nothing is read.
+func (s *Service) ReadLive(ctx context.Context, clusters []ClusterValues) error {
+	scales := func(c ClusterValues) bool {
+		return Autoscales(c.Values) || dig(c.Values, "autoscaler", "enabled") == true
+	}
+	if !slices.ContainsFunc(clusters, scales) {
+		return nil
+	}
+	mds, err := s.api.ListCRsAllNamespaces(ctx, capiGroup, capiVersion, "machinedeployments", labelNodeGroup)
+	if err != nil {
+		return err
+	}
+	for i := range clusters {
+		if !scales(clusters[i]) {
+			continue
+		}
+		_, clusters[i].Live, _ = liveReplicas(clusters[i].ID, mds)
+		clusters[i].LiveSize = map[string]MachineSize{}
+		for _, md := range mds {
+			if group, node := groupNode(clusters[i].ID, md); node != "" {
+				a, b := clusters[i].LiveSize[group], liveSize(md)
+				clusters[i].LiveSize[group] = MachineSize{max(a.Cores, b.Cores), max(a.MemoryMiB, b.MemoryMiB), max(a.DiskGiB, b.DiskGiB)}
+			}
+		}
+	}
+	return nil
+}
+
+// liveSize is the size of the machines a MachineDeployment makes, by the annotations the autoscaler reads for a group
+// without a machine: the chart puts the cores there, nine tenths of the memory and eight tenths of the disk. 0 without.
+func liveSize(md map[string]any) MachineSize {
+	n := func(key string) int {
+		v, _ := strconv.Atoi(strings.TrimSuffix(digStr(md, "metadata", "annotations", "capacity.cluster-autoscaler.kubernetes.io/"+key), "Mi"))
+		return v
+	}
+	return MachineSize{Cores: n("cpu"), MemoryMiB: (n("memory")*10 + 8) / 9, DiskGiB: (n("ephemeral-disk")*10 + 8*1024 - 1) / (8 * 1024)}
+}
+
+// annotationMaxSize is on every MachineDeployment an autoscaler may size, or could once: how far it may go.
+const annotationMaxSize = "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size"
+
+// LiveReplicas is how many machines each node group of a cluster has now, per PVE node: the spec.replicas of its
+// MachineDeployments, which the cluster autoscaler writes for a group that autoscales. A node is there with 0 when its
+// object asks for none, and is missing when it has no object or its object is being deleted. most is what the autoscaler
+// may raise each to: the maximum the object carries, or its size where that is more. unready is how many of now are not
+// Ready. All three are of one list, so a machine that is added while they are read is in all of them or in none.
+func (s *Service) LiveReplicas(ctx context.Context, projectID, clusterID string) (now, most, unready map[string]map[string]int, err error) {
+	mds, err := s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	now, most, unready = liveReplicas(clusterID, mds)
+	return now, most, unready, nil
+}
+
+func liveReplicas(clusterID string, mds []map[string]any) (now, most, unready map[string]map[string]int) {
+	now, most, unready = map[string]map[string]int{}, map[string]map[string]int{}, map[string]map[string]int{}
+	for _, md := range mds {
+		group, node := groupNode(clusterID, md)
+		n, set := intAt(md, "spec", "replicas")
+		if node == "" || !set || dig(md, "metadata", "deletionTimestamp") != nil {
+			continue
+		}
+		if now[group] == nil {
+			now[group], most[group], unready[group] = map[string]int{}, map[string]int{}, map[string]int{}
+		}
+		ready, _ := intAt(md, "status", "readyReplicas")
+		top, _ := strconv.Atoi(digStr(md, "metadata", "annotations", annotationMaxSize))
+		now[group][node], most[group][node], unready[group][node] = n, max(n, top), max(n-ready, 0)
+	}
+	return now, most, unready
+}
+
+// WorkerNamePrefix starts the name of every machine, and so of every VM, of a node group on one PVE node: the name of its
+// MachineDeployment, cut where Cluster API cuts a name it adds random characters to (58 of 63).
+func WorkerNamePrefix(clusterID, group, node string) string {
+	name := clusterID + "-" + group + "-" + node + "-"
+	return name[:min(len(name), 58)]
+}
+
+// groupNode reads the node group and the PVE node of one of the cluster's MachineDeployments off its label and its name,
+// <cluster>-<group>-<node>; both are "" for any other object.
+func groupNode(clusterID string, md map[string]any) (group, node string) {
+	group = digStr(md, "metadata", "labels", labelNodeGroup)
+	node, ok := strings.CutPrefix(digStr(md, "metadata", "name"), clusterID+"-"+group+"-")
+	if group == "" || !ok || digStr(md, "metadata", "labels", labelClusterName) != clusterID {
+		return "", ""
+	}
+	return group, node
 }
 
 // UnreadyReplicas counts, per node group and PVE node, the replicas a cluster's MachineDeployments ask for and do
@@ -805,6 +931,7 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 type MachineDeployment struct {
 	Name, NodeGroup string
 	Deleting        bool
+	Replicas        int // the machines it asks for now (spec.replicas)
 }
 
 // MachineDeployments lists the node group objects of a cluster: those that carry its name and a node group label.
@@ -817,6 +944,7 @@ func (s *Service) MachineDeployments(ctx context.Context, projectID, clusterID s
 	for _, md := range mds {
 		o := MachineDeployment{Name: digStr(md, "metadata", "name"), NodeGroup: digStr(md, "metadata", "labels", labelNodeGroup),
 			Deleting: dig(md, "metadata", "deletionTimestamp") != nil}
+		o.Replicas, _ = intAt(md, "spec", "replicas")
 		if o.Name != "" && o.NodeGroup != "" && digStr(md, "metadata", "labels", labelClusterName) == clusterID {
 			out = append(out, o)
 		}
@@ -847,7 +975,7 @@ func (s *Service) PruneMachineDeployments(ctx context.Context, projectID, cluste
 }
 
 // pruneMachineDeployments is PruneMachineDeployments; replacedOnly leaves the objects of a group that left the values
-// to the node group edits and upgrades, as before (the later pass, pruneReplaced).
+// and never had an autoscaler to the node group edits and upgrades, as before (the later pass, pruneReplaced).
 func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, clusterID string, replacedOnly bool) ([]string, error) {
 	// Under the cluster's lock, so no change of the values falls between their read and the deletes. The later pass
 	// does not wait for a change that runs: the next pass tries again.
@@ -894,9 +1022,11 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 
 // dueMachineDeployments names the MachineDeployments of mds that values no longer render and that may be deleted now.
 //
-// One of a group that left the values is due at once (not for replacedOnly). One of a group the values still hold is
-// due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount: the
-// group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
+// One of a group that left the values is due at once. For replacedOnly only when it carries the limits of an autoscaler:
+// that one still grows, and holds room of other customers, until it is gone. One of a group the values still hold is
+// due only when the group's rendered MachineDeployments have as many ready replicas as the group's machineCount, or as
+// its machinePlacement places if it autoscales (its machineCount is the minimum, and an edit that moves the group places
+// what runs): the group then has its count without this object's workers. A rendered object counts its status.readyReplicas up to
 // its spec.replicas, so the one worker more of a rolling replacement does not stand in for a node that has none yet,
 // and up to what the values place on its node (GroupPlacement.Baseline): right after an edit the object's spec is
 // still the older render, and a ready worker that the same edit takes away does not stand in for one that is not
@@ -912,6 +1042,12 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 		}
 		want[g.Name] = g.Count
 		placed := g.Baseline()
+		if g.Autoscale {
+			want[g.Name] = 0
+			for _, n := range placed {
+				want[g.Name] += n
+			}
+		}
 		for _, node := range nodes {
 			rendered[clusterID+"-"+g.Name+"-"+node] = true
 			share[clusterID+"-"+g.Name+"-"+node] = placed[node]
@@ -941,7 +1077,7 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 			continue
 		}
 		count, kept := want[group]
-		if (kept && ready[group] < count) || (!kept && replacedOnly) {
+		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", annotationMaxSize) == "") {
 			continue
 		}
 		due = append(due, name)
@@ -952,7 +1088,8 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 // pruneReplaced is the later pass of PruneMachineDeployments, run for each cluster by the services sync and by the
 // read of a project's clusters (ClusterSyncProvider.List), with no request of the tenant: it deletes the
 // MachineDeployments of a kept node group that the values no longer render, once the group's workers on its other
-// nodes are ready. Without it they would stay, and be billed, until the cluster's next node group edit or upgrade.
+// nodes are ready, and those of a removed group with an autoscaler that the edit could not delete. Without it they would
+// stay, and be billed, until the cluster's next node group edit or upgrade.
 // app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
 // the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is
 // logged and tried again by the next pass.
@@ -969,6 +1106,195 @@ func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string
 	if len(gone) > 0 {
 		slog.Info("kamaji: deleted the MachineDeployments a node group no longer needs", "cluster", clusterID, "deleted", gone)
 	}
+}
+
+// errSettled ends a values patch that has nothing to write.
+var errSettled = errors.New("kamaji: nothing to settle")
+
+// settleAutoscale is the later pass of a cluster whose node groups autoscale, run after pruneReplaced and like it: with
+// no request of the tenant, best effort, not waiting for a change that runs. In one write, and only when something
+// differs, it brings the groups' shares back to normal (settledGroups) and starts an autoscaler again that a suspension
+// paused (unpausable). app and mds are the pass's own reads and only say whether there is something to do.
+func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
+	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	paused := dig(values, "autoscaler", "paused") == true && time.Since(parseTime(digStr(app, "metadata", "annotations", AnnotationChangedAt))) >= pauseHolds
+	if _, changed := settledGroups(clusterID, values, mds); !changed && !paused {
+		return
+	}
+	release, acquired, err := s.lockApp(ctx, clusterID, 0)
+	if err != nil || !acquired {
+		return // the next pass tries again
+	}
+	defer release()
+	ctx = context.WithValue(ctx, heldApp{}, s.appLockName(clusterID))
+	unpaused := false
+	// The objects before the values, as in pruneMachineDeployments.
+	if mds, err = s.api.ListMachineDeployments(ctx, NamespaceFor(projectID), labelClusterName+"="+clusterID); err == nil {
+		err = s.PatchClusterChartValues(ctx, clusterID, func(values map[string]any, _ string) error {
+			groups, changed := settledGroups(clusterID, values, mds)
+			if changed {
+				values["nodeGroups"] = groups
+			}
+			if paused && dig(values, "autoscaler", "paused") == true && s.unpausable(ctx, projectID, clusterID, mds) {
+				autoscalerBlock(values)["paused"] = false
+				changed, unpaused = true, true
+			}
+			if !changed {
+				return errSettled
+			}
+			return nil
+		})
+	}
+	switch {
+	case err == nil && unpaused:
+		pausedSeen.Delete(s.pausedKey(clusterID))
+		slog.Info("kamaji: the autoscaler of a cluster runs again after a suspension", "cluster", clusterID)
+	case err != nil && !errors.Is(err, errSettled):
+		slog.Warn("kamaji: the autoscaling shares of a cluster were not settled, the next sync or read of the cluster tries again", "cluster", clusterID, "err", err)
+	}
+}
+
+// settledGroups is values' nodeGroups with the shares of every group that autoscales brought back to normal, and
+// whether that changed any. Shares of the maximum above it go as machines leave (LowerMax). The shares of the minimum
+// that a move to other nodes raised to what ran (the temporary count) go back to the minimum once no MachineDeployment
+// is left on a node the values do not name. values is not changed.
+func settledGroups(clusterID string, values map[string]any, mds []map[string]any) ([]any, bool) {
+	raw, _ := values["nodeGroups"].([]any)
+	groups := GroupPlacements(values)
+	if len(groups) != len(raw) {
+		return nil, false
+	}
+	live, _, _ := liveReplicas(clusterID, mds)
+	out, changed := slices.Clone(raw), false
+	for i, g := range groups {
+		if !g.Autoscale || len(g.PlacementMax) == 0 {
+			continue
+		}
+		nodes, least := g.Nodes(), g.Baseline()
+		moving := slices.ContainsFunc(mds, func(md map[string]any) bool {
+			group, node := groupNode(clusterID, md)
+			return group == g.Name && !slices.Contains(nodes, node)
+		})
+		sum := 0
+		for _, n := range least {
+			sum += n
+		}
+		if sum > g.Count && !moving {
+			least = pve.RemoveReplicas(least, sum-g.Count, nil, nil)
+		}
+		most := LowerMax(g.PlacementMax, live[g.Name], least, g.Max, nodes)
+		next := maps.Clone(raw[i].(map[string]any))
+		next["machinePlacement"], next["machinePlacementMax"] = placementValue(least), placementValue(most)
+		if !reflect.DeepEqual(next["machinePlacement"], placementValue(g.Baseline())) || !reflect.DeepEqual(next["machinePlacementMax"], placementValue(g.PlacementMax)) {
+			out[i], changed = next, true
+		}
+	}
+	return out, changed
+}
+
+// How a suspension's pause of the autoscalers and its end are timed.
+var (
+	pauseWait = 90 * time.Second // how long PauseAutoscalers waits for ArgoCD
+	pausePoll = 2 * time.Second
+	// pauseHolds is how long a pause stands before anything may end it. An operator's disable pauses the machines first
+	// and sets the project DISABLED after that: until then the project reads as enabled and its machines as ready.
+	pauseHolds   = 10 * time.Minute
+	unpauseAfter = 30 * time.Minute // when an autoscaler starts again although not every machine is ready
+)
+
+// pausedSeen is when a paused cluster of an enabled project was first looked at (<service>/<cluster> → time.Time).
+// ponytail: in process memory, so a restart or another replica starts the unpauseAfter clock again; the machines being
+// ready is what normally ends the wait. Store the time on the Application if that turns out too long.
+var pausedSeen sync.Map
+
+// unpausable reports whether the paused autoscaler of a cluster may start again: the project is enabled, on a fresh
+// read, and every machine asked for is ready, or unpauseAfter has passed since the first look. Nodes that come back from
+// a suspension are not ready at first, and an autoscaler would take them for broken or add machines for their pods.
+func (s *Service) unpausable(ctx context.Context, projectID, clusterID string, mds []map[string]any) bool {
+	if s.ProjectEnabled == nil {
+		return false
+	}
+	enabled, err := s.ProjectEnabled(ctx, projectID)
+	if err != nil {
+		slog.Warn("kamaji: project not read, its cluster's autoscaler stays paused", "cluster", clusterID, "project", projectID, "err", err)
+		return false
+	}
+	if !enabled {
+		pausedSeen.Delete(s.pausedKey(clusterID))
+		return false
+	}
+	first, _ := pausedSeen.LoadOrStore(s.pausedKey(clusterID), time.Now())
+	unready := slices.ContainsFunc(mds, func(md map[string]any) bool {
+		want, _ := intAt(md, "spec", "replicas")
+		ready, _ := intAt(md, "status", "readyReplicas")
+		return ready < want
+	})
+	return !unready || time.Since(first.(time.Time)) >= unpauseAfter
+}
+
+func (s *Service) pausedKey(clusterID string) string { return s.serviceID + "/" + clusterID }
+
+// PauseAutoscalers stops the autoscaler of every cluster of a project that has a node group which autoscales, before a
+// suspension pauses the project's machines: the pods of a paused machine go Pending after about five minutes, and an
+// autoscaler would add machines, which bill, for them. A change the management cluster refuses is tried again. It returns
+// once ArgoCD has synced every change, or an error after pauseWait; the caller goes on either way. A cluster that is
+// paused already is left alone, so a walk that repeats only repeats what failed. settleAutoscale starts them again.
+func (s *Service) PauseAutoscalers(ctx context.Context, projectID string) error {
+	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
+		LabelProject+"="+projectID+","+LabelService+"="+s.serviceID+","+LabelManagedBy+"="+ManagedByValue)
+	if err != nil {
+		return err
+	}
+	var unwritten, waiting []string
+	for _, app := range apps {
+		id := digStr(app, "metadata", "name")
+		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		if dig(app, "metadata", "deletionTimestamp") != nil || !Autoscales(values) || dig(values, "autoscaler", "paused") == true {
+			continue
+		}
+		pausedSeen.Delete(s.pausedKey(id))
+		unwritten = append(unwritten, id)
+	}
+	failed := map[string]error{}
+	gone := func(id string) bool { // deleted since the list: nothing to stop
+		app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, id)
+		return err == nil && app == nil
+	}
+	for deadline := time.Now().Add(pauseWait); ; {
+		unwritten = slices.DeleteFunc(unwritten, func(id string) bool {
+			failed[id] = s.PatchClusterValues(ctx, id, func(values map[string]any) error {
+				autoscalerBlock(values)["paused"] = true
+				return nil
+			})
+			if failed[id] == nil {
+				waiting = append(waiting, id)
+			}
+			return failed[id] == nil || gone(id)
+		})
+		waiting = slices.DeleteFunc(waiting, func(id string) bool {
+			app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, id)
+			return err == nil && app == nil || err == nil && digStr(app, "status", "sync", "status") == "Synced" &&
+				dig(app, "status", "sync", "comparedTo", "source", "helm", "valuesObject", "autoscaler", "paused") == true
+		})
+		if len(unwritten)+len(waiting) == 0 {
+			return nil
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(pausePoll):
+		}
+	}
+	var errs []error
+	for _, id := range unwritten {
+		errs = append(errs, fmt.Errorf("cluster %s: %w", id, failed[id]))
+	}
+	if len(waiting) > 0 {
+		errs = append(errs, fmt.Errorf("the autoscalers of %s are not stopped yet: ArgoCD has not synced the change", strings.Join(waiting, ", ")))
+	}
+	return errors.Join(errs...)
 }
 
 // chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:

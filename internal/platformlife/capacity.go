@@ -18,11 +18,15 @@ package platformlife
 // runs it.
 //
 // It reads with the CAPI token, so it sees what CAPMOX sees, no more: a VM the token may not audit is not in either
-// count, and the node's real free memory can be less. Not verified on a lab.
+// count, and the node's real free memory can be less. The maximum of the groups that autoscale is therefore compared
+// with the count of both tokens, or the memory the node reports as used when that is more (as pve.CommittedMem): it is
+// a promise for later, which the portal holds against customers (config.reservedPlatformMemory). It fails the row while it
+// is larger than a run has built, and warns after that. Not verified on a lab.
 
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -66,6 +70,12 @@ func (in *Installation) optionalMiB(group string) int {
 // first nodes taking the remainder), and the selected optional components (optionalMiB: counted on every node of their
 // group). spare: one more machine of each group on each of its nodes, on top of need.
 func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
+	return in.memoryMiB(NodeGroup.floor)
+}
+
+// memoryMiB is PlannedMemoryMiB with size machines in each group: the smallest number the settings give it, which is
+// what a run builds, or the largest (NodeGroup.ceiling), which the autoscaler may reach.
+func (in *Installation) memoryMiB(size func(NodeGroup) int) (need, spare map[string]int) {
 	need, spare = map[string]int{}, map[string]int{}
 	s := in.Spec
 	if s.Seed.Mode == SeedVM {
@@ -82,11 +92,7 @@ func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
 				continue
 			}
 			for i, node := range g.Nodes {
-				n := g.Count / len(g.Nodes)
-				if i < g.Count%len(g.Nodes) {
-					n++
-				}
-				need[node] += n * g.MemoryMiB
+				need[node] += evenShare(size(g), len(g.Nodes), i) * g.MemoryMiB
 				spare[node] += g.MemoryMiB
 			}
 		}
@@ -94,7 +100,7 @@ func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
 	for _, c := range s.Clusters {
 		for _, g := range c.NodeGroups {
 			extra := in.optionalMiB(g.Name)
-			if extra == 0 || g.Count == 0 {
+			if extra == 0 || size(g) == 0 {
 				continue
 			}
 			for _, node := range g.Nodes {
@@ -111,16 +117,54 @@ func (in *Installation) PlannedMemoryMiB() (need, spare map[string]int) {
 // plane's one more fails: the install would stop at a machine CAPMOX refuses, or build a control plane whose first
 // update does. A node that holds those and not the groups' spare machines warns. After the install the row warns for
 // what a run already placed: the machines run, and the row must not stop the apply that repairs them. It fails for a
-// control plane the settings make larger than the one a run built (controlPlaneGrowth) on a node without the room:
-// those machines are not placed yet, and the apply would stop at one CAPMOX refuses. A read that fails is a warning.
+// larger share of a maximum than a run has built (newShares), on a node that cannot hold it or whose memory is not known,
+// and for a control plane the settings make larger than the one a run built (controlPlaneGrowth) on a node without the
+// room: those machines are not placed yet, and the apply would stop at one CAPMOX refuses. Any other read that fails is a
+// warning.
 func (p Preflight) capacity(ctx context.Context) Check {
 	in := p.Installation
 	warn := func(msg string) Check { return Check{ID: "capacity", Status: CheckWarn, Message: msg} }
+	newBounds, scales := in.newShares()
 	mem, what, err := readMemory(ctx, p.CAPI, in.ID)
 	if err != nil {
-		return warn("Could not read " + what + " with " + pve.CAPITokenID + ", so whether the machines fit is not known: " + err.Error())
+		msg := "Could not read " + what + " with " + pve.CAPITokenID + ", so whether the machines fit is not known: " + err.Error()
+		if len(newBounds) > 0 {
+			return Check{ID: "capacity", Status: CheckFail, Message: msg + ". A new maximum of a group that autoscales is not accepted without it."}
+		}
+		return warn(msg)
+	}
+	// For the maximum alone: with the VMs the portal's token sees as well (the tenants' and the separate sandbox cluster's),
+	// and what a node keeps free for the protected VMs that fail over to it and for the nodes of customers' clusters that
+	// do not run yet (pve.Service.HeldMem). A new maximum is refused while that cannot be read. Without a group that may
+	// grow nothing of it is read: it can wait for the platform cluster, and an operator checks when that is away.
+	all, held := mem, map[string]int64{}
+	var heldErr error
+	switch {
+	case len(newBounds)+len(scales) == 0:
+	case p.Portal == nil || p.Portal.C == nil:
+		heldErr = errors.New("the portal's connection to Proxmox could not be opened")
+	default:
+		var rows []pve.ClusterResource
+		if rows, held, heldErr = p.Portal.HeldMem(ctx); heldErr == nil {
+			all, _, heldErr = readMemory(ctx, p.CAPI, in.ID, rows...)
+		}
+		if heldErr != nil {
+			all, held = mem, map[string]int64{}
+		}
+		for node := range held { // less what the platform's own groups hold there already
+			held[node] -= p.Portal.ReservedPlatformMemory[node] << 20
+		}
 	}
 	planned, spare := in.PlannedMemoryMiB()
+	largest, _ := in.memoryMiB(NodeGroup.ceiling)
+	for _, g := range in.Spec.machineGroups() {
+		for i, node := range g.Nodes {
+			// What the autoscaler already runs above the minimum is taken, like the minimum.
+			if runs := startsWith(all[node].names, in.machinePrefix(g.Name, node)); scaled(g) {
+				planned[node] += max(runs-evenShare(g.floor(), len(g.Nodes), i), 0) * g.MemoryMiB
+			}
+		}
+	}
 	grows := map[string]string{} // node -> the control plane that grows there
 	for i, c := range in.Spec.Clusters {
 		if from, to := in.controlPlaneGrowth(i); to > 0 {
@@ -132,19 +176,38 @@ func (p Preflight) capacity(ctx context.Context) Check {
 		grows[node] += " The settings place sandbox machines there that no run has built yet: an apply stops at this row until they fit."
 	}
 	var short, tight, unknown, fits []string
-	grown := false // a node is short where a control plane grows
+	grown := false // a node is short where a control plane, the sandbox machines or a maximum grows
 	for _, node := range slices.Sorted(maps.Keys(planned)) {
 		m := mem[node]
 		if m.total == 0 {
-			unknown = append(unknown, fmt.Sprintf("Node %s did not report its memory to %s, so whether the %s the settings place there fit is not known.", node, pve.CAPITokenID, gib(planned[node])))
+			msg := fmt.Sprintf("Node %s did not report its memory to %s, so whether the %s the settings place there fit is not known.", node, pve.CAPITokenID, gib(planned[node]))
+			if newBounds[node] {
+				short, grown = append(short, msg+" A new maximum of a group that autoscales is not accepted without it."), true
+			} else {
+				unknown = append(unknown, msg)
+			}
 			continue
 		}
 		room := max(m.total-m.others, 0) >> 20
 		if int64(planned[node]) > room {
 			short = append(short, fmt.Sprintf("Node %s: the settings place %s of memory there, and %s can be reserved (%s in the node, less %s configured for the other VMs and containers on it).",
 				node, gib(planned[node]), gib(int(room)), gib(int(m.total>>20)), gib(int(m.others>>20)))+grows[node])
-			grown = grown || grows[node] != ""
+			grown = grown || grows[node] != "" || newBounds[node]
 			continue
+		}
+		if heldErr != nil && newBounds[node] {
+			short = append(short, fmt.Sprintf("Node %s: whether it has room for the maximum of the groups that autoscale is not known, because what is held there for customers could not be read: %v.", node, heldErr))
+			grown = true
+			continue
+		}
+		most := max(m.total-max(all[node].others, m.used-all[node].own)-held[node], 0) >> 20
+		if lack := int64(largest[node]) - most; lack > 0 && newBounds[node] {
+			short = append(short, fmt.Sprintf("Node %s has room for the minimum and not for the maximum of the groups that autoscale: %s short. The maximum is held on the node, also against customers' servers: lower it or make room.",
+				node, gib(int(lack))))
+			grown = true
+			continue
+		} else if lack > 0 && scales[node] {
+			tight = append(tight, fmt.Sprintf("Node %s no longer has room for the maximum of the groups that autoscale: %s short. They may stop growing before it.", node, gib(int(lack))))
 		}
 		if int64(planned[node]+spare[node]) > room {
 			tight = append(tight, fmt.Sprintf("Node %s holds the machines (%s of %s), and not the spare machine of every group on it as well (%s more): a change that replaces a group's machines there needs that room, or the new machine is refused and not tried again.",
@@ -175,6 +238,31 @@ func (p Preflight) capacity(ctx context.Context) Check {
 	return Check{ID: "capacity", Status: CheckFail, Message: msg}
 }
 
+// newShares are the nodes where a group's share of its maximum takes more memory than a run has built, by its number of
+// machines or by their size, and the nodes where a group may grow above its minimum at all. A lower share is not new: it
+// must go through on a full node, and so must a Retry in the middle of a roll, every step of which reads the node again
+// (rollApply).
+func (in *Installation) newShares() (grow, scales map[string]bool) {
+	grow, scales = map[string]bool{}, map[string]bool{}
+	built := in.built()
+	for _, g := range in.Spec.machineGroups() {
+		if !scaled(g) {
+			continue
+		}
+		had := built[g.Name].memoryOn(g.MemoryMiB)
+		for i, node := range g.Nodes {
+			most := evenShare(g.ceiling(), len(g.Nodes), i)
+			if most*g.MemoryMiB > had[node].most && rollOf(in) == nil {
+				grow[node] = true
+			}
+			if most > evenShare(g.floor(), len(g.Nodes), i) {
+				scales[node] = true
+			}
+		}
+	}
+	return grow, scales
+}
+
 // sandboxControlPlaneNote warns, until the separate sandbox cluster is built, when the machines of the kamaji group
 // are small against what its control plane takes there (sandboxControlPlaneMiB, not a request: a Kamaji control plane
 // asks for nothing, so the scheduler places it anywhere and the machine runs out of memory later). "" otherwise.
@@ -196,13 +284,41 @@ func (in *Installation) sandboxControlPlaneNote() string {
 
 // nodeMemory is one node's memory in bytes as CAPMOX counts it before a clone: the node's total, what the VMs and
 // containers of others are configured with (running or not, templates left out), and what this installation's own are.
-type nodeMemory struct{ total, others, own int64 }
+// used is what the node reports as in use, whoever uses it, names are the installation's own VMs there, and running those
+// of them that run.
+type nodeMemory struct {
+	total, others, own, used int64
+	names, running           []string
+}
+
+// machinePrefix starts the name of every machine of a group on one node.
+func (in *Installation) machinePrefix(group, node string) string {
+	cluster := ClusterName
+	separate := in.Spec.sandboxMode() == SandboxSeparate
+	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == "" { // switched off, and still there
+		separate = st.Placement == SandboxSeparate
+	}
+	if separate && (group == SandboxGroup || group == SandboxSystemGroup) {
+		cluster = SandboxClusterName
+	}
+	return cluster + "-" + group + "-" + node + "-"
+}
+
+func startsWith(names []string, prefix string) (n int) {
+	for _, name := range names {
+		if strings.HasPrefix(name, prefix) {
+			n++
+		}
+	}
+	return n
+}
 
 // free is what a clone may still ask for, in MiB.
 func (m nodeMemory) free() int { return int(max(m.total-m.others-m.own, 0) >> 20) }
 
 // readMemory is the one read the capacity row and the roll share, with the CAPI token. what names the read that failed.
-func readMemory(ctx context.Context, capi *pve.Client, id string) (mem map[string]nodeMemory, what string, err error) {
+// more are the VMs another token lists, which count too, each VM once.
+func readMemory(ctx context.Context, capi *pve.Client, id string, more ...pve.ClusterResource) (mem map[string]nodeMemory, what string, err error) {
 	nodes, err := capi.Nodes(ctx)
 	if err != nil {
 		return nil, "the nodes' memory", err
@@ -211,9 +327,18 @@ func readMemory(ctx context.Context, capi *pve.Client, id string) (mem map[strin
 	if err != nil {
 		return nil, "the VMs", err
 	}
+	seen := map[int]bool{}
+	for _, r := range vms {
+		seen[r.VMID] = true
+	}
+	for _, r := range more {
+		if !seen[r.VMID] {
+			vms = append(vms, r)
+		}
+	}
 	mem = map[string]nodeMemory{}
 	for _, n := range nodes {
-		mem[n.Node] = nodeMemory{total: n.MaxMem}
+		mem[n.Node] = nodeMemory{total: n.MaxMem, used: n.Mem}
 	}
 	for _, r := range vms {
 		if (r.Type != "qemu" && r.Type != "lxc") || r.Template == 1 {
@@ -222,6 +347,10 @@ func readMemory(ctx context.Context, capi *pve.Client, id string) (mem map[strin
 		m := mem[r.Node]
 		if slices.Contains(strings.FieldsFunc(r.Tags, func(c rune) bool { return c == ';' || c == ',' || c == ' ' }), "pc-platform-"+id) {
 			m.own += r.MaxMem
+			m.names = append(m.names, r.Name)
+			if r.Status == "running" {
+				m.running = append(m.running, r.Name)
+			}
 		} else {
 			m.others += r.MaxMem
 		}

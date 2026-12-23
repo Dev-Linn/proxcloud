@@ -81,8 +81,24 @@ spec:
     {{- with .Values.kamajiControlPlane.network.certSANs }}
     certSANs: {{ toJson . }}
     {{- end }}
-  {{- with .Values.oidc }}
+  {{- /* From chart 0.2.0. Kamaji requests nothing by default, and what requests nothing never grows a node group. */}}
+  {{- $resources := .Values.kamajiControlPlane.resources | default dict }}
+  {{- if $resources }}
+  deployment:
+    # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
+    podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
+    {{- if gt (int .Values.kamajiControlPlane.replicas) 1 }}
+    # Kamaji fills in its own pods as the selector.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+    {{- end }}
+  {{- end }}
+  {{- if or .Values.oidc $resources.apiServer }}
   apiServer:
+    {{- with $resources.apiServer }}
+    resources: {{ toJson . }}
+    {{- end }}
+    {{- with .Values.oidc }}
     extraArgs:
       - --oidc-issuer-url={{ .issuerUrl }}
       - --oidc-client-id={{ required "oidc.clientId is required with oidc.issuerUrl" .clientId }}
@@ -91,5 +107,14 @@ spec:
       - --oidc-groups-claim={{ .groupsClaim | default "groups" }}
       - --oidc-groups-prefix={{ .groupsPrefix | default "oidc:" }}
       - --oidc-signing-algs={{ .signingAlgs | default "RS256" }}
+    {{- end }}
+  {{- end }}
+  {{- with $resources.controllerManager }}
+  controllerManager:
+    resources: {{ toJson . }}
+  {{- end }}
+  {{- with $resources.scheduler }}
+  scheduler:
+    resources: {{ toJson . }}
   {{- end }}
 {{- end }}

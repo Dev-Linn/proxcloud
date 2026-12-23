@@ -163,4 +163,8 @@ spec:
   inheritedMetadata:
     labels:
       app.kubernetes.io/instance: {{ $name }}
+    {{- with include "database-cluster.keepNode" . }}
+    annotations:
+      {{- . | nindent 6 }}
+    {{- end }}
 {{- end }}

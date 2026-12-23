@@ -1055,7 +1055,7 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 		}
 		return chart, rows
 	}
-	// The tenant chart's record (0.1.20 to 0.1.21; the database chart's 0.5.2 to 0.5.3 too, the plugin and the three
+	// The tenant chart's record (to 0.2.0; the database chart's to 0.6.2 too, the plugin and the three
 	// rows of the platform chart (0.1.3 to 0.1.4) of a pair that moves it (0.14.2 and 0.14.3 pin 0.1.4) follow).
 	// images.clusterctl and images.capmox too: every kept BOM pins clusterctl v1.14.4-1 or older and no provider image.
 	platform := []string{"release (" + ClassRecordOnly + ")", "images.clusterctl (" + ClassProviderImage + ")", "images.capmox (" + ClassProviderImage + ")"}
@@ -1066,6 +1066,8 @@ func sandboxChartMovePlans(t *testing.T, old Embedded, target string) {
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "seed/capi ("+ClassChart+")")
 	}
+	// The platform's own cluster chart, 0.1.19 on every BOM these moves start from.
+	platform = append(platform, "seed/"+ClusterName+" ("+ClassChart+")")
 	platform = append(platform, "workload/barman-cloud ("+ClassAdded+")")
 	if comp(t, old.BOM, ClusterWorkload, "platform").Chart.Version != comp(t, cur.BOM, ClusterWorkload, "platform").Chart.Version {
 		platform = append(platform, "workload/capi-tenant ("+ClassChart+")")

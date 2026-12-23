@@ -151,13 +151,19 @@ exposed to brute force: prefer a normal user (it gets `sudo`). The console shows
 ### A sandbox create that does not fit answers `409`
 
 `POST /api/v1/project/{id}/cloud` with `"type": "SANDBOX"` checks the free capacity of the sandbox cluster before it
-writes anything: a GPU, CPU or memory request that no eligible sandbox node can take right now is refused at once
+writes anything. A GPU, CPU or memory request that no eligible sandbox node can take right now is refused at once
 with `409` and a message naming the shortfall, for example `not enough free capacity: 8 CPU and 16 GiB requested; the
 most free on one sandbox node is 4 CPU and 8 GiB`, or `not enough free GPUs: …`. The check is advisory (concurrent
 creates may all pass; the scheduler stays the authority) and is skipped when the cluster's Nodes or Pods cannot be
 read, in which case the sandbox waits as `Pending` and the create answers `503` if it does not start in time. The
 E2B-compatible create (`POST /e2b/sandboxes`) answers the same `409`; the node eligibility rules and details are in
 [managed-sandbox.md](managed-sandbox.md#31-the-native-api).
+
+From v0.17.0 there is one more answer where the operator lets the sandbox machines autoscale. A CPU or memory request
+that would fit one machine more is not refused at once: the platform adds a machine, the create waits up to 120 s, and
+then answers `503 sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to
+45 minutes to open. Try again later`. Send the create again after 25 to 45 minutes, not at once. At the maximum number
+of machines, and for a GPU, the answer is the `409`.
 
 ### Pagination
 
@@ -955,7 +961,9 @@ read ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-pla
 
 Quota usage: `GET /api/v1/project/{id}/quota-usage` answers the limits that apply to the project (`limits`) and,
 for a Proxmox project, what is in use against them: `compute` (`instances`, `cores`, `ramMb`), `storage`
-(`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none.
+(`gigabytes`) and `network`. Each figure is `{used, reserved, limit}`, with a negative `limit` for none. `reserved`
+(from v0.17.0, 0 before) is the room between the workers and the maximum of clusters that autoscale: the quota check
+counts it as in use.
 `network.floatingIps` is the count the quota check itself uses (the project's public address allocations, not the
 `FLOATING_IP` rows, which the metering derives from them a sample later), and `network.addresses` lists those
 addresses, so the list is always as long as `used`: each has `ip`, `networkId`, `since`, a `kind` and what holds
@@ -1106,8 +1114,38 @@ From v0.17.0 a cluster create and `SET_NODE_GROUPS` count what the sibling clust
 Proxmox provider have asked for and no worker row holds yet (#1043): both read the sibling clusters' live values,
 take the provider's place lock before their check and hold it until their values are written, so the next request
 reads what the previous one asked for. While another change of a cluster of the provider holds that lock, the request
-waits up to 30 s and then answers `409 Another cluster change is being placed on this provider. Try again in a
-moment.` Other writes under the same limits, and `quota-usage`, do not count this gap.
+waits up to 30 s and then answers `409 Another change is being placed on this provider. Try again in a
+moment.` Other writes under the same limits, and `quota-usage`, do not count this gap; the room an autoscaled cluster
+may still grow into they do count, see below.
+From v0.17.0 a node group autoscales with `{"name", "flavorId", "autoscale": true, "min": 1, "max": 5}`, at create and
+in `SET_NODE_GROUPS`; `count` is then ignored, and `min` and `max` are ignored without `autoscale: true`. A group sent
+without it gets the fixed size `count`. The row's `node_groups[]` answers `autoscale`, `min` and `max` for such a
+group, `count` is its minimum, and `replicas` and `ready_replicas` are the live size: send `replicas` as `count` to
+switch autoscaling off without removing a node. Every check of the group (15 workers per cluster, quota) counts it at
+`max`, and the room between its workers and `max` counts as used for the project's other writes (servers, resizes,
+volumes, images, restores, snapshots, block volumes of clusters) and is `reserved` in `quota-usage`. A `max` lowered
+below the live size removes no node, so both checks count the nodes that still run above it, and the row names that
+number as `most` until they are gone. The room for `max` is also held on the hosts, against every other server and
+cluster: a create or an edit whose `max` does not fit is refused, and so is a server that would need the held room
+(`409 No capacity available for this flavor ...`). Answers
+([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)):
+
+| HTTP | Text |
+|---|---|
+| 400 | `node group "x": min must be 1 or more` |
+| 400 | `node group "x": max must be min or more` |
+| 400 | `node group "x": autoscaling is not available on this provider` (its workers run on one shared placement) |
+| 400 | `A cluster holds at most 15 workers, with each autoscaled group counted at its maximum` |
+| 400 | `A cluster holds at most 15 workers, and this change would make it up to 29: a lower maximum removes no node at once. Wait until the nodes above it have left, or ask for fewer.` |
+| 409 | `Autoscaling needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on.` |
+| 409 | `Autoscaling needs a newer platform version than this provider offers. Contact the operator.` |
+| 409 | `Node group "x": only 1 of 3 new workers fit for its maximum of 5 (flavor f: 2 vCPU, 4096 MB, 30 GiB disk). The room for the maximum is held from the start. Lower the maximum, choose a smaller flavor, or contact the operator.` |
+| 409 | `Node group "x": this version's image is not on the Proxmox nodes of 10 of its workers. Moving them needs 10 free worker addresses and the cluster has 6. Every group counts at its maximum, and so do the nodes the workers leave. Reduce the groups and their maxima first, wait until a move that is under way has ended, or ask the operator to put the image on those nodes.` (`UPGRADE` too) |
+| 409 | `A node group of this cluster autoscales, which needs platform version 0.2.0 or later. Give the group a fixed size first.` (`APPLY_PLATFORM_UPDATE`, where the operator went back to an older chart) |
+| 503 | `proxmox cluster unavailable` (`max` is raised and the free room cannot be read) |
+| 409 | `Another change is being placed on this provider. Try again in a moment.` (a cluster create or edit, a server create or `ENABLE_PROTECTION`: one placement at a time on a Proxmox provider, and this one waited 30 s) |
+| 503 | `Free capacity cannot be checked right now. Try again in a moment.` (a server create on a site where a node group was ever set to autoscale, while the management cluster does not answer) |
+
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
@@ -1548,7 +1586,8 @@ are several, `errors.details.problems`.
   `bridge` only, and only with a BOM whose cluster chart is 0.1.14 or newer), `seed {mode, pool, node, address,
   cores, memoryMiB, diskGiB, sshKeys[], apiSources[]}`, one cluster `{name,
   roles, endpoint, nodeRange, metallbRange, controlPlane, nodeGroups[]}` with
-  exactly the groups `system`, `kamaji` and `dbaas`, `nodeImage {mode,
+  exactly the groups `system`, `kamaji` and `dbaas` (each `{name, nodes[], count, cores, memoryMiB, diskGiB,
+  autoscale}`), `nodeImage {mode,
   templates}`, and from v0.9.0 the optional `tenants {attach}`: who gets the two providers, `all` (the projects that
   exist and every new one), `new` (new projects only) or `none`. A spec without it means `none`, as before v0.9.0,
   and stays valid. Stage 10 of a run applies a choice once, when it differs from `status.tenantsAttach` (the one
@@ -1557,6 +1596,19 @@ are several, `errors.details.problems`.
   A create or a PUT whose spec says `all` also needs `admin:project:update` (`403` otherwise), as the bulk attach
   does. `status.kubernetesOffered` lists the Kubernetes versions that were offered on the Kubernetes provider: a run
   offers a version once.
+  From v0.17.0 `autoscale {enabled, min, max}` on a node group, on `spec.sandbox` and on `spec.sandbox.system` lets the
+  group run between two numbers of machines ([managed-services.md](managed-services.md#node-autoscaling)). `count` is
+  not read while `enabled` is true. A PUT that leaves the object out keeps the stored one; off is `{"enabled": false}`.
+  `min` is at least the number of the group's `nodes`, and the address ranges must hold every group at `max` with one
+  spare per group and node. It needs cluster chart 0.2.0 or newer in the installation's BOM. Each is a `400
+  invalid_installation` otherwise. A run records what it built: `status.clusters[].autoscale` and
+  `status.sandbox.autoscale` (separate sandbox cluster) map a group to `{min, max, nodes, memoryMiB, cores, ready}` (a group switched off
+  again stays, with its count as both; `nodes` are the nodes the two were split over, comma-separated; `ready`, on `kamaji` only: every hosted control plane states the memory it needs, so
+  the group may shrink), and `autoscaler: true` beside each once the cluster has had such a group. A plan has one row
+  `autoscale/<group>` per change, with `blocking` when the site does not allow it (more machines run on a node than its
+  share of the new maximum, customer clusters on an older chart, a `kamaji` group too small for its control planes).
+  `status.tenantsBaselineAt` is when an upgrade noted the tenants that were down before it: one made later does not
+  hold it.
   The optional `access {argocd {address, sources[]}}` gives the platform cluster's ArgoCD (never the seed's) an
   address: `address` is one IPv4 inside the cluster's `metallbRange`, `sources` 1 to 16 IPv4 CIDRs, none `/0`; both or
   neither (`400 invalid_installation` names the field). It is not a fixed field: a PUT may set, change or leave it
@@ -1587,7 +1639,7 @@ are several, `errors.details.problems`.
   names another domain. On an installed platform a PUT without the block keeps the stored one. `nodeRange` is one aligned IPv4 CIDR inside the
   platform network, apart from every other range, `cidrPool`, the blocked, management and public networks. Once a run
   built sandboxes (`status.sandbox {placement, nodeRange, proxyAddress, count, nodes, systemCount, systemNodes, chartVersion, certificate,
-  builtAt}`), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
+  builtAt}`; the two counts are the maximum of a group that autoscales), `placement` changes only to `off` and `nodeRange` and `proxyAddress` not at all (`409 fixed_fields`).
   `placement: off` (or an emptied placement) on a platform with built sandboxes is refused while the sandbox provider
   a run registered (`status.providers.sandbox`) is not DISABLED: `409 sandbox_provider_live`, problems
   `["spec.sandbox.placement"]`.
@@ -1613,9 +1665,12 @@ are several, `errors.details.problems`.
   `status.providers.sandbox` and the attach choice applied to it in `status.sandboxAttach`; it writes on the
   installation's Proxmox provider `config.network.sandboxCidrs` (`[nodeRange]`), `config.sandbox` (`pool`, `nodes`,
   `dns`, `unsecuredMinAgeMinutes`, and for the platform network `platformInstallationId`, `mode`, `bridge`, `vlan`,
-  `deny`; `shared`: `peers`, `kubeletSources`; `separate`: `loadBalancers`, `proxy`) and `secret.sandboxKubeconfig`,
+  `deny`; `maxMachines` while the sandbox group autoscales; `shared`: `peers`, `kubeletSources`; `separate`:
+  `loadBalancers`, `proxy`) and `secret.sandboxKubeconfig`,
   and takes them away when sandboxes are switched off or the platform is removed
-  ([managed-services.md](managed-services.md#the-sandbox-provider)). A sandbox provider with
+  ([managed-services.md](managed-services.md#the-sandbox-provider)). A run of a platform with a group that autoscales also
+  writes `config.reservedPlatformMemory` there (Proxmox node → MiB, what the groups may add above their minimum): the
+  portal keeps that memory free when it places servers, clusters and failover copies. A sandbox provider with
   `config.platformInstallationId` is refused a status other than DISABLED while the job scheduler is off (`409`), on
   top of its release gates; `config.sandbox.mode: shared` on a sandbox provider tells the portal that its identity
   holds namespaced rights only where it bound them.
@@ -1991,14 +2046,16 @@ are several, `errors.details.problems`.
     younger than 24 hours (vzdump <id> makes one), then confirm it (seedBackupTaken).` This one line leaves `allowed` and `confirm` as they are: the run answers it with `seedBackupTaken`.
 
 - `GET /installations/{id}?live=1`: the installation with `live`
-  (`phase`, `components[] {name, cluster, sync, health}`, `error`, `code`),
+  (`phase`, `components[] {name, cluster, sync, health}`, `groups`, `error`, `code`),
   read from the seed's ArgoCD for this request and never stored. `live.phase`
   is `degraded` when the stored phase is `ready` and the seed does not answer,
   lists no Application, or one is not Synced and Healthy. When the seed could
   not be read, `live.code` is `seed_api_unreachable` and `live.error` says
   whether its API does not answer or refuses the stored credential, with the
   seed's address, VMID and node. The stored phase stays `ready`: a seed that
-  went down shows only here.
+  went down shows only here. `live.groups` (from v0.17.0) is how many machines
+  each node group has now, by group, on a platform with an autoscaler; it is
+  absent on any other and when it could not be read.
 - `POST /installations/{id}/runs` `{kind: apply|remove, confirm, targetBom, seedBackupTaken, part, rotateFunctionWakeToken, deleteData}`: `202 {runId}`. A run
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
   written in one transaction; `409 run_active` while another run of the
@@ -2168,7 +2225,9 @@ and `done`; a remove runs `remove-cluster`, `remove-seed` and
 run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
-`config.cluster.pveApiUrl`, `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
+`config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
+control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
+`config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider), `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,
 `config.database.engines.postgresql.replicas` (`[1]` when the dbaas group
 spans fewer than three PVE nodes), the kubeconfig, the object store's
 `secret.adminAccessKey` and `secret.adminSecretKey` and the database row's

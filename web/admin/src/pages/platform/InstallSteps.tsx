@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
@@ -19,8 +20,8 @@ import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
 import {
-  CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, specToForm, validate,
-  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, sizeVaries, specToForm, switchAutoscale, validate,
+  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
 import { ManagedS3Settings } from "./ManagedS3Settings"
@@ -104,6 +105,40 @@ function NodePicker({ id, group, nodes, value, onChange, problems, disabled }: {
   )
 }
 
+// How many machines a group has and their size: a count, or with Autoscale a minimum and a maximum. offered: the release
+// has the autoscaler; without it a switch that is on can only be turned off.
+type AutoscaleSite = { offered: boolean; installation?: Installation; live?: Installation["live"] }
+function GroupMachines({ id, group, value, onChange, problems, disabled, site }: {
+  id: string; group: string; value: GroupForm; onChange: (next: Partial<GroupForm>) => void; problems: Problem[]; disabled?: boolean; site: AutoscaleSite
+}) {
+  const on = value.autoscale
+  const running = site.live?.groups?.[group]
+  const field = (k: "count" | "min" | "max", label: string, name: string) => (
+    <Field id={`${id}-${k}`} label={label} aria-label={`Group ${group}: ${name}`} inputMode="numeric" value={value[k]} onChange={(e) => onChange({ [k]: e.target.value })} disabled={disabled} problems={problems} />
+  )
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <Switch id={`${id}-autoscale`} className="mt-0.5" checked={on} disabled={disabled || (!site.offered && !on)} aria-label={`Group ${group}: autoscale`} aria-describedby={`${id}-autoscale-hint`}
+          onCheckedChange={(v) => onChange(switchAutoscale(value, v, group, site.installation, site.live))} />
+        <div className="grid gap-1">
+          <Label htmlFor={`${id}-autoscale`}>Autoscale</Label>
+          <p id={`${id}-autoscale-hint`} className="text-xs text-muted-foreground">
+            {on ? `Machines are added when pods do not fit and removed when they are not needed. The minimum is at least one machine per chosen node; addresses and memory are checked at the maximum, and the memory is held for the group. ${AUTOSCALE_HINT[group] ?? ""}`
+              : sizeVaries(group, site.installation)
+                ? `${running === undefined ? "How many machines run now was not read: enter the count yourself." : `${running} run now.`} Machines above the count are drained and removed; Cluster API chooses them, whatever runs there.${group === "sandbox" ? " A running sandbox on a removed machine is lost." : ""}`
+                : site.offered ? "Off: the group keeps the count below." : "Needs a release whose cluster chart is 0.2.0 or newer."}
+          </p>
+        </div>
+      </div>
+      <div className={cn("grid gap-3", on ? "sm:grid-cols-[8rem_8rem_1fr]" : "sm:grid-cols-[8rem_1fr]")}>
+        {on ? <>{field("min", "Minimum", "minimum")}{field("max", "Maximum", "maximum")}</> : field("count", "Machines", "machines")}
+        <Sizes id={id} what={`Group ${group}`} value={value} onChange={onChange} problems={problems} disabled={disabled} />
+      </div>
+    </>
+  )
+}
+
 // The nodes of the provider with their memory in MiB, as the connection test reads it: free is what Proxmox reports as
 // not in use now (0 and 0 for a node that did not report it).
 function useSiteNodes(serviceId: string): SiteNode[] {
@@ -175,10 +210,10 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, installationId, certificate }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, installationId, certificate, autoscale }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
   built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean
-  installationId?: string; certificate?: OperatorCertificate
+  installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -203,10 +238,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
           <span className="text-muted-foreground">{key === "machines" ? "runs the sandboxes, and nothing else" : "runs sandbox-proxy and the sandbox controller, never on a machine that runs a sandbox"}</span>
         </p>
         <NodePicker id={`${id}-nodes`} group={group} nodes={nodes} value={g.nodes} onChange={(v) => setGroup({ nodes: v })} problems={problems} disabled={!canManage} />
-        <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
-          <Field id={`${id}-count`} label="Machines" aria-label={`Group ${group}: machines`} inputMode="numeric" value={g.count} onChange={(e) => setGroup({ count: e.target.value })} disabled={!canManage} problems={problems} />
-          <Sizes id={id} what={`Group ${group}`} value={g} onChange={(m) => setGroup(m)} problems={problems} disabled={!canManage} />
-        </div>
+        <GroupMachines id={id} group={group} value={g} onChange={setGroup} problems={problems} disabled={!canManage} site={autoscale} />
         {key === "machines" && sandboxRoom(g.cores) ? <p className="text-xs text-muted-foreground">{sandboxRoom(g.cores)}</p> : null}
       </div>
     )
@@ -336,8 +368,9 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
 // The page mounts this form anew (by key) when the stored settings changed, so it always starts from what is stored.
 // locked: a run that ended without being settled still holds the installation, and the API refuses a save until then.
 // conflict: the last Save was refused because someone else had saved first; the page keeps that across the remount.
-export function SettingsStep({ installation, serviceId, canManage, locked, conflict, onConflict, onDirty }: {
-  installation?: Installation; serviceId: string; canManage: boolean; locked: boolean
+// live: what the seed answers now, for the count of a group whose autoscaling is switched off.
+export function SettingsStep({ installation, live, serviceId, canManage, locked, conflict, onConflict, onDirty }: {
+  installation?: Installation; live?: Installation["live"]; serviceId: string; canManage: boolean; locked: boolean
   conflict: boolean; onConflict: (conflict: boolean) => void; onDirty: (dirty: boolean) => void
 }) {
   const qc = useQueryClient()
@@ -396,6 +429,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
   const bomSha = installation?.status.bom?.sha256 ?? ""
   const bom = useQuery({ queryKey: ["platform-bom", bomSha], queryFn: () => apiFetch<BOM>(`/admin/platform/bom${bomSha ? `?sha256=${bomSha}` : ""}`), retry: false, staleTime: 300_000 })
   const three = bomBuildsThree(bom.data)
+  const autoscale: AutoscaleSite = { offered: bomAutoscales(bom.data), installation, live }
   // The API stores an enabled pair whatever BOM the platform is on, and one saved too early stops every apply.
   const s3TooEarly = !installed || bomOffersStore(bom.data) ? undefined
     : bom.data ? `The platform runs release ${bom.data.release}, which has no object storage. Upgrade the platform in step 4 first, then enable the stores here and apply.`
@@ -508,10 +542,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
           <div key={g} className="grid gap-3 border p-3" role="group" aria-label={`Group ${g}`}>
             <p className="text-sm"><span className="font-mono font-medium">{g}</span> <span className="text-muted-foreground">runs {GROUP_USE[g]}</span></p>
             <NodePicker id={`${g}-nodes`} group={g} nodes={nodes} value={gf.nodes} onChange={(v) => setGroup({ nodes: v })} problems={problems} disabled={!canManage} />
-            <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
-              <Field id={`${g}-count`} label="Machines" aria-label={`Group ${g}: machines`} inputMode="numeric" value={gf.count} onChange={(e) => setGroup({ count: e.target.value })} disabled={!canManage} problems={problems} />
-              <Sizes id={g} what={`Group ${g}`} value={gf} onChange={(m) => setGroup(m)} problems={problems} disabled={!canManage} />
-            </div>
+            <GroupMachines id={g} group={g} value={gf} onChange={setGroup} problems={problems} disabled={!canManage} site={autoscale} />
           </div>
         )
       })}
@@ -553,7 +584,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
         <Field id="endpoint" label="API address" value={form.endpoint} onChange={set("endpoint")} disabled={fixed} problems={problems} placeholder="10.90.0.10"
           hint="A free address the platform cluster's API answers on." />
         <Field id="nodeRange" label="Node range" value={form.nodeRange} onChange={set("nodeRange")} disabled={!canManage} problems={problems} placeholder="10.90.0.20-10.90.0.60"
-          hint="Addresses for the machines, with one spare per group and node for updates." />
+          hint="Addresses for the machines, with one spare per group and node for updates. An autoscaled group counts at its maximum." />
         <Field id="metallbRange" label="Load balancer range" value={form.metallbRange} onChange={set("metallbRange")} disabled={!canManage} problems={problems} placeholder="10.90.0.100-10.90.0.150"
           hint="Addresses tenants reach their Kubernetes APIs and databases on." />
         <Field id="pveApiUrl" label="Proxmox API URL" value={form.pveApiUrl} onChange={set("pveApiUrl")} disabled={!canManage} problems={problems} placeholder="https://10.90.0.2:8006"
@@ -607,7 +638,7 @@ export function SettingsStep({ installation, serviceId, canManage, locked, confl
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
           built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
-          installationId={installation?.id} certificate={installation?.certificates?.sandbox} />
+          installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
       ) : null}
 
       <H3>Storage</H3>
@@ -1139,7 +1170,8 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
   const bom = useQuery({ queryKey: ["platform-bom", target], queryFn: () => apiFetch<BOM>(`/admin/platform/bom${target ? `?sha256=${target}` : ""}`), enabled: !plan.isPending, retry: false, staleTime: 300_000 })
   const s = installation.spec
   const c = s.clusters[0]
-  const workers = c.nodeGroups.reduce((n, g) => n + g.count, 0)
+  const sum = (k: "min" | "max") => c.nodeGroups.reduce((n, g) => n + ((g.autoscale?.enabled && g.autoscale[k]) || g.count), 0)
+  const [workers, most] = [sum("min"), sum("max")]
   const controlPlanes = c.controlPlane.replicas ?? 1
   // Cores and memory per Proxmox node: the seed, the control plane machines, and each group's machines spread over
   // its nodes; and the same with the spare machines of a rolling update.
@@ -1179,7 +1211,7 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
         <h3 className="font-semibold">What is created</h3>
         <ul className="list-disc pl-5">
           <li>1 seed VM on {s.seed.node}, in the pool <code>{s.seed.pool || "proxcloud-seed"}</code>;</li>
-          <li>{controlPlanes === 1 ? "1 control plane machine" : `${controlPlanes} control plane machines on ${c.controlPlane.node}`} and {workers} worker machines in the pool <code>proxcloud-system</code>;</li>
+          <li>{controlPlanes === 1 ? "1 control plane machine" : `${controlPlanes} control plane machines on ${c.controlPlane.node}`} and {workers} worker machines{most > workers ? `, up to ${most} with autoscaling,` : ""} in the pool <code>proxcloud-system</code>;</li>
           <li>the providers “{installation.name} Kubernetes” and “{installation.name} Databases”, held back from new projects until you attach them.</li>
         </ul>
       </div>
@@ -1191,11 +1223,12 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
             const read = !!at && at.maxMiB > 0
             return (
               <li key={node}>
-                <span className="font-mono">{node}</span>: {l.cores} cores and {gib(l.run)} of memory; {gib(l.need)} with the one more machine an update of the control plane makes, {gib(l.spare)} with one more of each group as well.{" "}
+                <span className="font-mono">{node}</span>: {l.cores} cores and {gib(l.run)} of memory; {gib(l.need)} with the one more machine an update of the control plane makes, {gib(l.spare)} with one more of each group as well{l.max > l.need ? `, ${gib(l.max)} with every autoscaled group at its maximum` : ""}.{" "}
                 {!read ? "The node's memory was not read." : installed ? `The node has ${gib(at.maxMiB)}, ${gib(at.freeMiB)} of it free now, with this platform's machines running.`
                   : `The node has ${gib(at.freeMiB)} free of ${gib(at.maxMiB)}.`}
                 {read && !installed && l.need > at.freeMiB ? <span className="font-medium text-destructive"> That is not enough.</span>
                   : read && !installed && l.spare > at.freeMiB ? " That holds the install; a later change that replaces a group's machines needs the larger figure." : null}
+                {read && !installed && l.need <= at.freeMiB && l.max > at.freeMiB ? " The minimum fits and the maximum does not: the check refuses that. Lower the maximum or make room." : null}
               </li>
             )
           })}
@@ -1203,7 +1236,8 @@ export function ReviewStep({ installation, plan, storageReason, canManage, dirty
         <p className="text-muted-foreground">
           Free is what Proxmox reports as not in use now. The Check's row <span className="font-mono">capacity</span> decides: it counts the configured memory of every VM
           and container on the node, running or not, as the machines are counted when they are cloned. A rolling update makes one spare machine for the control plane and one for
-          each group on each of its nodes before it removes the old ones. The row fails without room for the control plane's, and warns without room for the groups'.
+          each group on each of its nodes before it removes the old ones. The row fails without room for the control plane's or for a new maximum of a group that
+          autoscales, and warns without room for the groups' spare machines.
         </p>
       </div>
       {!installed ? (

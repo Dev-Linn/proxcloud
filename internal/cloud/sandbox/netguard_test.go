@@ -24,6 +24,9 @@ func TestNetworkGuardGateClusterWideOrPerNode(t *testing.T) {
 	node := func(name, group string) map[string]any {
 		return map[string]any{"metadata": map[string]any{"name": name, "labels": map[string]any{"proxcloud.io/node-group": group}}}
 	}
+	// A machine the autoscaler has just added: fenced off, and its guard not running yet.
+	fenced := node("s2", "sandbox")
+	fenced["spec"] = map[string]any{"taints": []any{map[string]any{"key": taintUnsecured, "effect": "NoSchedule"}}}
 	heartbeat := func(n string) map[string]any {
 		return map[string]any{"data": map[string]any{"node": n, "at": time.Now().UTC().Format(time.RFC3339), "version": "1"}}
 	}
@@ -42,6 +45,8 @@ func TestNetworkGuardGateClusterWideOrPerNode(t *testing.T) {
 		{"per-node without write-cni-conf-when-ready", platformCM, cnc(map[string]any{"custom-cni-conf": "true"}), false, []map[string]any{node("s1", "sandbox")}, "still owns the CNI config on node s1"},
 		{"per-node, a schedulable node it does not select", platformCM, cnc(map[string]any{"custom-cni-conf": "true", "write-cni-conf-when-ready": ""}), false, []map[string]any{node("s1", "sandbox"), node("p1", "system")}, "still owns the CNI config on node p1"},
 		{"config right, heartbeat missing", map[string]any{"custom-cni-conf": "true"}, nil, false, []map[string]any{node("s1", "sandbox"), node("s2", "sandbox")}, "guard missing/stale"},
+		{"a new machine still fenced off is not asked", map[string]any{"custom-cni-conf": "true"}, nil, false, []map[string]any{node("s1", "sandbox"), fenced}, ""},
+		{"with no other machine there is no guarded one", map[string]any{"custom-cni-conf": "true"}, nil, false, []map[string]any{fenced}, "no network-guarded sandbox nodes"},
 	} {
 		f := newFake()
 		f.core["configmaps/kube-system/cilium-config"] = map[string]any{"data": c.cm}

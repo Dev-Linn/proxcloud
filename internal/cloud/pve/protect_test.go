@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -122,6 +123,65 @@ func TestReserveMemLeavesRoomForFailover(t *testing.T) {
 	req.ReserveMem = map[string]int64{"a": 7 << 30, "b": 7 << 30}
 	if _, err := PickNode(nodes, nil, req); err == nil {
 		t.Fatal("placed a VM into memory reserved for failover")
+	}
+}
+
+// A failover target must have the memory next to what clusters hold there for nodes that do not run yet.
+func TestProtectionTargetIsNotInHeldRoom(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var v any
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/nodes"):
+			v = []Node{{Node: "a", Status: "online", MaxCPU: 8, MaxMem: 16 << 30}, {Node: "b", Status: "online", MaxCPU: 8, MaxMem: 16 << 30}, {Node: "c", Status: "online", MaxCPU: 8, MaxMem: 12 << 30}}
+		case r.URL.Query().Get("type") == "storage":
+			v = []map[string]any{{"type": "storage", "storage": "zfs", "node": "b", "status": "available", "maxdisk": 100 << 30}, {"type": "storage", "storage": "zfs", "node": "c", "status": "available", "maxdisk": 100 << 30}}
+		default:
+			v = []any{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": v})
+	}))
+	defer srv.Close()
+	svc, err := NewService(Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick := func() (string, error) {
+		return svc.PickProtectionTarget(context.Background(), &ClusterResource{VMID: 7, Node: "a", MaxCPU: 1, MaxMem: 6 << 30}, map[string]bool{"zfs": true}, 1<<30, 10, 4)
+	}
+	if got, err := pick(); got != "b" {
+		t.Fatalf("nothing held: %q, %v; want b, the emptier", got, err)
+	}
+	held := []ClusterResource{{Type: "qemu", Node: "b", MaxMem: 12 << 30}}
+	var failed error
+	svc.PendingVMs = func(context.Context) (func([]ClusterResource) []ClusterResource, error) {
+		return func([]ClusterResource) []ClusterResource { return held }, failed
+	}
+	if got, err := pick(); got != "c" {
+		t.Errorf("12 of 16 GiB of b held: %q, %v; want c", got, err)
+	}
+	held = append(held, ClusterResource{Type: "qemu", Node: "c", MaxMem: 8 << 30})
+	if got, err := pick(); err == nil {
+		t.Errorf("both nodes held: %q, want a refusal", got)
+	}
+	failed = errors.New("away")
+	if got, err := pick(); !errors.Is(err, failed) {
+		t.Errorf("what is held cannot be read: %q, %v", got, err)
+	}
+}
+
+// The memory a node keeps free is its failovers' and what the platform's own groups may still grow into, together.
+func TestReserveMemHoldsThePlatformsGrowth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []ReplicationJob{{ID: "7-0", Guest: 7, Target: "b"}}})
+	}))
+	defer srv.Close()
+	svc, err := NewService(Config{APIURL: srv.URL, TokenID: "t", Secret: "s", ReservedPlatformMemory: map[string]int64{"a": 4096, "b": 1024}}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.ReserveMem(context.Background(), []ClusterResource{{Type: "qemu", VMID: 7, Node: "a", MaxMem: 2 << 30}})
+	if err != nil || len(got) != 2 || got["a"] != 4<<30 || got["b"] != 3<<30 {
+		t.Fatalf("reserve %v, %v; want 4 GiB on a and 2 + 1 GiB on b", got, err)
 	}
 }
 

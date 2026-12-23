@@ -117,6 +117,24 @@ type LBController struct {
 	Default    bool
 }
 
+// AutoscaleChartVersion is the first cluster chart that renders the cluster autoscaler (autoscaler, a node group's
+// autoscale, machineCountMin, machineCountMax and machinePlacementMax) and the hosted control plane's resources
+// (kamajiControlPlane.resources). An older chart ignores the keys: the group would stay at its minimum for good.
+const AutoscaleChartVersion = "0.2.0"
+
+// ChartHasAutoscale reports whether chart version v can scale a node group on its own.
+func ChartHasAutoscale(v string) bool { return chartAtLeast(v, AutoscaleChartVersion) }
+
+// ControlPlaneRequests is the chart's kamajiControlPlane.resources: what the containers of a hosted control plane
+// request. Without requests its pods fit every machine and a group that holds control planes never grows. The memory is
+// the measured use of an idle control plane (0.57 to 0.63 GiB). A new map each time: the caller may write it into values.
+func ControlPlaneRequests() map[string]any {
+	req := func(cpu, memory string) map[string]any {
+		return map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}
+	}
+	return map[string]any{"apiServer": req("100m", "448Mi"), "controllerManager": req("25m", "128Mi"), "scheduler": req("10m", "64Mi")}
+}
+
 // NodeDeletionTimeoutUnset is the value of nodeDeletionTimeoutSeconds that makes the chart render no timeout at all:
 // the objects of the chart before NodeDeletionTimeoutChartVersion.
 const NodeDeletionTimeoutUnset = -1
@@ -293,6 +311,10 @@ type ClusterDefaults struct {
 	// their own (config.cluster.workerFirewall, docs/managed-k8s.md "Worker firewall"). Off by default: not verified
 	// on a lab. An existing cluster is protected by the operator, one at a time. Nothing with Shared.
 	WorkerFirewall bool
+	// ControlPlaneRequests gives every NEW cluster's control plane ControlPlaneRequests
+	// (config.cluster.controlPlaneRequests, written by a platform run whose kamaji group autoscales). Nothing on a chart
+	// below AutoscaleChartVersion.
+	ControlPlaneRequests bool
 	// Shared, when set, puts every cluster's workers on one provider-run placement and credential
 	// instead of the project's pool and vnet with tokens minted per cluster. For a site whose portal
 	// token may not mint tokens. Workers then neither sync nor bill, and tenants share a network.
@@ -434,7 +456,9 @@ type NodeGroup struct {
 	// ImageVariant picks a curated image variant (Defaults.ImageVariants) for this pool — e.g.
 	// "nvidia" for GPU nodes. Sticky across upgrades: the UPGRADE action re-resolves the group
 	// onto the target version's image of the same variant. Empty = the default image.
-	ImageVariant  string            `json:"imageVariant,omitempty"`
+	ImageVariant string `json:"imageVariant,omitempty"`
+	// Count is the size of a fixed group. With Autoscale it is ignored: the group starts at Min and the cluster
+	// autoscaler keeps it between Min and Max.
 	Count         int               `json:"count"`
 	Autoscale     bool              `json:"autoscale"`
 	Min           int               `json:"min,omitempty"`
@@ -448,8 +472,17 @@ type NodeGroup struct {
 	MemoryMiB int      `json:"-"`
 	Tags      []string `json:"-"`
 	// Placement is how many replicas each PVE node runs, decided by the portal from the nodes' free capacity. Never
-	// taken from a request. Empty: the chart splits evenly.
-	Placement map[string]int `json:"-"`
+	// taken from a request. Empty: the chart splits evenly. With Autoscale it places Min, and PlacementMax places Max.
+	Placement    map[string]int `json:"-"`
+	PlacementMax map[string]int `json:"-"`
+}
+
+// Most is the most workers the group can have: Max with Autoscale, else Count. What the limits are checked against.
+func (g NodeGroup) Most() int {
+	if g.Autoscale {
+		return g.Max
+	}
+	return g.Count
 }
 
 // ValidateCreate is Validate for a cluster about to be made: a provider that offers no version has no node image for
@@ -516,12 +549,14 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		if ng.ImageVariant != "" && len(d.Versions) > 0 && d.ImageFor(s.Version, ng.ImageVariant) == "" {
 			return fmt.Errorf("cluster: node group %q: image variant %q is not offered for version %s", ng.Name, ng.ImageVariant, s.Version)
 		}
-		// ponytail: no cluster-autoscaler on Proxmox yet. The chart has one machine pool per PVE node,
-		// so an autoscale group needs per-pool min/max. Fixed sizes until someone asks.
-		if ng.Autoscale {
-			return fmt.Errorf("cluster: node group %q: autoscaling is not available on this platform", ng.Name)
-		}
-		if ng.Count < 1 {
+		switch {
+		case ng.Autoscale && d.Shared != nil:
+			return fmt.Errorf("node group %q: autoscaling is not available on this provider", ng.Name)
+		case ng.Autoscale && ng.Min < 1:
+			return fmt.Errorf("node group %q: min must be 1 or more", ng.Name)
+		case ng.Autoscale && ng.Max < ng.Min:
+			return fmt.Errorf("node group %q: max must be min or more", ng.Name)
+		case !ng.Autoscale && ng.Count < 1:
 			return fmt.Errorf("cluster: node group %q: count must be >= 1", ng.Name)
 		}
 		// Every node gets an explicitly sized root disk (the images are bigger than most

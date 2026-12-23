@@ -391,6 +391,13 @@ func TestValidate(t *testing.T) {
 			b.TenantCharts.Kubernetes.Digest = "pending"
 		}, []string{"tenantCharts.kubernetes: digest pending is allowed only in a -dev release"}},
 		{"a release candidate with everything pinned", func(_ *testing.T, b *BOM) { b.Release = "0.9.0-rc.1" }, nil},
+		{"a release whose cluster chart autoscales with the provider build that deletes by number", func(_ *testing.T, b *BOM) {
+			b.Release, b.Images.CAPMOX = "0.9.0", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@"+sha
+		}, []string{"node autoscaling needs build -pc.2 or newer"}},
+		{"the same with a cluster chart before autoscaling", func(t *testing.T, b *BOM) {
+			b.Release, b.Images.CAPMOX = "0.9.0", "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.1@"+sha
+			comp(t, b, "seed", ClusterName).Chart.Version = "0.1.21"
+		}, nil},
 		{"a release with v", func(_ *testing.T, b *BOM) { b.Release = "v0.7.0-dev" }, []string{"no v prefix"}},
 	}
 	for _, tc := range cases {
@@ -400,7 +407,11 @@ func TestValidate(t *testing.T) {
 			// (it has no -dev at a release commit). The first case validates the file as it is.
 			if tc.name != "the embedded BOM" {
 				b.Release = "0.9.0-dev"
-				b.Images.CAPMOX = strings.Replace(b.Images.CAPMOX, "@pending", "@"+sha, 1) // each case states its own pending pins
+				// Each case states its own pending pins, and the build of the provider when it is about it.
+				b.Images.CAPMOX = "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@" + sha
+				for _, c := range []*Chart{&b.TenantCharts.Kubernetes, &b.TenantCharts.Database, &comp(t, b, "seed", ClusterName).Chart} {
+					c.Digest = sha
+				}
 			}
 			tc.mutate(t, b)
 			err := b.Validate()

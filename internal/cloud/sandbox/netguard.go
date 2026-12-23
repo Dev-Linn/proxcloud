@@ -6,18 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/ciliumcni"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
-// CheckNetworkGuard requires, on every schedulable node, that Cilium leaves the CNI config to
+// taintUnsecured is on a sandbox machine until its VM firewall is written (pve.SandboxUnsecuredTaint): no sandbox
+// tolerates it.
+const taintUnsecured = "proxcloud.io/unsecured"
+
+// CheckNetworkGuard requires, on every node a sandbox can be scheduled on, that Cilium leaves the CNI config to
 // netguard (cluster-wide, or by a CiliumNodeConfig selecting the node) and a fresh host-installed
 // chain heartbeat. Old installations fail closed until stage 55 is reapplied. Read-only.
 //
 // On a shared cluster (Config.Shared) the nodes asked are the sandbox machines alone, by the label a
-// kubelet cannot set: the platform's other machines run no sandbox (the fence gate checks the
+// kubelet cannot set. A machine that still carries taintUnsecured is not asked on either cluster: its guard starts
+// while it is fenced off, and one new machine must not stop the provider. The platform's other machines run no sandbox (the fence gate checks the
 // RuntimeClass that keeps sandboxes off them) and keep Cilium's own CNI config.
 func (s *Service) CheckNetworkGuard(ctx context.Context) error {
 	cm, ce := s.api.GetCore(ctx, "configmaps", "kube-system", "cilium-config")
@@ -55,7 +61,9 @@ func (s *Service) CheckNetworkGuard(ctx context.Context) error {
 	}
 	count := 0
 	for _, n := range nodes {
-		if dig(n, "spec", "unschedulable") == true || (s.cfg.Shared && digStr(n, "metadata", "labels", LabelNodeGroup) != NodeGroupSandbox) {
+		taints, _ := dig(n, "spec", "taints").([]any)
+		fenced := slices.ContainsFunc(taints, func(t any) bool { m, _ := t.(map[string]any); return m["key"] == taintUnsecured })
+		if fenced || dig(n, "spec", "unschedulable") == true || (s.cfg.Shared && digStr(n, "metadata", "labels", LabelNodeGroup) != NodeGroupSandbox) {
 			continue
 		}
 		name := digStr(n, "metadata", "name")

@@ -50,7 +50,8 @@ type rollUnit struct {
 	DiskGiB     int
 }
 
-// rollUnits are the units of a cluster in the order a roll takes them; a step n of RollStatus is rollUnits[n-1].
+// rollUnits are the units of a cluster in the order a roll takes them; a step n of RollStatus is rollUnits[n-1]. Of a
+// group that autoscales Machines is its minimum: what runs is RollRead.Machines.
 func rollUnits(c ClusterSpec) []rollUnit {
 	cp := c.ControlPlane
 	out := []rollUnit{{Name: "controlPlane", Node: cp.Node, Owner: ClusterName + "-cp", Machines: cp.Count(), MemoryMiB: cp.MemoryMiB, DiskGiB: cp.DiskGiB}}
@@ -61,12 +62,8 @@ func rollUnits(c ClusterSpec) []rollUnit {
 	for _, key := range rollOrder(nodes) {
 		group, node, _ := strings.Cut(key, "/")
 		g := groups[group]
-		n := g.Count / len(g.Nodes) // as the chart splits machineCount: the first nodes take the remainder
-		if slices.Index(g.Nodes, node) < g.Count%len(g.Nodes) {
-			n++
-		}
 		out = append(out, rollUnit{Name: group + "@" + node, Key: key, Group: group, Node: node, Owner: ClusterName + "-" + group + "-" + node,
-			Machines: n, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
+			Machines: evenShare(g.floor(), len(g.Nodes), slices.Index(g.Nodes, node)), MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
 	}
 	return out
 }
@@ -105,11 +102,19 @@ func k8sStep(from, to string) string {
 
 // rollRows are the rows of a plan that say what a roll does, in its order: the line that there is no way back, one row
 // per unit with what stops serving while it is replaced, then per unit what the run makes and deletes on the Proxmox
-// site. deleteFirst are the units replaced by deleting the machine first; templates the target image's template VMID
-// per node when the site was read; databases the number of one-instance databases on the cluster, -1 when not read.
-func rollRows(in *Installation, from, to *BOM, deleteFirst []string, templates map[string]int, databases int) []PlanChange {
-	c := in.Spec.platformCluster()
-	units := rollUnits(c)
+// site. r is what was read of it (RollRead: the units replaced by deleting the machine first, the target image's template
+// VMID per node, the machines of the groups that autoscale, the number of one-instance databases, -1 when not read).
+func rollRows(in *Installation, from, to *BOM, r RollRead) []PlanChange {
+	deleteFirst, templates, databases := r.DeleteFirst, r.Templates, r.Databases
+	units, kamajiMachines := rollUnits(in.Spec.platformCluster()), 0
+	for i, u := range units {
+		if n, ok := r.Machines[u.Key]; ok {
+			units[i].Machines = n
+		}
+		if u.Group == groupKamaji {
+			kamajiMachines += units[i].Machines
+		}
+	}
 	fromV, toV := from.Kubernetes.Version, to.Kubernetes.Version
 	if fromV == toV { // a rebuilt image of the same version
 		fromV, toV = from.Kubernetes.NodeImage.Tag, to.Kubernetes.NodeImage.Tag
@@ -135,10 +140,10 @@ func rollRows(in *Installation, from, to *BOM, deleteFirst []string, templates m
 		case u.Group == GroupSystem:
 			text = "The platform's operators (ArgoCD, Cluster API for tenants, CloudNativePG, MetalLB, cert-manager) restart on the new machine. A MetalLB " +
 				"address may move to another node (seconds). Tenant API servers, tenant workloads and databases keep running."
-		case u.Group == "kamaji" && c.groupCount("kamaji") == 1:
+		case u.Group == groupKamaji && kamajiMachines == 1:
 			text = "The one kamaji machine is replaced: ALL tenant API servers are away while their pods restart on the new machine, and kamaji-etcd moves " +
 				"with its disk. Tenant workloads keep running; nothing in a tenant cluster can be created or changed meanwhile."
-		case u.Group == "kamaji":
+		case u.Group == groupKamaji:
 			text = "Each tenant API server with a pod on this machine restarts on another one; a tenant control plane with one replica is away while it does. " +
 				"Tenant workloads keep running."
 		case u.Group == "dbaas":
@@ -157,6 +162,9 @@ func rollRows(in *Installation, from, to *BOM, deleteFirst []string, templates m
 		if first && u.Machines > 0 {
 			text += fmt.Sprintf(" Node %s has no room for one more machine of this group, so the old machine is deleted BEFORE the new one exists: everything on it "+
 				"is away for the whole clone and join, and stays away if the new machine fails to join, until a Retry succeeds.", u.Node)
+			if u.Group == groupKamaji && in.autoscaledOnce(groupKamaji) { // with requests they fit no other machine that is full
+				text += " Tenant API servers from this machine may be away until its replacement has joined, not only for a restart."
+			}
 		}
 		if u.Machines > 0 {
 			text += notMeasured
@@ -179,16 +187,6 @@ func rollRows(in *Installation, from, to *BOM, deleteFirst []string, templates m
 				"carry this installation's tag (pc-platform-" + in.ID + ") are deleted: no other VM on the node is touched."})
 	}
 	return append(out, site...)
-}
-
-// groupCount is the machine count of a node group (0 when the cluster has none of that name).
-func (c ClusterSpec) groupCount(name string) int {
-	for _, g := range c.NodeGroups {
-		if g.Name == name {
-			return g.Count
-		}
-	}
-	return 0
 }
 
 // UpgradePart is one of the two operator actions of a move that replaces machines: "seed" (the node image on every
@@ -225,16 +223,16 @@ func (u *Upgrade) setParts(in *Installation, from, to *BOM) {
 	}
 	u.Parts = []UpgradePart{seed, platform}
 	u.Allowed, u.Blocking, u.Confirm = platform.Allowed, platform.Blocking, platform.Confirm
-	var first []string
+	read := RollRead{Databases: -1}
 	if roll != nil {
-		first = roll.DeleteFirst
+		read.DeleteFirst = roll.DeleteFirst
 	}
 	for i, c := range u.Changes { // the cluster chart's row promises that no machine is replaced: not on this move
 		if c.Class == ClassChart && c.Cluster == ClusterSeed && c.Name == ClusterName {
 			u.Changes[i].Impact = "The Application moves to the new chart version with the first step of the roll (rows roll/…)."
 		}
 	}
-	u.setRollRows(rollRows(in, from, to, first, nil, -1))
+	u.setRollRows(rollRows(in, from, to, read))
 }
 
 // setRollRows puts the roll's rows into the plan: the line that there is no way back first of all, the others last.
@@ -273,6 +271,8 @@ type RollRead struct {
 	DeleteFirst []string
 	// Templates is the target node image's template per node, where one was found.
 	Templates map[string]int
+	// Machines is what runs of each unit ("group/node") of a group that autoscales.
+	Machines map[string]int
 	// Databases is the number of databases with one instance on the platform cluster (-1: not read).
 	Databases int
 }
@@ -304,7 +304,7 @@ func (p *Plan) NeedRoll(in *Installation, read func(to BOMRef) RollRead) {
 			continue
 		}
 		r := read(u.To)
-		u.setRollRows(rollRows(in, from.BOM, to.BOM, r.DeleteFirst, r.Templates, r.Databases))
+		u.setRollRows(rollRows(in, from.BOM, to.BOM, r))
 		seed, platform := &u.Parts[0], &u.Parts[1]
 		if slices.ContainsFunc(r.Blocking, func(b string) bool { return strings.HasPrefix(b, CodeNodeImageMissing) }) {
 			seed.Done = false
@@ -410,16 +410,44 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 		if err != nil {
 			bad = append(bad, "the Machines could not be read ("+clip(err.Error())+")")
 		}
-		want := 0
-		for _, u := range rollUnits(in.Spec.platformCluster()) {
-			want += u.Machines
+		groups, moving := in.Spec.platformCluster().NodeGroups, map[string]bool{}
+		live, rerr := platformGroups(ctx, s.Seed)
+		if rerr != nil {
+			bad = append(bad, "the MachineDeployments could not be read ("+clip(rerr.Error())+")")
+		}
+		left := leftBehind(groups, live)
+		if len(left) > 0 {
+			block(CodePlatformUnhealthy, "%s; then read the plan again.", leftBehindText(left))
+		}
+		want, built := in.Spec.platformCluster().ControlPlane.Count(), in.built()
+		out.Machines = map[string]int{}
+		for _, g := range groups {
+			l := live[g.Name]
+			if !scaled(g) || live == nil {
+				want += g.floor()
+				continue
+			}
+			want += l.Replicas
+			for node, n := range l.Nodes {
+				out.Machines[g.Name+"/"+node] = n
+			}
+			// A minimum no run has built is on nothing the autoscaler reads yet: the roll starts at what runs, writes it, and
+			// the autoscaler reaches it when the run has started it again.
+			least := g.floor()
+			if built[g.Name].Min != least {
+				least = min(least, l.Replicas)
+			}
+			if !l.Settled || l.Replicas < least {
+				moving[g.Name] = true
+				block(CodePlatformUnhealthy, "Group %s is being scaled (%d of %d machines ready). Read the plan again when it has settled.", g.Name, l.Ready, max(l.Replicas, least))
+			}
 		}
 		for _, m := range machines {
-			if phase := str(m, "status", "phase"); phase != "Running" {
+			if phase := str(m, "status", "phase"); phase != "Running" && !moving[str(m, "metadata", "labels", nodeGroupLabel)] {
 				bad = append(bad, "Machine "+str(m, "metadata", "name")+" is "+phase)
 			}
 		}
-		if err == nil && len(machines) != want {
+		if err == nil && len(machines) != want && len(moving)+len(left) == 0 {
 			bad = append(bad, fmt.Sprintf("%d Machines exist and the settings name %d", len(machines), want))
 		}
 		apps, err := s.Seed.ListApplications(ctx, argoNamespace, "proxcloud.io/platform-installation="+in.ID)
@@ -505,8 +533,10 @@ func apiAway(err error) error {
 // step's render before anything of it syncs (rolloutGate: only the step's own unit may differ), the Application is
 // applied, ArgoCD's sync of exactly this source is waited for, then the unit: its owner settled at its count with
 // every machine at the target version and Running, and no machine of it left over. Between two units every node must
-// be Ready and every tenant that was healthy before the first step healthy again. A Cancel is honoured between
-// looks; a machine in flight is finished by Cluster API on its own.
+// be Ready and every tenant that was healthy before the first step healthy again. The autoscaler is stopped before the
+// first step (pauseAutoscaler) and runs again as soon as the last unit is done, also on a Retry that finds it so: the
+// waves of stage 9 may need a machine. A Cancel is honoured between looks; a machine in flight is finished by Cluster API
+// on its own.
 func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []StageItem) error {
 	units := rollUnits(x.in.Spec.platformCluster())
 	wl, err := x.workload(ctx, seed)
@@ -515,6 +545,14 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 	}
 	if wl == nil {
 		return permanent(CodeWorkloadUnreachable, "The seed holds no %s/%s: there is no platform cluster whose machines could be replaced.", ClusterName, kubeconfigSecret)
+	}
+	// Also on a Retry, which reads no plan: the settings may have changed since.
+	live, err := platformGroups(ctx, seed)
+	if err != nil {
+		return err
+	}
+	if left := leftBehind(x.in.Spec.platformCluster().NodeGroups, live); len(left) > 0 {
+		return permanent(CodePlatformUnhealthy, "%s, then Retry.", leftBehindText(left))
 	}
 	if rollOf(x.in) == nil {
 		if err := apiAway(x.tenantGate(ctx, wl, true)); err != nil {
@@ -553,7 +591,7 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 			if err != nil {
 				return classify(CodeComponentUnhealthy, err)
 			}
-			if st.Step > len(units)+1 || live == nil || !sameJSON(dig(live, "spec", "source"), dig(a.obj, "spec", "source")) {
+			if st.Step > len(units)+1 || live == nil || !sameJSON(withoutPaused(live), withoutPaused(a.obj)) {
 				return permanent(CodeUnexpectedRollout, "The installation's record says every unit of the platform cluster is replaced (step %d of %d), and Application %s "+
 					"does not carry what this run renders for release %s. Nothing was applied and every machine runs as before. If this run moves to another release than "+
 					"the one the replacement was made for, finish that upgrade first (an apply without a target), then start this one. If the installation's machine "+
@@ -563,6 +601,9 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 			break
 		}
 		u := units[st.Step-1]
+		if err := x.pauseAutoscaler(ctx, seed, wl, a, st.Step); err != nil {
+			return err
+		}
 		if err := x.rollApply(ctx, seed, a, st, u); err != nil {
 			return err
 		}
@@ -602,6 +643,14 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 			return err
 		}
 	}
+	if x.in.autoscaler() {
+		if err := x.check(ctx); err != nil {
+			return err
+		}
+		if err := x.resumeAutoscaler(ctx, seed); err != nil {
+			return err
+		}
+	}
 	// Every unit runs the target: only now does the record say so.
 	in := x.renderInput()
 	if cur := x.in.Status.Clusters[0]; cur.KubernetesVersion != x.bom.Kubernetes.Version || !maps.Equal(cur.Templates, in.Templates) {
@@ -610,6 +659,9 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 		}); err != nil {
 			return err
 		}
+	}
+	if err := x.recordAutoscale(ctx); err != nil {
+		return err
 	}
 	for _, c := range x.bom.Components {
 		if c.Cluster == ClusterSeed && c.Name == ClusterName {
@@ -708,20 +760,7 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, false, "", nil, classify(CodeSeedAPIUnreachable, err)
 	}
-	num := func(path ...string) int {
-		if f, ok := dig(owner, path...).(float64); ok {
-			return int(f)
-		}
-		return -1
-	}
-	want := num("spec", "replicas")
-	settled := owner != nil && want >= 0 && num("metadata", "generation") >= 0 && num("metadata", "generation") == num("status", "observedGeneration")
-	counts := ""
-	for _, f := range []string{"replicas", "upToDateReplicas", "readyReplicas", "availableReplicas"} {
-		n := max(num("status", f), 0) // Cluster API leaves a zero count out
-		settled = settled && n == want
-		counts += fmt.Sprintf(", %d %s", n, strings.TrimSuffix(f, "Replicas"))
-	}
+	want, settled, counts := ownerState(owner)
 	conds := map[string]map[string]any{}
 	cloned := map[string]int{} // ProxmoxMachine -> the template it was cloned from, where CAPMOX names it
 	for _, pm := range infra {

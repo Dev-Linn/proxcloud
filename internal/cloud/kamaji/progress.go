@@ -235,7 +235,7 @@ func mdUnsettled(md map[string]any) bool {
 const progressMachineNames = 5
 
 // groupProgress is one node group's progress entry, nil when the group is settled. states are its non-deleting
-// machines, mds its MachineDeployments, desired its count in the values, appSyncedAt when ArgoCD last finished a sync
+// machines, mds its MachineDeployments, desired its desiredCount, appSyncedAt when ArgoCD last finished a sync
 // (the clock of machines not made yet), provisioning the cluster's machines in Provisioning.
 func groupProgress(states []MachineState, mds []map[string]any, desired int, appSyncedAt time.Time, provisioning int, now time.Time) map[string]any {
 	unsettled := len(states) != desired
@@ -433,7 +433,7 @@ func needsProgress(c map[string]any, mds []map[string]any) bool {
 	for _, raw := range groups {
 		g, _ := raw.(map[string]any)
 		name, _ := g["name"].(string)
-		if have[name] != int(count(g["count"])) {
+		if have[name] != desiredCount(g, mds) {
 			return true
 		}
 	}
@@ -469,7 +469,7 @@ func addProgress(c, app map[string]any, mds []map[string]any, objs progressObjs,
 	for _, raw := range groups {
 		g, _ := raw.(map[string]any)
 		name, _ := g["name"].(string)
-		if p := groupProgress(states[name], byGroup[name], int(count(g["count"])), synced, provisioning, now); p != nil {
+		if p := groupProgress(states[name], byGroup[name], desiredCount(g, mds), synced, provisioning, now); p != nil {
 			g["progress"] = p
 		}
 	}

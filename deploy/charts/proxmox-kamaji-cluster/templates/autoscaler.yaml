@@ -1,0 +1,137 @@
+{{- /*
+The cluster autoscaler of this cluster (from chart 0.2.0): the upstream image, next to the cluster's Cluster API objects.
+It watches the pods and nodes of the cluster through the cluster's own admin kubeconfig and changes the replica count of
+the MachineDeployments (node-groups.yaml) of its namespace with its ServiceAccount.
+
+It is rendered when a group autoscales or autoscaler.enabled is true, and once it was there it should stay
+(autoscaler.enabled): the autoscaler cordons and taints a node before it drains it, and only its own start takes both off
+again when it stopped halfway. The annotation of the pod with the groups that autoscale restarts it when a group is
+switched on or off, for the same reason.
+
+The Role has no delete: machines leave through the replica count, Cluster API drains and deletes them. Without the
+read of proxmoxmachinetemplates the autoscaler waits for that cache for ever at its first look at a group.
+*/ -}}
+{{- if include "pkc.autoscaler" . }}
+{{- $as := .Values.autoscaler }}
+{{- $kubeadm := include "pkc.kubeadm" . }}
+{{- $name := printf "%s-autoscaler" .Release.Name }}
+{{- $labels := dict "app.kubernetes.io/name" "cluster-autoscaler" "proxcloud.io/cluster-id" .Release.Name }}
+{{- $groups := list }}
+{{- range .Values.nodeGroups }}{{- if .autoscale }}{{- $groups = append $groups .name }}{{- end }}{{- end }}
+{{- /* The minor of the cluster picks the image: an autoscaler runs the scheduler code of its own minor. */}}
+{{- $version := splitList "." (.Values.kubernetesVersion | toString | trimPrefix "v") }}
+{{- $minor := printf "%s.%s" (index $version 0) (index $version 1) }}
+{{- $image := get ($as.images | default dict) $minor | default (printf "registry.k8s.io/autoscaling/cluster-autoscaler:v%s.0" $minor) }}
+{{- $args := list "--cloud-provider=clusterapi" "--kubeconfig=/etc/workload/kubeconfig" "--clusterapi-cloud-config-authoritative" (printf "--node-group-auto-discovery=clusterapi:namespace=%s,clusterName=%s" .Release.Namespace .Release.Name) }}
+{{- $extra := deepCopy ($as.extraArgs | default dict) }}
+{{- /* A machine without a Node must be the autoscaler's to give up before it is the health check's to replace. */}}
+{{- $startup := int (.Values.machineHealthCheck | default dict).nodeStartupTimeoutSeconds }}
+{{- with get $extra "max-node-provision-time" | toString }}
+{{- if not (regexMatch "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$" .) }}
+{{- fail (printf "autoscaler.extraArgs.max-node-provision-time %q: hours, minutes and seconds as in 1h5m30s" .) }}
+{{- end }}
+{{- $seconds := int (add (mul (int (trimSuffix "h" (regexFind "[0-9]+h" .))) 3600) (mul (int (trimSuffix "m" (regexFind "[0-9]+m" .))) 60) (int (trimSuffix "s" (regexFind "[0-9]+s" .)))) }}
+{{- $limit := int (max (sub $startup 300) 300) }}
+{{- if and (gt $startup 0) (gt $seconds $limit) }}{{- $_ := set $extra "max-node-provision-time" (printf "%ds" $limit) }}{{- end }}
+{{- end }}
+{{- range $k := keys $extra | sortAlpha }}{{- $args = append $args (printf "--%s=%v" $k (get $extra $k)) }}{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{ toJson $labels }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels: {{ toJson $labels }}
+rules:
+  - apiGroups: [cluster.x-k8s.io]
+    resources: [machinedeployments, machinesets, machines, machinepools]
+    verbs: [get, list, watch, update]
+  - apiGroups: [cluster.x-k8s.io]
+    resources: [machinedeployments/scale]
+    verbs: [get, patch, update]
+  - apiGroups: [infrastructure.cluster.x-k8s.io]
+    resources: [proxmoxmachinetemplates]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels: {{ toJson $labels }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{ toJson $labels }}
+spec:
+  # 0 while something else moves the cluster's machines (an upgrade, a suspended project): it neither adds nor removes.
+  replicas: {{ ternary 0 1 (eq (toString $as.paused) "true") }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{ toJson $labels }}
+  template:
+    metadata:
+      labels: {{ toJson $labels }}
+      annotations:
+        proxcloud.io/autoscaled-groups: {{ join "," ($groups | sortAlpha) | quote }}
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: cluster-autoscaler
+          image: {{ $image | quote }}
+          command: ["/cluster-autoscaler"]
+          args:
+            {{- range $args }}
+            - {{ . | quote }}
+            {{- end }}
+          ports: [{name: http, containerPort: 8085}]
+          livenessProbe: {httpGet: {path: /health-check, port: 8085}}
+          readinessProbe: {httpGet: {path: /health-check, port: 8085}}
+          resources: {{ toJson $as.resources }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: workload, mountPath: /etc/workload, readOnly: true}
+      volumes:
+        - name: workload
+          secret:
+            {{- if $kubeadm }}
+            secretName: {{ .Release.Name }}-kubeconfig
+            items: [{key: value, path: kubeconfig}]
+            {{- else }}
+            # The control plane's in-cluster address; admin.conf names the LoadBalancer, which the API allowlist guards.
+            secretName: {{ .Release.Name }}-kamaji-cp-admin-kubeconfig
+            items: [{key: admin.svc, path: kubeconfig}]
+            {{- end }}
+{{- if and (not $kubeadm) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+---
+# It reads objects the tenant writes, on the cluster that also holds kamaji-etcd: it reaches DNS, the control planes of
+# its namespace and this cluster's API server, and nothing calls it but the kubelet's probes. A CiliumNetworkPolicy
+# because the API server is a host, which no address of a NetworkPolicy names.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{ toJson $labels }}
+spec:
+  endpointSelector:
+    matchLabels: {{ toJson $labels }}
+  ingress: [{}]
+  egress:
+    - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
+      toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+    - toEndpoints: [{}]
+      toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+    - toEntities: [kube-apiserver]
+      toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- end }}

@@ -3,12 +3,14 @@ package project
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -250,7 +252,7 @@ func TestKamajiFreeMemReadsNodeUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
-	p := h.kamajiPlacer(context.Background(), nil, nil, nil, &Project{}, "c1")
+	p := h.kamajiPlacer(context.Background(), nil, nil, nil, &Project{}, &cloud.CloudResource{ExternalID: "c1"})
 	if free := p.freeMem(); free["pve1"] != 4*placeGiB || free["pve2"] != 24*placeGiB {
 		t.Errorf("free memory: %v; want 4 GiB on pve1 (node use) and 24 GiB on pve2 (the VM's size)", free)
 	}
@@ -290,7 +292,7 @@ func TestKamajiPendingWorkers(t *testing.T) {
 		{Type: "qemu", Node: "pve2", Tags: "proxcloud"}, // a plain server
 	}
 	got, gotDisk := kamajiPendingWorkers(clusters, vms, "az1", "local-zfs")
-	// Their root disks, per node, with the cluster's largest: Proxmox shows that space free until the clone runs.
+	// Their root disks, per node: Proxmox shows that space free until the clone runs.
 	if len(gotDisk) != 2 || gotDisk["pve1"] != 80*placeGiB || gotDisk["pve2"] != 40*placeGiB {
 		t.Errorf("pending disk = %v, want 80 GiB on pve1 and 40 GiB on pve2", gotDisk)
 	}
@@ -300,15 +302,26 @@ func TestKamajiPendingWorkers(t *testing.T) {
 	per := map[string]int{}
 	for _, r := range got {
 		per[r.Node]++
-		// Sized as the cluster's largest group: which group a missing worker belongs to is not known from the VMs.
-		if r.Type != "qemu" || r.MaxCPU != 8 || r.MaxMem != 32768<<20 {
-			t.Errorf("pending worker %+v, want 8 vCPU and 32 GiB", r)
+		if r.Type != "qemu" || r.MaxCPU != 2 || r.MaxMem != 4096<<20 {
+			t.Errorf("pending worker %+v, want 2 vCPU and 4 GiB", r)
 		}
 	}
 	if len(got) != 3 || per["pve1"] != 2 || per["pve2"] != 1 {
 		t.Errorf("pending = %v, want 2 on pve1 and 1 on pve2", per)
 	}
+	// Each group's own size: a VM is its group's by its name, of two names that start it by the longer, and one whose
+	// name Proxmox does not know is taken for the smallest.
+	mixed := []kamaji.ClusterValues{{ID: "pc-c-m", Values: values("az1", group("a", 3, 2, 4096, "pve1=9201", nil), group("a-big", 2, 8, 32768, "pve1=9201", nil))}}
+	worker := func(name string) pve.ClusterResource {
+		return pve.ClusterResource{Type: "qemu", Node: "pve1", Name: name, Tags: "pc-k8s-pc-c-m"}
+	}
+	left, _ := kamajiPendingWorkers(mixed, []pve.ClusterResource{worker("pc-c-m-a-pve1-x1"), worker("pc-c-m-a-big-pve1-x2"), worker("")}, "az1", "local-zfs")
+	if len(left) != 2 || left[0].MaxMem != 4096<<20 || left[1].MaxMem != 32768<<20 {
+		t.Errorf("1 of 3 small, 1 of 2 large and one unknown exist, missing %+v; want one of each", left)
+	}
 	// They count: a node Proxmox shows empty is full for the next cluster.
+	disk = 40
+	got, _ = kamajiPendingWorkers([]kamaji.ClusterValues{{ID: "pc-c-w", Values: values("az1", group("big", 2, 8, 32768, "pve1=9201", nil))}}, nil, "az1", "local-zfs")
 	site := placeSite(64, 64)
 	site.vms = append(append(site.vms, vms...), got...)
 	out, herr := kamajiPlaceGroups(nil, []kamaji.GroupPlacement{{Name: "workers", Flavor: "small", Count: 1, Image: "pve1=9201", Cores: 2, MemoryMiB: 8192, DiskGiB: 40}},
@@ -411,7 +424,7 @@ func TestKamajiValuePatches(t *testing.T) {
 	}
 	// F59: want() names no rootVolumeGiB. With a provider default the shape check passes and the default is stored;
 	// without one it is refused, as at create.
-	if err := validateNodeGroupShapes(want(5), d.RootVolumeGiB); err != nil {
+	if err := validateNodeGroupShapes(want(5), d); err != nil {
 		t.Errorf("group without rootVolumeGiB, provider default %d: %v", d.RootVolumeGiB, err)
 	}
 	// A group that already runs keeps its size when the edit names none: another size would replace its workers.
@@ -421,7 +434,7 @@ func TestKamajiValuePatches(t *testing.T) {
 			t.Errorf("root disk of group %q without rootVolumeGiB: %d GiB, want %d", name, got, wantGiB)
 		}
 	}
-	if err := validateNodeGroupShapes(want(5), 0); err == nil || !strings.Contains(err.Error(), "rootVolumeGiB is required") {
+	if err := validateNodeGroupShapes(want(5), kamaji.ClusterDefaults{}); err == nil || !strings.Contains(err.Error(), "rootVolumeGiB is required") {
 		t.Errorf("group without rootVolumeGiB, no provider default: %v", err)
 	}
 	values = live(nil)
@@ -523,5 +536,469 @@ func TestKamajiPlaceCreate(t *testing.T) {
 	s = spec(9)
 	if err := kamajiPlaceCreate(d, s, site(20, 20)); err == nil || s.NodeGroups[0].Placement != nil {
 		t.Errorf("nine workers on room for four: err %v, placement %v", err, s.NodeGroups[0].Placement)
+	}
+}
+
+// scaleValues are live Application values with one group "workers" that autoscales between least and most (most 0: a
+// fixed group of least), on chart 0.2.0. What the shares of the minimum leave of the maximum is on the image's first node.
+func scaleValues(image string, least, most int, share map[string]int) map[string]any {
+	g := map[string]any{"name": "workers", "machineFlavor": "small", "machineCount": float64(least), "machineCores": float64(2),
+		"machineMemoryMiB": float64(8192), "machineImageId": image, "machineRootVolume": map[string]any{"diskSize": float64(40)}}
+	placement := map[string]any{}
+	for node, n := range share {
+		placement[node] = float64(n)
+	}
+	g["machinePlacement"] = placement
+	if most > 0 {
+		g["autoscale"], g["machineCountMin"], g["machineCountMax"] = true, float64(least), float64(most)
+		g["machinePlacementMax"] = map[string]any{}
+		first, left := kamaji.ImageNodes(image)[0], most
+		for _, n := range share {
+			left -= n
+		}
+		for node, n := range share {
+			g["machinePlacementMax"].(map[string]any)[node] = float64(n)
+		}
+		g["machinePlacementMax"].(map[string]any)[first] = float64(share[first] + max(0, left))
+	}
+	return map[string]any{"kubernetesVersion": "1.35.10", "proxmox": map[string]any{"region": "az1", "storage": "local-zfs"}, "nodeGroups": []any{g}}
+}
+
+// The values patches of a cluster with a group that autoscales: what is placed starts from the machines that run, and
+// not from the stored shares, which are bounds.
+func TestKamajiAutoscaleEdits(t *testing.T) {
+	const three = "pve1=9201,pve2=9202,pve3=9203"
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{"1.35.10": three, "1.36.1": "pve2=9302,pve3=9303"}}
+	auto := func(least, most int) kamaji.NodeGroup {
+		return kamaji.NodeGroup{Name: "workers", FlavorID: "small", Autoscale: true, Min: least, Max: most, Cores: 2, MemoryMiB: 8192}
+	}
+	fixed := func(n int) kamaji.NodeGroup {
+		return kamaji.NodeGroup{Name: "workers", FlavorID: "small", Count: n, Cores: 2, MemoryMiB: 8192}
+	}
+	large := func(g kamaji.NodeGroup) kamaji.NodeGroup { g.Cores, g.MemoryMiB = 4, 16384; return g }
+	big, full := []int64{128, 128, 128}, []int64{4, 4, 4}
+	sum := func(m map[string]int) (n int) {
+		for _, v := range m {
+			n += v
+		}
+		return n
+	}
+	type result struct {
+		g     kamaji.GroupPlacement
+		reads int // snapshots of Proxmox
+		asked int // the workers the quota was asked for once they were placed, 0 when it was not
+		err   error
+	}
+	var allowed map[string]int // what the MachineDeployments let the autoscaler make, where it is more than what runs
+	var unready map[string]int // the machines of those that run that are not Ready
+	run := func(values map[string]any, live map[string]int, mem []int64, change func(p kamajiPlacer) error) result {
+		var r result
+		r.err = change(kamajiPlacer{
+			chartPin: kamaji.AutoscaleChartVersion,
+			// The read of its own, a moment earlier: every machine was Ready, and none was added yet.
+			unready: func() map[string]map[string]int { return map[string]map[string]int{"workers": {}} },
+			freeMem: func() map[string]int64 { return nil },
+			live: func() (now, most, notReady map[string]map[string]int, err error) {
+				return map[string]map[string]int{"workers": live}, map[string]map[string]int{"workers": allowed}, map[string]map[string]int{"workers": unready}, nil
+			},
+			quota: func(groups []kamaji.NodeGroup) error {
+				for _, g := range groups {
+					r.asked += g.Most()
+				}
+				return nil
+			},
+			snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) {
+				r.reads++
+				if mem == nil {
+					return nil, errPVEUnavailable
+				}
+				return placeSite(mem...), nil
+			},
+		})
+		r.g = kamaji.GroupPlacements(values)[0]
+		return r
+	}
+	edit := func(values map[string]any, live map[string]int, mem []int64, to kamaji.NodeGroup) result {
+		return run(values, live, mem, func(p kamajiPlacer) error {
+			return kamajiSetGroupsValues(values, kamaji.AutoscaleChartVersion, []kamaji.NodeGroup{to}, d, p)
+		})
+	}
+	upgrade := func(values map[string]any, live map[string]int, mem []int64) result {
+		return run(values, live, mem, func(p kamajiPlacer) error {
+			return kamajiUpgradeValues(values, kamaji.AutoscaleChartVersion, "1.36.1", d, p)
+		})
+	}
+
+	// Fixed to autoscale: the minimum comes out of what runs, and every node may keep what it runs.
+	values := scaleValues(three, 5, 0, map[string]int{"pve1": 2, "pve2": 2, "pve3": 1})
+	r := edit(values, map[string]int{"pve1": 2, "pve2": 2, "pve3": 1}, big, auto(1, 8))
+	if r.err != nil || r.g.Count != 1 || sum(r.g.Placement) != 1 || r.g.Max != 8 || sum(r.g.PlacementMax) != 8 || r.g.PlacementMax["pve1"] < 2 || r.g.PlacementMax["pve2"] < 2 || r.g.PlacementMax["pve3"] < 1 {
+		t.Errorf("fixed 5 to 1-8: %+v, %v", r.g, r.err)
+	}
+	if digAny := values["autoscaler"].(map[string]any); digAny["enabled"] != true {
+		t.Errorf("autoscaler = %v", digAny)
+	}
+
+	// Autoscale to a fixed size at what runs: no capacity is read and no machine moves, whatever the stored shares say.
+	live := map[string]int{"pve1": 1, "pve2": 0, "pve3": 3}
+	r = edit(scaleValues(three, 1, 8, map[string]int{"pve2": 1}), live, nil, fixed(4))
+	if r.err != nil || r.reads != 0 || r.g.Autoscale || r.g.Placement["pve1"] != 1 || r.g.Placement["pve2"] != 0 || r.g.Placement["pve3"] != 3 {
+		t.Errorf("autoscale to fixed at 4: %+v, %d reads, %v", r.g, r.reads, r.err)
+	}
+
+	// A minimum raised up to what runs is never refused, on a site that is full or does not answer.
+	for name, mem := range map[string][]int64{"full": full, "unreadable": nil} {
+		r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2, "pve2": 0, "pve3": 2}, mem, auto(4, 5))
+		if r.err != nil || r.g.Placement["pve1"] != 2 || r.g.Placement["pve3"] != 2 || sum(r.g.PlacementMax) != 5 {
+			t.Errorf("%s: raise the minimum to what runs: %+v, %v", name, r.g, r.err)
+		}
+	}
+	// So is one within the maximum: that room is held. Above it the rest is placed as new and must fit.
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2}, nil, auto(4, 5)); r.err != nil || r.reads != 0 || r.g.Placement["pve1"] != 4 {
+		t.Errorf("a minimum within the maximum: %+v, %d reads, %v", r.g, r.reads, r.err)
+	}
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2}, full, auto(7, 7)); r.err == nil || !strings.Contains(r.err.Error(), "only 0 of 2 new workers fit (flavor") {
+		t.Errorf("a minimum with no room: %v", r.err)
+	}
+
+	// The maximum: what is held stays where it is and is asked of nobody again; what is added must fit, and its host must
+	// be known.
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2}, nil, auto(1, 5)); r.err != nil || r.reads != 0 || r.g.PlacementMax["pve1"] != 5 {
+		t.Errorf("an edit that adds nothing: %+v, %d reads, %v", r.g, r.reads, r.err)
+	}
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2}, []int64{4, 8, 4}, auto(1, 6)); r.err != nil || r.g.PlacementMax["pve1"] != 5 || r.g.PlacementMax["pve2"] != 1 {
+		t.Errorf("one more where one fits: %+v, %v", r.g, r.err)
+	}
+	values = scaleValues(three, 1, 5, map[string]int{"pve1": 1})
+	if r = edit(values, map[string]int{"pve1": 2}, []int64{4, 8, 4}, auto(1, 7)); r.err == nil || r.err.(*httpx.HTTPError).Status != http.StatusConflict ||
+		!strings.Contains(r.err.Error(), `Node group "workers": only 1 of 2 new workers fit for its maximum of 7`) || r.g.Max != 5 {
+		t.Errorf("two more where one fits: %+v, %v", r.g, r.err)
+	}
+	if r = edit(values, map[string]int{"pve1": 2}, nil, auto(1, 6)); r.err != errPVEUnavailable || r.g.Max != 5 {
+		t.Errorf("a higher maximum while Proxmox does not answer: %+v, %v", r.g, r.err)
+	}
+	// A larger flavor: the held room was counted at the smaller size, so what does not run yet is placed again.
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 2}, []int64{4, 20, 4}, large(auto(1, 5))); r.err == nil || !strings.Contains(r.err.Error(), "only 1 of 3 new workers fit for its maximum of 5") {
+		t.Errorf("a larger flavor with room for one: %+v, %v", r.g, r.err)
+	}
+	// Nor does the minimum keep a slot that was counted at the smaller size: one of the two runs, the other is placed.
+	if r = edit(scaleValues(three, 2, 2, map[string]int{"pve1": 2}), map[string]int{"pve1": 1}, []int64{4, 12, 4}, large(auto(2, 2))); r.err == nil || !strings.Contains(r.err.Error(), "only 0 of 1 new workers fit (flavor") {
+		t.Errorf("a larger flavor at a minimum still being reached: %+v, %v", r.g, r.err)
+	}
+	// Before ArgoCD has made a MachineDeployment nothing runs, and the old two slots are no room for two larger machines.
+	if r = edit(scaleValues("pve1=9201", 2, 2, map[string]int{"pve1": 2}), nil, []int64{4}, large(auto(2, 2))); r.err == nil || !strings.Contains(r.err.Error(), "only 0 of 2 new workers fit (flavor") {
+		t.Errorf("a larger flavor before the first machine: %+v, %v", r.g, r.err)
+	}
+	// Nor is a machine that is asked for and not made yet: it comes on its node at the new size.
+	unready = map[string]int{"pve1": 1}
+	if r = edit(scaleValues(three, 2, 2, map[string]int{"pve1": 2}), map[string]int{"pve1": 2}, []int64{4, 64, 4}, large(auto(2, 2))); r.err == nil || !strings.Contains(r.err.Error(), "only 0 of 1 new workers fit (flavor") {
+		t.Errorf("a larger flavor while one of two is not made: %+v, %v", r.g, r.err)
+	}
+	if r = edit(scaleValues(three, 2, 2, map[string]int{"pve1": 2}), map[string]int{"pve1": 2}, []int64{24, 4, 4}, large(auto(2, 2))); r.err != nil || r.g.Placement["pve1"] != 2 {
+		t.Errorf("a larger flavor with room for the one that is not made: %+v, %v", r.g, r.err)
+	}
+	// The same for a group that leaves autoscaling with it.
+	if r = edit(scaleValues(three, 2, 2, map[string]int{"pve1": 2}), map[string]int{"pve1": 2}, []int64{4, 64, 4}, large(fixed(2))); r.err == nil || !strings.Contains(r.err.Error(), "only 0 of 1 new workers fit (flavor") {
+		t.Errorf("a fixed size of a larger flavor while one of two is not made: %+v, %v", r.g, r.err)
+	}
+	unready = nil
+	// A raise soon after a lower maximum takes the room the objects still hold, which the snapshot counts as taken.
+	allowed = map[string]int{"pve1": 3}
+	if r = edit(scaleValues(three, 1, 1, map[string]int{"pve1": 1}), map[string]int{"pve1": 1}, full, auto(1, 3)); r.err != nil || r.g.PlacementMax["pve1"] != 3 {
+		t.Errorf("back to the maximum that is still deployed: %+v, %v", r.g, r.err)
+	}
+	allowed = nil
+	// One that was accepted and has no machines yet is not placed again by an edit that leaves it alone.
+	if r = edit(scaleValues(three, 4, 5, map[string]int{"pve1": 2, "pve2": 2}), map[string]int{"pve1": 2, "pve2": 0}, full, auto(4, 5)); r.err != nil || r.g.Placement["pve2"] != 2 {
+		t.Errorf("an edit beside a minimum still being reached: %+v, %v", r.g, r.err)
+	}
+
+	// The maximum lowered below what runs: no share drops below it, and the quota is asked for what is kept.
+	r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 1, "pve2": 1, "pve3": 1}, nil, auto(1, 2))
+	if r.err != nil || r.asked != 3 || r.g.Max != 2 || r.g.PlacementMax["pve1"] != 1 || r.g.PlacementMax["pve2"] != 1 || r.g.PlacementMax["pve3"] != 1 {
+		t.Errorf("max 5 to 2 at 1/1/1: %+v, %v", r.g, r.err)
+	}
+
+	// So is it after a fixed size that ArgoCD has not applied yet, and on an upgrade; not where the request is all there is.
+	if r = edit(scaleValues(three, 1, 0, map[string]int{"pve1": 1}), map[string]int{"pve1": 9}, nil, auto(1, 1)); r.err != nil || r.g.PlacementMax["pve1"] != 9 || r.asked != 9 {
+		t.Errorf("fixed at 1 while 9 still run, to 1-1: %+v, asked for %d, %v", r.g, r.asked, r.err)
+	}
+	d.Versions["1.36.1"] = "pve1=9301,pve2=9302,pve3=9303"
+	if r = upgrade(scaleValues(three, 1, 2, map[string]int{"pve1": 1}), map[string]int{"pve1": 4}, nil); r.err != nil || r.asked != 4 {
+		t.Errorf("an upgrade while 4 run of a maximum of 2: asked for %d, %v", r.asked, r.err)
+	}
+	if r = edit(scaleValues(three, 1, 5, map[string]int{"pve1": 1}), map[string]int{"pve1": 3}, big, auto(1, 5)); r.err != nil || r.asked != 0 {
+		t.Errorf("an edit within the maximum: asked again for %d, %v", r.asked, r.err)
+	}
+	d.Versions["1.36.1"] = "pve2=9302,pve3=9303"
+
+	// An upgrade whose image is not on the node that holds the group places what runs, not the minimum; the settings
+	// stay, and no share names the old node.
+	r = upgrade(scaleValues(three, 1, 8, map[string]int{"pve1": 1}), map[string]int{"pve1": 8, "pve2": 0, "pve3": 0}, big)
+	if r.err != nil || r.g.Count != 1 || sum(r.g.Placement) != 8 || r.g.Placement["pve1"] != 0 || r.g.PlacementMax["pve1"] != 0 || sum(r.g.PlacementMax) != 8 {
+		t.Errorf("upgrade off pve1 at 8: %+v, %v", r.g, r.err)
+	}
+	// 10 old machines leave 6 of the cluster's 16 addresses: refused, with nothing written. So is one whose other machines
+	// take the addresses, and one with more than the addresses at any minimum.
+	for _, c := range []struct {
+		least, most int
+		live        map[string]int
+		want        string
+	}{
+		{1, 10, map[string]int{"pve1": 10}, "10 of its workers. Moving them needs 10 free worker addresses and the cluster has 6."},
+		{1, 14, map[string]int{"pve1": 8, "pve2": 4}, "8 of its workers. Moving them needs 10 free worker addresses and the cluster has 4."},
+		{3, 15, map[string]int{"pve1": 15}, "15 of its workers. Moving them needs 15 free worker addresses and the cluster has 1."},
+	} {
+		r = upgrade(scaleValues(three, c.least, c.most, map[string]int{"pve1": c.least}), c.live, big)
+		if herr, ok := r.err.(*httpx.HTTPError); !ok || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "Node group \"workers\": this version's image is not on the Proxmox nodes of "+c.want) {
+			t.Errorf("upgrade off pve1 at %v: %v", c.live, r.err)
+		}
+	}
+	// The node that is left counts with what its autoscaler may still make there: 8 run, one more would take the address
+	// the eighth new machine waits for.
+	allowed = map[string]int{"pve1": 9}
+	if r = upgrade(scaleValues(three, 1, 9, map[string]int{"pve1": 1}), map[string]int{"pve1": 8}, big); r.err == nil || !strings.Contains(r.err.Error(), "needs 9 free worker addresses and the cluster has 7.") {
+		t.Errorf("upgrade off pve1 at 8 of 9: %+v, %v", r.g, r.err)
+	}
+	allowed = nil
+	// Machines on the nodes that stay count, and need no new address. The group's own growth there needs one: with a maximum
+	// of 12 one node could grow into the address the other waits for.
+	if r = upgrade(scaleValues(three, 1, 11, map[string]int{"pve1": 1}), map[string]int{"pve1": 5, "pve2": 4}, big); r.err != nil || sum(r.g.Placement) != 9 || r.g.Placement["pve2"] < 4 {
+		t.Errorf("upgrade off pve1 at 5 beside 4: %+v, %v", r.g, r.err)
+	}
+	if r = upgrade(scaleValues(three, 1, 12, map[string]int{"pve1": 1}), map[string]int{"pve1": 5, "pve2": 4}, big); r.err == nil || !strings.Contains(r.err.Error(), "needs 8 free worker addresses and the cluster has 7.") {
+		t.Errorf("the same with a maximum of 12: %+v, %v", r.g, r.err)
+	}
+	// 8 to 8 takes every address. A second group may not be added before the old machines are gone, and one that is there
+	// counts at its maximum when the move starts.
+	pair := func(first, second kamaji.NodeGroup) []kamaji.NodeGroup {
+		second.Name = "other"
+		return []kamaji.NodeGroup{first, second}
+	}
+	values = scaleValues(three, 1, 8, map[string]int{"pve1": 1})
+	if r = upgrade(values, map[string]int{"pve1": 8}, big); r.err != nil || sum(r.g.Placement) != 8 {
+		t.Fatalf("a move of 8: %+v, %v", r.g, r.err)
+	}
+	for _, c := range []struct {
+		name string
+		to   []kamaji.NodeGroup
+		need int
+	}{{"seven more", pair(auto(1, 8), fixed(7)), 23}, {"one that may grow", pair(auto(1, 8), auto(1, 2)), 18}} {
+		r = run(values, map[string]int{"pve1": 8}, big, func(p kamajiPlacer) error {
+			return kamajiSetGroupsValues(values, kamaji.AutoscaleChartVersion, c.to, d, p)
+		})
+		if herr, ok := r.err.(*httpx.HTTPError); !ok || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, "Node group \"workers\" is moving to other Proxmox nodes") ||
+			!strings.Contains(herr.Msg, fmt.Sprintf("the cluster may need %d worker addresses, and it has 16.", c.need)) {
+			t.Errorf("%s in the middle of a move of 8: %v", c.name, r.err)
+		}
+	}
+	values = scaleValues(three, 1, 7, map[string]int{"pve1": 1})
+	other := maps.Clone(values["nodeGroups"].([]any)[0].(map[string]any))
+	other["name"], other["machineImageId"], other["machinePlacement"], other["machinePlacementMax"] = "other", "pve2=9202", map[string]any{"pve2": 1.0}, map[string]any{"pve2": 7.0}
+	values["nodeGroups"] = append(values["nodeGroups"].([]any), other)
+	if r = upgrade(values, map[string]int{"pve1": 7}, big); r.err == nil || !strings.Contains(r.err.Error(), "Moving them needs 7 free worker addresses and the cluster has 2.") {
+		t.Errorf("a move of 7 beside a group of up to 7: %v", r.err)
+	}
+	// An edit in the middle of a move is not refused for addresses, whatever the old machines grew to since: it asks for
+	// none.
+	values = scaleValues("pve2=9302,pve3=9303", 1, 10, map[string]int{"pve2": 4, "pve3": 4})
+	values["kubernetesVersion"] = "1.36.1"
+	if r = edit(values, map[string]int{"pve1": 10, "pve2": 4, "pve3": 0}, full, auto(1, 9)); r.err != nil || sum(r.g.Placement) != 8 {
+		t.Errorf("a lower maximum in the middle of a move: %+v, %v", r.g, r.err)
+	}
+	// Edits in the middle of a move place what the group ran before it, however often: the old machines and their
+	// replacements together are not the size of the group. Nothing is placed again, so a full site refuses none of them.
+	values = scaleValues(three, 1, 3, map[string]int{"pve1": 1})
+	if r = upgrade(values, map[string]int{"pve1": 3}, big); r.err != nil || sum(r.g.Placement) != 3 || sum(r.g.PlacementMax) != 3 {
+		t.Fatalf("upgrade off pve1 at 3 of 3: %+v, %v", r.g, r.err)
+	}
+	moved := r.g
+	for i, live := range []map[string]int{
+		{"pve1": 3}, // ArgoCD has not made the new MachineDeployments yet
+		{"pve1": 3, "pve2": moved.Placement["pve2"], "pve3": moved.Placement["pve3"]},
+		{"pve1": 3, "pve2": moved.Placement["pve2"], "pve3": 0},
+		{"pve1": 3, "pve2": moved.Placement["pve2"], "pve3": moved.Placement["pve3"]},
+	} {
+		if r = edit(values, live, full, auto(1, 3)); r.err != nil || !maps.Equal(r.g.Placement, moved.Placement) || !maps.Equal(r.g.PlacementMax, moved.PlacementMax) {
+			t.Errorf("edit %d in the middle of the move, %v run: %+v, %v, want %v and %v", i, live, r.g, r.err, moved.Placement, moved.PlacementMax)
+		}
+	}
+	// Nor does a second move add the two sizes up.
+	d.Versions["1.36.1"] = "pve3=9303"
+	if r = upgrade(scaleValues("pve2=9202,pve3=9203", 1, 3, map[string]int{"pve2": 2, "pve3": 1}), map[string]int{"pve1": 3, "pve2": 2, "pve3": 1}, big); r.err != nil || sum(r.g.Placement) != 3 || sum(r.g.PlacementMax) != 3 {
+		t.Errorf("a second move at 3: %+v, %v", r.g, r.err)
+	}
+	// A move off one of two nodes keeps the size of both, and more than the maximum only where that many ran.
+	d.Versions["1.36.1"] = "pve2=9302,pve3=9303"
+	if r = upgrade(scaleValues("pve1=9201,pve2=9202", 1, 6, map[string]int{"pve1": 1}), map[string]int{"pve1": 3, "pve2": 3}, big); r.err != nil || sum(r.g.Placement) != 6 {
+		t.Errorf("a move off one node of two at 6: %+v, %v", r.g, r.err)
+	}
+	values = scaleValues("pve2=9302,pve3=9303", 5, 5, map[string]int{"pve2": 3, "pve3": 2})
+	values["kubernetesVersion"] = "1.36.1"
+	if r = edit(values, map[string]int{"pve1": 2}, big, auto(1, 3)); r.err != nil || sum(r.g.Placement) != 3 || sum(r.g.PlacementMax) != 3 {
+		t.Errorf("a minimum of 5 taken back to 1-3 while 2 old machines run: %+v, %v", r.g, r.err)
+	}
+	// On the same nodes nothing moves and the minimum stays what is placed.
+	d.Versions["1.36.1"] = "pve1=9301,pve2=9302,pve3=9303"
+	if r = upgrade(scaleValues(three, 1, 10, map[string]int{"pve1": 1}), map[string]int{"pve1": 4, "pve2": 4}, big); r.err != nil || sum(r.g.Placement) != 1 || r.g.PlacementMax["pve1"] < 4 || r.g.PlacementMax["pve2"] < 4 {
+		t.Errorf("upgrade on the same nodes: %+v, %v", r.g, r.err)
+	}
+
+	// The machines cannot be read: refused, since the stored shares would stand in for them.
+	values = scaleValues(three, 1, 5, map[string]int{"pve1": 1})
+	err := kamajiSetGroupsValues(values, kamaji.AutoscaleChartVersion, []kamaji.NodeGroup{fixed(3)}, d, kamajiPlacer{
+		unready: func() map[string]map[string]int { return nil },
+		live:    func() (_, _, _ map[string]map[string]int, err error) { return nil, nil, nil, fmt.Errorf("down") }})
+	if herr, ok := err.(*httpx.HTTPError); !ok || herr.Status != http.StatusServiceUnavailable || !kamaji.GroupPlacements(values)[0].Autoscale {
+		t.Errorf("unreadable machines: %v, values %+v", err, kamaji.GroupPlacements(values)[0])
+	}
+
+	// A chart without the autoscaler, and who can change that.
+	for _, c := range []struct{ chart, pin, want string }{
+		{"0.1.21", "0.2.0", "Autoscaling needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on."},
+		{"0.1.21", "0.1.21", "Autoscaling needs a newer platform version than this provider offers. Contact the operator."},
+	} {
+		err := kamajiSetGroupsValues(scaleValues(three, 1, 0, nil), c.chart, []kamaji.NodeGroup{auto(1, 3)}, d, kamajiPlacer{chartPin: c.pin})
+		if herr, ok := err.(*httpx.HTTPError); !ok || herr.Status != http.StatusConflict || herr.Msg != c.want {
+			t.Errorf("chart %s, provider %s: %v", c.chart, c.pin, err)
+		}
+	}
+}
+
+// A new cluster's autoscaled group is placed for its minimum; its maximum follows what is free, also over two groups.
+func TestKamajiPlaceCreateAutoscale(t *testing.T) {
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{"1.35.10": "pve1=9201,pve2=9202"}}
+	s := &kamaji.ClusterSpec{Version: "1.35.10", NodeGroups: []kamaji.NodeGroup{
+		{Name: "workers", FlavorID: "small", Autoscale: true, Min: 1, Max: 4, Cores: 2, MemoryMiB: 8192},
+		{Name: "batch", FlavorID: "small", Count: 1, Cores: 2, MemoryMiB: 8192}}}
+	if err := kamajiPlaceCreate(d, s, func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 4), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if g := s.NodeGroups[0]; g.Placement["pve1"] != 1 || g.PlacementMax["pve1"] != 4 || g.PlacementMax["pve2"] != 0 {
+		t.Errorf("pve2 has no room: minimum %v, maximum %v", g.Placement, g.PlacementMax)
+	}
+	if g := s.NodeGroups[1]; g.Placement["pve1"] != 1 || g.PlacementMax != nil {
+		t.Errorf("the fixed group: %v, %v", g.Placement, g.PlacementMax)
+	}
+}
+
+// The bounds of a request are read with autoscale alone, and its count without.
+func TestKamajiNodeGroupsAutoscale(t *testing.T) {
+	groups, err := kamajiNodeGroups([]any{
+		map[string]any{"name": "a", "flavorId": "f", "autoscale": true, "min": 2.0, "max": 5.0, "count": 9.0},
+		map[string]any{"name": "b", "flavorId": "f", "count": 3.0, "min": 1.0, "max": 7.0},
+	})
+	if err != nil || groups[0].Count != 2 || groups[0].Most() != 5 || groups[1].Count != 3 || groups[1].Most() != 3 || groups[1].Min != 0 {
+		t.Errorf("%+v, %v", groups, err)
+	}
+}
+
+// A group that autoscales holds its share of the maximum on each node, less the machines it has there, and what runs
+// where that is more.
+func TestKamajiPendingWorkersAutoscale(t *testing.T) {
+	c := kamaji.ClusterValues{ID: "pc-c-1", Values: scaleValues("pve1=9201,pve2=9202", 1, 5, map[string]int{"pve1": 1})}
+	vms := []pve.ClusterResource{{Type: "qemu", Node: "pve1", Tags: "pc-k8s-pc-c-1"}, {Type: "qemu", Node: "pve2", Tags: "pc-k8s-pc-c-1"}}
+	on := func(live map[string]int) map[string]int {
+		c.Live = map[string]map[string]int{"workers": live}
+		out := map[string]int{}
+		pending, _ := kamajiPendingWorkers([]kamaji.ClusterValues{c}, vms, "az1", "local-zfs")
+		for _, vm := range pending {
+			out[vm.Node]++
+		}
+		return out
+	}
+	if got := on(map[string]int{"pve1": 1, "pve2": 3}); got["pve1"] != 4 || got["pve2"] != 2 {
+		t.Errorf("pending %v, want the 4 left of the maximum on pve1 and 2 asked for on pve2", got)
+	}
+	// A maximum of 5 lowered to 1, a group set back to a fixed size, and a node the group leaves: what the objects still
+	// allow is held, at the size of the machines they still make, until ArgoCD has applied the values.
+	for name, values := range map[string]map[string]any{"lower": scaleValues("pve1=9201", 1, 1, map[string]int{"pve1": 1}), "fixed": scaleValues("pve1=9201", 1, 0, map[string]int{"pve1": 1})} {
+		c.Values, c.LiveSize = values, map[string]kamaji.MachineSize{"workers": {Cores: 4, MemoryMiB: 16384, DiskGiB: 80}}
+		if got := on(map[string]int{"pve1": 3, "pve2": 2}); got["pve1"] != 2 || got["pve2"] != 1 {
+			t.Errorf("%s: pending %v, want 2 on pve1 and 1 on pve2", name, got)
+		}
+		if pending, disk := kamajiPendingWorkers([]kamaji.ClusterValues{c}, vms, "az1", "local-zfs"); pending[0].MaxMem != 16384<<20 || pending[0].MaxCPU != 4 || disk["pve1"] != 2*80<<30 {
+			t.Errorf("%s: held at %+v and %v of disk, the objects still make larger ones", name, pending[0], disk)
+		}
+	}
+}
+
+// A group that left the values holds what its MachineDeployment still allows until that is gone, at the size it makes.
+func TestKamajiPendingWorkersOfARemovedGroup(t *testing.T) {
+	c := kamaji.ClusterValues{ID: "pc-c-1", Values: scaleValues("pve1=9201", 1, 0, map[string]int{"pve1": 1}),
+		Live: map[string]map[string]int{"burst": {"pve1": 5}}, LiveSize: map[string]kamaji.MachineSize{"burst": {Cores: 4, MemoryMiB: 4096, DiskGiB: 20}}}
+	vms := []pve.ClusterResource{{Type: "qemu", Node: "pve1", Name: "pc-c-1-workers-pve1-x", Tags: "pc-k8s-pc-c-1"}, {Type: "qemu", Node: "pve1", Name: "pc-c-1-burst-pve1-x", Tags: "pc-k8s-pc-c-1"}}
+	pending, disk := kamajiPendingWorkers([]kamaji.ClusterValues{c}, vms, "az1", "local-zfs")
+	if len(pending) != 4 || pending[0].MaxMem != 4096<<20 || pending[0].MaxCPU != 4 || disk["pve1"] != 80<<30 {
+		t.Errorf("pending %v, disk %v: want the four of burst that have no VM", pending, disk)
+	}
+}
+
+// A machine stands for its own group and node alone. One that is drained with a removed group, whose MachineDeployment is
+// being deleted and is not listed, leaves the room of the others owed: 20 GiB, 4 of them used by it, two workers of 8 to come.
+func TestKamajiPendingWorkersBesideADrainedOne(t *testing.T) {
+	c := kamaji.ClusterValues{ID: "pc-c-1", Values: scaleValues("pve1=9201", 1, 2, map[string]int{"pve1": 1}), Live: map[string]map[string]int{"workers": {"pve1": 2}}}
+	worker := func(name string) pve.ClusterResource {
+		return pve.ClusterResource{Type: "qemu", Node: "pve1", VMID: 100, Status: "running", Name: name, MaxCPU: 2, MaxMem: 4 * placeGiB, Tags: "pc-k8s-pc-c-1"}
+	}
+	for _, name := range []string{"pc-c-1-burst-pve1-x-y", "pc-c-1-workers-big-pve1-x-y", "pc-c-1-workers-pve2-x-y"} {
+		vms := []pve.ClusterResource{worker(name)}
+		pending, _ := kamajiPendingWorkers([]kamaji.ClusterValues{c}, vms, "az1", "local-zfs")
+		if len(pending) != 2 {
+			t.Errorf("beside %s: %d workers are still to come, want 2", name, len(pending))
+		}
+		nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 64, MaxMem: 20 * placeGiB}}
+		if node, err := pve.PickNode(nodes, append(vms, pending...), pve.SchedReq{VCPUs: 1, RAMMb: 8192}); err == nil {
+			t.Errorf("beside %s: 8 GiB more on %s", name, node)
+		}
+	}
+	// Cluster API cuts a long name before it adds its characters: the machine is still its group's.
+	long := strings.Repeat("n", 60)
+	c.Values, c.Live = scaleValues(long+"=9201", 1, 2, map[string]int{long: 1}), nil
+	vm := worker(("pc-c-1-workers-" + long)[:58] + "abcde")
+	vm.Node = long
+	if pending, _ := kamajiPendingWorkers([]kamaji.ClusterValues{c}, []pve.ClusterResource{vm}, "az1", "local-zfs"); len(pending) != 1 {
+		t.Errorf("on a node with a long name: %d are still to come, want 1", len(pending))
+	}
+}
+
+// The machines of a group that left the values keep their addresses while a group moves.
+func TestKamajiAddressesOfARemovedGroup(t *testing.T) {
+	g := kamaji.GroupPlacement{Name: "workers", Autoscale: true, Count: 1, Max: 6, Image: "pve2=9302", Placement: map[string]int{"pve2": 6}, PlacementMax: map[string]int{"pve2": 6}}
+	running := map[string]map[string]int{"workers": {"pve1": 6}, "gone": {"pve1": 5}}
+	if n := kamajiAddresses([]kamaji.GroupPlacement{g}, running, nil); n != 17 {
+		t.Errorf("a move of 6 beside 5 machines of a removed group needs %d addresses, want 17", n)
+	}
+}
+
+// The maximum is held on the nodes against other clusters: of two that ask for the last slot one gets it. The memory
+// kept for a failover is no room for it.
+func TestKamajiMaximumIsHeld(t *testing.T) {
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{"1.35.10": "pve1=9201"}}
+	first := kamaji.ClusterValues{ID: "pc-c-1", Values: scaleValues("pve1=9201", 1, 3, map[string]int{"pve1": 1})}
+	create := func(most int, c *kamajiCapacity) error {
+		s := &kamaji.ClusterSpec{Version: "1.35.10", NodeGroups: []kamaji.NodeGroup{{Name: "workers", FlavorID: "small", Autoscale: true, Min: 1, Max: most, Cores: 2, MemoryMiB: 8192}}}
+		return kamajiPlaceCreate(d, s, func() (*kamajiCapacity, *httpx.HTTPError) {
+			pending, _ := kamajiPendingWorkers([]kamaji.ClusterValues{first}, c.vms, "az1", "local-zfs")
+			c.vms = append(c.vms, pending...)
+			return c, nil
+		})
+	}
+	// 33 GiB: three workers of the first cluster, of which none exists, and one more.
+	if err := create(1, placeSite(33)); err != nil {
+		t.Errorf("the one slot that is left: %v", err)
+	}
+	if err := create(2, placeSite(33)); err == nil || !strings.Contains(err.Error(), "only 0 of 1 new workers fit for its maximum of 2") {
+		t.Errorf("a slot the first cluster holds: %v", err)
+	}
+	site := placeSite(33)
+	site.reserve = map[string]int64{"pve1": 8 * placeGiB}
+	if err := create(1, site); err == nil {
+		t.Error("a worker took the memory kept for a failover")
+	}
+	site = placeSite(41)
+	site.reserve = map[string]int64{"pve1": 8 * placeGiB}
+	if err := create(2, site); err == nil || !strings.Contains(err.Error(), "only 0 of 1 new workers fit for its maximum of 2") {
+		t.Errorf("a maximum took the memory kept for a failover: %v", err)
 	}
 }

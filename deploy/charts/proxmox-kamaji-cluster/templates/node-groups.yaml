@@ -22,9 +22,10 @@ VM.GuestAgent.Unrestricted, root in every guest of the pool. The Node joining is
 machineHealthCheck (from chart 0.1.14): with the check skipped a failed kubeadm join is invisible to Cluster API and
 kubeadm runs once, so a worker that did not join stays for ever. nodeStartupTimeoutSeconds above 0 renders one
 MachineHealthCheck per node group (over all its MachineDeployments) that replaces a Machine without a Node after
-that time, while at most maxUnhealthy of the group are unhealthy. The guard is capped at machineCount - 1: when every
-machine of a group is unhealthy the cause is the site's (image, route to the endpoint), a new clone fails the same
-way, and nothing is replaced. So a group of one gets no MachineHealthCheck. values.yaml states what the guard does
+that time, while at most maxUnhealthy of the group are unhealthy. The guard is capped at machineCount - 1
+(machineCountMax - 1 for a group that autoscales): when every machine of a group is unhealthy the cause is the site's
+(image, route to the endpoint), a new clone fails the same way, and nothing is replaced. So a group of one (a maximum
+of one) gets no MachineHealthCheck. values.yaml states what the guard does
 not do. ArgoCD is told to leave the object out of the Application's health: its own health is "as many healthy as
 expected", which is false while any machine is still starting.
 
@@ -53,11 +54,28 @@ machine takes one address from the group's range and none from the cluster's (CA
 only for a device with defaultIPv4, and defaults it to true only when no device sets it). dnsServers goes on net0 and
 replaces the cluster's for that group. Each key is part of the group's machine template: setting it replaces the
 group's machines. A group without them renders what 0.1.17 rendered, template names included.
+
+autoscale (from chart 0.2.0) hands the replica count of the group to the cluster autoscaler (autoscaler.yaml) between
+machineCountMin and machineCountMax. machinePlacement then holds the nodes' shares of the minimum and
+machinePlacementMax those of the maximum; each is split evenly without its map. Every MachineDeployment of the group
+carries its shares in the autoscaler's annotations and no spec.replicas: Cluster API's webhook then keeps the live
+count within the annotations, for a client-side and for a server-side apply, so a sync never undoes a scaling. That
+webhook may also cut a count above the maximum at once, whatever runs there, so whoever writes the values keeps a node's
+share of the maximum at or above what runs on it; the sum may be above machineCountMax for that. A node without a share
+of the maximum carries 0 and 0: a new MachineDeployment starts at 0, one that got a machine a moment before keeps it (an
+explicit replicas 0 would drain it), and the autoscaler leaves a group with maximum 0 alone. While the autoscaler is
+rendered a fixed group carries minimum = maximum = its count: the autoscaler scales nothing there and still clears the
+taint and the cordon a removal it did not finish left behind.
+The annotations are on the MachineDeployment's metadata, in no template: no machine is replaced for them. The capacity
+ones tell the autoscaler what a machine of a node that has none yet looks like; the memory is 90 % of the VM's, on the
+low side on purpose, and the disk 80 %, so that such a machine never turns out too small for the pod it was added for.
 */ -}}
 {{- $root := . }}
 {{- $net := .Values.proxmox.network }}
 {{- $mhc := .Values.machineHealthCheck | default dict }}
 {{- $startup := $mhc.nodeStartupTimeoutSeconds | default 0 }}
+{{- $autoscaler := include "pkc.autoscaler" . }}
+{{- $options := list "scaledownutilizationthreshold" "scaledowngpuutilizationthreshold" "scaledownunneededtime" "scaledownunreadytime" "maxnodeprovisiontime" "maxnodestartuptime" }}
 {{- if not (regexMatch "^[0-9]+$" (toString $startup)) }}
 {{- fail (printf "machineHealthCheck.nodeStartupTimeoutSeconds %q: a whole number of seconds, 0 for no health check" (toString $startup)) }}
 {{- end }}
@@ -68,29 +86,26 @@ group's machines. A group without them renders what 0.1.17 rendered, template na
 {{- if not (regexMatch "^[a-z][a-z0-9-]+[a-z0-9]$" $ng.name) }}
 {{- fail (printf "node group name %q: lower-case letters, digits and dashes, 3+ characters" $ng.name) }}
 {{- end }}
-{{- if $ng.autoscale }}
-{{- fail (printf "node group %q: autoscale is not supported by this chart" $ng.name) }}
-{{- end }}
 {{- $pins := splitList "," (required (printf "node group %s: machineImageId is required" $ng.name) $ng.machineImageId) }}
-{{- $n := len $pins }}
-{{- $count := int $ng.machineCount }}
-{{- $placement := $ng.machinePlacement | default dict }}
-{{- if $placement }}
 {{- $pinNodes := list }}
 {{- range $pin := $pins }}{{- $pinNodes = append $pinNodes (index (splitList "=" $pin) 0) }}{{- end }}
-{{- $sum := 0 }}
-{{- range $pnode, $pn := $placement }}
-{{- if not (has $pnode $pinNodes) }}
-{{- fail (printf "node group %s: machinePlacement names node %q, which machineImageId has no image on" $ng.name $pnode) }}
+{{- $count := int $ng.machineCount }}
+{{- $max := $count }}
+{{- $countKey := "machineCount" }}
+{{- if $ng.autoscale }}
+{{- $count = int $ng.machineCountMin }}
+{{- $max = int $ng.machineCountMax }}
+{{- $countKey = "machineCountMin" }}
+{{- if lt $count 1 }}{{- fail (printf "node group %q: machineCountMin must be 1 or more with autoscale" $ng.name) }}{{- end }}
+{{- if lt $max $count }}{{- fail (printf "node group %q: machineCountMax must be machineCountMin or more" $ng.name) }}{{- end }}
 {{- end }}
-{{- if lt (int $pn) 0 }}
-{{- fail (printf "node group %s: machinePlacement of node %q is negative" $ng.name $pnode) }}
+{{- range $k, $v := $ng.autoscalingOptions }}
+{{- if not (has $k $options) }}{{- fail (printf "node group %s: autoscalingOptions has no option %q" $ng.name $k) }}{{- end }}
 {{- end }}
-{{- $sum = add $sum (int $pn) }}
-{{- end }}
-{{- if ne (int $sum) $count }}
-{{- fail (printf "node group %s: machinePlacement places %d machines, machineCount is %d" $ng.name (int $sum) $count) }}
-{{- end }}
+{{- $shares := include "pkc.shares" (dict "group" $ng "key" "machinePlacement" "countKey" $countKey "count" $count "nodes" $pinNodes "atLeast" $ng.autoscale) | fromJson }}
+{{- $maxShares := $shares }}
+{{- if $ng.autoscale }}
+{{- $maxShares = include "pkc.shares" (dict "group" $ng "key" "machinePlacementMax" "countKey" "machineCountMax" "count" $max "nodes" $pinNodes "atLeast" true) | fromJson }}
 {{- end }}
 {{- range $i, $pin := $pins }}
 {{- $kv := splitList "=" $pin }}
@@ -99,9 +114,11 @@ group's machines. A group without them renders what 0.1.17 rendered, template na
 {{- end }}
 {{- $node := index $kv 0 }}
 {{- $vmid := index $kv 1 }}
-{{- $replicas := div $count $n }}
-{{- if lt $i (mod $count $n) }}{{- $replicas = add1 $replicas }}{{- end }}
-{{- if $placement }}{{- $replicas = int (get $placement $node | default 0) }}{{- end }}
+{{- $replicas := int (get $shares $node) }}
+{{- $maxReplicas := int (get $maxShares $node) }}
+{{- if lt $maxReplicas $replicas }}
+{{- fail (printf "node group %s: machinePlacementMax of node %q is below its machinePlacement" $ng.name $node) }}
+{{- end }}
 {{- $base := printf "%s-%s-%s" $root.Release.Name $ng.name $node }}
 {{- $machine := dict "sourceNode" $node "templateID" (int $vmid) "allowedNodes" (list $node) "storage" $root.Values.proxmox.storage "format" "raw" "full" true "pool" ($ng.pool | default $root.Values.proxmox.pool) "checks" (dict "skipCloudInitStatus" true) "tags" $ng.machineTags "numSockets" 1 "numCores" (int $ng.machineCores) "memoryMiB" (int $ng.machineMemoryMiB) "disks" (dict "bootVolume" (dict "disk" "scsi0" "sizeGb" (int $ng.machineRootVolume.diskSize))) }}
 {{- $device := dict "name" "net0" "bridge" $net.bridge "model" "virtio" }}
@@ -120,6 +137,28 @@ group's machines. A group without them renders what 0.1.17 rendered, template na
 {{- range $k := keys $labels | sortAlpha }}{{- $labelArg = append $labelArg (printf "%s=%s" $k (get $labels $k)) }}{{- end }}
 {{- $nodeReg := dict "name" "{{ local_hostname }}" "kubeletExtraArgs" (list (dict "name" "provider-id" "value" "proxmox://'{{ ds.meta_data.instance_id }}'") (dict "name" "node-labels" "value" (join "," $labelArg))) }}
 {{- with $ng.taints }}{{- $_ := set $nodeReg "taints" . }}{{- end }}
+{{- $annotations := dict }}
+{{- if or $ng.autoscale (and $autoscaler (gt $maxReplicas 0)) }}
+{{- $_ := set $annotations "cluster.x-k8s.io/cluster-api-autoscaler-node-group-min-size" (toString $replicas) }}
+{{- $_ := set $annotations "cluster.x-k8s.io/cluster-api-autoscaler-node-group-max-size" (toString $maxReplicas) }}
+{{- end }}
+{{- if and $ng.autoscale (gt $maxReplicas 0) }}
+{{- $capacity := "capacity.cluster-autoscaler.kubernetes.io" }}
+{{- $_ := set $annotations (printf "%s/cpu" $capacity) (toString (int $ng.machineCores)) }}
+{{- $_ := set $annotations (printf "%s/memory" $capacity) (printf "%dMi" (div (mul (int $ng.machineMemoryMiB) 9) 10)) }}
+{{- $_ := set $annotations (printf "%s/ephemeral-disk" $capacity) (printf "%dMi" (div (mul (int $ng.machineRootVolume.diskSize) 1024 8) 10)) }}
+{{- $nodeLabels := merge (dict) ($ng.machineLabels | default dict) $labels }}
+{{- $labelList := list }}
+{{- range $k := keys $nodeLabels | sortAlpha }}{{- $labelList = append $labelList (printf "%s=%v" $k (get $nodeLabels $k)) }}{{- end }}
+{{- $_ := set $annotations (printf "%s/labels" $capacity) (join "," $labelList) }}
+{{- /* Not the startup taint: it comes off before a pod can run, and with it no pod would ever fit the new machine. */}}
+{{- $taintList := list }}
+{{- range $t := $ng.taints }}
+{{- if ne $t.key "proxcloud.io/unsecured" }}{{- $taintList = append $taintList (printf "%s=%v:%s" $t.key ($t.value | default "") $t.effect) }}{{- end }}
+{{- end }}
+{{- with $taintList }}{{- $_ := set $annotations (printf "%s/taints" $capacity) (join "," .) }}{{- end }}
+{{- range $k, $v := $ng.autoscalingOptions }}{{- $_ := set $annotations (printf "cluster.x-k8s.io/autoscaling-options-%s" $k) (toString $v) }}{{- end }}
+{{- end }}
 {{- $bootstrap := dict "joinConfiguration" (dict "nodeRegistration" $nodeReg) }}
 {{- $ktName := printf "%s-%s" $base (toJson $bootstrap | sha256sum | trunc 8) }}
 ---
@@ -147,12 +186,20 @@ apiVersion: cluster.x-k8s.io/v1beta2
 kind: MachineDeployment
 metadata:
   name: {{ $base }}
+  {{- with $annotations }}
+  annotations:
+    {{- range $k, $v := . }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+  {{- end }}
   labels:
     cluster.x-k8s.io/cluster-name: {{ $root.Release.Name }}
     proxcloud.io/node-group: {{ $ng.name }}
 spec:
   clusterName: {{ $root.Release.Name }}
+  {{- if not $ng.autoscale }}
   replicas: {{ $replicas }}
+  {{- end }}
   {{- if has $node ($ng.deleteFirstOn | default list) }}
   rollout:
     strategy:
@@ -205,7 +252,7 @@ spec:
   gateway: {{ $net.gateway }}
 {{- end }}
 {{- $guard := 0 }}
-{{- if gt (int $startup) 0 }}{{- $guard = min (int $mhc.maxUnhealthy) (sub $count 1) }}{{- end }}
+{{- if gt (int $startup) 0 }}{{- $guard = min (int $mhc.maxUnhealthy) (sub $max 1) }}{{- end }}
 {{- if gt (int $guard) 0 }}
 ---
 apiVersion: cluster.x-k8s.io/v1beta2

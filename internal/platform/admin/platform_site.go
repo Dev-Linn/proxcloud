@@ -77,7 +77,7 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 		}
 		return out
 	}
-	if err := h.saveService(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
+	if err := h.writeProvider(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
 		_, err := h.repo.SetFields(ctx, externalServiceCollection, in.ServiceID, pgdoc.M{"config": cfg})
 		return err
 	}); err != nil {

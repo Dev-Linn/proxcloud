@@ -47,6 +47,56 @@ kamajiControlPlane:
     # loadBalancerSourceRanges: [192.0.2.0/24]
     # certSANs: [cluster.example.com]
     # serviceAnnotations: {}
+  # -- From chart 0.2.0. ResourceRequirements of the control plane's containers, {apiServer, controllerManager,
+  # scheduler}. Kamaji sets none: the pods then request nothing, and the node group they run on never grows and always
+  # looks unused to an autoscaler. With it the pods also keep their machine from being removed by an autoscaler
+  # (safe-to-evict "false"), and a control plane of more than one replica gets a hostname spread (ScheduleAnyway).
+  # Setting or changing it replaces the control plane's pods once.
+  resources: {}
+
+# -- From chart 0.2.0. The cluster autoscaler (templates/autoscaler.yaml): adds a machine to a group with autoscale: true
+# when pods do not fit, removes one that is not needed. Rendered while a group autoscales or enabled is true.
+autoscaler:
+  # -- true: rendered even when no group autoscales. Set it when a group autoscales for the first time and never set it
+  # back: only a start of the autoscaler takes the taint and the cordon off a node whose removal it did not finish.
+  enabled: false
+  # -- true: the Deployment has 0 replicas, no machine is added or removed.
+  paused: false
+  # -- Kubernetes minor -> image, by the minor of kubernetesVersion: the autoscaler runs the scheduler of its own minor.
+  # A minor that is missing here gets registry.k8s.io/autoscaling/cluster-autoscaler:v<minor>.0. A new minor is added
+  # with its test (test/autoscaler starts each image on its own minor with every argument below).
+  images:
+    "1.35": registry.k8s.io/autoscaling/cluster-autoscaler:v1.35.3@sha256:d45370bcadf7ae5e7a52281ccd79f7c0a72d0cf983b036bdc4f1afb2c34eebe3
+    "1.36": registry.k8s.io/autoscaling/cluster-autoscaler:v1.36.2@sha256:40931a15d371437b7c85c27096816346c4549ff9b9d7077c0d6c6118220214c4
+    "1.37": registry.k8s.io/autoscaling/cluster-autoscaler:v1.37.0@sha256:bad6629616b9544dc5e358ee030f6d1d4047192e484d2e15bffb0c9fcd90b949
+  # -- Arguments, name -> value, on top of the fixed ones (provider, kubeconfigs, discovery of this cluster's groups).
+  extraArgs:
+    logtostderr: "true"
+    stderrthreshold: info
+    v: "4"
+    # No growth while no node is Ready. From 1.36.2 on the autoscaler does not count the first machines of a cluster,
+    # which Cluster API makes and not it: it would add one more for the add-ons that wait for the first node.
+    scale-up-from-zero: "false"
+    # A node that stopped answering keeps its machine. With up to three nodes that alone does not look like an outage to
+    # the autoscaler: a broken path from the workers to the API would cost healthy machines.
+    scale-down-unready-enabled: "false"
+    # A group whose minimum was raised grows at once, without a waiting pod.
+    enforce-node-group-min-size: "true"
+    cordon-node-before-terminating: "true"
+    expander: least-waste,random
+    skip-nodes-with-system-pods: "true"
+    skip-nodes-with-local-storage: "false"
+    # "true" keeps the machine of every pod whose controller is no built-in one (a database operator's, a sandbox).
+    skip-nodes-with-custom-controller-pods: "false"
+    # The storage driver's node pod is a DaemonSet's: it must outlive the pods whose volumes it unmounts.
+    daemonset-eviction-for-occupied-nodes: "false"
+    # -- How long a machine may stay without a Node before the autoscaler gives it up and tries another group. With
+    # machineHealthCheck.nodeStartupTimeoutSeconds above 0 the chart renders that time less 300 seconds when it is
+    # shorter (never below 300 seconds), so that the autoscaler acts before the health check makes the machine again.
+    max-node-provision-time: 25m
+  # -- The limit because its memory follows the pods of the cluster it scales, and it runs beside other control planes.
+  # Not measured on a large cluster yet: raise it when the pod is OOMKilled.
+  resources: {requests: {cpu: 20m, memory: 128Mi}, limits: {memory: 1Gi}}
 
 controlPlane:
   # -- kamaji: a tenant cluster, its control plane hosted by Kamaji (kamajiControlPlane above). kubeadm: the platform's
@@ -174,6 +224,20 @@ nodeGroups:
     # -- <pve node>: <replicas>. Written by the portal (placement by free capacity); its sum must be machineCount and
     # every node must have an entry in machineImageId. Without it machineCount is split evenly over the entries.
     # machinePlacement: {pve1: 1}
+    # -- From chart 0.2.0. true: the cluster autoscaler moves the group's machines between machineCountMin and
+    # machineCountMax, both required then; machineCount is not read. The live count is kept when a group is switched on.
+    # autoscale: false
+    # machineCountMin: 1
+    # machineCountMax: 3
+    # -- With autoscale machinePlacement holds the nodes' shares of the minimum (their sum at least machineCountMin) and
+    # machinePlacementMax those of the maximum (at least machineCountMax, no node below its share of the minimum); each
+    # is split evenly without its map. Never write a share of the maximum below the machines that run on the node: Cluster
+    # API removes the difference at once, whatever runs there.
+    # machinePlacementMax: {pve1: 3}
+    # -- Autoscaler settings of the group instead of the autoscaler's own: scaledownutilizationthreshold,
+    # scaledowngpuutilizationthreshold, scaledownunneededtime, scaledownunreadytime, maxnodeprovisiontime,
+    # maxnodestartuptime. Another key fails the render.
+    # autoscalingOptions: {scaledownunneededtime: 60m}
     # -- <pve node>: <Kubernetes version> (from chart 0.1.15). The MachineDeployment of that node runs this version
     # instead of kubernetesVersion. Written by the platform's upgrade run, which moves one MachineDeployment at a time;
     # a tenant cluster does not carry it.
@@ -206,7 +270,8 @@ machineHealthCheck:
   # whole number, 1 or more. A percentage is refused: Cluster API rounds it down, so 40% of one or two machines is 0
   # and nothing would ever be replaced. More unhealthy machines than this (every worker failed for a cause of the
   # site): nothing is replaced, the machines stay. Fewer or as many: each is replaced again after every timeout for
-  # as long as the cause lasts; the guard does not stop that. The chart caps it at machineCount - 1, so that a group
+  # as long as the cause lasts; the guard does not stop that. The chart caps it at machineCount - 1
+  # (machineCountMax - 1 with autoscale), so that a group
   # whose machines are all unhealthy is never replaced in a loop: a group of one machine gets no MachineHealthCheck.
   maxUnhealthy: 1
 

@@ -179,7 +179,14 @@ func (x *acq) renderInput() RenderInput {
 		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
 	}
 	for _, g := range c.NodeGroups {
-		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, RenderNodeGroup{Name: g.Name, Nodes: g.Nodes, Count: g.Count, Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
+		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, renderGroup(g))
+	}
+	in.Cluster.Autoscaler = x.in.autoscaler() || autoscales(c.NodeGroups)
+	in.Cluster.Paused, in.Cluster.HoldKamaji = x.rolls, x.in.holdKamaji()
+	for _, name := range NodeGroupNames {
+		if x.in.autoscaledOnce(name) {
+			in.Cluster.Autoscaled = append(in.Cluster.Autoscaled, name)
+		}
 	}
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
 		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain}
@@ -187,12 +194,13 @@ func (x *acq) renderInput() RenderInput {
 			rs.DNS = sp.Network.DNS
 		}
 		if st := x.in.Status.Sandbox; st != nil {
-			rs.ChartVersion = st.ChartVersion
+			rs.ChartVersion, rs.Autoscaler = st.ChartVersion, st.Autoscaler
 		}
 		if rs.Mode == SandboxSeparate {
 			for _, g := range sp.sandboxGroups() {
-				rs.Groups = append(rs.Groups, RenderNodeGroup{Name: g.Name, Nodes: g.Nodes, Count: g.Count, Cores: g.Cores, MemoryMiB: g.MemoryMiB, DiskGiB: g.DiskGiB})
+				rs.Groups = append(rs.Groups, renderGroup(g))
 			}
+			rs.Autoscaler = rs.Autoscaler || autoscales(sp.sandboxGroups())
 		}
 		// Functions: what the settings ask for, and the version of the token a run has written into the cluster.
 		// Never under a BOM whose sandbox chart has none (sandboxAccess refuses the run there).
@@ -805,11 +813,19 @@ func gateRender(a appOf, live map[string]any) (map[string]any, error) {
 //
 // ponytail: a Deployment's status is the controller manager's. One that stopped while every node still reads Ready
 // would leave it stale; the caller counts the nodes first, and the pods' own conditions are the upgrade path.
-func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string) (down []string, total int, err error) {
+//
+// What was made after since (nil: nothing is left out) is not read: an Application, a TenantControlPlane and a
+// CloudNativePG Cluster by its creation.
+func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string, since *time.Time) (down []string, total int, err error) {
+	later := func(o map[string]any) bool {
+		made, err := time.Parse(time.RFC3339, str(o, "metadata", "creationTimestamp"))
+		return since != nil && err == nil && made.After(*since)
+	}
 	apps, err := wl.ListApplications(ctx, argoNamespace, tenantSelector)
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, 0, classify(CodeWorkloadUnreachable, err)
 	}
+	apps = slices.DeleteFunc(apps, later)
 	for _, a := range apps {
 		if h := str(a, "status", "health", "status"); h != "Healthy" {
 			down = append(down, "Application "+str(a, "metadata", "name")+" ("+h+")")
@@ -834,6 +850,7 @@ func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string) 
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, 0, classify(CodeWorkloadUnreachable, err)
 	}
+	tcps = slices.DeleteFunc(tcps, later)
 	for _, t := range tcps {
 		key := str(t, "metadata", "namespace") + "/" + str(t, "metadata", "name")
 		if s := str(t, "status", "kubernetesResources", "version", "status"); s != "Ready" {
@@ -847,7 +864,7 @@ func tenantsDown(ctx context.Context, wl *kamajik8s.Client, operators []string) 
 	if err != nil && !kamajik8s.NotFound(err) {
 		return nil, 0, classify(CodeWorkloadUnreachable, err)
 	}
-	if len(dbs) > 0 {
+	if dbs = slices.DeleteFunc(dbs, later); len(dbs) > 0 {
 		pods, err := wl.ListPodsAllNamespaces(ctx, "cnpg.io/cluster")
 		if err != nil {
 			return nil, 0, classify(CodeWorkloadUnreachable, err)
@@ -928,6 +945,9 @@ func downBefore(before []string, d string) bool {
 // the run's: a Retry after a wave broke a tenant must still wait for it, and would not if it read the tenants again.
 // The wait ends with the stage's deadline, under tenants_unhealthy and with the names still down.
 //
+// A tenant made after the note was taken (status.tenantsBaselineAt) does not hold the run either: while a roll has the
+// autoscaler paused, it may wait for a machine that comes only when the run is over.
+//
 // The operator of an engine of spec.databases counts only once a run has finished installing it (Status.Components).
 // Before that no tenant ran on it, and its own wave, the last, is what waits for it, syncs it again and applies its
 // corrected chart: held after the first wave, neither this run nor a Retry would get there.
@@ -941,7 +961,7 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 			operators = append(operators, c.Namespace)
 		}
 	}
-	down, total, err := tenantsDown(ctx, wl, operators)
+	down, total, err := tenantsDown(ctx, wl, operators, x.in.Status.TenantsBaselineAt)
 	if err != nil {
 		return err
 	}
@@ -950,7 +970,10 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 			return nil
 		}
 		down = append([]string{}, down...) // never nil: an empty note is a note
-		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.TenantsDownBefore = &down })
+		now := time.Now().UTC()
+		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+			in.Status.TenantsDownBefore, in.Status.TenantsBaselineAt = &down, &now
+		})
 	}
 	var before []string
 	if b := x.in.Status.TenantsDownBefore; b != nil {
@@ -1037,7 +1060,9 @@ func machineDeployments(c ClusterSpec) []string {
 // MachineDeployments of nodes no longer in a group deleted (the Application is stateful, so ArgoCD prunes nothing),
 // then the wait for the control plane, the admin kubeconfig and every Machine Running. Cluster API v1.14 no longer
 // sets a Machine Failed and CAPMOX has no failure fields: what went wrong is on the ProxmoxMachine's condition, which
-// the items and the waiting message carry, and which fails the stage when CAPMOX gave the machine up.
+// the items and the waiting message carry, and which fails the stage when CAPMOX gave the machine up. Of a group that
+// autoscales the stage waits for the size the autoscaler gave it, and a machine given up above the group's minimum is a
+// note: the autoscaler removes it.
 func (x *acq) cluster(ctx context.Context) error {
 	if err := x.needCAPI(); err != nil {
 		return err
@@ -1052,6 +1077,9 @@ func (x *acq) cluster(ctx context.Context) error {
 	}
 	// Before anything of this stage can delete a machine: the provider that deletes it.
 	if err := x.ensureCAPMOXImage(ctx, seed, "the seed", CodeSeedAPIUnreachable, true); err != nil {
+		return err
+	}
+	if err := x.holdMemory(ctx); err != nil {
 		return err
 	}
 	in, c := x.renderInput(), x.in.Spec.platformCluster()
@@ -1073,12 +1101,12 @@ func (x *acq) cluster(ctx context.Context) error {
 	}
 	// The status names the cluster before anything builds it, so a Remove after a failed run knows to delete it.
 	want := ClusterStatus{Name: ClusterName, Namespace: ClusterName, Endpoint: c.Endpoint, KubernetesVersion: x.bom.Kubernetes.Version,
-		KubeconfigSecret: kubeconfigSecret, ManagedBy: "application", Templates: in.Templates}
+		KubeconfigSecret: kubeconfigSecret, ManagedBy: "application", Templates: in.Templates, Autoscaler: in.Cluster.Autoscaler}
 	if n := c.ControlPlane.Count(); n > 1 {
 		want.ControlPlaneReplicas = n // before the sync: a control plane half way to three is one of three
 	}
 	if cur := x.in.Status.Clusters; len(cur) == 1 {
-		want.ArgoCDTokenExpiresAt = cur[0].ArgoCDTokenExpiresAt
+		want.ArgoCDTokenExpiresAt, want.Autoscale = cur[0].ArgoCDTokenExpiresAt, cur[0].Autoscale
 		want.ControlPlaneReplicas = max(want.ControlPlaneReplicas, cur[0].ControlPlaneReplicas)
 		if want.Roll = cur[0].Roll; x.rolls {
 			// The record keeps the version and the templates the unreached units run until the last unit is done (roll).
@@ -1101,8 +1129,35 @@ func (x *acq) cluster(ctx context.Context) error {
 	if x.rolls {
 		return x.roll(ctx, seed, templates)
 	}
+	// New limits that may be below what the autoscaler is about to add: it is stopped until ArgoCD has synced them. Before
+	// the gate, which takes the automated sync off the Application, and with it the pause.
+	narrowed := slices.ContainsFunc(c.NodeGroups, x.in.narrows) && !x.receipt().BoundsWritten
+	if narrowed {
+		wl, err := x.workload(ctx, seed)
+		if err != nil {
+			return err
+		}
+		if wl == nil {
+			return waiting(CodeWorkloadUnreachable, "The seed holds no %s/%s, so whether the autoscaler is removing a machine is not known.", ClusterName, kubeconfigSecret)
+		}
+		if a, ok := autoscalerValue(apps[i].obj).(map[string]any); ok {
+			a["paused"] = true
+		}
+		if err := x.pauseAutoscaler(ctx, seed, wl, apps[i], 1); err != nil {
+			return err
+		}
+	}
 	if err := x.rolloutGate(ctx, seed, apps[i], 0, rollUnit{}); err != nil {
 		return err
+	}
+	if autoscales(c.NodeGroups) {
+		live, err := platformGroups(ctx, seed)
+		if err == nil {
+			err = maxFits(c.NodeGroups, live)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := seed.ApplyApplication(ctx, apps[i].obj); err != nil {
 		return classify(CodeComponentUnhealthy, err)
@@ -1114,10 +1169,11 @@ func (x *acq) cluster(ctx context.Context) error {
 	note, appNote := "", ""
 	if live, err := seed.GetApplication(ctx, argoNamespace, apps[i].name()); err != nil {
 		return classify(CodeComponentUnhealthy, err)
-	} else if state, detail, ok := appState(live); x.from != nil && !ok && !lastSyncIsCurrent(live) && !onlyPruneLeft(live) {
+	} else if state, detail, ok := appState(live); (x.from != nil || len(x.in.autoscaleChanges(nil)) > 0) && !ok && !lastSyncIsCurrent(live) && !onlyPruneLeft(live) {
 		// An upgrade run waits for the sync of the target's chart: the machines are Running all along, so nothing below
 		// would wait for it, and the component would be recorded as moved while ArgoCD still syncs or has failed. A
 		// chart that renders every object as it is has nothing to sync (onlyPruneLeft): there is no sync to wait for.
+		// So does a run that changes what a group autoscales between: that replaces no machine either, and is recorded below.
 		if _, err := x.resync(ctx, seed, apps[i], live, false, CodeComponentUnhealthy, detail); err != nil {
 			return err
 		}
@@ -1130,16 +1186,25 @@ func (x *acq) cluster(ctx context.Context) error {
 			appNote = strings.TrimSuffix(fmt.Sprintf(" Application %s is %s: %s", apps[i].name(), state, detail), ": ")
 		}
 	}
+	if narrowed { // the record first: a look that finds it renders the autoscaler running
+		if err := x.recordReceipt(ctx, func(r *StageReceipt, _ *Installation, _ *Secrets) { r.BoundsWritten = true }); err != nil {
+			return err
+		}
+		if err := x.resumeAutoscaler(ctx, seed); err != nil {
+			return err
+		}
+	}
 	mds, err := seed.ListMachineDeployments(ctx, ClusterName, clusterSelector+",proxcloud.io/node-group")
 	if err != nil && !kamajik8s.NotFound(err) {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	rendered := machineDeployments(c)
+	rendered, dropped := machineDeployments(c), []string(nil)
 	for _, md := range mds {
 		name := str(md, "metadata", "name")
 		if slices.Contains(rendered, name) {
 			continue
 		}
+		dropped = append(dropped, name)
 		if err := seed.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ClusterName, name); err != nil {
 			return classify(CodeSeedAPIUnreachable, err)
 		}
@@ -1151,6 +1216,8 @@ func (x *acq) cluster(ctx context.Context) error {
 			return err
 		}
 	}
+	// Their machines are none of this cluster any more: the stage waits until they are drained and gone.
+	mds = slices.DeleteFunc(mds, func(md map[string]any) bool { return slices.Contains(dropped, str(md, "metadata", "name")) })
 	machines, vmids, infra, err := x.machines(ctx, seed)
 	if err != nil {
 		return err
@@ -1206,8 +1273,21 @@ func (x *acq) cluster(ctx context.Context) error {
 		conds[str(pm, "metadata", "name")] = cond(pm, vmProvisioned)
 	}
 	items := templates
-	var failed error
 	running, machineNote := 0, ""
+	total, moving := machinesOf(c.NodeGroups, groupsOf(ClusterName, mds))
+	total += c.ControlPlane.Count()
+	runs := map[string]int{} // the machines of each node group that are Running
+	for _, m := range machines {
+		if str(m, "status", "phase") == "Running" {
+			runs[str(m, "metadata", "labels", nodeGroupLabel)]++
+		}
+	}
+	spared := func(m map[string]any) bool { // the autoscaler removes it, and the group has its minimum without it
+		return slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool {
+			return scaled(g) && g.Name == str(m, "metadata", "labels", nodeGroupLabel) && runs[g.Name] >= g.floor()
+		})
+	}
+	var failed error
 	for _, m := range machines {
 		name, phase := str(m, "metadata", "name"), str(m, "status", "phase")
 		msg := str(m, "status", "failureMessage")
@@ -1242,6 +1322,11 @@ func (x *acq) cluster(ctx context.Context) error {
 		}
 		if phase == "Failed" || msg != "" {
 			item.State, item.Message = "Failed", clip(item.Message+": "+msg)
+			if spared(m) && !pveAuthFailure(msg) {
+				machineNote += fmt.Sprintf(" %s (%s) failed: %s. Its group has its minimum without it, and the autoscaler removes it.", name, vmText(vmids[name]), clip(msg))
+				items = append(items, item)
+				continue
+			}
 			code := CodeMachineFailed
 			if pveAuthFailure(msg) {
 				code = CodeCAPMOXAuthFailed
@@ -1275,11 +1360,7 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
-	total := c.ControlPlane.Count()
-	for _, g := range c.NodeGroups {
-		total += g.Count
-	}
-	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total {
+	if !initialized || len(kc["value"]) == 0 || running != total || len(machines) != total || len(moving) > 0 {
 		// Shown only: a read that fails leaves the control plane's own word out.
 		kcps, _ := seed.ListCRs(ctx, kcpGroup, capiVersion, "kubeadmcontrolplanes", ClusterName, "")
 		for _, k := range kcps {
@@ -1287,7 +1368,10 @@ func (x *acq) cluster(ctx context.Context) error {
 				note += strings.TrimSuffix(fmt.Sprintf(" Control plane: %s: %s", str(a, "reason"), oneLine(str(a, "message"))), ": ")
 			}
 		}
-		note += machineNote + appNote
+		if len(dropped) > 0 {
+			note += " Being drained and removed: " + strings.Join(dropped, ", ") + "."
+		}
+		note += scalingNote(moving) + machineNote + appNote
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s", running, total, len(machines), initialized, clip(note))
 	}
 	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.
@@ -1295,6 +1379,9 @@ func (x *acq) cluster(ctx context.Context) error {
 		return err
 	}
 	if err := x.sandboxSettled(ctx); err != nil {
+		return err
+	}
+	if err := x.recordAutoscale(ctx); err != nil {
 		return err
 	}
 	if err := x.moved(ctx, apps[i].c); err != nil {
@@ -1901,7 +1988,10 @@ func nodeNames(nodes []map[string]any) string {
 	return strings.Join(out, ", ")
 }
 
-// nodes waits until every node of the workload is Ready and each group has its count of nodes carrying its label.
+// nodes waits until every node of the workload is Ready and each group has its count of nodes carrying its label, a
+// group that autoscales at least its minimum: how many more it has changes under the run. Where its MachineDeployments
+// ask for fewer than the minimum, those are enough: a roll writes a new minimum with the autoscaler stopped, and only
+// the autoscaler raises the group to it, once the roll is over and has started it again.
 // A Node that is not Ready and that no Machine owns (orphanNodes) is deleted first, through the platform cluster's API
 // with the admin kubeconfig Cluster API keeps on the seed and only while its uid is the one that was read: the count
 // could never come true with it, and a run that stood in this wait gets out with one Retry. The stage's items and
@@ -1972,6 +2062,24 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 		}
 	}
 	for _, g := range x.in.Spec.platformCluster().NodeGroups {
+		if scaled(g) {
+			need := g.floor()
+			if ready[g.Name] < need {
+				live, err := platformGroups(ctx, seed)
+				if err != nil {
+					return err
+				}
+				if n := live[g.Name].Replicas; n > 0 {
+					need = min(need, n)
+				}
+			}
+			if ready[g.Name] < need {
+				return waiting(CodeNodesTimeout, "%d nodes of group %s are Ready with the label %s, and it needs %d. Not Ready: %s.%s", ready[g.Name], g.Name, GroupLabel, need,
+					cmp.Or(nodeNames(unready), "none"), ownerless)
+			}
+			total += ready[g.Name]
+			continue
+		}
 		total += g.Count
 		if ready[g.Name] != g.Count {
 			return waiting(CodeNodesTimeout, "%d of %d nodes of group %s are Ready with the label %s. Not Ready: %s.%s", ready[g.Name], g.Count, g.Name, GroupLabel,
@@ -2179,9 +2287,12 @@ func (x *acq) register(ctx context.Context) error {
 }
 
 // done is stage 11: what was applied, and the BOM it came from. An upgrade ends here: only now, with every stage
-// passed, does status.bom name the target, and status.targetBom, status.tenantsDownBefore and the cluster's roll
-// record are cleared.
+// passed, does status.bom name the target, and status.targetBom, status.tenantsDownBefore (with its time) and the
+// cluster's roll record are cleared. Before it, what the platform cluster's autoscaler still waits for (autoscalerDone).
 func (x *acq) done(ctx context.Context) error {
+	if err := x.autoscalerDone(ctx); err != nil {
+		return err
+	}
 	return x.save(ctx, func(run *Run, in *Installation, _ *Secrets) {
 		now := time.Now().UTC()
 		in.Status.Components = nil
@@ -2190,7 +2301,7 @@ func (x *acq) done(ctx context.Context) error {
 				Digest: c.Chart.Digest, AppliedAt: &now, Managed: true})
 		}
 		ref := run.BOM
-		in.Status.BOM, in.Status.TargetBOM, in.Status.TenantsDownBefore = &ref, nil, nil
+		in.Status.BOM, in.Status.TargetBOM, in.Status.TenantsDownBefore, in.Status.TenantsBaselineAt = &ref, nil, nil, nil
 		for i := range in.Status.Clusters {
 			in.Status.Clusters[i].Roll = nil
 		}
@@ -2234,7 +2345,7 @@ func DisableProvider(row map[string]any) bool {
 // otherwise keep the old mode, and the portal would ask a separate cluster for the shared identity's bindings (or a
 // shared one for cluster-wide reads) and be refused at every call; a domain changed in the settings would leave the
 // row naming one sandbox-proxy no longer serves.
-var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
+var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "pveApiUrl"}, {"cluster", "controlPlaneRequests"}, {"s3Endpoint"}, {"adminApiUrl"}, {"caCert"},
 	{"database", "egressFence"}, {"database", "backup"}, {"database", "lbAddressPool"}, {"database", "storageClasses"},
 	{"database", "engines", "postgresql", "replicas"}, // [1] again when the dbaas group drops below three PVE nodes
 	{"sandbox", "mode"}, {"sandbox", "domain"}}

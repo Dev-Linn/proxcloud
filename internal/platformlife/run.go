@@ -228,6 +228,14 @@ type StageReceipt struct {
 	// RollChecked is the highest step of a roll whose comparison this run read before the step's sync and found
 	// nothing out of sync beyond the step's own unit (rolloutGate with a step).
 	RollChecked int `json:"rollChecked,omitempty"`
+	// PauseStep is the highest step of a roll that waited for the autoscaler to stop, from when it had pauseStall for
+	// it, and PausedStep the highest whose wait ended (pauseAutoscaler).
+	PauseStep  int `json:"pauseStep,omitempty"`
+	PausedStep int `json:"pausedStep,omitempty"`
+	// BoundsWritten: ArgoCD has synced the new limits of a group that this run stopped the autoscaler for (cluster).
+	BoundsWritten bool `json:"boundsWritten,omitempty"`
+	// MemoryHeld: the memory of the groups that autoscale was found free and held on the provider (holdMemory).
+	MemoryHeld bool `json:"memoryHeld,omitempty"`
 }
 
 // Terminal reports a run state that will not change any more.

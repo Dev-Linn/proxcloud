@@ -150,6 +150,11 @@ func validateAddonChartTransition(app map[string]any, target string) error {
 	if digStr(app, "spec", "source", "helm", "valuesObject", "proxmox", "csi", "gateway", "secretName") != "" && !ChartHasGatewayCSI(target) {
 		return refuse("block volumes need", GatewayChartVersion)
 	}
+	// An older chart fails the whole render, and with it the pause of a suspension.
+	if values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any); Autoscales(values) && !ChartHasAutoscale(target) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"A node group of this cluster autoscales, which needs platform version "+AutoscaleChartVersion+" or later. Give the group a fixed size first.")
+	}
 	raw := dig(app, "spec", "source", "helm", "valuesObject", "addons")
 	if raw == nil {
 		return nil

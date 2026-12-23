@@ -94,13 +94,19 @@ spec:
   affinity:
     {{- include "database-cluster.zoneAntiAffinity" (dict "root" . "labels" (dict "app.kubernetes.io/name" "mariadb" "app.kubernetes.io/instance" $name)) | nindent 4 }}
   {{- end }}
-  {{- with .Values.restartedAt }}
-  # RESTART mechanism: a changed pod-template annotation rolls the pods, same
-  # convention as `kubectl rollout restart`. TODO-verify(drill): podMetadata
-  # passthrough on operator 26.x.
+  {{- $keep := include "database-cluster.keepNode" . }}
+  {{- if or .Values.restartedAt $keep }}
   podMetadata:
     annotations:
+      {{- with .Values.restartedAt }}
+      # RESTART mechanism: a changed pod-template annotation rolls the pods, same
+      # convention as `kubectl rollout restart`. TODO-verify(drill): podMetadata
+      # passthrough on operator 26.x.
       kubectl.kubernetes.io/restartedAt: {{ . | quote }}
+      {{- end }}
+      {{- with $keep }}
+      {{- . | nindent 6 }}
+      {{- end }}
   {{- end }}
   storage:
     size: {{ .Values.storage.sizeGi }}Gi

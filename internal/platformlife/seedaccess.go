@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,9 @@ const PhaseDegraded = "degraded"
 type LiveState struct {
 	Phase      string          `json:"phase"`
 	Components []LiveComponent `json:"components"`
+	// Groups is how many machines each node group has now (the replicas of its MachineDeployments), for a platform with an
+	// autoscaler: the settings name only its bounds. Absent otherwise, and when it could not be read.
+	Groups map[string]int `json:"groups,omitempty"`
 	// Error says why the seed could not be read and what the operator does first; Code is then seed_api_unreachable,
 	// the code a run fails with on the same seed. Both are derived like the phase and never stored.
 	Error string `json:"error,omitempty"`
@@ -82,6 +86,22 @@ func Live(ctx context.Context, in *Installation, sec *Secrets) LiveState {
 	}
 	if bad && in.Status.Phase == PhaseReady {
 		out.Phase = PhaseDegraded
+	}
+	if own := in.Status.Sandbox; err == nil && (in.autoscaler() || (own != nil && own.Autoscaler)) {
+		groups, err := platformGroups(ctx, c)
+		if err == nil && own != nil && own.Placement == SandboxSeparate {
+			if _, wl := RollClients(ctx, in, sec); wl != nil {
+				if more, err := sandboxClusterGroups(ctx, wl); err == nil {
+					maps.Copy(groups, more)
+				}
+			}
+		}
+		if err == nil {
+			out.Groups = map[string]int{}
+			for name, g := range groups {
+				out.Groups[name] = g.Replicas
+			}
+		}
 	}
 	return out
 }

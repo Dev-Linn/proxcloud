@@ -3,7 +3,7 @@ database:
     argocd:
       chartName: database-cluster
       chartRepo: ghcr.io/mutex-solutions/charts
-      chartVersion: 0.5.3
+      chartVersion: 0.6.2
       namespace: argocd
       project: proxcloud-dbaas
     attachToNewProjects: false
@@ -48,7 +48,7 @@ kubernetes:
     argocd:
       chartName: proxmox-kamaji-cluster
       chartRepo: ghcr.io/mutex-solutions/charts
-      chartVersion: 0.1.21
+      chartVersion: 0.2.0
       namespace: argocd
       project: proxcloud-k8s
     attachToNewProjects: false

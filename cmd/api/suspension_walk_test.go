@@ -21,6 +21,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -458,5 +459,94 @@ func TestSuspendDeletesSandboxesOfADisabledProject(t *testing.T) {
 	e.unsuspend(context.Background())
 	if len(seen) != 1 {
 		t.Fatalf("a resume must not touch sandboxes: %v", seen)
+	}
+}
+
+// walkKube is a management cluster with one cluster of p1 that autoscales. Its Application's writes are recorded among
+// the calls of the PVE, so the order of the two shows.
+type walkKube struct {
+	kamaji.K8sAPI
+	pve    *walkPVE
+	app    map[string]any
+	away   bool // it answers no list
+	refuse bool // it refuses one change
+}
+
+func (k *walkKube) GetApplication(context.Context, string, string) (map[string]any, error) {
+	return k.copy(), nil
+}
+func (k *walkKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	if k.away {
+		return nil, fmt.Errorf("the management cluster is away")
+	}
+	return []map[string]any{k.copy()}, nil
+}
+func (k *walkKube) ApplyApplication(_ context.Context, app map[string]any) error {
+	k.pve.set(func() { k.pve.calls = append(k.pve.calls, "apply application") })
+	if k.refuse {
+		k.refuse = false
+		return fmt.Errorf("the management cluster is away")
+	}
+	k.app = app
+	k.app = k.copy()
+	k.app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": k.copy()["spec"].(map[string]any)["source"]}}}
+	return nil
+}
+func (k *walkKube) copy() map[string]any {
+	var out map[string]any
+	b, _ := json.Marshal(k.app)
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+func (k *walkKube) paused() any {
+	return k.copy()["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["autoscaler"].(map[string]any)["paused"]
+}
+
+// A suspension stops the project's autoscalers before it pauses the first VM: they would add billed machines for the
+// pods of the paused ones. One that cannot be stopped does not keep the VMs running, and the next pass tries it again.
+// A resume leaves it to kamaji's sync, which looks at the machines first.
+func TestSuspensionStopsTheAutoscalersFirst(t *testing.T) {
+	e := newWalkEnv(t)
+	e.insert("externalService", pgdoc.M{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "kamaji", "region": "r1"}})
+	e.project("p1", project.StatusEnabled, 101)
+	if _, err := e.db.C("project").SetByID(context.Background(), "p1", pgdoc.M{"services": []any{
+		pgdoc.M{"serviceId": "pv", "provider": "proxmox", "region": "r1"}, pgdoc.M{"serviceId": "k8s", "provider": "kamaji", "region": "r1"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	kube := &walkKube{pve: e.pve, app: map[string]any{
+		"metadata": map[string]any{"name": "pc-c-1", "labels": map[string]any{kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelService: "k8s", kamaji.LabelProject: "p1"}},
+		"spec": map[string]any{"source": map[string]any{"targetRevision": kamaji.AutoscaleChartVersion, "helm": map[string]any{"valuesObject": map[string]any{
+			"autoscaler": map[string]any{"enabled": true},
+			"nodeGroups": []any{map[string]any{"name": "workers", "autoscale": true, "machineCount": 1, "machineCountMin": 1, "machineCountMax": 3}}}}}},
+	}}
+	e.sus.kamajiFor = func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		return kamaji.NewWithAPI(kube, kamaji.Config{}, es.ID), nil
+	}
+	walk := func(pause bool) []string {
+		t.Helper()
+		p, err := e.proj.FindByID(context.Background(), "p1")
+		if err != nil || p == nil {
+			t.Fatal(p, err)
+		}
+		e.pve.take()
+		e.sus.pauseProjectServers(context.Background(), p, pause)
+		return e.pve.take()
+	}
+	if c := walk(true); !slices.Equal(c, []string{"apply application", "suspend 101"}) || kube.paused() != true {
+		t.Fatalf("suspend: %v, paused %v", c, kube.paused())
+	}
+	if c := walk(false); !slices.Equal(c, []string{"resume 101"}) || kube.paused() != true {
+		t.Fatalf("resume: %v, paused %v", c, kube.paused())
+	}
+	// The management cluster does not answer: the VM is paused all the same. The next pass changes the cluster alone, and
+	// tries again what is refused once.
+	kube.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["autoscaler"] = map[string]any{"enabled": true}
+	kube.away, kube.refuse = true, true
+	if c := walk(true); !slices.Equal(c, []string{"suspend 101"}) || e.pve.st(101) != "paused" {
+		t.Fatalf("suspend without the management cluster: %v, 101 %s", c, e.pve.st(101))
+	}
+	kube.away = false
+	if c := walk(true); !slices.Equal(c, []string{"apply application", "apply application"}) || kube.paused() != true {
+		t.Fatalf("the next pass: %v, paused %v", c, kube.paused())
 	}
 }

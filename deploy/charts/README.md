@@ -213,6 +213,35 @@ Published charts:
   pinned by the platform BOM of `main` for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
   record-only row of the upgrade plan: an existing cluster, `pc-sandbox` included, keeps the chart it was built with).
 
+  0.2.0 lets node groups grow and shrink. A group with `autoscale: true`, `machineCountMin` and `machineCountMax` gets
+  MachineDeployments without `spec.replicas` and with the autoscaler's annotations (limits per node, and what a new
+  machine looks like), and `templates/autoscaler.yaml` renders the upstream cluster autoscaler next to the cluster's
+  Cluster API objects: a Deployment, a ServiceAccount, a Role without `delete`, and on a cluster that serves
+  `cilium.io/v2` a CiliumNetworkPolicy.
+  - **The replica count is Cluster API's to keep.** Its webhook fills a missing `spec.replicas` with the live count, so
+    neither switching a group on nor a later sync changes it. It cuts a count above a lowered maximum at once: a
+    node's share in `machinePlacementMax` must never be below the machines that run there.
+  - **The image follows the cluster's Kubernetes minor** (`autoscaler.images`); a minor that is not in the map gets
+    `v<minor>.0`. A new minor goes into the map with its node image in `test/autoscaler`.
+  - **Once rendered it stays** (`autoscaler.enabled`), and fixed groups then carry minimum = maximum: only a start of
+    the autoscaler frees a node whose removal it did not finish. `autoscaler.paused` sets it to 0 replicas.
+  - `kamajiControlPlane.resources` gives the hosted control plane's containers requests, and more than one replica
+    a hostname spread. No autoscaler removes the machine of such a pod. Setting it replaces the control plane's pods once.
+  - **It adds nothing while no node is Ready** (`scale-up-from-zero` off) and does not remove a machine whose node stopped
+    answering (`scale-down-unready-enabled` off); `values.yaml` has the reasons.
+
+  Without these values the render is byte for byte what 0.1.19 and 0.1.21 gave
+  (`TestChartWithoutAutoscalingIsThePublishedChart`), so moving an existing cluster to it replaces nothing.
+  `internal/cloud/kamaji/chart_autoscaler_test.go` pins the render; `test/autoscaler` runs it every night against the
+  real Cluster API core and each image of the map in kind (`.github/workflows/autoscaler.yml`).
+
+  0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
+  disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
+  "false"`: an autoscaled node group keeps their machine while it is reachable. Valkey is left out, its CRD has no field
+  for pod annotations: an autoscaler may move a Valkey of one instance. An existing database gets it with its next chart
+  update; the update restarts the pods of a MariaDB or Kafka of one instance, of every MySQL and OpenSearch and of the
+  HAProxy of every MariaDB, and not those of PostgreSQL and FerretDB, whose operator annotates running pods.
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -236,9 +265,9 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.1`, Kubernetes `0.1.21`, platform
+the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.0`, platform
 `0.1.4`, sandbox `0.2.6` and services gateway `0.3.2`. Services gateway `0.3.2` takes the chunked
-uploads of current AWS clients. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
+uploads of current AWS clients. Database `0.6.2` keeps the machine of a database that an eviction would stop. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.6` gives
@@ -246,14 +275,10 @@ the warming deny-all policy a rule Cilium accepts.
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of `main` still pins the published versions (sandbox: see above;
-database `0.5.2`: no disruption budget for a PostgreSQL of one instance;
-Kubernetes `0.1.21` for new tenant clusters and `pc-sandbox`: the Gateway API schema carriers synced with
-server-side apply, on top of where Cilium's operator and MetalLB's controller may run of `0.1.20` and the load
-balancer controller's watch of `0.1.19`, and `0.1.19` for the platform cluster, on top of
-the node deletion timeout of `0.1.16`, the version and the delete-first rollout per node of a node group of
-`0.1.15`, and the node groups' MachineHealthCheck, the VLAN tag and the control plane count of the platform
-cluster of `0.1.14`; platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
+existing providers. The platform BOM of `main` names Kubernetes `0.2.0` (tenant clusters,
+`pc-sandbox` and the platform cluster) and database `0.6.2` as `pending` until their tags publish them, and
+pins the published versions of the others (sandbox: see above;
+platform `0.1.4`: `delete` on MachineDeployments for the provider's service account (a removed
 node group), on top of `delete` on Machines and read access to MachineHealthChecks of `0.1.3`);
 they are independent of the app's `0.16.1`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

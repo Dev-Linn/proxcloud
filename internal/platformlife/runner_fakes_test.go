@@ -879,6 +879,7 @@ type fakeSeed struct {
 	pruneOnly map[string]string
 	applied   []string
 	syncs     []string       // Applications a sync operation was started on
+	patched   []string       // the merge patches of a spec, "<name> <spec>"
 	lastOp    map[string]any // the operation of the last one
 	onSync    func(name string)
 	onRefresh func(name string, app map[string]any) // a refresh was asked for on an Application, under mu
@@ -1324,9 +1325,6 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 			answer(map[string]any{"message": d.message})
 			return
 		}
-		if spec, ok := body["spec"].(map[string]any); ok {
-			maps.Copy(cur["spec"].(map[string]any), spec)
-		}
 		if add, ok := dig(body, "metadata", "annotations").(map[string]any); ok { // annotations are merged, as the API server does
 			m := cur["metadata"].(map[string]any)
 			if m["annotations"] == nil {
@@ -1336,6 +1334,15 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		if name := path[strings.LastIndex(path, "/")+1:]; f.onRefresh != nil && str(body, "metadata", "annotations", refreshAnnotation) != "" {
 			f.onRefresh(name, cur)
+		}
+		if spec, ok := body["spec"].(map[string]any); ok { // an Application's values: ArgoCD then syncs the new source
+			cur["spec"] = mergePatch(cur["spec"], spec)
+			if name := str(cur, "metadata", "name"); strings.HasPrefix(path, appsPath) && !f.unsynced[name] {
+				source := dig(cur, "spec", "source")
+				cur["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": source}},
+					"operationState": map[string]any{"phase": "Succeeded", "syncResult": map[string]any{"source": source}}, "resources": dig(cur, "status", "resources")}
+			}
+			f.patched = append(f.patched, path[strings.LastIndex(path, "/")+1:]+" "+jsonOf(spec))
 		}
 		if body["operation"] != nil { // ArgoCD takes the operation off the Application as it starts it
 			name := path[strings.LastIndex(path, "/")+1:]
@@ -1452,6 +1459,25 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"not found"}`)
 	}
+}
+
+// mergePatch is RFC 7396: maps merge, null deletes, anything else replaces. A new value: the fakes share maps.
+func mergePatch(to any, patch map[string]any) map[string]any {
+	old, _ := to.(map[string]any)
+	out := maps.Clone(old)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for k, v := range patch {
+		if m, ok := v.(map[string]any); ok {
+			out[k] = mergePatch(out[k], m)
+		} else if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // isCollection tells /api/v1/nodes and /apis/g/v/namespaces/ns/plural from the path of one object.

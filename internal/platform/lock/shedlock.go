@@ -125,7 +125,7 @@ func (l *ShedLock) Wait(ctx context.Context, name string, atMostFor, wait time.D
 
 // waitLock is Lock retried for up to wait; at is the acquisition, which Unlock and the extends of Hold name.
 func (l *ShedLock) waitLock(ctx context.Context, name string, atMostFor, wait time.Duration) (at time.Time, acquired bool, err error) {
-	const step = 500 * time.Millisecond
+	const step = 100 * time.Millisecond // a server create waits here for the one before it
 	for left := wait; ; left -= step {
 		now := l.Now(ctx)
 		ok, err := l.Lock(ctx, name, atMostFor, now)

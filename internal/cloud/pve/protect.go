@@ -290,8 +290,11 @@ func hasPassthrough(cfg VMConfig) bool {
 	return false
 }
 
-// ReserveMem is the memory each node must keep free to take its protected VMs if their primary dies. Without it a
-// failover can find no room to start in. Feed it to PickNode.
+// ReserveMem is the memory each node must keep free: to take its protected VMs if their primary dies (without it a
+// failover can find no room to start in), and for the machines the platform's autoscaler may still add there
+// (ReservedPlatformMemory). Feed it to PickNode.
+// ponytail: the platform's part is fixed by its run, so while its groups run more than their minimum those machines
+// count twice, once here and once as used. It keeps too much free, never too little.
 func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[string]int64, error) {
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
@@ -307,24 +310,24 @@ func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[st
 			out[j.Target] += mem[j.Guest]
 		}
 	}
+	for node, mib := range s.ReservedPlatformMemory {
+		out[node] += mib << 20
+	}
 	return out, nil
 }
 
-// PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own.
+// PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own. Memory
+// held for clusters (HeldMem) is no room: once their nodes run there, the failover would find none.
 func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource, storages map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
 	nodes, err := s.C.Nodes(ctx)
 	if err != nil {
 		return "", err
 	}
-	vms, err := s.C.ClusterResources(ctx, "vm")
+	vms, held, err := s.HeldMem(ctx)
 	if err != nil {
 		return "", err
 	}
 	rows, err := s.C.ClusterResources(ctx, "storage")
-	if err != nil {
-		return "", err
-	}
-	reserve, err := s.ReserveMem(ctx, vms)
 	if err != nil {
 		return "", err
 	}
@@ -350,7 +353,7 @@ func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource,
 		return "", conflictf("No other node has room for this server's disks")
 	}
 	target, err := PickNode(nodes, vms, SchedReq{
-		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: reserve,
+		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: held,
 	})
 	if err != nil {
 		return "", conflictf("No other node has capacity to take this server over")

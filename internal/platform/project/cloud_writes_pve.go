@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -242,17 +243,33 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		diskGb = rootGiB
 	}
 	diskGb = max(diskGb, tpl.MinDiskGb)
-	reservation, releaseQuota, qerr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{
-		VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: diskGb,
-	}, fl.GPUModel, fl.GPUCount)
-	if qerr != nil {
-		return nil, nil, nil, qerr
-	}
+	reservation, releaseQuota := "", func() {}
 	defer func() {
 		if err != nil {
 			releaseQuota()
 		}
 	}()
+	hold := func(ctx context.Context) *httpx.HTTPError {
+		id, release, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{
+			VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: diskGb,
+		}, fl.GPUModel, fl.GPUCount)
+		if herr == nil {
+			reservation, releaseQuota = id, release
+		}
+		return herr
+	}
+	// A project whose clusters may grow is checked under the place lock below, with the one read of the management
+	// clusters that the placement needs too: the quota's lock would be held for as long as one of them does not answer, and
+	// the placement would wait for it again.
+	reads, rderr := h.kamajiQuotaReads(ctx, proj, es)
+	if rderr != nil {
+		return nil, nil, nil, errQuotaUsageUnavailable()
+	}
+	if !reads {
+		if qerr := hold(ctx); qerr != nil {
+			return nil, nil, nil, qerr
+		}
+	}
 	// GPU: build the alias's device inventory (every mapping carrying it) and its
 	// free slots per node — both feed the scheduler and, after placement, the exact
 	// mappings this VM reserves. An unmapped GPU flavor fails honestly.
@@ -303,7 +320,27 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q cannot be created on node %s, where this appliance must run: its network is a simple zone, whose traffic stays on one node", tpl.Name, ap.node))
 		}
 	}
-	// Scheduler: capacity-ranked node pick over the live cluster snapshot.
+	// Scheduler: capacity-ranked node pick over the live cluster snapshot, one decision at a time on the provider: from
+	// this read to the node on the reservation, which the next one counts.
+	unlock, lerr := h.placeLockFresh(ctx, es, ps)
+	if lerr != nil {
+		return nil, nil, nil, lerr
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	// What is decided and may have no VM yet, before the VMs: the servers being made, and the workers of clusters, those the
+	// maximum of an autoscaled node group holds the room for among them.
+	// ponytail: their memory and vCPUs; their disks are not taken off a storage's free space here.
+	locked := kamajiReadOnce(ctx)
+	pending, cerr := h.PendingVMs(locked, es)
+	if cerr != nil {
+		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Free capacity cannot be checked right now. Try again in a moment.").WithCause(cerr)
+	}
+	if reads {
+		if qerr := hold(locked); qerr != nil {
+			return nil, nil, nil, qerr
+		}
+	}
 	nodes, nerr := ps.C.Nodes(ctx)
 	vms, verr := ps.C.ClusterResources(ctx, "vm")
 	if nerr != nil || verr != nil {
@@ -313,7 +350,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if rerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable")
 	}
-	vms = append(vms, h.pveQueuedServers(ctx, ps, es.ID, vms)...)
+	vms = append(vms, pending(vms)...)
 	spreadGroup, strictSpread := pve.SpreadGroupSlug(strAny(data["spreadGroup"])), false
 	if strAny(data["spreadGroup"]) != "" && spreadGroup == "" {
 		return nil, nil, nil, httpx.BadRequest("Spread group names use letters, digits and dashes")
@@ -338,6 +375,11 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		}
 		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 	}
+	if perr := h.pvePlaced(ctx, reservation, target); perr != nil {
+		slog.Error("pve create: record the node of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
+		return nil, nil, nil, errQuotaUsageUnavailable()
+	}
+	unlock()
 	// A per-node copy on the target clones locally; otherwise the primary clones across (shared).
 	tplVMID, tplNode := tpl.VMID, tpl.Node
 	if id := tpl.OnNode(target); id != 0 {

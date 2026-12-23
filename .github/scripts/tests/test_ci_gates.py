@@ -236,7 +236,7 @@ class ReleaseLineTests(unittest.TestCase):
             if branches and path.name != "release-base.yml":  # it judges pull requests into a line only (below)
                 self.assertEqual(branches, ["main", "release/**"], path.name)
                 checked.append(path.name)
-        self.assertEqual(len(checked), 12, checked)
+        self.assertEqual(len(checked), 13, checked)
         self.assertLessEqual(set(GATES) | {"bom-verify.yml", "helm.yml"}, set(checked))
 
     def test_a_merge_into_a_release_line_is_tested_built_and_scanned_and_writes_no_cache(self):
@@ -609,6 +609,22 @@ class SecuritySummaryArtifactTests(unittest.TestCase):
         ])
         self.assertEqual(sorted(out["ids"].split(",")), ["5", "7"])
         self.assertEqual(out["count"], "2")
+
+
+class AutoscalerImageTests(unittest.TestCase):
+    """A Kubernetes minor the product has node images for, or whose release the BOM names, has a pinned autoscaler image
+    in the cluster chart. The chart itself renders a guess for a missing one, because a failed render would stop ArgoCD
+    in the middle of a customer's upgrade: this is the place that says no."""
+
+    def test_every_offered_minor_has_an_autoscaler_image(self):
+        images = yaml.safe_load((ROOT / "deploy/charts/proxmox-kamaji-cluster/values.yaml").read_text())["autoscaler"]["images"]
+        offered = re.search(r"^K8S_VERSIONS = \((.+)\)$", (ROOT / "images/vm_publish_stage.py").read_text(), flags=re.M).group(1)
+        versions = re.findall(r'"([0-9.]+)"', offered)
+        versions.append(yaml.safe_load((ROOT / "deploy/platform/platform-bom.yaml").read_text())["kubernetes"]["version"])
+        self.assertGreater(len(versions), 1)
+        missing = {v.rsplit(".", 1)[0] for v in versions} - {k for k, ref in images.items() if "@sha256:" in ref}
+        self.assertEqual(missing, set(), "autoscaler.images of the cluster chart has no image for these minors: add it with "
+                                         "its node image in test/autoscaler and its job in autoscaler.yml")
 
 
 if __name__ == "__main__":

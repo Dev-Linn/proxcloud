@@ -16,6 +16,8 @@ const (
 	AnnotationRuntimeSeconds    = "proxcloud.io/runtime-seconds"
 	AnnotationReadyCandidate    = "proxcloud.io/ready-candidate"
 	AnnotationReadyCandidateUID = "proxcloud.io/ready-candidate-uid"
+	// annotationAwaitsMachine is on the pod of a start that waits for a machine the autoscaler adds (Spec.AwaitsMachine).
+	annotationAwaitsMachine = "proxcloud.io/awaits-machine"
 )
 
 type StartupConfig struct {
@@ -71,9 +73,15 @@ var errStartupLifetimeExpired = fmt.Errorf("sandbox lifetime expired during star
 const exitedBeforeReady = "container exited before readiness; check the template's start and ready commands"
 
 func startupProgress(pod map[string]any) StartupProgress {
-	p := StartupProgress{Phase: "scheduling", Reason: "waiting for a schedulable node; check size, GPU and pool capacity"}
+	// The autoscaler clause is for a resume and a fork: nothing checks their room first (CheckCapacity), and a pod of
+	// theirs that waits makes the autoscaler add a machine like any other.
+	p := StartupProgress{Phase: "scheduling", Reason: "waiting for a schedulable node; check size, GPU and pool capacity. " +
+		"Where the sandbox machines autoscale one more may be on its way: try again in up to 45 minutes"}
 	if pod == nil {
 		return p
+	}
+	if digStr(pod, "metadata", "annotations", annotationAwaitsMachine) == "true" {
+		p.Reason = "no sandbox machine has room yet; one more was asked for and can take up to 45 minutes to open. Try again later"
 	}
 	if digStr(pod, "status", "phase") == "Failed" {
 		return StartupProgress{"runtime", "pod failed or was evicted; try again or contact support", true}
@@ -217,4 +225,8 @@ func armStartup(cr map[string]any, cfg Config, runtimeSeconds int, now time.Time
 // ArmSavedStartup sets the same pending/TTL policy on resume/fork, including legacy saved CRs.
 func ArmSavedStartup(saved map[string]any, cfg Config, runtimeSeconds int, now time.Time) {
 	armStartup(saved, cfg, runtimeSeconds, now)
+	// What the first start waited for says nothing about this one.
+	if ann, _ := dig(saved, "spec", "podTemplate", "metadata", "annotations").(map[string]any); ann != nil {
+		delete(ann, annotationAwaitsMachine)
+	}
 }

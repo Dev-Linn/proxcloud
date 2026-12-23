@@ -5,18 +5,23 @@ package admin
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -115,3 +120,102 @@ func TestProviderSaveHandsOverTheFunctionFloors(t *testing.T) {
 		t.Fatalf("the marks were handed %v, want %v: after every stored save of the sandbox provider, and of no other", marked, want)
 	}
 }
+
+// An operator's save of a provider keeps what a platform run wrote on it for its autoscaled groups, whatever the console
+// read before: the page may be older than the run, and the run may write while the save is on its way.
+func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
+	ctx := context.Background()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("admin"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, _ := pgc.ConnectionString(ctx, "sslmode=disable")
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(ctx) })
+	if err := db.C(externalServiceCollection).Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{repo: NewRepo(db)}
+	for _, doc := range []pgdoc.M{
+		{"_id": "k8s", "name": "k", "config": map[string]any{"provider": "kamaji", "cluster": map[string]any{"controlPlaneRequests": true, "dnsZone": "a.example"}}},
+		{"_id": "pve", "name": "p", "config": map[string]any{"provider": "proxmox", "sandbox": map[string]any{"pool": "sbx", "maxMachines": 6}}},
+	} {
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	r.Put("/service/{id}", h.externalServiceUpdate)
+	put := func(id string, body io.Reader) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+id, body).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+		if w.Code != http.StatusOK || err != nil {
+			t.Fatalf("save of %s: %d %s, %v", id, w.Code, w.Body, err)
+		}
+		return doc["config"].(map[string]any)
+	}
+	// The form of a page opened before the run turned the requests on.
+	cluster := put("k8s", strings.NewReader(`{"name":"k2","config":{"cluster":{"dnsZone":"b.example","controlPlaneRequests":false}}}`))["cluster"].(map[string]any)
+	if cluster["controlPlaneRequests"] != true || cluster["dnsZone"] != "b.example" {
+		t.Errorf("the cluster block after a save: %v", cluster)
+	}
+	// A run holds memory after the save has read the provider: the body is read only then.
+	run := func(mib int) {
+		in := &platformlife.Installation{ID: "pi-1", ServiceID: "pve"}
+		if err := h.PlatformSandboxSite(ctx, in, &platformlife.SandboxSite{ReservedMemory: map[string]int{"pve1": mib}}); err != nil {
+			t.Error(err)
+		}
+	}
+	cfg := put("pve", io.MultiReader(readerFunc(func([]byte) (int, error) { run(8192); return 0, io.EOF }), strings.NewReader(`{"name":"p2","config":{"sandbox":{"pool":"sbx"}}}`)))
+	if held, _ := cfg["reservedPlatformMemory"].(map[string]any); held["pve1"] != float64(8192) || cfg["sandbox"].(map[string]any)["maxMachines"] != float64(6) {
+		t.Errorf("the Proxmox provider after a save beside a run: %v", cfg)
+	}
+	// So does the save of an installation, which writes the provider's network settings: the run writes while it asks Proxmox
+	// for the zones.
+	held := func() any {
+		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, "pve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc["config"].(map[string]any)["reservedPlatformMemory"]
+	}
+	if err := h.PlatformSandboxSite(ctx, &platformlife.Installation{ID: "pi-1", ServiceID: "pve"}, &platformlife.SandboxSite{ReservedMemory: map[string]int{}}); err != nil || held() != nil {
+		t.Fatalf("nothing held: %v, %v", held(), err)
+	}
+	network := map[string]any{"defaultZone": "lan", "zones": map[string]any{"lan": map[string]any{"kind": "simple"}}}
+	if _, err := h.repo.SetFields(ctx, externalServiceCollection, "pve", pgdoc.M{"config.network": network}); err != nil {
+		t.Fatal(err)
+	}
+	h.pveFor = func(*externalservice.ExternalService) (*pve.Service, error) { run(8192); return nil, io.EOF }
+	in := &platformlife.Installation{ID: "pi-1", ServiceID: "pve"}
+	in.Spec.Seed.Address = "192.0.2.5"
+	ch := h.platformSiteDefaults(ctx, in, &externalservice.ExternalService{ID: "pve", Config: map[string]any{"network": network}})
+	if ch == nil || len(ch.BlockedCIDRs) != 1 || held() == nil {
+		t.Errorf("an installation saved beside a run: %+v, held %v", ch, held())
+	}
+
+	// And the run's write keeps what a save wrote that it waited for.
+	done := make(chan struct{})
+	err = db.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := h.repo.SetFields(ctx, externalServiceCollection, "pve", pgdoc.M{"name": "p3"}); err != nil {
+			return err
+		}
+		go func() { defer close(done); run(16384) }()
+		time.Sleep(500 * time.Millisecond) // it has read the row by now, or waits for it
+		return nil
+	})
+	<-done
+	if doc, ferr := h.repo.FindDoc(ctx, externalServiceCollection, "pve"); err != nil || ferr != nil || doc["name"] != "p3" {
+		t.Errorf("the provider after a run that wrote beside a save: %v, %v, %v", doc["name"], err, ferr)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

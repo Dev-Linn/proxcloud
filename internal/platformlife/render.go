@@ -84,6 +84,11 @@ type RenderCluster struct {
 	// Roll orders the replacement of the machines on an upgrade that changes the Kubernetes version or the node image.
 	// nil: every machine at the BOM's version and at Templates, as on every other run.
 	Roll *Roll
+	// Autoscaler: the cluster has, or once had, a group that autoscales, so the chart renders its autoscaler. Paused
+	// stops it (a roll); HoldKamaji keeps it from removing machines (Installation.holdKamaji). Autoscaled are the groups
+	// that autoscale or once did (Installation.autoscaledOnce).
+	Autoscaler, Paused, HoldKamaji bool
+	Autoscaled                     []string
 }
 
 // Roll is one step of a roll. The units up to Step (rollOrder; 1 is the control plane) render at the BOM's Kubernetes
@@ -124,11 +129,12 @@ type RenderMachine struct {
 	Cores, MemoryMiB, DiskGiB int
 }
 
-// RenderNodeGroup is one node group: Count machines split across Nodes in order, as the chart splits machineCount.
+// RenderNodeGroup is one node group: Count machines split across Nodes in order, as the chart splits machineCount. With
+// Max above 0 the group autoscales between Count and Max.
 type RenderNodeGroup struct {
 	Name                      string
 	Nodes                     []string
-	Count                     int
+	Count, Max                int
 	Cores, MemoryMiB, DiskGiB int
 }
 
@@ -274,6 +280,7 @@ func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 			"machineCores": g.Cores, "machineMemoryMiB": g.MemoryMiB, "machineRootVolume": map[string]any{"diskSize": g.DiskGiB},
 			"machineTags": machineTags(in.ID), "machineLabels": map[string]any{GroupLabel: g.Name},
 		}
+		autoscaleValues(g, ng)
 		if g.Name == SandboxGroup && in.Sandbox != nil {
 			if err := sandboxGroupValues(b, in, ng); err != nil {
 				return nil, err
@@ -323,7 +330,7 @@ func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 		}
 		kubeadm["replicas"] = n
 	}
-	return map[string]any{
+	out := map[string]any{
 		"kubernetesVersion":          version,
 		"cloudCredentialsSecretName": PVECredentialsSecretName,
 		// The installer's services cluster ranges (services-cluster.yml.j2).
@@ -334,7 +341,15 @@ func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 			"network": network,
 		},
 		"nodeGroups": groups,
-	}, nil
+	}
+	// As the tag: a platform that never autoscaled a group renders as before.
+	if in.Cluster.Autoscaler {
+		if v := ClusterChartVersion(b); !kamaji.ChartHasAutoscale(v) {
+			return nil, fmt.Errorf("platform: the BOM of release %s names cluster chart %s, which has no node autoscaler: it needs chart %s or newer", b.Release, v, kamaji.AutoscaleChartVersion)
+		}
+		out["autoscaler"] = platformAutoscaler(in)
+	}
+	return out, nil
 }
 
 // SeedArgoCD is the seed's ArgoCD: the one component outside an Application, a k3s HelmChart the run creates through
@@ -627,6 +642,11 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 			datastore["defragmentation"] = placementValues(group)
 		}
 		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
+		// Its one member keeps its machine from an autoscaler. Written whether one runs or not, so that turning it on
+		// restarts nothing, and from this chart on, whose move replaces the pod anyway: an apply of an older release does not.
+		if versionAtLeast(c.Chart.Version, "0.19.0") {
+			v["podAnnotations"] = map[string]any{safeToEvict: "false"}
+		}
 		return part{values: v, pin: group}, nil
 	case "workload/kamaji":
 		v := placementValues(group)
@@ -793,16 +813,22 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	if in.NodeImageLine != "" {
 		versions[b.Kubernetes.Version] = in.NodeImageLine
 	}
+	cluster := map[string]any{
+		"dataStoreName": defaultDatastore, "versions": versions, "rootVolumeGiB": 30,
+		"workerMtu": in.WorkerMTU, "rwxGiB": 0, "pveApiUrl": in.PVEAPIURL,
+	}
+	// Whether a new cluster's control plane states the memory it needs: only for a kamaji group that autoscales. false
+	// once it does no more, so that the row does not keep the answer of the run before.
+	if slices.Contains(in.Cluster.Autoscaled, groupKamaji) {
+		cluster["controlPlaneRequests"] = slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool { return g.Name == groupKamaji && g.Max > 0 })
+	}
 	kubernetes = map[string]any{
 		"name": in.Name + " Kubernetes", "type": "CLOUD", "status": "PUBLIC",
 		"config": map[string]any{
 			"provider": "kamaji", "region": in.Region, "regions": regions,
-			"services": map[string]any{"kubernetes": map[string]any{in.Region: true}},
-			"argocd":   argo("proxcloud-k8s", b.TenantCharts.Kubernetes),
-			"cluster": map[string]any{
-				"dataStoreName": defaultDatastore, "versions": versions, "rootVolumeGiB": 30,
-				"workerMtu": in.WorkerMTU, "rwxGiB": 0, "pveApiUrl": in.PVEAPIURL,
-			},
+			"services":               map[string]any{"kubernetes": map[string]any{in.Region: true}},
+			"argocd":                 argo("proxcloud-k8s", b.TenantCharts.Kubernetes),
+			"cluster":                cluster,
 			"namespacePlacement":     placementValues("kamaji"),
 			"attachToNewProjects":    false,
 			"platformInstallationId": in.ID,

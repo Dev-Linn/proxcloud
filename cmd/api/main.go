@@ -420,6 +420,9 @@ func run() error {
 		// installed still runs.
 		s.ApplyGuardOff = es.PVENetworkConfig().ApplyGuardOff
 		s.LegBridges = platformlife.NewStore(pg, enc).LegBridges
+		s.PendingVMs = func(ctx context.Context) (func([]pve.ClusterResource) []pve.ClusterResource, error) {
+			return projectH.PendingVMs(ctx, es)
+		}
 		return s, nil
 	}
 	projectH.SetProxmox(pveWithHolderLock)
@@ -462,7 +465,7 @@ func run() error {
 	// cluster has), the call itself on the gateway listener below.
 	lbStore := lbgw.NewStore(pg)
 	projectH.SetLBGateway(lbStore)
-	kamajiFactory := project.KamajiFactory(esSvc, cloudRepo, func(es *externalservice.ExternalService) (*pve.Service, error) {
+	newKamaji := project.KamajiFactory(esSvc, cloudRepo, func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
 			return nil, err
@@ -470,6 +473,17 @@ func run() error {
 		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
 		return s, nil
 	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).Hold)
+	kamajiFactory := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+		ks, err := newKamaji(es)
+		if err == nil {
+			// An autoscaler a suspension paused runs again only for a project that is enabled by then.
+			ks.ProjectEnabled = func(ctx context.Context, projectID string) (bool, error) {
+				p, err := projectRepo.FindByID(ctx, projectID)
+				return p != nil && p.IsEnabled(), err
+			}
+		}
+		return ks, err
+	}
 	projectH.SetKamaji(kamajiFactory)
 	projectH.SetSeeds(project.NewSeedRepo(pg, enc))
 
@@ -767,7 +781,7 @@ func run() error {
 	suspensionJob.SetNotifier(mailSvc)
 	suspensionJob.SetAudit(auditSvc) // writes a system audit trail for CREATE/NOTIFY/SUSPEND/UNSUSPEND
 	cloudSuspender := billingCloudSuspender{orgs: orgRepo, projects: projectRepo, cloud: cloudRepo, services: esSvc, log: log, allowsEnabled: projectSvc.BillingAllowsEnabled,
-		deleteSandboxes: projectH.DeleteProjectSandboxes}
+		deleteSandboxes: projectH.DeleteProjectSandboxes, kamajiFor: kamajiFactory}
 	suspensionJob.SetCloudSuspender(cloudSuspender)
 	// ActivationService (billing/activation): the DIRECT activate/suspend/resume driven by
 	// the admin status transitions + the public Admin API. Activating a profile provisions
@@ -1180,6 +1194,8 @@ func run() error {
 				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
 				SandboxOff:        adminH.PlatformSandboxOffRun,
 				SDNLock:           sdnLock,
+				PlaceLock:         projectH.PlaceLock,
+				Capacity:          adminH.PlatformCapacity,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -2016,6 +2032,9 @@ type billingCloudSuspender struct {
 	// deleteSandboxes ends a project's running sandboxes (D9: a suspension deletes them, keeps snapshots, and a resume
 	// brings none back). Nil: sandboxes are left alone.
 	deleteSandboxes func(ctx context.Context, p *project.Project) (int, error)
+	// kamajiFor reaches the project's Kubernetes clusters, whose autoscalers a suspension stops before it pauses the
+	// workers. Nil: they are left alone.
+	kamajiFor func(*externalservice.ExternalService) (*kamaji.Service, error)
 }
 
 func (s billingCloudSuspender) SuspendBillingProfileClouds(ctx context.Context, bpID string) error {
@@ -2125,6 +2144,9 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			s.log.Info("suspender: sandboxes deleted", "project", p.ID, "deleted", n)
 		}
 	}
+	if pause {
+		s.pauseAutoscalers(ctx, p)
+	}
 	for _, serviceID := range p.ServiceIDs() {
 		es, err := s.services.Get(ctx, serviceID)
 		if err != nil || es == nil || es.Type != externalservice.TypeCloud || !es.IsProxmox() {
@@ -2166,6 +2188,29 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 			if err != nil {
 				s.log.Error("suspender: server action", "server", servers[si].ExternalID, "pause", pause, "err", err)
 			}
+		}
+	}
+}
+
+// pauseAutoscalers stops the autoscalers of the project's clusters, which would add billed machines for the pods of the
+// machines paused next. One that does not stop in time is logged and the machines are paused anyway: their pods go
+// Pending only after about five minutes, and the next walk tries it again (an operator's disable walks twice). The
+// resume does not start them: kamaji's sync does, once the project is enabled and its machines are ready.
+func (s billingCloudSuspender) pauseAutoscalers(ctx context.Context, p *project.Project) {
+	if s.kamajiFor == nil {
+		return
+	}
+	for _, serviceID := range p.ServiceIDs() {
+		es, err := s.services.Get(ctx, serviceID)
+		if err != nil || es == nil || !es.IsKamaji() {
+			continue
+		}
+		ks, err := s.kamajiFor(es)
+		if err == nil {
+			err = ks.PauseAutoscalers(ctx, p.ID)
+		}
+		if err != nil {
+			s.log.Error("suspender: autoscalers not stopped, the servers are paused anyway", "project", p.ID, "service", serviceID, "err", err)
 		}
 	}
 }

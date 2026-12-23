@@ -381,6 +381,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
+	problems = append(problems, in.AutoscaleProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	if sec == nil {
 		sec = &platformlife.Secrets{}
@@ -480,6 +481,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			platformlife.KeepMachines(&old.Spec, &next.Spec)
 			platformlife.KeepSandbox(&old.Spec, &next.Spec)
 			platformlife.KeepDatabases(&old.Spec, &next.Spec)
+			platformlife.KeepAutoscale(&old.Spec, &next.Spec)
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}
@@ -796,11 +798,9 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An installed platform's change adds machines: the capacity row says whether they fit, as stage 1 of the apply will.
-	if in.Installed() && len(plan.Changes) > 0 && h.esSvc != nil {
-		es, _ := h.esSvc.Get(r.Context(), in.ServiceID)
-		if sec, _ := h.platform.Secrets(r.Context(), in.ID); es != nil && sec != nil {
-			capi, _ := platformlife.TokenClient(es, sec.CAPI)
-			plan.Blocking = append(plan.Blocking, platformlife.Preflight{Installation: in, CAPI: capi}.GrowthBlocking(r.Context())...)
+	if in.Installed() && len(plan.Changes) > 0 {
+		if short, err := h.PlatformCapacity(r.Context(), in); err == nil {
+			plan.Blocking = append(plan.Blocking, short...)
 		}
 	}
 	if in.Installed() {
@@ -815,8 +815,36 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		// A move that replaces the platform cluster's machines: whether the node image is on every node, where one more
 		// machine has room, what blocks a drain and whether the platform is healthy, as stage 1 of the run reads it again.
 		plan.NeedRoll(in, func(to platformlife.BOMRef) platformlife.RollRead { return h.rollRead(r.Context(), in, portal, to) })
+		// A change of what a group autoscales between: what runs now, and whether the hosted control planes and what runs on
+		// each node let it, as stage 1 of the run reads it again.
+		plan.NeedAutoscale(in, func() platformlife.AutoscaleRead {
+			sec, _ := h.platform.Secrets(r.Context(), in.ID)
+			seed, workload := platformlife.RollClients(r.Context(), in, sec)
+			return platformlife.ReadAutoscale(r.Context(), in, seed, workload)
+		})
 	}
 	httpx.OK(w, plan)
+}
+
+// PlatformCapacity is the capacity row of the preflight alone, read now: why the settings do not fit the nodes, or nothing.
+// The plan shows it, and a run asks it again right before it holds the memory (platformlife.Runner.Capacity).
+func (h *Handler) PlatformCapacity(ctx context.Context, in *platformlife.Installation) ([]string, error) {
+	if h.esSvc == nil {
+		return nil, nil
+	}
+	es, err := h.esSvc.Get(ctx, in.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := h.platform.Secrets(ctx, in.ID)
+	if err != nil || sec == nil {
+		return nil, err
+	}
+	capi, err := platformlife.TokenClient(es, sec.CAPI)
+	if err != nil {
+		return nil, err
+	}
+	return platformlife.Preflight{Installation: in, CAPI: capi, Portal: h.platformPortal(ctx, in)}.GrowthBlocking(ctx), nil
 }
 
 // platformPortal is the installation's Proxmox with the portal token; nil when the provider or its connection is

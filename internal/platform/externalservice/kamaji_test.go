@@ -280,3 +280,13 @@ func TestKamajiLoadBalancer(t *testing.T) {
 		t.Errorf("a valid block: %q", p)
 	}
 }
+
+// Only a boolean true, as a platform run writes it, gives new control planes their requests.
+func TestKamajiControlPlaneRequests(t *testing.T) {
+	for v, want := range map[any]bool{true: true, false: false, "true": false, nil: false} {
+		es := &ExternalService{Config: map[string]any{"cluster": map[string]any{"controlPlaneRequests": v}}}
+		if got := es.KamajiConfig().Defaults.ControlPlaneRequests; got != want {
+			t.Errorf("controlPlaneRequests %v reads %v", v, got)
+		}
+	}
+}

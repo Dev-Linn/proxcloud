@@ -148,3 +148,59 @@ func TestFailedCreateIsNotBilledWhenItsPodTurnsReadyAtTheCleanup(t *testing.T) {
 		t.Fatalf("the failed create is billed: %d item(s)", len(brs))
 	}
 }
+
+// growingCluster answers a sandbox's pod as the controller makes it, on no node.
+type growingCluster struct{ *failedStartCluster }
+
+func (c growingCluster) GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error) {
+	if plural != "pods" {
+		return c.sbxCluster.GetCore(ctx, plural, ns, name)
+	}
+	cr, err := c.sbxCluster.GetCR(ctx, sandbox.CRGroup, sandbox.CRVersion, sandbox.CRPlural, ns, name)
+	if cr == nil || err != nil {
+		return nil, err
+	}
+	tpl, _ := cr["spec"].(map[string]any)["podTemplate"].(map[string]any)
+	return map[string]any{"metadata": tpl["metadata"], "spec": map[string]any{}, "status": map[string]any{"phase": "Pending"}}, nil
+}
+
+// On machines that autoscale, a create with no room waits as a pod, which is what the autoscaler adds a machine for,
+// and says so when its time is up; nothing of it stays. At the group's maximum it is refused at once, as without.
+func TestCreateOnAutoscalingMachinesWaitsForOne(t *testing.T) {
+	c := &failedStartCluster{}
+	f, key := newFailedStartFixture(t, c)
+	f.h.SetSandbox(func(es *externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(growingCluster{c}, es.SandboxConfig(), es.ID), nil
+	})
+	f.cluster.mu.Lock()
+	f.cluster.nodes = []map[string]any{{"metadata": map[string]any{"name": "one"}, "spec": map[string]any{"unschedulable": true}, "status": map[string]any{
+		"allocatable": map[string]any{"cpu": "2", "memory": "2Gi"}, "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}}
+	f.cluster.mu.Unlock()
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "pve-sbx", "name": "pve-sbx", "type": externalservice.TypeCloud, "status": externalservice.StatusPrivate,
+		"config": pgdoc.M{"provider": "proxmox", "sandbox": pgdoc.M{"pool": "proxcloud-sbx", "maxMachines": 2}}})
+	set := func(id, path string, v any) {
+		t.Helper()
+		if _, err := f.db.C("externalService").SetByID(context.Background(), id, pgdoc.M{path: v}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("sbx", "config.sandbox.proxmoxServiceId", "pve-sbx")
+	const want = "sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to 45 minutes to open. Try again later"
+	creates := map[string]func() (int, string){
+		"native": func() (int, string) { return f.do(sbxA, http.MethodPost, "/project/pa/cloud", failedStartNativeCreate) },
+		"sdk": func() (int, string) {
+			return f.e2b(key, http.MethodPost, "/sandboxes", `{"templateID":"base","timeout":300}`)
+		},
+	}
+	for route, create := range creates {
+		if code, body := create(); code != http.StatusServiceUnavailable || !strings.Contains(body, want) || c.count() != 0 || len(f.archivedBill()) != 0 {
+			t.Errorf("%s below the maximum: %d %s, %d sandbox(es) left", route, code, body, c.count())
+		}
+	}
+	set("pve-sbx", "config.sandbox.maxMachines", 1)
+	for route, create := range creates {
+		if code, body := create(); code != http.StatusConflict || !strings.Contains(body, "not enough free capacity") {
+			t.Errorf("%s at the maximum: %d %s", route, code, body)
+		}
+	}
+}

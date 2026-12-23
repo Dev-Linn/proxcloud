@@ -23,7 +23,7 @@ import { hasPermission } from "@/lib/permissions"
 import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK, errMsg, setupStatusQuery } from "@/pages/setup/common"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
-import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
 import { BlockVolumeProviders, useBlockVolumes } from "@/pages/system/BlockVolumes"
 import { KubernetesVersion } from "./Tenants"
 
@@ -836,6 +836,8 @@ export default function PlatformPage() {
     queryFn: () => apiFetch<Installation>(`${base(stored!.id)}?live=1`),
     enabled: phase === "ready",
     retry: false,
+    // An autoscaled group changes its size on its own, and the settings start from it when autoscaling is switched off.
+    refetchInterval: stored && [...GROUPS, "sandbox", "sandbox-system"].some((g) => sizeVaries(g, stored)) ? 60_000 : false,
   })
   // A query that is off still holds its last answer: the live state counts only while the installation is ready.
   const liveState = phase === "ready" ? live.data?.live : undefined
@@ -894,7 +896,7 @@ export default function PlatformPage() {
         {!active ? (
           <>
             {!ready ? <Prerequisites serviceId={serviceId} providerName={provider?.name} /> : null}
-            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} serviceId={serviceId} canManage={canManage} locked={held}
+            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} live={liveState} serviceId={serviceId} canManage={canManage} locked={held}
               conflict={conflict} onConflict={setConflict} onDirty={setDirty} />
             {stored ? (
               <>

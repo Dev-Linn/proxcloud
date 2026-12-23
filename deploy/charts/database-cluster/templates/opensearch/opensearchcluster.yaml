@@ -145,6 +145,10 @@ spec:
     # contract stays a single `instances` knob until then.
     - component: nodes
       replicas: {{ int .Values.instances }}
+      {{- with include "database-cluster.keepNode" . }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       roles:
         - cluster_manager
         - data

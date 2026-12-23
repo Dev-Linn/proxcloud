@@ -557,7 +557,8 @@ the `Sys.Modify` the token holds on `/`.
 The pass reads the sandbox cluster with the `proxcloud-system/proxcloud-firewall` service account
 (`deploy/sandbox-cluster/rbac.yaml`: nodes get, list, patch). Stage 55 turns its token into
 `generated/sandbox-firewall.kubeconfig`, and stage 60 stores it as the provider's `secret.sandboxKubeconfig`, next to
-`config.sandbox` (`pool`, `nodes`, `loadBalancers`, `dns`, `kubeletSources`, `snat`, `unsecuredMinAgeMinutes`).
+`config.sandbox` (`pool`, `nodes`, `loadBalancers`, `dns`, `kubeletSources`, `snat`, `unsecuredMinAgeMinutes`; a managed
+platform's run also writes `maxMachines`).
 
 ### 2.5 Measured on the lab (2026-11-07)
 
@@ -752,7 +753,7 @@ the sandbox's project labels again).
 
 **Capacity before create (409).** Before any runtime pin is committed or the Sandbox CR is written, the create
 reads the cluster's Nodes and Pods and refuses with 409 what cannot be placed right now (a managed template create
-that cannot fit leaves no pin, owner or operator hold behind): a GPU request that fits no single node of its model
+that is refused leaves no pin, owner or operator hold behind): a GPU request that fits no single node of its model
 (`not enough free GPUs: …`), and a CPU or memory request that fits no eligible sandbox node
 (`not enough free capacity: 8 CPU and 16 GiB requested; the most free on one sandbox node is 4 CPU and 8 GiB`, or
 `no sandbox nodes are available`). An eligible node is Ready, not cordoned, and tainted only with what a sandbox pod
@@ -766,6 +767,24 @@ before and waits as `Pending`. The check is advisory: concurrent creates may all
 `Pending`, and the scheduler stays the authority. On a shared cluster the portal lists the pods of the tenant
 namespaces alone, so the DaemonSets outside them are not counted. The same 409 is answered by the E2B-compatible
 create.
+
+**Where the sandbox machines autoscale** (a managed platform's sandbox group with a maximum,
+[managed-services.md](managed-services.md); the run writes `config.sandbox.maxMachines` on the Proxmox provider that
+holds the machines), a CPU or memory request that fits no machine is let through instead when one machine more would
+take it: the group has fewer machines than the maximum, counted in any state, and an empty machine of the largest size
+among them holds the request. An empty machine holds its allocatable CPU and memory less the requests of its own
+DaemonSets' pods; on a shared cluster, where the portal does not see those pods, less one core. A request for all cores
+of a machine therefore never waits: it is refused. The pod then waits, which is what makes the autoscaler add a machine. A new machine takes
+sandboxes only after its fence time (section 2.2), so that create still ends after the 120 s of the scheduling phase,
+with `503 sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to 45
+minutes to open. Try again later`; its sandbox is deleted and not billed. At the maximum, for a larger request and for a
+GPU the answer is the 409 above. A create from a managed template has committed its runtime pin before it waits: when it
+ends with 503 the pin stays, in state `unknown`, one for each try. A resume or a fork that finds no room also makes the
+autoscaler add a machine; its 503 says that one may be on its way. While a platform run is still writing a new maximum, and
+while an upgrade has the autoscaler paused, the 503 names a machine that nobody asked for yet: trying again later works
+there too. A machine with a running sandbox is not removed, whenever the sandbox was started: the autoscaler runs with
+`skip-nodes-with-custom-controller-pods`, and the controller of a sandbox's pod is its `Sandbox` object. **Not run on a lab
+yet.**
 
 A create that does not become ready within the provider's startup budget (`config.sandbox.startup`: 120 s to find a
 node, 720 s to pull the image, 600 s to become ready, 900 s in all by default) answers 503 with the phase it stopped
@@ -922,7 +941,7 @@ the next check passes (up to a minute after it holds again).
 |---|---|
 | NodeRestriction on the sandbox cluster's API server | Impersonating the node `system:node:proxcloud-noderestriction-probe` (group `system:nodes`), it asks the API server for two dry-run creates of that node's own Node: plain, which the Node authorizer allows (so the identity works), then with a `node-restriction.kubernetes.io/` label, which only NodeRestriction refuses (`is not allowed to set the following labels`). Holds only when the first passes and the second is refused that way. Admission runs on dry runs; nothing is stored. The firewall service account may impersonate that one user and that group, nothing else (`rbac.yaml`), and a ValidatingAdmissionPolicy in the same file refuses that identity every write that is not a dry run (Kubernetes 1.30+), so a leaked token cannot register the probe Node |
 | Isolation DROP for the sandbox CIDR | With the portal's token: the datacenter firewall is on, and this portal's rules in the cluster firewall are exactly, and enabled, the set `ReconcileIsolation` writes with `network.sandboxCidrs` (tenant pool to the sandbox network, sandbox network to the pool and the blocked networks, `forward` and `in`) |
-| The SB2b fence on every worker | Read-only with the portal's token: PVE enforces VM firewalls, the current generation's IP sets and group hold exactly what the pass writes, and every Node without the `unsecured` taint (a tainted one takes no tenant pod, and NodeRestriction keeps the kubelet from dropping the taint) is a VM of the sandbox pool whose firewall reads back as the pass leaves it, with its filter pinned to the address the Node reports. At least one worker must be open |
+| The SB2b fence on every worker | Read-only with the portal's token: PVE enforces VM firewalls, the current generation's IP sets and group hold exactly what the pass writes, and every Node without the `unsecured` taint (a tainted one takes no tenant pod, and NodeRestriction keeps the kubelet from dropping the taint) is a VM of the sandbox pool whose firewall reads back as the pass leaves it, with its filter pinned to the address the Node reports. A Node the cluster autoscaler is removing (cordoned, with its taint `ToBeDeletedByClusterAutoscaler`) is not asked: it runs no sandbox and its VM is about to go. At least one worker must be open |
 
 ### 3.7 Measured on the lab (2026-11-08)
 
@@ -2047,7 +2066,8 @@ ConfigMap, then every matching `CiliumNodeConfig` in name order, a later name wi
 Node's labels and the `CiliumNodeConfig` list (RBAC in `telemetry.yaml`). The agent applies a `CiliumNodeConfig` only
 when its pod is re-created.
 
-The network-guard release gate reads fresh (90 s) installation heartbeats from every schedulable node. It refuses
+The network-guard release gate reads fresh (90 s) installation heartbeats from every schedulable node without the
+`unsecured` taint (a node that has it takes no sandbox, so one new machine does not close the gate). It refuses
 new usage on old installations until stage 55 installs the chain. It also refuses a schedulable node whose Cilium config still
 writes the conflist. A compromised host can lie about this heartbeat;
 this does not protect against a node-root attacker. Node replacement reduces residence time, not proof of eradication.

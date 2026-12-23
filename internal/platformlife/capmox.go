@@ -9,6 +9,7 @@ package platformlife
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -20,6 +21,17 @@ const (
 	capmoxDeploy    = "capmox-controller-manager"
 	capmoxContainer = "manager"
 )
+
+// capmoxChecksIdentity is the first build of the provider that looks, before it deletes a VM, whether the VM of that
+// number is the machine's.
+const capmoxChecksIdentity = 2
+
+// capmoxBuild is N of images.capmox, <repository>:<provider version>-pc.N@<digest> (0: none).
+func capmoxBuild(b *BOM) int {
+	_, build, _ := strings.Cut(strings.Split(b.Images.CAPMOX, "@")[0], "-pc.")
+	n, _ := strconv.Atoi(build)
+	return n
+}
 
 // ensureCAPMOXImage makes the provider on cluster c (where names it in a message) run the BOM's image and waits for
 // its new pod. It changes nothing when the BOM holds no image at a digest (a release before the pin, or a development

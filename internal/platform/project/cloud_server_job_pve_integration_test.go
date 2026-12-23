@@ -25,6 +25,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -657,9 +659,52 @@ func TestServerCreateJobFailures(t *testing.T) {
 	// two never on the same node.
 	nodes := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 8, MaxMem: 4 << 30}, {Node: "pve2", Status: "online", MaxCPU: 8, MaxMem: 4 << 30}}
 	big := pve.SchedReq{VCPUs: 1, RAMMb: 3 << 10}
-	ps, _ := h.pveFor(es)
-	if node, err := pve.PickNode(nodes, h.pveQueuedServers(ctx, ps, "svc", nil), big); err != nil || node != "pve2" {
+	count := func(vms []pve.ClusterResource) []pve.ClusterResource {
+		t.Helper()
+		pending, err := h.pveQueuedServers(ctx, es)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending(vms)
+	}
+	queued := count(nil)
+	if len(queued) != 1 {
+		t.Fatalf("the queued create counts once, by its job or by its reservation: %v", queued)
+	}
+	// Its clone has the image's size until it is configured.
+	if _, err := db.C("pveServerBuild").SetByID(ctx, row.ExternalID, pgdoc.M{"vmid": 777}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for mib, rest := range map[int64]int64{128: 384, 512: 0} {
+		var left int64
+		for _, vm := range count([]pve.ClusterResource{{Type: "qemu", VMID: 777, Node: "pve1", MaxMem: mib << 20}}) {
+			left += vm.MaxMem >> 20
+		}
+		if left != rest {
+			t.Fatalf("a clone of %d MiB for a server of 512 counts for %d more, want %d", mib, left, rest)
+		}
+	}
+	// Its memory and its vCPUs count each by themselves: a clone with all of the one lacks the other.
+	if _, err := db.C("pveServerBuild").SetByID(ctx, row.ExternalID, pgdoc.M{"plan.req.Spec.VCPUs": 4}, nil); err != nil {
+		t.Fatal(err)
+	}
+	four := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 4, MaxMem: 16 << 30}}
+	for _, mib := range []int64{128, 512, 1024} {
+		clone := []pve.ClusterResource{{Type: "qemu", VMID: 777, Node: "pve1", MaxCPU: 1, MaxMem: mib << 20}}
+		if node, err := pve.PickNode(four, append(clone, count(clone)...), pve.SchedReq{VCPUs: 2, RAMMb: 512, OvercommitCPU: 1}); err == nil {
+			t.Fatalf("2 vCPUs on %s beside a server of 4 of 4, whose clone has 1 and %d MiB", node, mib)
+		}
+	}
+	if _, err := db.C("pveServerBuild").SetByID(ctx, row.ExternalID, pgdoc.M{"vmid": 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if node, err := pve.PickNode(nodes, queued, big); err != nil || node != "pve2" {
 		t.Fatalf("placed on %q (%v): the node of the queued create was taken again", node, err)
+	}
+	// It comes on top of what the node reports as used, which may all be VMs this token does not see.
+	used := []pve.Node{{Node: "pve1", Status: "online", MaxCPU: 8, MaxMem: 4 << 30, Mem: 3 << 30}}
+	if node, err := pve.PickNode(used, queued, pve.SchedReq{VCPUs: 1, RAMMb: 768}); err == nil {
+		t.Fatalf("768 MiB on %q, where 3 GiB of 4 are used and 512 MiB are promised", node)
 	}
 	// A server named by the row of a create still building answers 409, as it will exist, not 404.
 	if _, herr := h.pveServerRef(ctx, proj1, row.ID); herr == nil || herr.Status != http.StatusConflict || herr.Msg != errServerBuilding.Msg {
@@ -763,6 +808,28 @@ func TestServerCreateJobFailures(t *testing.T) {
 	failed(row, reservation, "cleaned_up", "could not be created")
 	if clones, _ := fake.counts(); clones != 0 {
 		t.Fatalf("%d clones", clones)
+	}
+}
+
+// Protection of a server waits for the place lock like a create, and says so when another placement keeps it: 409, to try
+// again, and not a backend that is down.
+func TestProtectionBesideAnotherPlacement(t *testing.T) {
+	ctx := context.Background()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+	h := serverJobHandler(ctx, t, db, jobs, "http://127.0.0.1:1")
+	h.SetSDNLock(lock.New(db))
+	wait := placeLockWait
+	defer func() { placeLockWait = wait }()
+	placeLockWait = 200 * time.Millisecond
+	release, ok, err := h.PlaceLock(ctx, "svc")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	defer release()
+	w := httptest.NewRecorder()
+	h.pveProtectionAction(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{}, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}, &cloud.CloudResource{ExternalID: "500"}, "ENABLE_PROTECTION")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Another change is being placed on this provider") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
 

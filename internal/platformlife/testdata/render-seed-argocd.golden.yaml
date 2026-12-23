@@ -181,7 +181,7 @@ applications:
               region: az1
               storage: local-zfs
         repoURL: ghcr.io/mutex-solutions/charts
-        targetRevision: 0.1.19
+        targetRevision: 0.2.0
       syncPolicy:
         automated:
           prune: false
@@ -857,6 +857,8 @@ applications:
                   value: kamaji
             nodeSelector:
               node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+            podAnnotations:
+              cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
             replicas: 1
             tolerations:
               - effect: NoSchedule

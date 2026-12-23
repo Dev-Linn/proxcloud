@@ -1,0 +1,416 @@
+Delete only the machine's own VM (ProxCloud patch on v0.9.2, not from upstream).
+
+The controller deletes by VM ID and repeats the delete every 10 seconds until the VM is gone. Proxmox gives a freed
+ID to the next VM that asks, so a repeated delete can meet another VM under the machine's ID. Before the delete:
+- VM ID 9999: never deleted. The Proxmox CSI driver names its disks vm-9999-..., and Proxmox frees the disks that
+  carry the ID of a VM it destroys.
+- the ID is free, or the VM is not on the node: gone, as before.
+- the machine has a provider ID and the VM has another SMBIOS UUID: gone, the VM is left alone.
+- the machine has no provider ID and the VM has a real name that is not the machine's: gone, the VM is left alone.
+- the VM is the machine's and Proxmox runs a task on it: no delete now, the next look decides.
+- the earlier destroy ends between that read of the VM and the read of its tasks, and the ID goes to another VM: the
+  client's DeleteVM gets the same comparison and asks it about the VM it reads last, right before the stop and the
+  delete. No destroy runs by then, so the ID cannot change hands after that read.
+- the VM may not be read (403) after Proxmox accepted the destroy of the machine's VM: gone. A token with rights on
+  a pool only gets that answer for a VM of another pool.
+
+diff --git a/internal/service/vmservice/delete.go b/internal/service/vmservice/delete.go
+index 96bafd9..f51a54a 100644
+--- a/internal/service/vmservice/delete.go
++++ b/internal/service/vmservice/delete.go
+@@ -18,8 +18,10 @@ package vmservice
+ 
+ import (
+ 	"context"
++	"net/http"
+ 	"strings"
+ 
++	"github.com/luthermonson/go-proxmox"
+ 	"github.com/pkg/errors"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"sigs.k8s.io/cluster-api/util"
+@@ -31,13 +33,33 @@ import (
+ 	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/scope"
+ )
+ 
++const (
++	// csiDiskOwnerID is the VM ID the Proxmox CSI driver names its disks after (vm-9999-pvc-...). Proxmox frees
++	// every disk that carries the ID of a VM it destroys, so destroying VM 9999 would free volumes in use.
++	csiDiskOwnerID = 9999
++
++	// deleteAcceptedAnnotation is set once Proxmox has accepted the destroy of this machine's own VM.
++	deleteAcceptedAnnotation = "vm.capmox.cluster.x-k8s.io/delete-accepted"
++)
++
+ // DeleteVM implements the logic of destroying a VM.
+ func DeleteVM(ctx context.Context, machineScope *scope.MachineScope) error {
+ 	vmID := machineScope.ProxmoxMachine.GetVirtualMachineID()
+ 	node := machineScope.LocateProxmoxNode()
+ 
+-	if _, err := machineScope.InfraCluster.ProxmoxClient.DeleteVM(ctx, node, vmID); err != nil {
+-		if VMNotFound(err) || errors.Is(err, goproxmox.ErrVMIDFree) {
++	gone, busy, err := vmIsGone(ctx, machineScope, node, vmID)
++	if busy { // the controller looks again in a few seconds
++		return nil
++	}
++	if err == nil && !gone {
++		_, err = machineScope.InfraCluster.ProxmoxClient.DeleteVM(ctx, node, vmID, func(vm *proxmox.VirtualMachine) bool { return ownVM(machineScope, vm) })
++		if err == nil {
++			machineScope.SetAnnotation(deleteAcceptedAnnotation, "true")
++		}
++	}
++
++	if gone || err != nil {
++		if gone || VMNotFound(err) || errors.Is(err, goproxmox.ErrVMIDFree) || errors.Is(err, goproxmox.ErrVMNotOwn) {
+ 			// remove machine from cluster status
+ 			machineScope.InfraCluster.ProxmoxCluster.RemoveNodeLocation(machineScope.Name(), util.IsControlPlaneMachine(machineScope.Machine))
+ 			// The VM is deleted so remove the finalizer.
+@@ -55,6 +77,58 @@ func DeleteVM(ctx context.Context, machineScope *scope.MachineScope) error {
+ 	return nil
+ }
+ 
++// vmIsGone reports whether the machine's own VM no longer exists. Proxmox hands a freed VM ID to the next VM, and the
++// delete is repeated until the VM is gone, so the VM that has the ID now may be another one: it must not be destroyed.
++//
++// busy: the VM is the machine's and Proxmox runs a task on it, such as the destroy asked for before. That destroy can end
++// between the read of the VM and the read of the tasks, and the ID change hands: the client asks ownVM again about the VM
++// it reads last. No destroy runs by then, so the ID cannot change hands after that read.
++func vmIsGone(ctx context.Context, machineScope *scope.MachineScope, node string, vmID int64) (gone, busy bool, err error) {
++	if vmID == csiDiskOwnerID {
++		return false, false, errors.Errorf("refusing to delete vm %d: the Proxmox CSI driver names its disks after this id", vmID)
++	}
++	if vmID < 100 { // never cloned: the client's DeleteVM answers without a request
++		return false, false, nil
++	}
++
++	// First the ID: a token with rights on a pool only gets a 403, not "does not exist", for a VM that is gone.
++	free, err := machineScope.InfraCluster.ProxmoxClient.CheckID(ctx, vmID)
++	if err != nil || free {
++		return free, false, err
++	}
++
++	vm, err := machineScope.InfraCluster.ProxmoxClient.GetVM(ctx, node, vmID)
++	if err != nil {
++		// This VM was readable when its destroy was accepted: what has the ID now is a VM outside the token's pool.
++		apiErr := new(proxmox.APIError)
++		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden &&
++			machineScope.ProxmoxMachine.Annotations[deleteAcceptedAnnotation] == "true" {
++			machineScope.Info("vm id was taken by a vm this token cannot read, the machine's own vm is gone", "vmID", vmID)
++			return true, false, nil
++		}
++		return false, false, err // "does not exist" counts as gone in DeleteVM
++	}
++
++	if !ownVM(machineScope, vm) {
++		return true, false, nil
++	}
++	busy, err = machineScope.InfraCluster.ProxmoxClient.HasActiveTask(ctx, vm)
++	return false, busy, err
++}
++
++// ownVM reports whether vm, which has the machine's VM ID, is the machine's: by its SMBIOS UUID, or by its name for a
++// machine that has no provider ID yet.
++func ownVM(machineScope *scope.MachineScope, vm *proxmox.VirtualMachine) bool {
++	own := vm.Name == "" || vm.Name == placeholderVMName(int64(vm.VMID)) || vm.Name == machineScope.Name()
++	if machineUUID := strings.TrimPrefix(machineScope.GetProviderID(), "proxmox://"); machineUUID != "" {
++		own = vm.VirtualMachineConfig != nil && extractUUID(vm.VirtualMachineConfig.SMBios1) == machineUUID
++	}
++	if !own {
++		machineScope.Info("vm id belongs to another vm, the machine's own vm is gone", "vmID", vm.VMID, "vmName", vm.Name)
++	}
++	return own
++}
++
+ // VMNotFound checks if the given err is related to that the VM is not found in Proxmox.
+ func VMNotFound(err error) bool {
+ 	return strings.Contains(err.Error(), "does not exist")
+diff --git a/internal/service/vmservice/delete_test.go b/internal/service/vmservice/delete_test.go
+index 62fb19b..62c32c6 100644
+--- a/internal/service/vmservice/delete_test.go
++++ b/internal/service/vmservice/delete_test.go
+@@ -17,28 +17,120 @@ limitations under the License.
+ package vmservice
+ 
+ import (
++	"cmp"
+ 	"context"
+ 	"errors"
++	"fmt"
++	"net/http"
+ 	"testing"
+ 
++	"github.com/luthermonson/go-proxmox"
++	"github.com/stretchr/testify/mock"
+ 	"github.com/stretchr/testify/require"
+ 	corev1 "k8s.io/api/core/v1"
+ 
+ 	infrav1 "github.com/ionos-cloud/cluster-api-provider-proxmox/api/v1alpha2"
++	"github.com/ionos-cloud/cluster-api-provider-proxmox/pkg/proxmox/goproxmox"
+ )
+ 
+-func TestDeleteVM_SuccessNotFound(t *testing.T) {
+-	machineScope, proxmoxClient, _ := setupReconcilerTest(t)
+-	vm := newRunningVM()
+-	machineScope.ProxmoxMachine.Spec.VirtualMachineID = new(int64(vm.VMID))
+-	machineScope.InfraCluster.ProxmoxCluster.AddNodeLocation(infrav1.NodeLocation{
+-		Machine: corev1.LocalObjectReference{Name: machineScope.Name()},
+-		Node:    "node1",
+-	}, false)
++const testBiosUUID = "5a1c7c2e-0b52-4d3f-9d1b-2f6c1d1e7a10"
+ 
+-	proxmoxClient.EXPECT().DeleteVM(context.TODO(), "node1", int64(123)).Return(nil, errors.New("vm does not exist: some reason")).Once()
++// Which VM has the machine's VM ID decides: only the machine's own is destroyed, another one is left alone.
++func TestDeleteVM(t *testing.T) {
++	const otherUUID = "0e8f5d44-7a4e-4b8e-8f0f-3a3f0c0b9c55"
++	forbidden := fmt.Errorf("cannot find vm with id 123: %w", &proxmox.APIError{StatusCode: http.StatusForbidden})
++	for _, tc := range []struct {
++		name        string
++		vmID        int64
++		providerID  string
++		annotations map[string]string
++		free        bool   // the ID is not taken
++		readErr     error  // of GetVM
++		vmName      string // the VM that has the ID
++		vmUUID      string
++		busy        bool   // Proxmox runs a task on the machine's own VM
++		lastUUID    string // the VM has this UUID when the client reads it last, right before the delete
++		taskErr     error
++		deleted     bool // Proxmox gets the delete
++		deleteErr   error
++		gone        bool // the finalizer is removed
++		err         string
++	}{
++		{name: "vm 9999 is never deleted", vmID: 9999, err: "refusing to delete vm 9999"},
++		{name: "never cloned", vmID: -1, deleted: true, deleteErr: errors.New("vm with id -1 does not exist"), gone: true},
++		{name: "id is free", vmID: 123, free: true, gone: true},
++		{name: "not on the node", vmID: 123, readErr: errors.New("nodes/node1/qemu-server/123.conf does not exist"), gone: true},
++		{name: "gone before the delete", vmID: 123, vmName: "test", deleted: true, deleteErr: goproxmox.ErrVMIDFree, gone: true},
++		{name: "another vm by its uuid", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "test", vmUUID: otherUUID, gone: true},
++		{name: "another vm without a uuid", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "test", gone: true},
++		{name: "no provider id, another name", vmID: 123, vmName: "customer-vm", vmUUID: otherUUID, gone: true},
++		{name: "empty provider id, another name", vmID: 123, providerID: "proxmox://", vmName: "customer-vm", gone: true},
++		{name: "own vm, renamed by hand", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "renamed", vmUUID: testBiosUUID, deleted: true},
++		{name: "no provider id, own name", vmID: 123, vmName: "test", vmUUID: otherUUID, deleted: true},
++		{name: "no provider id, still cloning", vmID: 123, vmName: "VM 123", deleted: true},
++		{name: "no provider id, no name yet", vmID: 123, deleted: true},
++		{name: "own vm, destroy still running", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmUUID: testBiosUUID, busy: true,
++			annotations: map[string]string{deleteAcceptedAnnotation: "true"}},
++		{name: "own vm, destroy failed, no task", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmUUID: testBiosUUID, deleted: true,
++			annotations: map[string]string{deleteAcceptedAnnotation: "true"}},
++		{name: "destroy ends between the reads, by uuid", vmID: 123, providerID: "proxmox://" + testBiosUUID, vmName: "test", vmUUID: testBiosUUID,
++			lastUUID: otherUUID, annotations: map[string]string{deleteAcceptedAnnotation: "true"}, gone: true},
++		{name: "tasks not readable", vmID: 123, vmName: "test", taskErr: errors.New("node is offline"), err: "node is offline"},
++		{name: "delete fails", vmID: 123, vmName: "test", deleted: true, deleteErr: errors.New("node is offline"), err: "node is offline"},
++		{name: "not readable before a delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden, err: "403"},
++		{name: "not readable after an accepted delete", vmID: 123, providerID: "proxmox://" + testBiosUUID, readErr: forbidden,
++			annotations: map[string]string{deleteAcceptedAnnotation: "true"}, gone: true},
++		{name: "token refused after an accepted delete", vmID: 123, readErr: &proxmox.APIError{StatusCode: http.StatusUnauthorized},
++			annotations: map[string]string{deleteAcceptedAnnotation: "true"}, err: "401"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			machineScope, proxmoxClient, _ := setupReconcilerTest(t)
++			machine := machineScope.ProxmoxMachine
++			machine.Spec.VirtualMachineID, machine.Spec.ProviderID, machine.Annotations = new(tc.vmID), tc.providerID, tc.annotations
++			machineScope.InfraCluster.ProxmoxCluster.AddNodeLocation(infrav1.NodeLocation{
++				Machine: corev1.LocalObjectReference{Name: machineScope.Name()},
++				Node:    "node1",
++			}, false)
+ 
+-	require.NoError(t, DeleteVM(context.TODO(), machineScope))
+-	require.Empty(t, machineScope.ProxmoxMachine.Finalizers)
+-	require.Empty(t, machineScope.InfraCluster.ProxmoxCluster.GetNode(machineScope.Name(), false))
++			// The mock fails the test on every call that is not expected here.
++			if tc.vmID == 123 {
++				proxmoxClient.EXPECT().CheckID(context.TODO(), tc.vmID).Return(tc.free, nil).Once()
++				if !tc.free {
++					vm := newRunningVM()
++					vm.Name, vm.VirtualMachineConfig.SMBios1 = tc.vmName, "uuid="+tc.vmUUID
++					proxmoxClient.EXPECT().GetVM(context.TODO(), "node1", tc.vmID).Return(vm, tc.readErr).Once()
++					if tc.readErr == nil && !tc.gone || errors.Is(tc.deleteErr, goproxmox.ErrVMIDFree) || tc.lastUUID != "" { // the machine's own
++						proxmoxClient.EXPECT().HasActiveTask(context.TODO(), vm).Return(tc.busy, tc.taskErr).Once()
++					}
++				}
++			}
++			if tc.deleted || tc.lastUUID != "" {
++				proxmoxClient.EXPECT().DeleteVM(context.TODO(), "node1", tc.vmID, mock.Anything).RunAndReturn(
++					func(_ context.Context, _ string, _ int64, own func(*proxmox.VirtualMachine) bool) (*proxmox.Task, error) {
++						last := newRunningVM()
++						last.Name, last.VirtualMachineConfig.SMBios1 = tc.vmName, "uuid="+cmp.Or(tc.lastUUID, tc.vmUUID)
++						if tc.vmID == 123 && !own(last) {
++							return nil, goproxmox.ErrVMNotOwn
++						}
++						return nil, tc.deleteErr
++					}).Once()
++			}
++
++			err := DeleteVM(context.TODO(), machineScope)
++			if tc.err != "" {
++				require.ErrorContains(t, err, tc.err)
++			} else {
++				require.NoError(t, err)
++			}
++			if tc.gone {
++				require.Empty(t, machine.Finalizers)
++				require.Empty(t, machineScope.InfraCluster.ProxmoxCluster.GetNode(machineScope.Name(), false))
++			} else {
++				require.Equal(t, []string{infrav1.MachineFinalizer}, machine.Finalizers)
++				require.Equal(t, "node1", machineScope.InfraCluster.ProxmoxCluster.GetNode(machineScope.Name(), false))
++			}
++			accepted := tc.annotations != nil || (tc.deleted && tc.deleteErr == nil)
++			require.Equal(t, accepted, machine.Annotations[deleteAcceptedAnnotation] == "true")
++		})
++	}
+ }
+diff --git a/pkg/proxmox/client.go b/pkg/proxmox/client.go
+index dc1f21b..d24a22a 100644
+--- a/pkg/proxmox/client.go
++++ b/pkg/proxmox/client.go
+@@ -36,7 +36,7 @@ type Client interface {
+ 
+ 	GetVM(ctx context.Context, nodeName string, vmID int64) (*proxmox.VirtualMachine, error)
+ 
+-	DeleteVM(ctx context.Context, nodeName string, vmID int64) (*proxmox.Task, error)
++	DeleteVM(ctx context.Context, nodeName string, vmID int64, own func(*proxmox.VirtualMachine) bool) (*proxmox.Task, error)
+ 
+ 	GetTask(ctx context.Context, upID string) (*proxmox.Task, error)
+ 
+diff --git a/pkg/proxmox/goproxmox/api_client.go b/pkg/proxmox/goproxmox/api_client.go
+index 7b4c375..c651403 100644
+--- a/pkg/proxmox/goproxmox/api_client.go
++++ b/pkg/proxmox/goproxmox/api_client.go
+@@ -39,6 +39,9 @@ var _ capmox.Client = &APIClient{}
+ // ErrVMIDFree is returned if the VMID is free.
+ var ErrVMIDFree = errors.New("VMID is free")
+ 
++// ErrVMNotOwn is returned if the VM that has the VMID is not the caller's.
++var ErrVMNotOwn = errors.New("VMID belongs to another VM")
++
+ // APIClient Proxmox API client object.
+ type APIClient struct {
+ 	*proxmox.Client
+@@ -216,8 +219,9 @@ NEXT_VM:
+ 	return vmTemplate.Node, int32(vmTemplate.VMID), nil
+ }
+ 
+-// DeleteVM deletes a VM based on the nodeName and vmID.
+-func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64) (*proxmox.Task, error) {
++// DeleteVM deletes a VM based on the nodeName and vmID. own is asked about the VM of the last read before the stop and
++// the delete: when it is not the caller's, nothing is sent and the answer is ErrVMNotOwn.
++func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64, own func(*proxmox.VirtualMachine) bool) (*proxmox.Task, error) {
+ 	// A vmID can not be lower than 100.
+ 	// If the provided vmID is lower (like -1 in issue #31), just error out without calling the API.
+ 	if vmID < 100 {
+@@ -245,6 +249,10 @@ func (c *APIClient) DeleteVM(ctx context.Context, nodeName string, vmID int64) (
+ 		return nil, fmt.Errorf("cannot find vm with id %d: %w", vmID, err)
+ 	}
+ 
++	if !own(vm) {
++		return nil, ErrVMNotOwn
++	}
++
+ 	if vm.IsRunning() {
+ 		if _, err = vm.Stop(ctx); err != nil {
+ 			return nil, fmt.Errorf("cannot stop vm id %d: %w", vmID, err)
+diff --git a/pkg/proxmox/goproxmox/api_client_test.go b/pkg/proxmox/goproxmox/api_client_test.go
+index 2e507ed..771800f 100644
+--- a/pkg/proxmox/goproxmox/api_client_test.go
++++ b/pkg/proxmox/goproxmox/api_client_test.go
+@@ -561,6 +561,7 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 			err: "cannot find node with name enoent: 500 Internal Server Error"},
+ 		{name: "delete fails", node: "test", vmID: 102, fails: true,
+ 			err: "cannot delete vm with id 102: not authorized to access endpoint: 403 Forbidden"},
++		{name: "another vm has the id", node: "test", vmID: 103, fails: true, err: ErrVMNotOwn.Error()}, // no stop and no delete is registered for it
+ 	}
+ 	// DeleteVM only proceeds once CheckID reports the target VMID as taken. PVE returns the
+ 	// taken VMID in the "errors.vmid" field of a 400 on /cluster/nextid, and pve-manager
+@@ -595,6 +596,10 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 101}))
+ 				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/102/status/current`,
+ 					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 102}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/103/status/current`,
++					newJSONResponder(200, proxmox.VirtualMachine{Node: "test", VMID: 103, Name: "customer-vm", Status: "running"}))
++				httpmock.RegisterResponder(http.MethodGet, `=~/nodes/test/qemu/103/config`,
++					newJSONResponder(200, proxmox.VirtualMachineConfig{CPU: "kvm64"}))
+ 				httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/101`,
+ 					newJSONResponder(200, upid))
+ 				httpmock.RegisterResponder(http.MethodDelete, `=~/nodes/test/qemu/102`,
+@@ -607,7 +612,7 @@ func TestProxmoxAPIClient_DeleteVM(t *testing.T) {
+ 					newJSONResponder(200,
+ 						proxmox.NodeStatuses{{Name: "test"}, {Name: "test2"}}))
+ 
+-				task, err := client.DeleteVM(context.Background(), test.node, test.vmID)
++				task, err := client.DeleteVM(context.Background(), test.node, test.vmID, func(vm *proxmox.VirtualMachine) bool { return vm.Name != "customer-vm" })
+ 
+ 				if test.fails {
+ 					require.Error(t, err)
+diff --git a/pkg/proxmox/proxmoxtest/mock_client.go b/pkg/proxmox/proxmoxtest/mock_client.go
+index 46ced2a..75488c2 100644
+--- a/pkg/proxmox/proxmoxtest/mock_client.go
++++ b/pkg/proxmox/proxmoxtest/mock_client.go
+@@ -270,9 +270,9 @@ func (_c *MockClient_ConfigureVM_Call) RunAndReturn(run func(context.Context, *g
+ 	return _c
+ }
+ 
+-// DeleteVM provides a mock function with given fields: ctx, nodeName, vmID
+-func (_m *MockClient) DeleteVM(ctx context.Context, nodeName string, vmID int64) (*go_proxmox.Task, error) {
+-	ret := _m.Called(ctx, nodeName, vmID)
++// DeleteVM provides a mock function with given fields: ctx, nodeName, vmID, own
++func (_m *MockClient) DeleteVM(ctx context.Context, nodeName string, vmID int64, own func(*go_proxmox.VirtualMachine) bool) (*go_proxmox.Task, error) {
++	ret := _m.Called(ctx, nodeName, vmID, own)
+ 
+ 	if len(ret) == 0 {
+ 		panic("no return value specified for DeleteVM")
+@@ -280,19 +280,19 @@ func (_m *MockClient) DeleteVM(ctx context.Context, nodeName string, vmID int64)
+ 
+ 	var r0 *go_proxmox.Task
+ 	var r1 error
+-	if rf, ok := ret.Get(0).(func(context.Context, string, int64) (*go_proxmox.Task, error)); ok {
+-		return rf(ctx, nodeName, vmID)
++	if rf, ok := ret.Get(0).(func(context.Context, string, int64, func(*go_proxmox.VirtualMachine) bool) (*go_proxmox.Task, error)); ok {
++		return rf(ctx, nodeName, vmID, own)
+ 	}
+-	if rf, ok := ret.Get(0).(func(context.Context, string, int64) *go_proxmox.Task); ok {
+-		r0 = rf(ctx, nodeName, vmID)
++	if rf, ok := ret.Get(0).(func(context.Context, string, int64, func(*go_proxmox.VirtualMachine) bool) *go_proxmox.Task); ok {
++		r0 = rf(ctx, nodeName, vmID, own)
+ 	} else {
+ 		if ret.Get(0) != nil {
+ 			r0 = ret.Get(0).(*go_proxmox.Task)
+ 		}
+ 	}
+ 
+-	if rf, ok := ret.Get(1).(func(context.Context, string, int64) error); ok {
+-		r1 = rf(ctx, nodeName, vmID)
++	if rf, ok := ret.Get(1).(func(context.Context, string, int64, func(*go_proxmox.VirtualMachine) bool) error); ok {
++		r1 = rf(ctx, nodeName, vmID, own)
+ 	} else {
+ 		r1 = ret.Error(1)
+ 	}
+@@ -309,13 +309,14 @@ type MockClient_DeleteVM_Call struct {
+ //   - ctx context.Context
+ //   - nodeName string
+ //   - vmID int64
+-func (_e *MockClient_Expecter) DeleteVM(ctx interface{}, nodeName interface{}, vmID interface{}) *MockClient_DeleteVM_Call {
+-	return &MockClient_DeleteVM_Call{Call: _e.mock.On("DeleteVM", ctx, nodeName, vmID)}
++//   - own func(*go_proxmox.VirtualMachine) bool
++func (_e *MockClient_Expecter) DeleteVM(ctx interface{}, nodeName interface{}, vmID interface{}, own interface{}) *MockClient_DeleteVM_Call {
++	return &MockClient_DeleteVM_Call{Call: _e.mock.On("DeleteVM", ctx, nodeName, vmID, own)}
+ }
+ 
+-func (_c *MockClient_DeleteVM_Call) Run(run func(ctx context.Context, nodeName string, vmID int64)) *MockClient_DeleteVM_Call {
++func (_c *MockClient_DeleteVM_Call) Run(run func(ctx context.Context, nodeName string, vmID int64, own func(*go_proxmox.VirtualMachine) bool)) *MockClient_DeleteVM_Call {
+ 	_c.Call.Run(func(args mock.Arguments) {
+-		run(args[0].(context.Context), args[1].(string), args[2].(int64))
++		run(args[0].(context.Context), args[1].(string), args[2].(int64), args[3].(func(*go_proxmox.VirtualMachine) bool))
+ 	})
+ 	return _c
+ }
+@@ -325,7 +326,7 @@ func (_c *MockClient_DeleteVM_Call) Return(_a0 *go_proxmox.Task, _a1 error) *Moc
+ 	return _c
+ }
+ 
+-func (_c *MockClient_DeleteVM_Call) RunAndReturn(run func(context.Context, string, int64) (*go_proxmox.Task, error)) *MockClient_DeleteVM_Call {
++func (_c *MockClient_DeleteVM_Call) RunAndReturn(run func(context.Context, string, int64, func(*go_proxmox.VirtualMachine) bool) (*go_proxmox.Task, error)) *MockClient_DeleteVM_Call {
+ 	_c.Call.Return(run)
+ 	return _c
+ }

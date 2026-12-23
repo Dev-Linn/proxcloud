@@ -278,20 +278,42 @@ podAntiAffinity:
 {{- end }}
 
 {{/*
+The pod annotation that keeps a database's machine: the cluster autoscaler does not remove a node with such a pod.
+Rendered where an eviction would stop the database (one instance), and at every size for the engines whose operator
+makes no PodDisruptionBudget of its own (mysql and opensearch), because then nothing else keeps the autoscaler from
+taking a second member while the first is away. With more instances the budgets of the other operators do it:
+CloudNativePG (enablePDB), mariadb-operator (50 %), Strimzi (all but one). Each caller puts it where its operator reads
+pod annotations. valkey is left out: the ValkeyCluster of valkey-operator v0.4 has no field for them. The proxies of
+mysql and mariadb and the FerretDB frontend hold no data and may be moved.
+Emits nothing when the pods may be moved.
+*/}}
+{{- define "database-cluster.keepNode" -}}
+{{- if or (eq (int .Values.instances) 1) (has .Values.engine (list "mysql" "opensearch")) -}}
+cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+{{- end -}}
+{{- end }}
+
+{{/*
 The same placement in Strimzi's shape. Strimzi's PodTemplate has tolerations but NO
 nodeSelector, so the selector has to be expressed as a required nodeAffinity — one matchExpression
 per label, all of which must match (In with a single value == equality), which is precisely what a
-nodeSelector means. `spread` adds the zone anti-affinity (node pool only; the entity operator
-is a single pod). Emits nothing when nothing is configured.
+nodeSelector means. `spread` adds the zone anti-affinity and the autoscaler's annotation (node pool only; the entity
+operator is a single pod and holds no data). Emits nothing when nothing is configured.
 Called with (dict "root" . "spread" <bool>).
 */}}
 {{- define "database-cluster.strimziPodTemplate" -}}
 {{- $s := .root.Values.scheduling -}}
 {{- $name := include "database-cluster.name" .root -}}
 {{- $spread := and .spread (gt (int .root.Values.instances) 1) -}}
-{{- if or $s.nodeSelector $s.tolerations $spread }}
+{{- $keep := ternary (include "database-cluster.keepNode" .root) "" .spread -}}
+{{- if or $s.nodeSelector $s.tolerations $spread $keep }}
 template:
   pod:
+    {{- with $keep }}
+    metadata:
+      annotations:
+        {{- . | nindent 8 }}
+    {{- end }}
     {{- if or $s.nodeSelector $spread }}
     affinity:
       {{- with $s.nodeSelector }}

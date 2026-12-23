@@ -140,8 +140,12 @@ type gateNodes interface {
 	GetClusterScoped(ctx context.Context, group, version, plural, name string) (map[string]any, error)
 }
 
+// taintLeaving is what the cluster autoscaler puts on a machine it removes, after it cordoned it.
+const taintLeaving = "ToBeDeletedByClusterAutoscaler"
+
 // openWorkers is every Node the scheduler may put a sandbox on → the address it reports: every Node without the
-// unsecured taint. On a shared cluster most Nodes are not sandbox machines and take no sandbox: what keeps sandboxes
+// unsecured taint. One the autoscaler removes, cordoned and tainted by it, is not one: it runs no sandbox and takes
+// none, and its VM goes while the gate looks. A cordon alone does not count, since sandboxes may still run there. On a shared cluster most Nodes are not sandbox machines and take no sandbox: what keeps sandboxes
 // off them is the RuntimeClass every tenant pod must name (the chart's pod policy), whose scheduling Kubernetes merges
 // into the pod. So there the gate first requires that class to select the sandbox group and to tolerate nothing but
 // the sandbox taint (checkSandboxClass), and then asks for the Nodes of that group alone. A class changed by hand
@@ -165,7 +169,9 @@ func openWorkers(ctx context.Context, kc gateNodes, shared bool) (map[string]str
 		if shared && strAt(n, "metadata", "labels", sandbox.LabelNodeGroup) != sandbox.NodeGroupSandbox {
 			continue
 		}
-		if !hasTaint(n, pve.SandboxUnsecuredTaint) {
+		spec, _ := n["spec"].(map[string]any)
+		leaving := spec["unschedulable"] == true && hasTaint(n, taintLeaving)
+		if !leaving && !hasTaint(n, pve.SandboxUnsecuredTaint) {
 			open[strAt(n, "metadata", "name")] = internalIP(n)
 		}
 	}

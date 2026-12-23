@@ -147,3 +147,32 @@ func TestSavedStartupForgetsTheRuntimesAnswer(t *testing.T) {
 		t.Fatalf("the saved answer %q survived the start", got)
 	}
 }
+
+// A create that waits for a machine the autoscaler adds says so while no node has it, and like any other after that.
+// A resume or a fork, which no check of the room marks, says that a machine may be on its way.
+func TestStartupWaitsForAMachine(t *testing.T) {
+	cfg, f := testConfig(), newFake()
+	s := NewWithAPI(f, cfg, "svc")
+	sp := Spec{ProjectID: "p1", Template: "python", TimeoutSeconds: 60, AwaitsMachine: true}
+	if _, err := s.CreateSandbox(context.Background(), &sp); err != nil {
+		t.Fatal(err)
+	}
+	cr := f.crs["sb-p1/"+sp.ID]
+	annotations := func() map[string]any {
+		return dig(cr, "spec", "podTemplate", "metadata", "annotations").(map[string]any)
+	}
+	pod := map[string]any{"metadata": map[string]any{"annotations": annotations()}, "spec": map[string]any{}}
+	err := &StartupError{Progress: startupProgress(pod)}
+	if want := "sandbox startup scheduling: no sandbox machine has room yet; one more was asked for and can take up to 45 minutes to open. Try again later"; err.Error() != want {
+		t.Errorf("%q, want %q", err, want)
+	}
+	pod["spec"].(map[string]any)["nodeName"] = "n1"
+	if p := startupProgress(pod); p.Phase != "image-pull" || strings.Contains(p.Reason, "45 minutes") {
+		t.Errorf("on a node: %+v", p)
+	}
+	ArmSavedStartup(cr, cfg, 60, time.Now())
+	delete(pod["spec"].(map[string]any), "nodeName")
+	if p := startupProgress(pod); annotations()[annotationAwaitsMachine] != nil || !strings.HasPrefix(p.Reason, "waiting for a schedulable node") || !strings.Contains(p.Reason, "try again in up to 45 minutes") {
+		t.Errorf("a saved sandbox that starts again: %v, %+v", annotations(), p)
+	}
+}

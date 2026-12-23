@@ -1,0 +1,73 @@
+name: autoscaler
+
+# The cluster autoscaler of the chart proxmox-kamaji-cluster with the real Cluster API core and the real autoscaler
+# images, in kind (test/autoscaler; no Proxmox, no secret). One job per Kubernetes minor of the chart's image map: each
+# image starts on its own minor with every argument the product gives it, adds no second machine while a cluster's first
+# one starts, and adds one for a pod that needs it; on 1.36 the hand-over of a running group, the limits, a node that is
+# not Ready and the clean-up of an interrupted removal run too (about 18 minutes, the others 7).
+# Every night on main, by hand, and on a pull request that changes what it tests. Never a required check (it has a
+# `paths` filter).
+on:
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main, "release/**"]
+    paths: ["deploy/charts/proxmox-kamaji-cluster/**", "deploy/clusterctl/Dockerfile", "test/autoscaler/**", ".github/workflows/autoscaler.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autoscaler-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A minor of the chart without a job here would not be tested: the first job fails then.
+  minors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The jobs below are the minors of the chart's image map
+        run: |
+          python3 - <<'PY'
+          import yaml
+          images = yaml.safe_load(open("deploy/charts/proxmox-kamaji-cluster/values.yaml"))["autoscaler"]["images"]
+          jobs = yaml.safe_load(open(".github/workflows/autoscaler.yml"))["jobs"]["kind"]["strategy"]["matrix"]["minor"]
+          assert sorted(images) == sorted(jobs), f"the chart has images for {sorted(images)}, the jobs run {sorted(jobs)}"
+          PY
+
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        minor: ["1.35", "1.36", "1.37"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: true
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.21.4
+      - name: kind
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 --output "$RUNNER_TEMP/kind"
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check --strict
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - name: The autoscaler on Kubernetes ${{ matrix.minor }}
+        env:
+          MINOR: ${{ matrix.minor }}
+        run: go test -json -tags autoscaler -timeout 40m ./test/autoscaler -run "^TestAutoscaler$/^${MINOR}$" 2>&1 | python3 .github/scripts/go_test_report.py

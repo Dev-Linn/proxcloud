@@ -100,6 +100,23 @@ func TestKamajiWorkerValuesDemand(t *testing.T) {
 	if want := (pveQuotaDemand{Servers: 4, VCPUs: 10, RAMMb: 20480, DiskGb: 220}); got != want {
 		t.Errorf("kamajiWorkerValuesDemand = %+v, want %+v", got, want)
 	}
+	// A group that autoscales counts at its maximum.
+	got = kamajiWorkerValuesDemand(map[string]any{"nodeGroups": []any{map[string]any{"name": "w", "autoscale": true, "machineCount": 1.0, "machineCountMin": 1.0,
+		"machineCountMax": 5.0, "machineCores": 2.0, "machineMemoryMiB": 4096.0, "machineRootVolume": map[string]any{"diskSize": 40.0}}}})
+	if want := (pveQuotaDemand{Servers: 5, VCPUs: 10, RAMMb: 20480, DiskGb: 200}); got != want {
+		t.Errorf("autoscale 1-5: %+v, want %+v", got, want)
+	}
+	// While more run than a lowered maximum allows, its shares sum to what runs, and that is what it counts at, here and
+	// on the cluster's row.
+	lowered := map[string]any{"nodeGroups": []any{map[string]any{"name": "w", "autoscale": true, "machineCount": 1.0, "machineCountMin": 1.0,
+		"machineCountMax": 2.0, "machinePlacementMax": map[string]any{"pve1": 3.0, "pve2": 1.0}, "machineCores": 2.0, "machineMemoryMiB": 4096.0, "machineRootVolume": map[string]any{"diskSize": 40.0}}}}
+	got = kamajiWorkerValuesDemand(lowered)
+	if want := (pveQuotaDemand{Servers: 4, VCPUs: 8, RAMMb: 16384, DiskGb: 160}); got != want {
+		t.Errorf("autoscale 1-2 with 4 running: %+v, want %+v", got, want)
+	}
+	if row := kamaji.NodeGroupsFromValues(lowered); row[0]["max"] != 2.0 || nodeGroupsOf(row, false)[0].Most() != 4 {
+		t.Errorf("the row of autoscale 1-2 with 4 running: %v", row)
+	}
 	if g := kamajiWorkerValuesDemand(map[string]any{}); g != (pveQuotaDemand{}) {
 		t.Errorf("no node groups: %+v", g)
 	}
@@ -142,11 +159,84 @@ func TestNodeGroupsFromCache(t *testing.T) {
 	if kept := nodeGroupsWanted(cr); len(kept) != 2 || kept[0].Count != 9 || kept[0].RootVolumeGiB != 100 || kept[1].Count != 2 {
 		t.Fatalf("%+v", kept)
 	}
+	// A group that autoscales runs its replicas and may keep up to its maximum.
+	auto := &cloud.CloudResource{Data: map[string]any{"cluster": map[string]any{"node_groups": []any{
+		map[string]any{"name": "a", "flavor_id": "f", "count": 1.0, "autoscale": true, "min": 1.0, "max": 5.0, "replicas": 3.0}}}}}
+	if live, most := nodeGroupsFromCache(auto), nodeGroupsWanted(auto); live[0].Most() != 3 || most[0].Most() != 5 || !most[0].Autoscale {
+		t.Fatalf("live %+v, wanted %+v", live, most)
+	}
 	flavor := func(string) (*pveflavor.Flavor, error) {
 		return &pveflavor.Flavor{VCPUs: 2, RAMMb: 2048, DiskGb: 20}, nil
 	}
 	want, err := kamajiWorkerDemand([]kamaji.NodeGroup{{Name: "big", FlavorID: "f", Count: 2, RootVolumeGiB: 100}}, got[:1], 30, flavor)
 	if err != nil || want.DiskGb != -100 {
 		t.Fatalf("scale-down of a 100 GiB group: %+v %v", want, err)
+	}
+}
+
+// The quota keeps what the MachineDeployments of a cluster still allow until ArgoCD has applied less: for a lower maximum,
+// a fixed size and a removed group. A group that moves counts once, and one that runs what its values ask for as before.
+func TestKamajiDeployedLimitsCount(t *testing.T) {
+	size := kamaji.MachineSize{Cores: 2, MemoryMiB: 8192, DiskGiB: 40}
+	cluster := func(least, most int, live map[string]map[string]int) kamaji.ClusterValues {
+		return kamaji.ClusterValues{ID: "pc-c-1", Values: scaleValues("pve1=9201", least, most, map[string]int{"pve1": least}), Live: live,
+			LiveSize: map[string]kamaji.MachineSize{"workers": size, "burst": size}}
+	}
+	demand := func(n int) pveQuotaDemand {
+		return pveQuotaDemand{Servers: n, VCPUs: n * 2, RAMMb: n * 8192, DiskGb: n * 40}
+	}
+	none := func(string, string) pveQuotaDemand { return pveQuotaDemand{} }
+	workers := func(n int) map[string]map[string]int { return map[string]map[string]int{"workers": {"pve1": n}} }
+	for name, c := range map[string]struct {
+		c              kamaji.ClusterValues
+		all, unapplied int
+	}{
+		"applied":           {cluster(1, 3, workers(3)), 3, 0},
+		"a lower maximum":   {cluster(1, 1, workers(3)), 3, 2},
+		"a fixed size":      {cluster(1, 0, workers(3)), 3, 2},
+		"a group that left": {cluster(1, 1, map[string]map[string]int{"workers": {"pve1": 1}, "burst": {"pve1": 5}}), 6, 5},
+		"a move":            {cluster(3, 3, map[string]map[string]int{"workers": {"pve1": 3, "pve2": 3}}), 3, 0},
+		"never autoscaled":  {cluster(2, 0, nil), 2, 0},
+	} {
+		if got := kamajiClusterDemand(c.c); got != demand(c.all) {
+			t.Errorf("%s: %+v, want %d machines", name, got, c.all)
+		}
+		if got, _ := kamajiUnapplied(c.c, kamajiValueGroups(c.c.Values), none); got != demand(c.unapplied) {
+			t.Errorf("%s: an edit that changes nothing counts %+v beyond the values, want %d machines", name, got, c.unapplied)
+		}
+	}
+	// Back to the maximum that is still deployed: nothing beyond what the edit itself asks for.
+	group := func(most, mib int) []kamaji.NodeGroup {
+		return []kamaji.NodeGroup{{Name: "workers", Autoscale: true, Min: 1, Max: most, Cores: 2, MemoryMiB: mib, RootVolumeGiB: 40}}
+	}
+	if got, _ := kamajiUnapplied(cluster(1, 1, workers(3)), group(3, 8192), none); got != (pveQuotaDemand{}) {
+		t.Errorf("a raise back to 3: %+v", got)
+	}
+	// What the edit itself takes back is there as long, and so is the difference of a smaller machine at the same number. A
+	// group it removes takes its room with it.
+	if got, _ := kamajiUnapplied(cluster(1, 3, workers(3)), group(1, 8192), none); got != demand(2) {
+		t.Errorf("the maximum lowered from 3 to 1 by the edit: %+v", got)
+	}
+	if got, _ := kamajiUnapplied(cluster(1, 3, workers(3)), group(3, 4096), none); got != (pveQuotaDemand{RAMMb: 3 * 4096}) {
+		t.Errorf("machines of 8 GiB made 4 GiB: %+v", got)
+	}
+	if got, left := kamajiUnapplied(cluster(1, 3, workers(3)), nil, none); got != (pveQuotaDemand{}) || len(left) != 0 {
+		t.Errorf("a group the edit removes: %+v, %v", got, left)
+	}
+	// One that left before keeps its workers, which the usage counts: the rest of its limit is on top of them.
+	two := func(group, node string) pveQuotaDemand {
+		if group != "burst" || node != "pve1" {
+			t.Errorf("asked for the workers of %s on %s", group, node)
+		}
+		return demand(2)
+	}
+	if got, left := kamajiUnapplied(cluster(1, 1, map[string]map[string]int{"workers": {"pve1": 1}, "burst": {"pve1": 5}}), group(1, 8192), two); got != demand(3) || len(left) != 1 || left[0] != "burst" {
+		t.Errorf("a group that left, with 2 of 5: %+v, %v", got, left)
+	}
+	// Larger machines that ArgoCD has not replaced the settings of.
+	big := cluster(1, 3, workers(3))
+	big.LiveSize["workers"] = kamaji.MachineSize{Cores: 2, MemoryMiB: 16384, DiskGiB: 40}
+	if got := kamajiClusterDemand(big); got.RAMMb != 3*16384 || got.Servers != 3 {
+		t.Errorf("larger machines still deployed: %+v", got)
 	}
 }

@@ -1295,6 +1295,133 @@ run built with three goes back to one only by Remove and a new install. On a pla
 release builds one machine, 3 is refused at the save (`400 invalid_installation`), so it cannot be
 stored where every apply would then fail.
 
+#### Node autoscaling
+
+**Not run on a lab yet.** The renders, the plan and the run are covered by tests, and the chart by tests against the
+real Cluster API and autoscaler without Proxmox.
+
+Each group of the platform cluster (`system`, `kamaji`, `dbaas`) and each sandbox group takes an optional `autoscale`
+object beside its size: `spec.clusters[].nodeGroups[]`, `spec.sandbox` (the machines that run sandboxes) and
+`spec.sandbox.system`.
+
+```json
+{"name": "dbaas", "nodes": ["pve1", "pve2"], "count": 2, "cores": 4, "memoryMiB": 8192, "diskGiB": 40,
+ "autoscale": {"enabled": true, "min": 2, "max": 6}}
+```
+
+Machines are added when pods do not fit and removed when they are not needed. The autoscaler of the platform cluster runs
+on the seed. The autoscaler of the separate sandbox cluster and of each customer cluster runs on the platform cluster. If
+the seed is down, the platform cluster keeps running but does not scale. Nothing changes for a group until it is turned
+on, and a platform that never turned one on renders what it rendered before.
+
+- **While it is on, `count` is not read.** Off is the explicit `"enabled": false`. A `PUT` for an installed platform that
+  leaves the object out keeps the stored one, because a console from before the field drops it.
+- **`min` is at least one machine per chosen Proxmox node**, so no node that holds volumes of the platform is left
+  without a machine. `max` is at most 64. Both are split evenly over the nodes, as `count` is.
+- **Addresses are checked at the maximum**, with the one more machine per node of an update: too few in `nodeRange` or in
+  the sandbox range refuse the settings (`400 invalid_installation`).
+- **Memory is checked at the maximum, and then held.** A node must have room for its share of the maximum, or the Check
+  row `capacity` fails and with it the plan. The row counts what the node uses or every VM the platform's or the portal's
+  token sees, whichever is more, what is kept for protected servers that fail over to the node, and what customers'
+  clusters and servers that are still being built hold there. When any of that cannot be read, a new maximum is refused.
+  Larger machines at the same maximum count as a new one: what is compared is memory. At the start of stage 7 the run
+  asks for the room once more and writes the memory between the minimum and the maximum on the Proxmox provider
+  (`config.reservedPlatformMemory`, MiB per node). It does both under the lock that every server and cluster placement on
+  that provider takes. A machine of the minimum that does not run yet, on a node that is new to the group, holds its memory
+  too. A group of switched off sandboxes keeps its memory until its machines are gone. When a customer took the room since stage 1, the run stops with `capacity_short` and has changed
+  nothing of the platform cluster. From then on the portal places no server, no cluster and no failover copy there: the
+  maximum is held on the hosts, also against other customers. That memory is not sold twice, so a large maximum costs
+  room. What a lower maximum or a smaller machine gives back is free at the end of the run. A machine of the minimum that
+  does not run on its node by then, because another node has one more or the autoscaler has yet to add it, stays held until
+  the next apply, also once it runs. What can still take the room:
+  a VM made outside the portal, a server that is resized, and a server an operator migrates to that node.
+  Once built, or when the maximum gets lower, a node without the room only
+  warns. Without a group that autoscales nothing of this is read or said. A save of the provider keeps what a run holds.
+- **It needs a platform whose BOM names cluster chart 0.2.0 or newer.** Before that the save is refused: upgrade the
+  platform first.
+
+**Turning it on, or changing it.** Save, read the plan's row `autoscale/<group>` in step 4, and press **Apply this
+release**. No machine is replaced, unless the machines get another size. The plan blocks, and stage 1 of a run stops with `preflight_failed` and nothing
+changed, in these cases:
+
+| Blocked | What to do |
+|---|---|
+| A node runs more machines of the group than its share of the new maximum. Cluster API would cut them at once, whatever runs there. Other `nodes`, or the same in another order, give each node another share too, at the same maximum | Lower the minimum first, wait until the autoscaler has removed what is not needed, then lower the maximum. With other nodes a larger maximum does it as well |
+| `kamaji`: a customer cluster is on a chart older than 0.2.0, whose control plane cannot state the memory it needs | Apply the platform update on that cluster first |
+| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 135 thousandths of a core each. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or use larger machines |
+| A node has no room for its share of a new maximum (`capacity`, above) | A lower maximum, smaller machines, or free memory on the node |
+| The seed or the platform cluster did not answer, so what runs is not known. Only where a group is turned on or gets other bounds or nodes: every other apply, also one that repairs the platform cluster while the `kamaji` group still waits for its control planes, and a Retry in the middle of a replacement of the machines, asks for nothing here | Read the plan again |
+
+**New limits stop the autoscaler for a moment.** When an apply lowers a maximum or gives a group other nodes, the run
+first pauses the autoscaler of the platform cluster and counts the machines again: one added in that moment would be cut,
+or could never be removed again. It starts it again as soon as ArgoCD has synced the new limits, and also when the run
+ends before that. The machines of a node that left a group are then drained and removed. The run waits for that, and its
+message names what still drains. The separate sandbox cluster does the same with a node taken out of one of its groups:
+a sandbox that runs there is lost, and the plan says so, for a group of a fixed size in the row `nodes/<group>`. It has no such pause: change its limits while it is not growing.
+
+**What each group does when it is turned on, and what stays on its machine.**
+
+- **`system`.** With object storage each of the two stores restarts once. From then on a machine with a store is not
+  removed. ArgoCD, cert-manager and the operators may be moved.
+- **`kamaji`.** Each tenant API server is replaced by one that states the memory it needs, one after the other;
+  without that the group would never grow. A machine is removed only when no tenant API server runs on it, and never
+  the machine of `kamaji-etcd`. Turning it on does not restart `kamaji-etcd`: its pod got the mark with the etcd move
+  of this release. New clusters get the request from the start (`config.cluster.controlPlaneRequests` of the
+  Kubernetes provider, which the run writes). Until the last one is replaced the group grows and does not shrink. One
+  that does not come up within 30 minutes holds nobody back: the run goes on with the next one and succeeds, its last
+  stage names the clusters that are left, and the next apply tries them again: it waits up to 30 minutes for those once more. Until then the group does not shrink. The control plane of a separate sandbox cluster gets the same; when that
+  cluster was built with a chart before 0.2.0 it moves to the BOM's, which replaces none of its machines.
+- **`dbaas`.** A machine with an instance of PostgreSQL, FerretDB or Kafka is not removed, whatever the database's size and
+  chart. Neither is one with a MariaDB of one instance, or any MySQL or OpenSearch, from database chart 0.6.2 on; the plan
+  names the databases on an older chart. A Valkey of one instance is not marked and may be moved. So the group gives up
+  only machines without such databases. The autoscaler waits up to 30 minutes for a pod to stop.
+- **Sandbox groups.** A new machine takes sandboxes after about 25 to 45 minutes, so these groups wait longer before
+  they remove one (60 minutes). A machine with a running sandbox is not removed, whenever the sandbox was started;
+  functions are moved. The run writes the maximum on the Proxmox provider (`config.sandbox.maxMachines`), and a create
+  that no machine has room for then waits for one. No sandbox runs on the machines of `spec.sandbox.system`: they hold
+  the sandbox proxy and the cluster's own components. When a group of the separate sandbox cluster is turned on, that
+  cluster moves to the BOM's cluster chart as above.
+
+**A machine whose node stopped answering is not removed**, above the minimum either (`scale-down-unready-enabled` is off):
+a broken path from the machines to the API would otherwise cost healthy ones. It stays until it answers again or an
+operator deletes it, as in a group of a fixed size. A machine with a pod of `kube-system` that has no disruption budget may
+stay up to an hour longer than the times above.
+
+**Known limits.**
+
+- **A restart of the autoscaler can add one machine too many.** It does not remember which machines it asked for: when it
+  restarts while a machine is still starting and pods still wait, it adds one more, never above the maximum. It restarts
+  when a group is switched on or off, at the end of a pause, with a new Kubernetes minor, and when its pod is moved. The
+  same can happen while the first machine of a new sandbox group is still fenced off. The machine leaves when it is not
+  needed. Seen with the autoscalers for Kubernetes 1.36 and 1.37, not with 1.35.
+- **A cluster without a single Ready node does not grow** (`scale-up-from-zero` is off, for the same reason: the first
+  machine of a new cluster would get a second one beside it). Every group has a minimum, so there is always a machine that
+  Cluster API makes.
+- **The memory limit of an autoscaler is 1 GiB** (`autoscaler.resources` of the cluster chart). What it uses follows the
+  number of pods in its cluster, and was not measured on a large one.
+
+**Turning it off** (`"enabled": false` with the `count` you want) spreads the count evenly over the nodes. Cluster API
+then chooses which machines leave, without regard to what runs on them. The console fills in the number that runs now
+(`live.groups` of `GET …/installations/{id}?live=1`). The autoscaler itself stays installed and scales nothing: only its
+start frees a node that an interrupted removal left cordoned.
+
+**What a run does with a group that scales.** It takes the live size for what is right: at least the minimum must run, and
+the group must have settled at the size the autoscaler gave it. A machine that failed above the minimum is a note, because
+the autoscaler removes it after 25 minutes (45 on the sandbox groups); at the minimum it ends the run as before. An
+upgrade that replaces machines stops the autoscaler first
+([The platform cluster's machines](#the-platform-clusters-machines)).
+
+| Record | What it says |
+|---|---|
+| `status.clusters[].autoscale` | Per group that autoscales, or once did, what the last run built: `min`, `max`, the `nodes` they were split over, and for `kamaji` `ready` once every tenant API server states its memory |
+| `status.clusters[].autoscaler` | The cluster has had such a group, so its autoscaler stays |
+| `status.sandbox.autoscale`, `.autoscaler` | The same two for the separate sandbox cluster; a shared group is one of the platform cluster's |
+| `status.sandbox.count`, `.systemCount` | The maximum of a group that autoscales, else its count |
+
+**Not covered.** Control plane machines, groups with a GPU, and the services and sandbox clusters the installer builds
+(`mode: split`): those are fixed templates. Customer clusters on such a site do autoscale
+([managed-k8s.md](managed-k8s.md)).
+
 #### Sandboxes on the platform
 
 **Sandboxes (`spec.sandbox`) are offered from v0.12.0, and built only when the settings ask for
@@ -2146,7 +2273,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `csi-vmid` | Never. It **warns** when a guest of the cluster has VM id 9999, the id proxmox-csi names its volumes after, or when that could not be read | Nothing for the install. Never destroy VM 9999 with "Destroy unreferenced disks owned by guest" ([VM id 9999 and the CSI volumes](#vm-id-9999-and-the-csi-volumes)) |
 | `sandbox` | Present while the settings ask for sandboxes. The portal token lacks, on `/pool/proxcloud-sbx`, `Pool.Allocate` or a privilege of `ProxCloudCAPI` (it holds them through its platform role on `/pool`), or with `separate` the mint role on the platform's boot or ISO store, `/nodes` or the platform network's zone or vnet; the provider's `poolPrefix` is the start of the pool's name; or the pool holds a VM without this installation's tag. The datacenter firewall is off (Proxmox then enforces no VM firewall, so no sandbox machine is ever opened to sandboxes); a LoadBalancer Service of the platform cluster other than `sandbox-system/sandbox-proxy` holds `proxyAddress`. A warning when the ACL row of a built `shared` group is gone. A sandbox pool or sandbox network of another owner on the provider fails the `network` row, and the `capacity` row warns for small `kamaji` machines while a `separate` cluster is not built (its control plane takes about 0.6 GiB there) | Run the managed-services script again as root on a node (it names no sandbox pool: it restores the rows of the portal token that these rights come from); move the foreign VM to another pool; an apply writes a lost row again; switch the datacenter firewall on (Datacenter, Firewall, Options), after reading what else it puts in force; choose a free address |
 | `functions-portal` | Present while `spec.sandbox.functions` is enabled. The certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as `sandbox-proxy` would verify it: a compose portal in TLS mode `internal` fails here until it serves the certificate of its site CA and `portalCA` is that CA. A **warning** when the API got no certificate from there | Give the portal a certificate that names the host (compose TLS mode `acme-http` or `acme-dns-cloudflare`, or `internal` with its site CA `portal-ca.crt`), and set `portalCA` to the certificate that signed it when no public authority did ([The portal's certificate](#functions-on-the-sandbox-machines)) |
-| `capacity` | Before the first install, when a node has less memory than the settings place on it; absent while the CAPI token is not stored. It reads the nodes and their VMs with the CAPI token and counts as CAPMOX counts before each clone: the node's memory less the configured memory of every VM that is not a template and every container on it, running or not (this installation's own machines are part of the plan and are not counted twice). Against that it puts the seed, the control plane machines plus one, and each group's machines on the node, and on each system node the selected optional stateful components of the `system` group (512 MiB each), and on each `dbaas` node the operator of every engine in `spec.databases.engines` (256 MiB each): the one more is what a rolling update of the control plane makes before it removes an old machine. A node that holds those and not one more machine of each group on it as well **warns** and does not stop the install. On an installed platform a finding about what a run already placed **warns**, and so does a node whose memory could not be read; the row **fails** there only when the settings ask for more control plane machines than a run built and their node has no room for them (the message names both counts). A VM the CAPI token cannot see is not counted, so `ok` is the scheduler's answer, not a promise that the node has the memory free | Smaller or fewer machines, one control plane machine in place of three, other nodes, or free memory on the node (a stopped VM counts with its configured memory). Then save and check again |
+| `capacity` | Before the first install, when a node has less memory than the settings place on it; absent while the CAPI token is not stored. It reads the nodes and their VMs with the CAPI token and counts as CAPMOX counts before each clone: the node's memory less the configured memory of every VM that is not a template and every container on it, running or not (this installation's own machines are part of the plan and are not counted twice). Against that it puts the seed, the control plane machines plus one, and each group's machines on the node, and on each system node the selected optional stateful components of the `system` group (512 MiB each), and on each `dbaas` node the operator of every engine in `spec.databases.engines` (256 MiB each): the one more is what a rolling update of the control plane makes before it removes an old machine. A node that holds those and not one more machine of each group on it as well **warns** and does not stop the install. On an installed platform a finding about what a run already placed **warns**, and so does a node whose memory could not be read; the row **fails** there when the settings ask for more control plane machines than a run built and their node has no room for them (the message names both counts), and when a node has no room for a group's maximum ([autoscale](#node-autoscaling)) that takes more memory than a run has built, or its memory or VMs cannot be read then. What the autoscaler runs above a minimum counts as taken. A VM the CAPI token cannot see is not counted, so `ok` is the scheduler's answer, not a promise that the node has the memory free | Smaller or fewer machines, one control plane machine in place of three, other nodes, or free memory on the node (a stopped VM counts with its configured memory). Then save and check again |
 | `credentials` | A token secret is not stored | Run the root command of step 2 on a node and paste the `PC-ENROLL` line it prints |
 | `machines` | Never, and absent while the installation has no VM. It reads the installation's VMs with the CAPI token and **warns** with one line per VM that is stopped or that does not start when its node boots (`onboot` off) or that the token could not read (the others are still listed, and an apply still sets `onboot` on them), or when the pools could not be read | A stopped VM: start it in Proxmox, or `qm start <vmid>` as root on its node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)). `onboot` off: **Apply this release** sets it at the end of stage 7, or `qm set <vmid> --onboot 1` |
 | `privileges:capi`, `privileges:csi`, `privileges:kubemint` | The CAPI token, the CSI token or the portal token lacks a privilege on a path; the message names both. For a VLAN tag or a routed network `privileges:capi` also reads `SDN.Use` on the path of the machines' NIC (`/sdn/zones/localnetwork/<bridge>/<tag>`, `/sdn/zones/pcplat/<vnet>`) | Run the script again. `privileges:kubemint` reads every path a tenant cluster's token gets a row on, not `/storage` and `/sdn/zones` alone: a line on `/storage/<store>` or `/sdn/zones/<zone>` means a row of the portal's own on that path hides the mint role, and the script adds the role next to each such row ([why, and what the row gives](proxmox-permissions.md#a-row-of-the-portals-own-on-a-store-or-a-zone)); until then a cluster create that uses the path answers `409`, and, as for every failed row, an install or apply run stops at its first stage (`preflight_failed`). A site that had such rows before v0.8.1 passed this row then and fails it after the upgrade: run the script again before the next run. A row the portal's user holds through a group is not found by the script; the same section gives the row to add. On the provider's `importStorage`, when the settings name another import store, the script does not write that row ([what to do](#when-the-providers-import-store-is-the-boot-store)) |
@@ -2673,18 +2800,18 @@ One run per installation at a time. The page reads the run every 3 seconds.
 
 | # | Stage (`id`) | What it does | Time limit |
 |---|---|---|---|
-| 1 | Check the settings and Proxmox (`validate`) | The checks of step 3, on the saved settings. | 5 min |
+| 1 | Check the settings and Proxmox (`validate`) | The checks of step 3, on the saved settings; when what a group [autoscales](#node-autoscaling) between changes, what the plan blocks it for. | 5 min |
 | 2 | Import the two images (`images`) | The seed image on the seed's node and the node image on the control plane's node and every node of a group, through template updates. An image whose template from an earlier import still exists on that node is not imported again; a template deleted by hand is imported again. An import that has just finished can show `checking`, with the VM it waits for, for a look or two: Proxmox lists a new template a moment after its task ends. That wait ends 5 minutes after the import's last step; a finished import whose VM is still no template in `pc-templates` then fails the stage. | No import moved for 60 min |
 | 3 | Create the seed VM (`seed-vm`) | Takes a free VMID, clones the seed template into `proxcloud-seed` with the CAPI token, sets size and network (the template has no network device: Proxmox gives the new one its MAC address, and the CD's network config names that address), generates the seed's k3s server CA and tokens, uploads a NoCloud CD (`pcplat-<id>-…`) to the ISO store, puts it in place of the template's cloud-init drive and protects the VM, turns on the VM firewall (policy DROP; 6443, and 22 when SSH keys are set, from the API sources only) and starts the VM. | 30 min |
 | 4 | Reach the seed (`seed-api`) | Waits until `https://<seed address>:6443/readyz` answers with a certificate of the CA made in stage 3. While it does not, the stage says whether the guest agent answers (`seed_not_booted`) or only the API does not (`seed_api_unreachable`). | 20 min |
 | 5 | Secure the seed (`seed-identity`) | Reads the token of the service account `proxcloud-system/proxcloud-portal` with a bootstrap token, checks that it is cluster-admin, stores it encrypted, deletes the bootstrap token and its RBAC, then ejects the CD (the drive stays, empty: Proxmox removes no drive from a protected VM) and deletes it. The seed counts as ready from the moment its credential is stored; the stage is done only when the running seed's config no longer names the CD (an eject Proxmox took but left pending does not count, and the CD's file is kept until then) and no store lists it. | 10 min |
 | 5a | Upgrade the seed's k3s (`seed-k3s`) | Reads the seed's node and records the k3s it runs (`status.seed.k3sVersion`). Skipped on every run but an upgrade whose BOM names a newer k3s: then a privileged Job on the seed replaces the k3s binary and restarts k3s ([Upgrade between BOMs](#the-seeds-k3s)). It is 5a so that stages 6 to 11 keep the numbers this guide, the codes and the messages use. | 20 min |
 | 6 | Install the seed's components (`seed-platform`) | ArgoCD as a k3s HelmChart, the AppProject `proxcloud-platform` (BOM chart repositories only; the `default` project locked), then `cert-manager` and `capi` wave by wave. An Application counts when it is Synced and Healthy, compared against the chart version and values it has now, and its last sync operation ended `Succeeded`; when that sync was of another version or of other values, ArgoCD first compares again. ArgoCD shows Synced and Healthy from the resources alone while a hook of the sync still runs or fails. `capi` is done when, besides, the clusterctl inventory equals the BOM. The item of an Application names the resources and hooks its sync failed on, with their messages, and the stage's message repeats the first. Once an Application counts, its item has its state and no text: what ArgoCD still shows of an earlier attempt is left out. | 30 min |
-| 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret and the Application `pc-platform` on the seed; MachineDeployments of nodes no longer in a group are deleted; then waits for the control plane, the admin kubeconfig and every Machine Running. Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min |
+| 7 | Build the platform cluster (`cluster`) | The CAPI token's Secret and the Application `pc-platform` on the seed; MachineDeployments of nodes no longer in a group are deleted; then waits for the control plane, the admin kubeconfig and every Machine Running (of a group that [autoscales](#node-autoscaling), as many as the autoscaler asks for). Before it writes anything it reads each node template: a template with a Proxmox cloud-init drive on another slot than `ide0` is refused (`machine_failed`, with the `qm set` command that removes the drive), because CAPMOX puts its own on `ide0` and a machine with both starts from the wrong one. A template without the drive stays usable everywhere: CAPMOX brings its own, and the template-updates smoke test gives its test VM one when the template has none, so such a template can still be tested and published for tenants. A template whose config the portal token may not read is not checked: the stage goes on and shows an item `template-<vmid>` in state `not checked`. A template that passed has the same item in state `ok`; one that Proxmox no longer knows has none (CAPMOX reports it on the machine). The items list each machine with its VMID (`no VM` until CAPMOX has cloned it) and, while it is not Running, the step CAPMOX is at with its error (the reason and message of the ProxmoxMachine's condition `VirtualMachineProvisioned`). CAPMOX calls a VM provisioned once it runs and has its addresses; for a machine that then does not join (kubeadm, the API address, etcd) the item carries the reason and message of the Machine's own condition `Ready` after `Cluster API:`. The message of the waiting stage repeats, in this order, what the ProxmoxCluster reports, the KubeadmControlPlane's condition `Available` while it is not `True` (`Control plane:`), the machines' errors and, last, the state of the Application `pc-platform` while its sync is not done (not while it is only Progressing, which it is for as long as machines are built). On a **Retry** that finds a ProxmoxCluster still without a condition, the run updates an annotation on it (`proxcloud.io/retried-by`) once, so CAPMOX opens the Proxmox API again at once instead of at the end of its backoff of up to 17 minutes; the 10 minutes count from then. Steps CAPMOX tries again (`CloningFailed`, `PoweringOnFailed`) are waited for. `VMProvisionFailed` and `TaskFailed` end the stage: CAPMOX does not go on with such a machine. Once every machine is Running the stage sets `onboot` on each VM of the platform that lacks it, with the CAPI token, so that the machines start again with their node ([After a Proxmox node reboots](#after-a-proxmox-node-reboots)); a VM it could not set does not fail the stage, and the Check's `machines` row names it. | 60 min |
 | 8 | Reach the platform cluster (`workload-access`) | Creates the seed ArgoCD's service account on the cluster and a token for it (one year, renewed by any later apply when under 90 days are left), kept only in the seed's cluster Secret; writes the CSI token's Secret for proxmox-csi. | 10 min |
-| 9 | Install the platform components (`workload-platform`) | The cluster's components wave by wave, each wave only when the one before is Synced and Healthy with its sync `Succeeded` (as in stage 6). In an upgrade, the customers' PostgreSQL and FerretDB databases get the short shutdown before the first wave ([A database operator move](#a-database-operator-move)). After the first wave (Cilium) every node must be Ready with its group label. The platform's own volumes are recorded for Remove at every look of the stage, so also when it fails inside `kamaji-etcd`'s wave. | 20 min per wave |
+| 9 | Install the platform components (`workload-platform`) | The cluster's components wave by wave, each wave only when the one before is Synced and Healthy with its sync `Succeeded` (as in stage 6). In an upgrade, the customers' PostgreSQL and FerretDB databases get the short shutdown before the first wave ([A database operator move](#a-database-operator-move)). After the first wave (Cilium) every node must be Ready with its group label, and a group that autoscales have its minimum. The platform's own volumes are recorded for Remove at every look of the stage, so also when it fails inside `kamaji-etcd`'s wave. | 20 min per wave |
 | 10 | Create the two providers (`register`) | Creates the Kubernetes and Databases providers, or updates the ones this installation created before, with a kubeconfig of the cluster's `proxcloud-system/proxcloud` service account. With `spec.objectStore` enabled it also proves the portal reaches the internal store's admin frontend (`https://s3.<site>:9444`) and registers the `rustfs` provider (its live check calls `:443` and `:9443`); while that path is missing the stage waits, and the gateway's DNS record, route and ports are in [managed-object-storage.md](managed-object-storage.md#network-and-dns). Makes the CSI gateway's Proxmox token while no run has succeeded yet and the gateway listener is on (item `block-volumes`; a warning, never a failure, when tenant clusters get no block volumes; a later apply only reports). Offers the BOM's Kubernetes version when its node image is published on the platform's nodes, and applies a changed `spec.tenants.attach` ([what a tenant can use](#what-a-tenant-can-use-after-the-install)). | 5 min |
-| 11 | Finish (`done`) | Records the components and the BOM as installed. The phase becomes `ready`. | 5 min |
+| 11 | Finish (`done`) | On a platform with an [autoscaler](#node-autoscaling), makes sure that it runs, and gives the tenant API servers their memory requests when the `kamaji` group was turned on. Then records the components and the BOM as installed. The phase becomes `ready`. | 5 min; while API servers are replaced, no change for 30 min ends the wait and not the run |
 
 An upgrade (an apply that moves the platform to this release's BOM) is the same stages with the
 target BOM, two more waits and one more check, and stage 5a when the BOM names a newer k3s: [Upgrade between BOMs](#upgrade-between-boms).
@@ -2796,9 +2923,9 @@ stage is still trying.
 | `upgrade_refused` | start | An apply names this release's BOM as its target (`targetBom`) and the two BOMs differ in something this release does not move, or the target is a `-dev` BOM. `409`, no run is made; `details.reasons` has one line per entry, the same lines as the plan | Nothing is wrong with the platform: it stays on its BOM, and **Apply this release** keeps working. The move needs a later release ([Upgrade between BOMs](#upgrade-between-boms)) |
 | `node_image_missing` | start, plan, 1 | The platform part of an upgrade that replaces machines, before its roll has begun: a node the cluster uses holds no template of the target BOM's node image (no finished import of this provider, node and digest whose template is still in `pc-templates`), or that could not be read. Nothing was changed | Run **Seed and node image** in step 4: it imports the image on every node. Then read the plan again |
 | `seed_not_upgraded` | start, plan | The same part: the target BOM names another k3s and the seed's recorded k3s is not it yet | Run **Seed and node image** first |
-| `capacity_short` | start, plan, 1, 7 | The control plane's node has no room for the one more machine its replacement makes first (memory by the count of the Check row `capacity`, own machines included, and one more full disk on the boot store), or that could not be read; the message has the numbers. In stage 7: the node of the step's unit had room when the plan was read and has none now. Nothing of that step was applied, every machine runs as before | Free memory or space on the node (a stopped VM counts with its configured memory), then read the plan again, or **Retry**. A control plane is never replaced by deleting its machine first |
+| `capacity_short` | start, plan, 1, 7 | The control plane's node has no room for the one more machine its replacement makes first (memory by the count of the Check row `capacity`, own machines included, and one more full disk on the boot store), or that could not be read; the message has the numbers. In stage 7: the node of the step's unit had room when the plan was read and has none now. Nothing of that step was applied, every machine runs as before. Or a group [autoscales](#node-autoscaling), and the room for its new maximum was taken since stage 1: nothing of the platform cluster was changed | Free memory or space on the node (a stopped VM counts with its configured memory), then read the plan again, or **Retry**. A control plane is never replaced by deleting its machine first |
 | `drain_blocked` | start, plan, 1 | The same part: a PodDisruptionBudget on the platform cluster allows no disruption (`status.disruptionsAllowed` 0 with pods), so Cluster API's drain of the machine its pod is on would wait without end; the message names each as namespace/name. Also when the platform cluster's API could not be read | For a database: bump its chart to 0.5.2 or newer ([managed-dbaas.md](managed-dbaas.md#chart-pin--platform-update)), which sets no budget for one instance. For anything else: a second replica, or delete the budget. Then read the plan again |
-| `platform_unhealthy` | start, plan, 1 | The same part: a Machine of the platform cluster is not Running, the count of Machines differs from the settings, a component's Application is not Healthy, or the seed could not be read. Unhealthy tenants do not block | Repair it (**Apply this release**, **Retry**), then read the plan again |
+| `platform_unhealthy` | start, plan, 1, 7 | The same part: a Machine of the platform cluster is not Running, the count of Machines differs from the settings, a component's Application is not Healthy, a node that left a group still has machines of it (also in stage 7, on a Retry), or the seed could not be read. Unhealthy tenants do not block | Repair it (**Apply this release**, **Retry**), then read the plan again |
 | `rollout_stalled` | 7 | A run that replaces machines: the items of the unit the roll stands at did not change for 30 minutes. The message has the machine's state and, for a machine that cannot be drained, Cluster API's text with the pod that blocks. The machines that run keep serving | Correct the cause, then **Resume** (Retry): the run goes on at the same unit and renders no unit back |
 | `argocd_address_unavailable` | 9 | The settings name an ArgoCD address, and MetalLB did not give it to the Service `argocd/argocd-server` of the platform cluster before the wave's deadline: another Service holds it (the message names it), or it is not in MetalLB's pool. The platform keeps serving; ArgoCD answers inside the cluster | Put a free address of the load balancer range under Access in step 1, or clear both fields; save, then **Retry** |
 | `bad_part` | start | `part` on `POST …/runs` is neither `seed` nor empty, or `seed` on an apply that is not an upgrade which replaces machines (`400`) | Send the part the plan lists |
@@ -3416,7 +3543,7 @@ its documentation as remembered, and was not checked in its code or on a node.
   pod directly, so this rule is kept until the lab drill traces the path end to end), and the internal store's
   ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
   nothing else widens. The barman-cloud plugin is a BOM component (`barman-cloud`, plugin-barman-cloud in
-  `cnpg-system`) and the BOM pins database chart 0.5.3, whose path-style base restore needs the plugin at v0.15.1
+  `cnpg-system`) and the BOM pins database chart 0.6.2; from 0.5.3 on its path-style base restore needs the plugin at v0.15.1
   or later (plugin chart 0.9.0 brings v0.16.0). A provider row's `config.database.backup.platformManaged` is honored
   only when the row also carries `config.platformInstallationId`; raw JSON on an operator row cannot opt in. Adopting a row follows the body: new
   admin keys are sealed, and a body without `config.database.backup` (object storage off, or before the credential
@@ -3547,7 +3674,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool |
-| seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group |
+| seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.0, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
 | platform cluster `objectstore`, `objectstore-internal` (chart `rustfs`, feature `objectstore`) and `services-gateway` (chart `proxcloud-services-gateway`), new in the 0.16.0 BOM | added | Nothing, on a platform whose settings hold no enabled `spec.objectStore`: the components are rendered only for that setting (`BOM.For`), and the record does not list them. With an enabled store block a move that replaces no machine applies them ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)). Every other addition is refused |
 | platform cluster `mariadb-operator` (chart `mariadb-operator`, feature `db-mariadb`), new in the 0.17.0 BOM | added | Nothing, on a platform whose settings do not name `mariadb` in `spec.databases.engines`, which no platform of an earlier BOM can: the save asks for the upgrade first ([Database engines beyond PostgreSQL](#database-engines-beyond-postgresql)) |
@@ -4012,6 +4139,13 @@ After the tag `v0.16.1` the branch keeps `0.16.1` as a previous BOM and moves to
 0.16.1 the plan to it has one row, the release, record only, with the row `object-store` on top in the case above, and a
 platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with placement `shared`. The
 phrase is `upgrade <name> to 0.16.2-dev`.
+
+The BOM of `main` names cluster chart `proxmox-kamaji-cluster` 0.2.0 for the platform cluster and for new tenant
+clusters, and `database-cluster` 0.6.2. Both charts are `pending` until their tags publish them, and the release that
+ships them also needs `images.capmox` at `v0.9.2-pc.2` or newer: a release BOM with this cluster chart and an older build
+does not validate. From `0.16.0` the plan has the release, both tenant charts and `mariadb-operator` (record only and
+added) and `pc-platform` 0.1.19 to 0.2.0 (chart, stage `cluster`), with no part and no seed, machines or site row. A
+separate sandbox cluster keeps the chart it was built with until one of its groups, or the `kamaji` group, autoscales.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -4968,6 +5102,27 @@ cloned on the unit's node from the target image's template, and the old VM delet
 disk. Volumes of proxmox-csi are separate disks and are kept. Only VMs that carry the
 installation's tag (`pc-platform-<id>`) are deleted: no other VM on the node is touched.
 
+**The autoscaler is stopped for the whole roll.** On a platform with a group that [autoscales](#node-autoscaling) the
+plan counts what runs of it, and is blocked while the group is being scaled. Before each step the run pauses the
+autoscaler of the platform cluster (`autoscaler.paused` in the values of the Application `pc-platform`) and waits until
+it has stopped: the autoscaler removes nothing from a group whose machines are replaced, but it would still add machines,
+and take the room of the one more machine a step makes first. It is not paused while a group is on its way or a node is
+being emptied. That wait has 60 minutes per step (`rollout_stalled`). It runs again as soon as the last unit is
+replaced, before stage 8, because the components of stage 9 may need a machine; a Retry after that finds it running, or
+starts it. A run that fails with
+`tenants_unhealthy` or `capacity_short` starts it again as well, because no machine is half way then and a waiting tenant
+may need a machine; Retry pauses it again. After any other failure, and after a Pause, it stays stopped until the Resume,
+and the run's message says so.
+The units to replace delete-first are fixed when the run starts, and the autoscaler runs until the first pause: a machine it
+adds in between can take the room of a unit that was to get one more machine first. The step then ends with
+`capacity_short`, and a Retry does not change the unit to delete-first: free memory on the node, or wait until the group
+has shrunk.
+**A node that left a group is not part of a roll.** While machines of it still run, the plan, the start and every step
+refuse to go on (`platform_unhealthy`): they would stay on the old version. Before the roll, an apply of the installed
+release removes them. In the middle of one, put the node back.
+A minimum raised above what runs, before the roll or in the middle of it, holds nothing up: the roll replaces the
+machines there are, and the autoscaler adds the others once it runs again.
+
 **Stage 7 on such a run.** The order is made by the values the cluster chart is rendered with
 (chart 0.1.15: a node group's `kubernetesVersions` and `deleteFirstOn`), not by pausing objects on
 the cluster, which ArgoCD would put back. Step 1 renders the control plane at the target and every
@@ -5001,7 +5156,8 @@ group at the old version and template; each later step moves one MachineDeployme
    `v0.10.1-rc.2` they still said Healthy and Ready 76 seconds after the `kamaji` machine was
    drained, the next unit began, and its clone ran while the only tenant API server was away for
    another 5 minutes 38 seconds. What was down before the first step is noted once
-   (`status.tenantsDownBefore`) and not waited for. The wait ends with the unit's 30 minutes; the
+   (`status.tenantsDownBefore`) and not waited for. Neither is a tenant that was made after that note
+   (`status.tenantsBaselineAt`): it may need a machine that only the stopped autoscaler adds. The wait ends with the unit's 30 minutes; the
    message names what is still away. It is between two units, not between two machines of one
    MachineDeployment. This corrected wait has run on test doubles only, not on a lab.
 
@@ -5117,6 +5273,7 @@ The stages of an apply, rendered from the target BOM:
 | `status.bom` | The BOM the platform left: "last fully applied" | The target |
 | `status.targetBom` | The target, from the start of the first run | Absent |
 | `status.tenantsDownBefore` | From the first time a run reaches stage 9, or stage 7 on a run that replaces machines: what the tenants run on that was not there then, one text per object (`Deployment <namespace>/<name> (0 of 1 replicas available)`, `Database <namespace>/<name> (0 of 1 instances Ready)`, `Application <name> (Degraded)`, `TenantControlPlane <namespace>/<name> (NotReady)`, `Operator <namespace>/<name> (...)`) | Absent |
+| `status.tenantsBaselineAt` | When that note was taken. A tenant cluster or database made later does not hold the upgrade. Absent on an upgrade that an earlier release began: every tenant then holds it | Absent |
 | `status.clusters[0].roll` | On an upgrade that replaces machines, from the moment stage 7 begins the roll: `step` (the unit being replaced, counted from 1, the control plane; one more than the number of units when all are done) and `deleteFirst` | Absent |
 | `status.clusters[0].kubernetesVersion`, `.templates` | The old version and templates until the last unit is done | The target's |
 | `status.components[]` | Each component at the version it runs: it moves when its wave (stage 7 for `pc-platform`) has passed | Every component at the target's version |
@@ -5239,6 +5396,11 @@ changed (`deploy/capmox`, built, scanned, published and attested by `.github/wor
   its start when the Deployment is there, and again once the stage's waves have synced), and waits each time until
   the new pod is available. A provider that does not come up ends the stage with `capmox_swap_failed`; at the start
   of stage 7 nothing of the stage has run then.
+- **From build `-pc.2` on the provider looks before it deletes.** The upstream provider deletes by VM number alone: when
+  another VM took the number of a machine deleted a moment before, it destroyed that VM. The build compares the VM's
+  UUID with the machine's (its name while the machine has no UUID yet) and never deletes number 9999
+  ([VM id 9999](#vm-id-9999-and-the-csi-volumes)). [Node autoscaling](#node-autoscaling) removes machines all the time, so
+  no release ships it without that build. An installed platform gets it with the upgrade, as above.
 - **The installer path** (`mode: split`) sets the same image on the mgmt cluster and on the services cluster in
   stage 50, at every run.
 
@@ -5428,6 +5590,14 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **No per-namespace RBAC for the providers' service account** on the shared cluster.
 
 ## Not verified on a lab yet
+
+**Node autoscaling (`autoscale`)** ran on no lab. The settings, the plan, the pause of a roll and the wait for the
+tenant API servers ran against test doubles, the chart through `helm` and against the real Cluster API core and
+autoscaler in kind, without Proxmox. A lab must still show: a platform group growing and shrinking with volumes attached;
+`kamaji` turned on while the group is full, with calls to the API of a tenant of one and of three replicas all along; the
+two object stores and `kamaji-etcd` keeping their machines; a roll with a cluster and a database created during it; sandbox
+machines that are not removed when they become usable; a maximum that is held while another project fills the node; a cut
+between the machines and the API for 40 minutes, with no machine removed; and that ArgoCD never puts a machine count back.
 
 **Sandboxes on the platform (`spec.sandbox`)** ran on one lab of three Proxmox nodes, in three drills
 of the release candidates (2026-11-26 to 2026-11-29, UTC), each followed by a read-only audit. On

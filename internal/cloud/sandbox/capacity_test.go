@@ -295,7 +295,7 @@ func TestCheckCapacityRefusesWhatDoesNotFit(t *testing.T) {
 	ctx := context.Background()
 	// python: 1 CPU / 2 GiB; pytorch: 4 CPU / 16 GiB. A zero-size spec takes its template's size.
 	big := Spec{ProjectID: "p1", Template: "pytorch"}
-	if err := s.CheckCapacity(ctx, &big); !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "4 CPU and 16 GiB requested") {
+	if err := s.CheckCapacity(ctx, &big, 0); !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "4 CPU and 16 GiB requested") {
 		t.Fatalf("too big: %v", err)
 	}
 	if big.CPU != 0 || big.MemoryGiB != 0 {
@@ -303,7 +303,7 @@ func TestCheckCapacityRefusesWhatDoesNotFit(t *testing.T) {
 	}
 	// A fit passes and the create writes the CR; then what is held fills the node and the next is refused.
 	one := Spec{ProjectID: "p1", Template: "python"}
-	if err := s.CheckCapacity(ctx, &one); err != nil {
+	if err := s.CheckCapacity(ctx, &one, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CreateSandbox(ctx, &one); err != nil {
@@ -314,7 +314,7 @@ func TestCheckCapacityRefusesWhatDoesNotFit(t *testing.T) {
 	}
 	f.extraPods = []map[string]any{cpuPod("n1", "2", "4Gi", "Running")}
 	two := Spec{ProjectID: "p1", Template: "python"}
-	if err := s.CheckCapacity(ctx, &two); !errors.Is(err, ErrNoCapacity) {
+	if err := s.CheckCapacity(ctx, &two, 0); !errors.Is(err, ErrNoCapacity) {
 		t.Errorf("a full node refuses: %v", err)
 	}
 }
@@ -325,7 +325,7 @@ func TestCreateCapacityReadErrorFallsThrough(t *testing.T) {
 	s := NewWithAPI(listFails{fakeAPI: f}, testConfig(), "svc-sbx")
 	s.now = newTestService(newFake()).now
 	sp := Spec{ProjectID: "p1", Template: "python"}
-	if err := s.CheckCapacity(context.Background(), &sp); err != nil {
+	if err := s.CheckCapacity(context.Background(), &sp, 0); err != nil {
 		t.Fatalf("read error must let the create go on: %v", err)
 	}
 }
@@ -334,4 +334,79 @@ type listFails struct{ *fakeAPI }
 
 func (listFails) ListNodes(context.Context) ([]map[string]any, error) {
 	return nil, errors.New("cluster unreachable")
+}
+
+// Where the sandbox machines autoscale, a create that has no room waits for a machine more, but only one that would
+// take it: below the maximum, counted in any state, and no larger than an empty machine.
+func TestCheckCapacityWaitsForAMachine(t *testing.T) {
+	ctx := context.Background()
+	tainted := func(name, key string) map[string]any {
+		n := cpuNode(name, 4, 16, true)
+		n["spec"] = map[string]any{"taints": []any{map[string]any{"key": key, "effect": "NoSchedule"}}}
+		return n
+	}
+	systemNode := cpuNode("sys", 64, 256, true)
+	systemNode["metadata"].(map[string]any)["labels"] = map[string]any{TaintSandbox: "system"}
+	systemNode["spec"] = map[string]any{"taints": []any{map[string]any{"key": "proxcloud.io/sandbox-system", "effect": "NoSchedule"}}}
+	full := cpuPod("n1", "4", "16Gi", "Running")
+	daemon := func(node, cpu, mem string) map[string]any {
+		p := cpuPod(node, cpu, mem, "Running")
+		p["metadata"] = map[string]any{"name": "cilium-" + node, "ownerReferences": []any{map[string]any{"kind": "DaemonSet", "name": "cilium"}}}
+		return p
+	}
+	own := []map[string]any{daemon("n1", "100m", "100Mi"), daemon("n1", "200m", "50Mi")}
+	odd := testNode("n1", "3900m", "15Gi", true)
+	size := func(cpu, mem int) Spec { return Spec{Template: "python", CPU: cpu, MemoryGiB: mem} }
+	for _, c := range []struct {
+		name  string
+		nodes []map[string]any
+		spec  Spec
+		most  int
+		waits bool
+		pods  []map[string]any
+	}{
+		{"below the maximum", []map[string]any{cpuNode("n1", 4, 16, true)}, Spec{Template: "python"}, 2, true, nil},
+		{"does not autoscale", []map[string]any{cpuNode("n1", 4, 16, true)}, Spec{Template: "python"}, 0, false, nil},
+		{"at the maximum", []map[string]any{cpuNode("n1", 4, 16, true), cpuNode("n2", 0, 0, true)}, Spec{Template: "python"}, 2, false, nil},
+		{"a machine that is still fenced off counts", []map[string]any{cpuNode("n1", 4, 16, true), tainted("n2", taintUnsecured)}, Spec{Template: "python"}, 2, false, nil},
+		{"and one that is not Ready", []map[string]any{cpuNode("n1", 4, 16, true), cpuNode("n2", 4, 16, false)}, Spec{Template: "python"}, 2, false, nil},
+		{"the machine of a cluster that starts is the size to go by", []map[string]any{tainted("n1", taintUnsecured)}, size(3, 16), 2, true, nil},
+		{"what an empty machine holds beside its own pods", []map[string]any{cpuNode("n1", 4, 16, true)}, size(3, 15), 2, true, own},
+		{"all CPU of a machine, which its own pods have a part of", []map[string]any{cpuNode("n1", 4, 16, true)}, size(4, 4), 2, false, own},
+		{"and all memory", []map[string]any{cpuNode("n1", 4, 16, true)}, size(1, 16), 2, false, own},
+		{"a machine that starts has not got all of them yet", []map[string]any{cpuNode("n1", 4, 16, true), cpuNode("n2", 4, 16, false)}, size(4, 4), 3, false, own},
+		{"its own pods not read: a core is theirs", []map[string]any{cpuNode("n1", 4, 16, true)}, size(4, 4), 2, false, nil},
+		{"the rest is not", []map[string]any{odd}, size(3, 15), 2, true, nil},
+		{"larger than an empty machine", []map[string]any{cpuNode("n1", 4, 15, true)}, size(3, 16), 2, false, nil},
+		{"the system group is no sandbox machine, in size and in number", []map[string]any{cpuNode("n1", 4, 15, true), systemNode}, size(3, 16), 3, false, nil},
+		{"and leaves room", []map[string]any{cpuNode("n1", 4, 16, true), systemNode}, Spec{Template: "python"}, 2, true, nil},
+		{"no machine to judge by", nil, Spec{Template: "python"}, 2, false, nil},
+	} {
+		f := newFake()
+		f.nodes, f.extraPods = c.nodes, append([]map[string]any{full}, c.pods...)
+		s := newTestService(f)
+		c.spec.ProjectID = "p1"
+		err := s.CheckCapacity(ctx, &c.spec, c.most)
+		if (err == nil) != c.waits || c.spec.AwaitsMachine != c.waits || (err != nil && !errors.Is(err, ErrNoCapacity)) {
+			t.Errorf("%s: %v, awaits %v, want %v", c.name, err, c.spec.AwaitsMachine, c.waits)
+		}
+	}
+	// With room nothing waits, and the mark of an earlier check goes.
+	f := newFake()
+	f.nodes = []map[string]any{cpuNode("n1", 4, 16, true)}
+	sp := Spec{ProjectID: "p1", Template: "python", AwaitsMachine: true}
+	if err := newTestService(f).CheckCapacity(ctx, &sp, 2); err != nil || sp.AwaitsMachine {
+		t.Errorf("with room: %v, awaits %v", err, sp.AwaitsMachine)
+	}
+	// A shared cluster: the sandbox group alone is counted and measured, never the platform's machines.
+	mine, other := cpuNode("n1", 4, 16, true), cpuNode("p1", 64, 256, true)
+	mine["metadata"].(map[string]any)["labels"] = map[string]any{LabelNodeGroup: NodeGroupSandbox}
+	nodes := []map[string]any{mine, other}
+	if !growable(&Spec{CPU: 3, MemoryGiB: 16}, nodes, nil, true, 2) || growable(&Spec{CPU: 4, MemoryGiB: 4}, nodes, nil, true, 2) ||
+		growable(&Spec{CPU: 8, MemoryGiB: 16}, nodes, nil, true, 5) || growable(&Spec{CPU: 1, MemoryGiB: 1}, nodes, nil, true, 1) {
+		t.Error("shared: the group has one machine of 4 CPU and 16 GiB")
+	}
+	if growable(&Spec{CPU: 1, MemoryGiB: 1, GPU: &GPURequest{Model: "m", Count: 1}}, nodes, nil, true, 5) {
+		t.Error("a GPU machine is not added")
+	}
 }

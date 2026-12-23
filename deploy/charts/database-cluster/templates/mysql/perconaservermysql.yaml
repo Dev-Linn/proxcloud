@@ -115,6 +115,10 @@ spec:
     clusterType: group-replication
     size: {{ int .Values.instances }}
     image: {{ include "database-cluster.image" . }}
+    {{- with include "database-cluster.keepNode" . }}
+    annotations:
+      {{- . | nindent 6 }}
+    {{- end }}
     {{- include "database-cluster.podPlacement" . | nindent 4 }}
     {{- if gt (int .Values.instances) 1 }}
     # `advanced` carries a plain Kubernetes affinity: the group-replication

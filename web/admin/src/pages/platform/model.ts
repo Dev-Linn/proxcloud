@@ -7,7 +7,10 @@ import { emptyManagedS3Form, managedS3FormToSpec, specToManagedS3Form, type Mana
 
 // replicas: the control plane's machines, 1 or 3, all on node; a spec without it means 1.
 export type Machine = { node: string; replicas?: number; cores: number; memoryMiB: number; diskGiB: number }
-export type NodeGroup = { name: string; nodes: string[]; count: number; cores: number; memoryMiB: number; diskGiB: number }
+// autoscale: the group runs between min and max machines and count is not read. Left out of a save it keeps what is
+// stored (an older console does not know it), so off is enabled false.
+export type Autoscale = { enabled: boolean; min?: number; max?: number }
+export type NodeGroup = { name: string; nodes: string[]; count: number; autoscale?: Autoscale; cores: number; memoryMiB: number; diskGiB: number }
 export type Spec = {
   pveApiUrl: string
   storage: { boot: string; iso: string; import: string }
@@ -28,7 +31,7 @@ export type Spec = {
   // Database engines beyond PostgreSQL (internal/platformlife/databases.go). The form has no control: a save sends it back as stored.
   databases?: { engines?: string[] }
 }
-export type SandboxMachines = { nodes: string[]; count: number; cores: number; memoryMiB: number; diskGiB: number }
+export type SandboxMachines = { nodes: string[]; count: number; autoscale?: Autoscale; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
   placement: "shared" | "separate" | "off"
   nodeRange?: string; dns?: string[]; proxyAddress?: string; domain?: string; tls?: { mode: string }
@@ -60,7 +63,8 @@ export type Installation = {
     bom?: { release: string; sha256: string }
     seed?: { vmid?: number; node?: string; apiServer?: string; cdVolume?: string; tokenSecret?: string; readyAt?: string }
     // controlPlaneReplicas: the count above one a run handed to the cluster; absent means one
-    clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number }[]
+    // autoscale: what a run built of each group that autoscales or once did, by name
+    clusters?: { name: string; endpoint?: string; kubernetesVersion?: string; argocdTokenExpiresAt?: string; controlPlaneReplicas?: number; autoscale?: BuiltAutoscale }[]
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
@@ -69,6 +73,7 @@ export type Installation = {
     // functions: what a run built for spec.sandbox.functions (platformlife.FunctionsStatus), absent until the wake
     // token's Secret is in the cluster and again after the apply that took functions away.
     sandbox?: { placement: string; nodeRange: string; proxyAddress: string; count: number; certificate?: string; builtAt?: string
+      autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
       functions?: { portalURL: string; portalCA?: string; tokenVersion: string } }
     tenantsAttach?: Attach // the choice the last run applied
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
@@ -90,8 +95,11 @@ export type Installation = {
   storeAcme?: { provider: string; stored: boolean }
   // In the answer of a save only: what the save wrote into the provider's network settings.
   siteChanges?: { blockedCidrs?: string[]; blockedCidrsRemoved?: string[]; zoneWithoutDhcp?: string; problem?: string }
-  live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; error?: string; code?: string }
+  // groups: how many machines each group has now, by its name, on a platform with an autoscaler; absent when not read
+  live?: { phase: string; components: { name: string; cluster: string; sync: string; health: string }[]; groups?: Record<string, number>; error?: string; code?: string }
 }
+// A group that was switched off again stays in it, with its count as both.
+type BuiltAutoscale = Record<string, { min: number; max: number; ready?: boolean }>
 // The records of the two stores, also of a first install that stopped half-way. They do not say whether a run is
 // refused (storeBlocked does): a Remove deletes the stores they name, so it asks for the approval below.
 const isStore = (name: string) => name === "objectstore" || name === "objectstore-internal"
@@ -225,7 +233,9 @@ export const runActive = (r?: Run) => !!r && ["queued", "running", "waiting", "c
 // ── Form ──────────────────────────────────────────────────────────────────────
 
 export type MachineForm = { cores: string; memoryGiB: string; diskGiB: string }
-export type GroupForm = MachineForm & { nodes: string[]; count: string }
+// count is read while autoscale is off, min and max while it is on. stored: the settings read from the API hold an
+// autoscale block, so the form sends one back also when the switch is off.
+export type GroupForm = MachineForm & { nodes: string[]; count: string; autoscale: boolean; min: string; max: string; stored: boolean }
 // Every field is the text of its input; lists are separated by commas, spaces or new lines.
 export type Form = {
   name: string; pveApiUrl: string
@@ -258,7 +268,7 @@ export type SandboxForm = {
 // sends one back also when the tick is off (a block without it would keep the stored one).
 export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean }
 
-const group = (cores: string, mem: string): GroupForm => ({ nodes: [], count: "1", cores, memoryGiB: mem, diskGiB: "40" })
+const group = (cores: string, mem: string): GroupForm => ({ nodes: [], count: "1", autoscale: false, min: "", max: "", stored: false, cores, memoryGiB: mem, diskGiB: "40" })
 export const emptyForm: Form = {
   name: "", pveApiUrl: "", boot: "", iso: "local", import: "",
   networkMode: "bridge", bridge: "", vlan: "", prefix: "", gateway: "", dns: "", mtu: "",
@@ -282,6 +292,36 @@ const REPLICAS_CHART = [0, 1, 14]
 // Whether the release an install runs with can build three control plane machines: its cluster chart is new enough.
 export function bomBuildsThree(bom?: BOM): boolean {
   return chartAtLeast(bom?.components.find((c) => c.cluster === "seed" && c.name === "pc-platform")?.chart.version ?? "", REPLICAS_CHART)
+}
+
+// The first cluster chart that renders an autoscaler, and whether the release an install runs with has it.
+const AUTOSCALE_CHART = [0, 2, 0]
+export function bomAutoscales(bom?: BOM): boolean {
+  return chartAtLeast(bom?.components.find((c) => c.cluster === "seed" && c.name === "pc-platform")?.chart.version ?? "", AUTOSCALE_CHART)
+}
+// What a run built of a group that autoscales or once did, of the platform cluster and of the separate sandbox cluster.
+export const builtAutoscale = (name: string, installation?: Installation): BuiltAutoscale[string] | undefined =>
+  ({ ...installation?.status.clusters?.[0]?.autoscale, ...installation?.status.sandbox?.autoscale })[name]
+// Whether the number of machines of a group is the autoscaler's to change: the settings and the record do not know it.
+export const sizeVaries = (name: string, installation?: Installation) => {
+  const built = builtAutoscale(name, installation)
+  return !!built && built.max > built.min
+}
+// What the Autoscale switch does to a group's fields. On: the minimum starts at the count, so that nothing is removed.
+// Off: a group a run built with autoscaling starts from the machines it has now, or from an empty field when they were
+// not read: a count that is too low removes machines.
+export function switchAutoscale(g: GroupForm, on: boolean, name: string, installation?: Installation, live?: Installation["live"]): Partial<GroupForm> {
+  if (on) return { autoscale: true, min: g.min || g.count }
+  const built = builtAutoscale(name, installation)
+  return { autoscale: false, ...(built ? { count: String(live?.groups?.[name] ?? (sizeVaries(name, installation) ? "" : built.min)) } : {}) }
+}
+// What autoscaling a group means beside its limits (docs/managed-services.md): shown under the switch while it is on.
+export const AUTOSCALE_HINT: Record<string, string> = {
+  system: "With object storage, both object stores restart once when this is turned on.",
+  kamaji: "When this is turned on, each tenant API server is replaced once by one with a memory request, one after the other. The group can grow meanwhile and shrinks only when all are done. A machine is removed only when no tenant API server runs on it.",
+  dbaas: "A machine with an instance of PostgreSQL, FerretDB or Kafka, or with a MariaDB of one instance, is not removed.",
+  sandbox: "A new machine takes sandboxes after about 25 to 45 minutes. A machine with a running sandbox is not removed.",
+  "sandbox-system": "No sandbox runs on this group. A new machine takes pods after about 25 to 45 minutes.",
 }
 
 export type Preset = "homelab" | "standard" | "custom"
@@ -311,7 +351,7 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
     const all = [seedNode, ...others].filter(Boolean)
     const nodes = home || all.length < 2 ? all.slice(0, 1) : [all[i % all.length], all[(i + 1) % all.length]]
     // Homelab too: a database engine's operator and proxies run on dbaas beside the databases (preset.go).
-    return [g, { ...f.groups[g], ...(g === "dbaas" ? { cores: "4", memoryGiB: "8" } : size), nodes, count: home ? "1" : "2" }]
+    return [g, { ...f.groups[g], ...(g === "dbaas" ? { cores: "4", memoryGiB: "8" } : size), nodes, count: home ? "1" : "2", autoscale: false }]
   }))
   let form: Form = {
     ...f, seedNode, cpNode: seedNode, cpReplicas: home ? "1" : "3",
@@ -336,8 +376,8 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
     form = { ...form, sandbox: {
       // The functions tick is made under the text of one placement: a preset that may change the placement clears it.
       ...sb, placement: home ? "shared" : "separate", accept: false, functions: { ...sb.functions, enabled: false },
-      machines: { ...sb.machines, nodes: [seedNode].filter(Boolean), count: home ? "1" : "2", cores: home ? "2" : "4", memoryGiB: home ? "4" : "8", diskGiB: "40" },
-      system: { ...sb.system, nodes: [seedNode].filter(Boolean), count: "1", cores: "2", memoryGiB: "4", diskGiB: "30" },
+      machines: { ...sb.machines, nodes: [seedNode].filter(Boolean), count: home ? "1" : "2", autoscale: false, cores: home ? "2" : "4", memoryGiB: home ? "4" : "8", diskGiB: "40" },
+      system: { ...sb.system, nodes: [seedNode].filter(Boolean), count: "1", autoscale: false, cores: "2", memoryGiB: "4", diskGiB: "30" },
     } }
     notes.push(home
       ? "Sandboxes: a shared node group of one machine with 2 cores, which holds ONE sandbox of one vCPU. Read what shared gives up below, and take 4 cores for several."
@@ -349,20 +389,24 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
 // The memory in MiB the form places on each node, as the Check's capacity row counts it (Installation.PlannedMemoryMiB):
 // `run` is what the machines take; `need` adds the one more machine a rolling update of the control plane makes, which
 // the row fails on; `spare` adds one more machine of each group on each of its nodes as well, which the row warns on.
-// cores are those of the machines that run.
-export function plannedMemory(f: Form): Record<string, { cores: number; run: number; need: number; spare: number }> {
-  const out: Record<string, { cores: number; run: number; need: number; spare: number }> = {}
-  const add = (node: string, n: number, m: MachineForm, controlPlane = false, group = false) => {
+// cores are those of the machines that run. An autoscaled group counts at its minimum; `max` is `need` with every group
+// at its maximum, which the row warns on.
+export type NodeLoad = { cores: number; run: number; need: number; spare: number; max: number }
+export function plannedMemory(f: Form): Record<string, NodeLoad> {
+  const out: Record<string, NodeLoad> = {}
+  const add = (node: string, n: number, m: MachineForm, controlPlane = false, group = false, most = n) => {
     const cores = num(m.cores) || 0, mem = (num(m.memoryGiB) || 0) * 1024
     if (!node.trim()) return
-    const at = (out[node.trim()] ??= { cores: 0, run: 0, need: 0, spare: 0 })
+    const at = (out[node.trim()] ??= { cores: 0, run: 0, need: 0, spare: 0, max: 0 })
     at.cores += n * cores; at.run += n * mem; at.need += (n + (controlPlane ? 1 : 0)) * mem; at.spare += (n + (controlPlane || group ? 1 : 0)) * mem
+    at.max += (most + (controlPlane ? 1 : 0)) * mem
   }
   add(f.seedNode, 1, f.seed)
   add(f.cpNode, num(f.cpReplicas) || 1, f.cp, true)
   const spread = (gf: GroupForm) => {
-    const count = num(gf.count) || 0
-    gf.nodes.forEach((n, i) => add(n, Math.floor(count / gf.nodes.length) + (i < count % gf.nodes.length ? 1 : 0), gf, false, true))
+    const { min, max } = machineRange(gf)
+    const share = (count: number, i: number) => Math.floor(count / gf.nodes.length) + (i < count % gf.nodes.length ? 1 : 0)
+    gf.nodes.forEach((n, i) => add(n, share(min || 0, i), gf, false, true, share(max || 0, i)))
   }
   for (const g of GROUPS) spread(f.groups[g])
   // The sandbox machines are placed like a group's (Spec.machineGroups).
@@ -377,6 +421,18 @@ export const gib = (mib: number) => `${Number.isInteger(mib / 1024) ? mib / 1024
 const words = (s: string) => s.split(/[\s,]+/).filter(Boolean)
 const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean)
 const num = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : NaN)
+// The least and the most machines of a group: its count twice, or its two limits. NaN for what is not a number.
+const machineRange = (g: GroupForm) => (g.autoscale ? { min: num(g.min), max: num(g.max) } : { min: num(g.count), max: num(g.count) })
+// A group as a spec holds it. The count of an autoscaled group is not read: it stays what it was, or the minimum.
+const groupSpec = (g: GroupForm): SandboxMachines => ({
+  nodes: g.nodes, count: num(g.count) || machineRange(g).min,
+  ...(g.autoscale ? { autoscale: { enabled: true, ...machineRange(g) } } : g.stored ? { autoscale: { enabled: false } } : {}),
+  ...machine(g),
+})
+const groupForm = (g: SandboxMachines): GroupForm => ({
+  ...machineForm(g), nodes: g.nodes ?? [], count: String(g.count ?? 1), autoscale: g.autoscale?.enabled === true,
+  min: String(g.autoscale?.min || ""), max: String(g.autoscale?.max || ""), stored: !!g.autoscale,
+})
 const machine = (m: MachineForm) => ({ cores: num(m.cores), memoryMiB: num(m.memoryGiB) * 1024, diskGiB: num(m.diskGiB) })
 const machineForm = (m: { cores: number; memoryMiB: number; diskGiB: number }): MachineForm =>
   ({ cores: String(m.cores), memoryGiB: String(m.memoryMiB / 1024), diskGiB: String(m.diskGiB) })
@@ -409,7 +465,7 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false): Spe
       endpoint: f.endpoint.trim(), nodeRange: f.nodeRange.trim(), metallbRange: f.metallbRange.trim(),
       // The count is sent only above one: a spec stored before the field stays as it is, and the API reads none as one.
       controlPlane: { node: f.cpNode.trim(), ...(f.cpReplicas === "3" ? { replicas: 3 } : {}), ...machine(f.cp) },
-      nodeGroups: GROUPS.map((name) => ({ name, nodes: f.groups[name].nodes, count: num(f.groups[name].count), ...machine(f.groups[name]) })),
+      nodeGroups: GROUPS.map((name) => ({ name, ...groupSpec(f.groups[name]) })),
     }],
     // "none" is what a spec without the key means: one stored before the choice existed stays as it is.
     ...(f.attach && (f.attach !== "none" || prev?.tenants) ? { tenants: { attach: f.attach } } : {}),
@@ -424,13 +480,12 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false): Spe
 function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
   if (sb.placement === "") return undefined
   if (sb.placement === "off") return { placement: "off" }
-  const machines = (g: GroupForm): SandboxMachines => ({ nodes: g.nodes, count: num(g.count), ...machine(g) })
   const dns = words(sb.dns)
   return {
-    placement: sb.placement, ...machines(sb.machines),
+    placement: sb.placement, ...groupSpec(sb.machines),
     nodeRange: sb.nodeRange.trim(), proxyAddress: sb.proxyAddress.trim(), domain: sb.domain.trim().toLowerCase(), tls: { mode: sb.tlsMode },
     ...(dns.length ? { dns } : {}),
-    ...(sb.placement === "separate" ? { system: machines(sb.system) } : {}),
+    ...(sb.placement === "separate" ? { system: groupSpec(sb.system) } : {}),
     ...functionsSpec(sb.functions),
   }
 }
@@ -445,7 +500,7 @@ function functionsSpec(fn: FunctionsForm): Pick<SandboxSpec, "functions"> {
 export function specToForm(name: string, s: Spec): Form {
   const c = s.clusters?.[0]
   const groups = { ...emptyForm.groups }
-  for (const g of c?.nodeGroups ?? []) groups[g.name] = { ...machineForm(g), nodes: g.nodes ?? [], count: String(g.count) }
+  for (const g of c?.nodeGroups ?? []) groups[g.name] = groupForm(g)
   return {
     name, pveApiUrl: s.pveApiUrl ?? "",
     boot: s.storage?.boot ?? "", iso: s.storage?.iso ?? "", import: s.storage?.import ?? "",
@@ -469,7 +524,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
   if (!sb) return e
   if (sb.placement === "off") return { ...e, placement: "off" }
   const g = (m: Partial<SandboxMachines> | undefined, d: GroupForm): GroupForm =>
-    m?.cores ? { ...machineForm(m as SandboxMachines), nodes: m.nodes ?? [], count: String(m.count ?? 1) } : d
+    m?.cores ? groupForm(m as SandboxMachines) : d
   return {
     placement: sb.placement, machines: g(sb, e.machines), system: g(sb.system, e.system),
     nodeRange: sb.nodeRange ?? "", proxyAddress: sb.proxyAddress ?? "", domain: sb.domain ?? "", dns: (sb.dns ?? []).join(", "), accept: true,
@@ -553,6 +608,17 @@ export function validate(f: Form): Problem[] {
     const c = num(m.cores), mem = num(m.memoryGiB), d = num(m.diskGiB)
     if (!(c >= 2 && c <= 64 && mem >= 4 && mem <= 256 && d >= 20 && d <= 2048)) bad(field, `${label}: 2 to 64 cores, 4 to 256 GiB of memory, 20 to 2048 GiB of disk.`)
   }
+  // A group's number of machines, by its count or its two limits; the answer is what its addresses are counted for.
+  const countOK = (id: string, label: string, g: GroupForm): number => {
+    const { min, max } = machineRange(g), least = Math.max(1, g.nodes.length)
+    if (!g.autoscale) {
+      if (!(min >= least && min <= 64)) bad(`${id}-count`, `${label}: at least one machine per chosen node, at most 64.`)
+      return min || 0
+    }
+    if (!(min >= least)) bad(`${id}-min`, `${label}: a minimum of at least one machine per chosen node.`)
+    if (!(max >= (min || 1) && max <= 64)) bad(`${id}-max`, `${label}: a maximum of at least the minimum, at most 64.`)
+    return max || 0
+  }
   const nodeOK = (field: string, label: string, v: string) => { if (!NODE.test(v.trim())) bad(field, `${label}: a Proxmox node name.`) }
 
   const dns = words(f.dns)
@@ -572,12 +638,10 @@ export function validate(f: Form): Problem[] {
   let machines = (num(f.cpReplicas) || 1) + 1, surge = 0 // the control plane machines and the one more a rolling update makes
   for (const g of GROUPS) {
     const gf = f.groups[g]
-    const count = num(gf.count)
     if (gf.nodes.length < 1 || gf.nodes.length > 16) bad(`${g}-nodes`, `Group ${g}: choose 1 to 16 nodes.`)
     else if (gf.nodes.some((n) => !NODE.test(n)) || new Set(gf.nodes).size !== gf.nodes.length) bad(`${g}-nodes`, `Group ${g}: each node once, by its Proxmox name.`)
-    if (!(count >= Math.max(1, gf.nodes.length) && count <= 64)) bad(`${g}-count`, `Group ${g}: at least one machine per chosen node, at most 64.`)
+    machines += countOK(g, `Group ${g}`, gf)
     machineOK(`${g}-cores`, `Group ${g}`, gf)
-    machines += count || 0
     surge += gf.nodes.length
   }
 
@@ -614,7 +678,7 @@ export function validate(f: Form): Problem[] {
   const [nodes, lbs] = [ranges[0].r, ranges[1].r]
   if (nodes && lbs && nodes.first <= lbs.last && lbs.first <= nodes.last) bad("metallbRange", "The node range and the load balancer range overlap.")
   if (nodes && nodes.last - nodes.first + 1 < machines + surge) {
-    bad("nodeRange", `Node range: it holds ${nodes.last - nodes.first + 1} addresses; ${machines} machines and ${surge} spare for updates need ${machines + surge}.`)
+    bad("nodeRange", `Node range: it holds ${nodes.last - nodes.first + 1} addresses; ${machines} machines${GROUPS.some((g) => f.groups[g].autoscale) ? " (autoscaled groups at their maximum)" : ""} and ${surge} spare for updates need ${machines + surge}.`)
   }
   const argoSources = words(f.argoSources)
   if (f.argoAddress.trim() || argoSources.length) {
@@ -630,11 +694,9 @@ export function validate(f: Form): Problem[] {
   if (sb.placement === "shared" || sb.placement === "separate") {
     let need = 0
     const sbGroup = (id: string, label: string, g: GroupForm) => {
-      const count = num(g.count)
       if (g.nodes.length < 1 || g.nodes.length > 16 || g.nodes.some((n) => !NODE.test(n)) || new Set(g.nodes).size !== g.nodes.length) bad(`${id}-nodes`, `${label}: choose 1 to 16 nodes, each once.`)
-      if (!(count >= Math.max(1, g.nodes.length) && count <= 64)) bad(`${id}-count`, `${label}: at least one machine per chosen node, at most 64.`)
+      need += countOK(id, label, g) + g.nodes.length
       machineOK(`${id}-cores`, label, g)
-      need += (count || 0) + g.nodes.length
     }
     sbGroup("sbx", "Sandbox machines", sb.machines)
     if (sb.placement === "separate") sbGroup("sbxsys", "Sandbox system machines", sb.system)
@@ -645,7 +707,7 @@ export function validate(f: Form): Problem[] {
       if (r.first === net.first || r.last === net.last) bad("sbxRange", "Sandbox range: it holds the network or the broadcast address of the platform network.")
       for (const p of points) if (p.a >= r.first && p.a <= r.last) bad("sbxRange", `Sandbox range: the ${p.label.toLowerCase()} is inside it.`)
       for (const x of ranges) if (x.r && x.r.first <= r.last && r.first <= x.r.last) bad("sbxRange", `Sandbox range: it overlaps the ${x.label.toLowerCase()}. Sandbox machines take addresses no platform machine uses.`)
-      if (r.last - r.first + 1 < need) bad("sbxRange", `Sandbox range: it holds ${r.last - r.first + 1} addresses; the sandbox machines and one spare per node need ${need}.`)
+      if (r.last - r.first + 1 < need) bad("sbxRange", `Sandbox range: it holds ${r.last - r.first + 1} addresses; the sandbox machines${sb.machines.autoscale || (sb.placement === "separate" && sb.system.autoscale) ? " (autoscaled groups at their maximum)" : ""} and one spare per node need ${need}.`)
     }
     const proxy = ip4(sb.proxyAddress)
     if (Number.isNaN(proxy)) bad("sbxProxy", "Proxy address: an IPv4 address.")
@@ -788,7 +850,7 @@ const CODE_ACTION: Record<string, string> = {
   argocd_address_unavailable: "MetalLB did not give the platform cluster's ArgoCD the address of the settings; the message names the Service that holds it when one does. The platform keeps serving. Put a free address of the load balancer range under Access in step 1 (or clear both fields), save, then Retry.",
   "argocd-access": "Under Access in step 1, name operator networks that no Proxmox node is in, or clear both fields. On a site where tenant traffic leaves under the node's address, a tenant VM reaches the ArgoCD login page from a network that contains that address.",
   node_image_missing: "A node the platform cluster uses holds no template of the release's node image. Run “Seed and node image” in step 4 first: it imports the image on every node and replaces no machine.",
-  capacity_short: "A node has no room for the one more machine a replacement makes first. Nothing was changed. Free memory or space on the node the message names (a stopped VM counts with its configured memory), then read the plan again or Retry.",
+  capacity_short: "A node has no room for the one more machine a replacement makes first, or for the maximum of a group that autoscales: a customer took it since the run began. Nothing was changed. Free memory or space on the node the message names (a stopped VM counts with its configured memory), then read the plan again or Retry.",
   drain_blocked: "A PodDisruptionBudget on the platform cluster allows no disruption, so the machine its pod is on could never be drained. Nothing was changed. For a database, bump its chart to 0.5.2 or newer (the databases guide has the step); for anything else give it a second replica or delete the budget. Then read the plan again.",
   platform_unhealthy: "The replacement of the machines starts only on a platform whose machines all run and whose components are all Healthy. Nothing was changed. Repair what the message names (Apply this release, then Retry), then read the plan again.",
   seed_not_upgraded: "The seed's k3s is not at the release's version yet. Run “Seed and node image” in step 4 first.",
