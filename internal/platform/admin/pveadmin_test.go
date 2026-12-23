@@ -892,6 +892,8 @@ func TestProxmoxSetupScriptRoute(t *testing.T) {
 		"?managedServices=true&bootStorage=local-lvm&isoStorage=" + url.QueryEscape("local'$(id)'"),
 		"?bootStorage=local-lvm",
 		"?isoStorage=local",
+		"?leg=", // the node leg command is an installation's (test/integration, TestPlatformNodeLegCommand)
+		"?leg=192.168.140.2&tokenId=proxcloud@pve!platform",
 	} {
 		if rec := get(query, op); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "pveum") {
 			t.Errorf("GET %q: %d %s", query, rec.Code, rec.Body.String())

@@ -241,6 +241,8 @@ func TestTenantProbeRefusals(t *testing.T) {
 		// The zone as Proxmox has it, whatever the provider's config says: a VLAN zone has no node that translates.
 		"vlan_zone": func(e *probeEnv) { e.pve.zones = []pve.SDNZone{{Zone: "pcm0", Type: "vlan"}} },
 		"no_target": func(e *probeEnv) { e.listen = nil },
+		// The test applies SDN twice, which would cut the path it tests.
+		"tenant_leg": func(e *probeEnv) { e.pve.editedNode = "pve2" },
 	} {
 		e := newProbeEnv(t)
 		mut(e)
@@ -279,6 +281,41 @@ func TestTenantProbeRefusals(t *testing.T) {
 	// Before this test makes anything, not only when it ends.
 	if !slices.Equal(order, []string{"DELETE /nodes/pve1/qemu/115", "POST /nodes/pve1/qemu/9200/clone"}) {
 		t.Errorf("the leftover goes before the clone: %v", order)
+	}
+}
+
+// The path goes away between the start and the test's first network change: nothing is made. And a leg that appears
+// while the test runs stops the cleanup of the network before it stages anything; what stays is named without telling
+// the operator to apply by hand, which would cut the leg.
+func TestTenantProbeStopsAtAHandMadeLeg(t *testing.T) {
+	e := newProbeEnv(t)
+	e.x.Portal.LegBridges = func(context.Context, *pve.Client) (map[string]string, error) {
+		return map[string]string{"plat140": "lan"}, nil
+	}
+	e.pve.zones = []pve.SDNZone{{Zone: "lan", Type: "vlan"}, {Zone: "pcm0", Type: "simple"}}
+	e.pve.vnets = []pve.SDNVnet{{Vnet: "plat140", Zone: "lan"}}
+	p, err := e.x.Start(context.Background(), e.in, "pve1", "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.pve.legOn = "plat140"
+	e.x.Run(context.Background(), p)
+	if e.saved.State != ProbeError || !strings.Contains(e.saved.Message, "error plat140") || e.pve.writeCount("") != 0 {
+		t.Errorf("a leg before the first change: %s %q, writes %v", e.saved.State, e.saved.Message, e.pve.writes)
+	}
+
+	e.pve.legOn = ""
+	e.pve.onWrite = func(w string) {
+		if w == "PUT /cluster/sdn" {
+			e.pve.legOn = "plat140"
+		}
+	}
+	if p, err = e.run("pve1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Left) != 1 || !strings.Contains(p.Left[0], "stays for now") || !strings.Contains(p.Left[0], "node leg command") || strings.Contains(p.Left[0], "and apply.") ||
+		e.pve.writeCount("PUT /cluster/sdn") != 1 || e.pve.writeCount("DELETE /cluster/sdn") != 0 {
+		t.Errorf("a leg before the cleanup: left %q, writes %v", p.Left, e.pve.writes)
 	}
 }
 
@@ -413,14 +450,16 @@ func TestTenantProbeCleansUpAfterAFailure(t *testing.T) {
 		"the start is refused": {func(e *probeEnv) {
 			e.pve.failOnce["POST /nodes/pve1/qemu/120/status/start"] = `{"errors":{"kvm":"out of memory"}}`
 		}, "start of VM 120"},
-		"the subnet list is refused": {func(e *probeEnv) { e.pve.failOnce["GET /cluster/sdn/vnets"] = `{"errors":{"sdn":"busy"}}` }, "nothing is known about the path"},
+		"the vnet list is refused": {func(e *probeEnv) { e.pve.failOnce["GET /cluster/sdn/vnets"] = `{"errors":{"sdn":"busy"}}` }, "nothing is known about the path"},
 	} {
 		e := newProbeEnv(t)
-		tc.mut(e)
-		p, err := e.run("pve1")
+		p, err := e.x.Start(context.Background(), e.in, "pve1", "ops")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		tc.mut(e) // after the start, which reads the site too
+		e.x.Run(context.Background(), p)
+		p = e.saved
 		if p.State != ProbeError || !strings.Contains(p.Message, tc.want) || !strings.Contains(p.Message, "nothing is known about the path") {
 			t.Errorf("%s: %s %q", name, p.State, p.Message)
 		}

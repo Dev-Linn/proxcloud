@@ -416,6 +416,10 @@ func run() error {
 			}
 			return known, nil
 		}
+		// What an SDN apply is held back for (pve/applyguard.go). Read also with the platform switched off: what it
+		// installed still runs.
+		s.ApplyGuardOff = es.PVENetworkConfig().ApplyGuardOff
+		s.LegBridges = platformlife.NewStore(pg, enc).LegBridges
 		return s, nil
 	}
 	projectH.SetProxmox(pveWithHolderLock)
@@ -1149,7 +1153,7 @@ func run() error {
 			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)
 		}
 		sdnLock := func(ctx context.Context) (func(), bool, error) {
-			return lock.New(pg).Wait(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
+			return lock.New(pg).Hold(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, 30*time.Second)
 		}
 		adminH.SetPlatformSDNLock(sdnLock)
 		// The sync writes a provider's isolation rules without a project only where an installation is saved.

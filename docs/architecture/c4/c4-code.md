@@ -421,9 +421,9 @@ sequenceDiagram
 
 | Symbol | Location | Role |
 |---|---|---|
-| `pveCreateNetwork` | `internal/platform/project/cloud_network_pve.go:78` | `POST /project/{id}/cloud {type:NETWORK}` on a Proxmox provider |
-| `lockSDN`, `withSDNLock` | `cloud_network_pve.go:38`, `:54` | Platform-wide `sdn-apply` lock (PostgreSQL); busy returns 409, a crashed holder expires after 3 minutes |
-| `pvePickCIDR` | `cloud_network_pve.go:255` | Requested CIDR must sit inside `cidrPool`, be `/29` or larger and overlap nothing; blank picks the first free `/24` |
+| `pveCreateNetwork` | `internal/platform/project/cloud_network_pve.go` | `POST /project/{id}/cloud {type:NETWORK}` on a Proxmox provider |
+| `lockSDN`, `withSDNLock` | `cloud_network_pve.go` | Platform-wide `sdn-apply` lock (PostgreSQL), extended while the holder works; busy returns 409, a crashed holder expires after 3 minutes. `withSDNLock` asks `BeforeApply` first: 409, nothing staged |
+| `pvePickCIDR` | `cloud_network_pve.go` | Requested CIDR must sit inside `cidrPool`, be `/29` or larger and overlap nothing; blank picks the first free `/24` |
 | `Service.SubnetCIDRs` | `internal/cloud/pve/network.go:298` | Every subnet on the cluster (all zones, all projects, foreign vnets), read under the lock |
 | `Service.CreateNetwork` | `network.go` | Stages vnet `v<5 base36>` with alias `st:<projectId>:<name>`, then its subnet (gateway, SNAT, and a DHCP range only when the caller asks: the create handler asks only in a zone with a DHCP server) |
 | `Service.ZoneDHCP`, `pveNetFlags` | `network.go`, `cloud_network_pve.go` | Whether Proxmox hands out addresses in a zone: the live zone's `dhcp` field, or for a zone not made yet what `EnsureZone` will give it (a simple zone, unless `ZoneConfig.NoDHCP`). The create defaults `enableDhcp` from it and refuses `true` with a `400` where it is false |
@@ -436,8 +436,10 @@ sequenceDiagram
 | `Service.deleteClusterRule` | `network.go` | Deletes a rule by identity: fresh position, sent with the list's digest, so a list edited in between can never cost another rule |
 | `Job.reconcileIsolation` | `internal/cloud/syncjob/job.go` | Per sync cycle and project, under the `sdn-apply` lock; a busy lock skips to the next cycle |
 | `Client.ManagementCIDRs` | `internal/cloud/pve/cluster.go` | The networks of the bridges carrying a node's own IP or gateway; always blocked |
-| `Service.ApplyAndWait` | `network.go:553` | `PUT /cluster/sdn` and wait for the task |
-| `pveDeleteNetwork` | `cloud_network_pve.go:175` | Refuses while a pool VM NIC uses the vnet; deletes, re-reconciles, stages an empty project zone for removal, applies once (PVE accepts both in one apply) |
+| `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
+| `Service.BeforeApply`, `Service.LegStates`, `ApplyRefused` | `internal/cloud/pve/applyguard.go` | Refuses an apply while a node has a hand-made leg on the platform bridge of any provider's installation where a node may need one (`LegBridges`, the condition of the node leg command) or could not say so, has an unapplied network edit or cannot be read, and while an SDN edit that is not ProxCloud's is staged; `config.network.applyGuard: "off"` switches it off |
+| `Job.checkNetworkChanges` | `internal/cloud/syncjob/job.go` | Per sync cycle and provider: stores the guard's answer as `config.networkChanges`, one alert and audit row per change |
+| `pveDeleteNetwork` | `cloud_network_pve.go` | Refuses while a pool VM NIC uses the vnet; deletes, re-reconciles, stages an empty project zone for removal, applies once (PVE accepts both in one apply) |
 | `Client.AddClusterFirewallRule`, `DeleteClusterFirewallRule` | `internal/cloud/pve/firewall.go` | Cluster firewall REST calls |
 
 **Isolation modes** (`config.network.isolation` on the provider):
@@ -645,7 +647,7 @@ Invariants:
 | `Service.SetIPFilter` | `firewallsvc.go:295` | Makes an ipfilter set hold exactly the given CIDRs; a changed set is dropped and rebuilt (fail closed) |
 | `defaultGroupRules`, `EnsureDefaultSecurityGroup` | `firewallsvc.go:351`, `:361` | Project `default` group: ingress from `cidrPool` only (other tenants are already dropped by the isolation rules) |
 | `Service.ServerSecurityGroups` | `firewallsvc.go:386` | Resolve the user's group names or ids to owned groups; none given means the default group |
-| `pvePublicNetworkAction` | `internal/platform/project/cloud_network_pve.go:315` | `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on a server |
+| `pvePublicNetworkAction` | `internal/platform/project/cloud_network_pve.go` | `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on a server |
 | `PublicIPRepo.Allocate`, `allocatePublicIP`, `pickPublicIP` | `internal/platform/project/publicip_pve.go:75`, `:101`, `:125` | Lowest free address of the network's pool; insert with primary key `serviceId/networkId/ip`, retry on a duplicate |
 | `Client.ManagementBridges` | `internal/cloud/pve/cluster.go:85` | Bridges carrying a node's own IP or gateway; a public network on one is refused |
 
@@ -957,6 +959,7 @@ sequenceDiagram
   SPA->>H: POST cloud type NETWORK, name, cidr optional
   H->>H: enforcePVEQuota networks 1
   H->>L: lock (409 if busy)
+  H->>PS: BeforeApply: node legs, unapplied node and SDN edits (409 paused, nothing staged)
   H->>PS: SubnetCIDRs
   PS->>PVE: list vnets and subnets, all projects
   H->>H: pvePickCIDR inside cidrPool, no overlap

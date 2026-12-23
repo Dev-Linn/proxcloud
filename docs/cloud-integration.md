@@ -156,7 +156,8 @@ The shape is documented in the header of `proxmox.go`:
       "platformBlockedCidrs": [],                        // written by ProxCloud, not by you: the entries of blockedCidrs a save of the managed-services installation added (managed-services.md)
       "sandboxCidrs": ["198.51.100.0/24"],               // sandbox cluster workers: fenced off tenants and the blocked networks, both ways
       "isolation": "shared",                             // or "evpn-per-project"
-      "evpnController": "proxcloud"
+      "evpnController": "proxcloud",
+      "applyGuard": "on"                                 // "off": apply SDN also where it removes a leg added to a node by hand, or activates an edit nobody applied
     },
     "sandbox": {                                         // the sandbox workers' VM firewall, applied by the sync; secret.sandboxKubeconfig
       "pool": "proxcloud-sandbox", "nodes": ["198.51.100.10-198.51.100.29"],
@@ -755,6 +756,11 @@ point (`proxmox.go` header):
   too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
   groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
   repaired by it ([api.md](api.md)).
+- Every SDN apply of the portal goes through `Service.ApplyAndWait`, which refuses it (`pve.ApplyRefused`,
+  `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
+  need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node
+  cannot be read; a caller asks `BeforeApply` before it stages anything. The services sync stores the answer as
+  `config.networkChanges` ([api.md](api.md)).
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:

@@ -70,6 +70,9 @@ export type CloudProvider = {
     // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
     // rules that Proxmox skips (they name an IP set that is gone).
     firewallEnforced?: { ok?: boolean; reason?: string; warning?: string; at?: string }
+    // Proxmox: whether the services sync last found that network changes are refused on the site (absent until it has
+    // looked). ok false = tenants cannot create, change or delete networks; reason says why and what to run.
+    networkChanges?: { ok?: boolean; reason?: string; at?: string }
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
     auth?: Record<string, unknown>

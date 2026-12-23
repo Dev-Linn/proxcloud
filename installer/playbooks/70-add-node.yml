@@ -27,6 +27,10 @@
         pc_member_ip: "{{ rows | selectattr('name', 'ne', pc_node) | map(attribute='ip') | first }}"
         pc_cluster_version: "{{ pc_c.results[1].json.data.version }}"
         pc_needs_frr: "{{ pc_c.results[2].json.data | selectattr('type', 'eq', 'evpn') | length > 0 }}"
+    # Before the join: a member whose SDN apply must wait would be half added.
+    - name: Check that an SDN apply harms nobody
+      when: pc_node not in pc_members
+      ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
 
 - name: Check and join the node
   hosts: "{{ pc_node }}"

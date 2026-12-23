@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ import (
 )
 
 // prereqSite is a Proxmox provider with the given network config, the installation routes over PostgreSQL, and a fake
-// Proxmox that answers the SDN zones from *zones ("" answers 500), and /version by the token that asks: 401 for a
+// Proxmox that answers the SDN zones from *zones ("" answers 500), one vnet plat140 of the zone lan, and /version by the token that asks: 401 for a
 // secret that starts with dead (a token made again since), 500 for one that starts with bad0, else 200.
 func prereqSite(t *testing.T, network pgdoc.M, zones *string) (call func(method, path, body string, want int) (json.RawMessage, string, string), svc *externalservice.Service, store *platformlife.Store) {
 	t.Helper()
@@ -48,6 +49,10 @@ func prereqSite(t *testing.T, network pgdoc.M, zones *string) (call func(method,
 		}
 		if strings.HasSuffix(r.URL.Path, "/cluster/sdn/zones") && *zones != "" {
 			fmt.Fprintf(w, `{"data":%s}`, *zones)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/cluster/sdn/vnets") {
+			fmt.Fprint(w, `{"data":[{"vnet":"plat140","zone":"lan","tag":140}]}`)
 			return
 		}
 		w.WriteHeader(http.StatusInternalServerError)
@@ -302,4 +307,39 @@ func TestPlatformEnrollLine(t *testing.T) {
 	if s = script("installation="+in.ID, http.StatusBadGateway); !strings.Contains(s, pve.CSITokenID) || strings.Contains(s, "bad00000") {
 		t.Errorf("the answer when Proxmox cannot be asked: %s", s)
 	}
+}
+
+// The node leg command over the API: the installation's bridge and network and the provider's tenant pool, as text and
+// nothing but that script; a layout it is not for and a parameter that does not go with it are a 400, a Proxmox that
+// cannot be read a 502.
+func TestPlatformNodeLegCommand(t *testing.T) {
+	zones := `[{"zone":"pc","type":"simple"},{"zone":"lan","type":"vlan"}]`
+	call, _, _ := prereqSite(t, pgdoc.M{"cidrPool": "10.100.0.0/16", "blockedCidrs": []string{"10.200.200.0/25"}, "defaultZone": "pc",
+		"zones": pgdoc.M{"pc": pgdoc.M{"kind": "simple"}}}, &zones)
+	var in platformlife.Installation
+	data, _, _ := call(http.MethodPost, "/admin/platform/installations", strings.Replace(platformBody("10.200.200.1", 2, 0), "vmbr1", "plat140", 1), http.StatusOK)
+	_ = json.Unmarshal(data, &in)
+	script := func(q string, want int) string {
+		_, _, raw := call(http.MethodGet, "/admin/setup/proxmox-script?"+q, "", want)
+		return raw
+	}
+	for leg, addr := range map[string]netip.Addr{"": {}, "10.200.200.5": netip.MustParseAddr("10.200.200.5")} {
+		want, err := pve.LegScript("plat140", netip.MustParsePrefix("10.200.200.0/24"), netip.MustParsePrefix("10.100.0.0/16"), addr)
+		if got := script("installation="+in.ID+"&leg="+leg, http.StatusOK); err != nil || got != want {
+			t.Errorf("leg %q: %v\n%s", leg, err, got)
+		}
+	}
+	for q, want := range map[string]string{
+		"installation=" + in.ID + "&leg=10.200.200.1":         "the gateway",
+		"installation=" + in.ID + "&leg=&gpu=true":            "leg goes with installation only",
+		"installation=" + in.ID + "&leg=%27%3B%20id%3B%20%27": "is not a host address",
+		"leg=": "leg needs installation",
+	} {
+		if got := script(q, http.StatusBadRequest); !strings.Contains(got, want) || strings.Contains(got, "PC_LEG") {
+			t.Errorf("%s: %s", q, got)
+		}
+	}
+	script("installation=pi-ffffffff&leg=", http.StatusNotFound)
+	zones = ""
+	script("installation="+in.ID+"&leg=", http.StatusBadGateway)
 }

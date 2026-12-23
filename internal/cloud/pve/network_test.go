@@ -724,6 +724,7 @@ func TestDeleteProjectZoneIfEmpty(t *testing.T) {
 				"GET /api2/json/cluster/sdn/zones": func(w http.ResponseWriter, r *http.Request) {
 					fmt.Fprint(w, `{"data":[{"zone":"`+id+`","type":"evpn"}]}`)
 				},
+				"GET /api2/json/nodes": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
 				"DELETE /api2/json/cluster/sdn/zones/" + id: func(w http.ResponseWriter, r *http.Request) {
 					deleted = true
 					fmt.Fprint(w, `{"data":null}`)
@@ -750,6 +751,8 @@ func TestTeardownProjectNetworks(t *testing.T) {
 		}
 	}
 	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/nodes":             func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
+		"GET /api2/json/cluster/sdn/zones": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) },
 		"GET /api2/json/cluster/sdn/vnets": func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"data":[
 				{"vnet":"vaaa11","zone":"overlay","alias":"st:p1:web"},

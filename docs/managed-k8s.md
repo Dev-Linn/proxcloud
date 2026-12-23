@@ -878,8 +878,8 @@ repaired such workers must be replaced: **Replace** on each machine, by the tena
 table, the Check row `tenant-path` that warns of the layout, and the supported layouts are in
 [managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform). On an existing VLAN site, check
 [when one source NAT rule is enough](managed-services.md#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only)
-before adding a dedicated leg. Nothing in the product opens the path as a test. The worker's join error is shown
-to the operator in the admin console's Machines view.
+before the node leg command, which gives the node a leg that stays over network reloads. **Test the tenant path** there
+opens a connection. The worker's join error is shown to the operator in the admin console's Machines view.
 In an EVPN zone that egress is the zone's (Proxmox holds the gateway and does the SNAT). In a **VLAN zone**
 Proxmox holds no gateway and does no DHCP or SNAT: the network is a bare VLAN (the API writes and answers
 `dhcp: false`, `snat: false`), and the site must provide a router that holds the subnet's first address (the

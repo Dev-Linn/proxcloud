@@ -379,6 +379,12 @@ func (c *Client) doOne(ctx context.Context, base, method, path string, form url.
 	if out == nil {
 		return nil
 	}
+	if whole, ok := out.(*wholeAnswer); ok {
+		if err := json.Unmarshal(raw, whole); err != nil {
+			return fmt.Errorf("pve: decode %s: %w", path, err)
+		}
+		return nil
+	}
 	var env struct {
 		Data json.RawMessage `json:"data"`
 	}

@@ -384,13 +384,18 @@ func importContentProblems(defs []pve.StorageDef, importStorage string) []string
 // managed-services installation instead (pve.EnrollScript): the stores are the installation's, tokenId defaults to
 // its provider's, and the command marks the two platform tokens, stops on one it did not make and whose secret the
 // portal does not hold, and hands the new secrets back in one PC-ENROLL line (PUT …/credentials with enroll); it goes
-// without managedServices and the three storage parameters. The portal holds no root credential and asks for none, so it
+// without managedServices and the three storage parameters. installation=<id>&leg=<address or empty> answers the node leg
+// command of that installation and nothing else (nodeLegScript). The portal holds no root credential and asks for none, so it
 // cannot run this itself. A value that is not a plain id is a 400: the answer is run by a root shell.
 func (h *Handler) proxmoxSetupScript(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") {
 		return
 	}
 	q := r.URL.Query()
+	if q.Has("leg") {
+		h.nodeLegScript(w, r)
+		return
+	}
 	tokenID := q.Get("tokenId")
 	if tokenID == "" {
 		tokenID = pve.DefaultPlatformTokenID
@@ -473,9 +478,54 @@ func (h *Handler) proxmoxSetupScript(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest(err.Error()))
 		return
 	}
+	writeScript(w, script)
+}
+
+func writeScript(w http.ResponseWriter, script string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	fmt.Fprint(w, script)
+}
+
+// nodeLegScript answers the node leg command of an installation (platformlife.Installation.LegScript): the bridge and
+// the network are the installation's, the tenant pool its provider's, and leg is the node's address, empty to keep the
+// one it has. A layout or an address the command is not for is a 400 with the reason, a Proxmox that cannot be read a 502.
+func (h *Handler) nodeLegScript(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "leg" && k != "installation" {
+			httpx.WriteError(w, httpx.BadRequest("leg goes with installation only: the installation and its provider name everything else"))
+			return
+		}
+	}
+	if h.platform == nil || q.Get("installation") == "" {
+		httpx.WriteError(w, httpx.BadRequest("leg needs installation, the id of a managed-services installation"))
+		return
+	}
+	in, err := h.platform.Get(r.Context(), q.Get("installation"))
+	if platformStoreErr(w, err) {
+		return
+	}
+	portal := h.platformPortal(r.Context(), in)
+	if portal == nil {
+		httpx.WriteError(w, serviceNotFoundErr(in.ServiceID))
+		return
+	}
+	es, err := h.esSvc.Get(r.Context(), in.ServiceID)
+	if err != nil || es == nil {
+		httpx.WriteError(w, serviceNotFoundErr(in.ServiceID))
+		return
+	}
+	script, err := in.LegScript(r.Context(), portal.C, es.PVENetworkConfig(), strings.TrimSpace(q.Get("leg")))
+	var refused *platformlife.LegRefused
+	switch {
+	case errors.As(err, &refused):
+		httpx.WriteError(w, httpx.BadRequest(refused.Message))
+	case err != nil:
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "Could not read the SDN zones and vnets of Proxmox, which say whether a node needs a leg: "+err.Error()))
+	default:
+		writeScript(w, script)
+	}
 }
 
 // tokenOpens reports whether the stored secret still opens its token on the cluster: one read with it. Proxmox

@@ -255,6 +255,13 @@ sync corrects such a row. The DHCP range those subnets still carry is left in
 place: it does nothing without a DHCP server in the zone, and removing it would
 take an SDN apply on a running site.
 
+A create, a `DELETE` of a network and the actions `ADD_SUBNET`, `REMOVE_SUBNET` and
+`SET_SNAT` answer one of two `409`s when the site cannot take a network change now:
+`Another network change is being applied — retry in a moment`, and `Network changes
+are paused on this site until its operator finishes a repair. Try again after that.`
+The second has its reason on the provider (`config.networkChanges`, below). A
+`SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
+
 Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets
@@ -850,6 +857,54 @@ stays. Nothing is refused and nothing is repaired: servers and groups can still 
 A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
 carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
 
+**Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
+node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
+the apply, while one of these is true (`pve.Service.BeforeApply`):
+
+- A node holds a leg that was added by hand on the bridge of a managed-services installation: Proxmox reports
+  `error <bridge>` for it, and the reload would remove it and cut every tenant cluster and managed database off the
+  platform. Asked only where a node may need a leg, by the same condition as the node leg command: the bridge is a vnet
+  of a VLAN zone, and the default zone of the installation's provider is no VLAN zone (or a tenant's network is left in
+  a zone of another kind). The installation may be another provider's: two providers can be the same cluster, so each of
+  them is paused, and `applyGuard` counts for the provider that makes the change. An IPv6 address that a node took from
+  a router advertisement on that bridge, and a connected address that was added with `ip addr add`, read the same and
+  pause too; [managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform) says how to end each.
+  An installation is one that the console made: for a services cluster that the installer built no leg is looked for.
+- On such a bridge a node has not loaded the running SDN configuration (`pending`, "too old"): Proxmox then does not
+  compare, and a leg would not show. A node with no SDN file yet has no such bridge and pauses nothing.
+- A node has a network edit that was saved and not applied (`changes` in `GET /nodes/{node}/network`): the apply would
+  activate it.
+- The SDN configuration has an edit that is not ProxCloud's: a zone or vnet in state `changed` (ProxCloud makes and
+  deletes them and never changes one), or a vnet in state `deleted` that has no ProxCloud alias. A new zone or vnet
+  pauses nothing. Staged edits of subnets, controllers and fabrics are not seen.
+- A node cannot be read. Every node is asked except one that Proxmox calls `offline`, which no apply reaches; the
+  error is in the log of the API.
+
+If the second check refuses, a network that was being created is taken out again; a delete or a subnet change stays
+staged, and the next change that goes through applies it. A list of nodes or an SDN configuration that cannot be read
+fails the change with a `502`. An apply that is not known to have ended (it takes more than 10 minutes, or Proxmox
+stops answering) is not followed by a second one.
+
+The sync asks the same on every cycle, unless a network change is in progress, and stores the answer as
+`config.networkChanges`, absent until it has read the site:
+
+```json
+{"ok": false, "reason": "Proxmox reports \"error plat140\" on node pve1: ... Run the node leg command on that node (Managed services, step 3) before anything else applies the network", "at": "2026-12-22T10:00:00Z"}
+```
+
+A change of the answer is one `ERROR` log line with `alert=network_changes_paused` and one audit event
+`NETWORK_CHANGES_PAUSED` on the provider (the reason is its error message), then one `NETWORK_CHANGES_RESUMED`. A site
+whose list of nodes or SDN configuration cannot be read keeps its last state. The provider's page shows it, and `GET /admin/setup/status` has it as the
+item `networkChanges` of the step `network` while it is paused. The stored state decides nothing: every change reads
+the site itself, so the first one after the repair goes through. `config.network.applyGuard: "off"` (default `on`,
+anything else is a `400`) switches the refusals off, and `config.networkChanges` then reads `ok`; an installer run
+writes `config.network` anew and so switches them on again. The check sees neither a
+leg that is already gone, nor one that a file of the node adds, nor one made by hand on a bridge that has any other
+`iface` stanza on the node, wherever it is written: Proxmox shows the state of one stanza only, and then not of the one with the fault
+([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)), and an apply on Proxmox's own pages
+does not ask it. The installer asks before its own applies (`installer/playbooks/tasks/sdn-apply-check.yml`), for a leg on
+`services.network.bridge` only.
+
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
 (`management`: the bridge carries the node's own address or a default gateway,
@@ -877,7 +932,14 @@ Proxmox means not held, and a Proxmox that does not answer is a `502` with no
 command), prints no secret, and ends with one line `PC-ENROLL:…` that carries the
 secrets of the tokens it made (see the credentials route). It goes without
 `managedServices` and the three storage parameters (`400`); an unknown id is a
-`404`. A value that is not a plain id is a
+`404`. `installation=<id>&leg=<address or empty>` answers only the node leg command of
+that installation: `leg` is the node's own address on the platform network, empty to
+keep the one the node has. It goes with `installation` alone. It is a `400` with the
+reason where the command does not belong (mode `routed`, a VLAN tag, a platform bridge
+that is no vnet of a VLAN zone, a default zone of kind `vlan` while no tenant network is
+left in a zone of another kind) and for an address
+outside the network or used by the installation, and a `502` when Proxmox cannot be
+read ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)). A value that is not a plain id is a
 `400`. The script and what it does are in
 [proxmox-permissions.md](proxmox-permissions.md#portal-token-script) and
 [Managed services](proxmox-permissions.md#managed-services).
@@ -1678,7 +1740,10 @@ are several, `errors.details.problems`.
   `tenant-path` never fails either and is absent in the same case. It reads the layout (the default zone's kind,
   the nodes it translates tenant traffic on, the nodes of the platform machines, and whether such a node holds the
   platform gateway on the platform bridge) and is `warn` when a node that translates also hosts a platform machine
-  without routing the platform network, or when Proxmox could not be read; `ok` for mode `routed`. It opens no
+  without routing the platform network, or when Proxmox could not be read; `ok` for mode `routed`. Where the platform
+  bridge is a vnet of a VLAN zone it names the node leg command (and, for a node with a connected address there and a
+  direct route for tenant traffic, the one SNAT rule), and says so when a node has a leg that was added by hand, which
+  the next network reload removes. It cannot see whether either is in place, so it stays `warn`. It opens no
   connection, so `ok` does not prove that tenants reach the platform; `…/tenant-path-probe` below does, and for a VLAN default
   zone, where that probe is refused, the row names the check from a tenant's server ([managed-services.md](managed-services.md#the-path-from-tenants-to-the-platform)).
   `nodes` never fails: `ok` when every node of the platform cluster is Ready, `warn` with one line per node that
@@ -1733,7 +1798,8 @@ are several, `errors.details.problems`.
   after its start was cut off by an API restart: `GET` answers it as `error` with what it may have left, and a new
   start is taken. Refused with `409` and a code
   before anything is created: `not_installed`, `no_tenant_zone`, `vlan_zone` (the default zone is a VLAN zone: no node translates there),
-  `invalid_node`, `probe_running`, `run_active`,
+  `invalid_node`, `probe_running`, `run_active`, `tenant_leg` (network changes are paused, `config.networkChanges`: the
+  test applies SDN twice and could cut the path it tests, or activate an edit nobody applied; the message has the reason),
   `no_os_template` (no such image on that node; the message names the published templates that are not this portal's), `no_target` (from the ProxCloud host nothing answers on port 6443 or 5432 of
   the first 32 addresses of the load balancer range; when a 6443 answers, 5432 listeners are not targets). The probe: `{id, state, node, image, template, storage, requestedBy,
   startedAt, finishedAt, step, vmid, vnet, source, targets[], message, left[], notes[]}`. `image` is the catalog

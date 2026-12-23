@@ -163,6 +163,19 @@ on("GET /admin/setup/proxmox-script", ({ query }) => {
   // installation=<id>: the root command of that installation (pve.EnrollScript), for its own stores.
   const enroll = mockPlatform.installations.find((i) => i.id === query.get("installation"))
   if (query.get("installation") && !enroll) return { data: new Response(JSON.stringify({ errors: { code: 404, message: "installation not found" } }), { status: 404 }) }
+  // leg=<address or empty>: the node leg command of the installation (pve.LegScript), shortened.
+  const leg = query.get("leg")
+  if (leg !== null) {
+    const no = (message: string) => ({ data: new Response(JSON.stringify({ errors: { code: 400, message } }), { status: 400 }) })
+    if (!enroll) return no("leg needs installation, the id of a managed-services installation")
+    const n = enroll.spec.network
+    if (leg && !/^\d+\.\d+\.\d+\.\d+$/.test(leg)) return no(`leg "${leg}" is not a host address in ${n.prefix}.`)
+    if (leg === n.gateway) return no(`leg ${leg} is the gateway of the platform network. Choose an address of ${n.prefix} that nothing uses.`)
+    return { data: new Response(["# ProxCloud: the leg of this node on the platform network, for the traffic of tenants.",
+      "# Paste into a root shell on the node. Safe to run again.", `bash -c "$(cat <<'NODE_LEG'`, "set -eu",
+      `PC_BR='${n.bridge}'; PC_NET='${n.prefix}'; PC_POOL='10.100.0.0/16'; PC_ASKED='${leg}'`,
+      "PC_F=/etc/network/interfaces.d/zz-proxcloud-tenant-leg", "# (mock: shortened)", "NODE_LEG", ')"', ""].join("\n"), { headers: { "Content-Type": "text/plain" } }) }
+  }
   const held = mockPlatform.secrets[enroll?.id ?? ""] ?? {}
   const managed = !!enroll || ["true", "1"].includes(query.get("managedServices") ?? "")
   const boot = enroll?.spec.storage.boot ?? query.get("bootStorage") ?? "", iso = enroll?.spec.storage.iso ?? (query.get("isoStorage") || "local")

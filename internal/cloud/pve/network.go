@@ -10,9 +10,9 @@ package pve
 // mutation re-verifies the alias against the caller's project (the dbaas
 // ownership-label discipline).
 //
-// ⚠ SDN apply (PUT /cluster/sdn) is cluster-global and NOT serialized by PVE —
-// the PLATFORM serializes it (pgdoc lock "sdn-apply"); everything here only
-// stages + applies, it never locks.
+// ⚠ SDN apply (PUT /cluster/sdn) is cluster-global, and two at once collide on the
+// nodes (sdn.go): the PLATFORM serializes it (pgdoc lock "sdn-apply"); everything
+// here only stages + applies, it never locks.
 
 import (
 	"cmp"
@@ -25,9 +25,11 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -306,6 +308,7 @@ func (s *Service) DeleteNetwork(ctx context.Context, projectID, vnetID string) e
 // TeardownProjectNetworks stages removal of every vnet the project owns, removes its
 // isolation ACCEPT at once, and reports whether anything was staged. Project teardown:
 // the pool's VMs are already gone. The caller holds the sdn-apply lock and applies.
+// A project without networks is not held up while network changes are paused (BeforeApply).
 func (s *Service) TeardownProjectNetworks(ctx context.Context, projectID string) (bool, error) {
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
@@ -315,6 +318,11 @@ func (s *Service) TeardownProjectNetworks(ctx context.Context, projectID string)
 	for _, v := range vnets {
 		if pid, _, ok := aliasProject(v.Alias); !ok || pid != projectID {
 			continue
+		}
+		if !staged {
+			if err := s.BeforeApply(ctx); err != nil {
+				return false, err
+			}
 		}
 		if err := s.DeleteNetwork(ctx, projectID, v.Vnet); err != nil {
 			return staged, err
@@ -464,6 +472,9 @@ func (s *Service) DeleteProjectZoneIfEmpty(ctx context.Context, projectID string
 	}
 	for _, z := range zones {
 		if z.Zone == id && z.Type == "evpn" {
+			if err := s.BeforeApply(ctx); err != nil {
+				return false, err
+			}
 			return true, s.C.DeleteSDNZone(ctx, id)
 		}
 	}
@@ -1132,9 +1143,17 @@ func (s *Service) setProjectIsolation(ctx context.Context, projectID string, cid
 	return nil
 }
 
-// ApplyAndWait commits pending SDN changes and waits the rollout. Caller holds
-// the platform sdn-apply lock.
+// applyWait bounds an apply: a task that hangs must not hold the sdn-apply lock for ever. A var for tests.
+var applyWait = 10 * time.Minute
+
+// ApplyAndWait commits pending SDN changes and waits for the apply task (ApplySDN says what its end does not prove).
+// It refuses (*ApplyRefused) where BeforeApply does. Caller holds the platform sdn-apply lock.
 func (s *Service) ApplyAndWait(ctx context.Context) error {
+	if err := s.BeforeApply(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, applyWait)
+	defer cancel()
 	upid, err := s.C.ApplySDN(ctx)
 	if err != nil {
 		return err
@@ -1383,6 +1402,21 @@ func (s *Service) SetSubnetSNAT(ctx context.Context, projectID, vnet, cidr strin
 		return err
 	}
 	return s.C.UpdateSDNSubnetSNAT(ctx, vnet, sub.Subnet, snat)
+}
+
+// SubnetSNATIs reports that a subnet's SNAT already is snat and nothing about it waits for an apply: a change that was
+// staged and not applied (a failed apply) must still be applied. Proxmox names such a state only when asked for it.
+func (s *Service) SubnetSNATIs(ctx context.Context, projectID, vnet, cidr string, snat bool) (bool, error) {
+	if err := s.ownedVnet(ctx, projectID, vnet); err != nil {
+		return false, err
+	}
+	var subs []SDNSubnet
+	if err := s.C.get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(vnet)+"/subnets", url.Values{"pending": {"1"}}, &subs); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(subs, func(sub SDNSubnet) bool {
+		return sub.CIDR == cidr && sub.State == "" && (sub.SNAT == 1) == snat
+	}), nil
 }
 
 func (s *Service) ownedVnet(ctx context.Context, projectID, vnet string) error {

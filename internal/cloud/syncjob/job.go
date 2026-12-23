@@ -294,6 +294,7 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 			j.log.Warn("syncjob: pve capability detection", "serviceId", es.ID, "err", err)
 		}
 		j.checkFirewallEnforced(ctx, ps, es)
+		j.checkNetworkChanges(ctx, ps, es)
 		// A project whose inventory could not be proved in this run (inventoryFailed) holds back only what deletes on
 		// the word of a list: its own rows and what follows them (syncProxmoxService), and of the provider's passes
 		// the seed sweep (a seed whose SERVER row is gone) and the sandbox pass's sweep (firewall generations no
@@ -370,6 +371,68 @@ func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *ex
 		j.log.Info("proxmox firewall enforcing again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
 		j.providerAudit(es, auditFirewallEnforced, audit.OutcomeSuccess, "", now)
 	}
+}
+
+// Audit actions of the site's network changes: one row when they are paused (or for another reason than before), one
+// when they go through again.
+const (
+	auditNetworkChangesPaused  = "NETWORK_CHANGES_PAUSED"
+	auditNetworkChangesResumed = "NETWORK_CHANGES_RESUMED"
+)
+
+// checkNetworkChanges stores, once per sync cycle, whether a network change would be refused on the provider's site
+// (pve.Service.BeforeApply) as config.networkChanges {ok, reason, at}: the provider's page and the setup status show it.
+// Announced like the firewall state: an ERROR line and an audit row on a change only. A node that cannot be read is one
+// of the reasons; a site whose list of nodes or SDN layout cannot be read keeps its last state. So does a site with a
+// change in progress (the lock is busy): until a node has loaded it, Proxmox calls that node's configuration too old.
+// The refusal itself does not wait for this: every change reads the site fresh.
+func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) {
+	unlock, ok, err := j.lockSDN(ctx)
+	if err != nil {
+		j.log.Warn("syncjob: read whether network changes can be applied: sdn lock; the stored state stays", "serviceId", es.ID, "err", err)
+	}
+	if err != nil || !ok {
+		return
+	}
+	err = ps.BeforeApply(ctx)
+	unlock()
+	var paused *pve.ApplyRefused
+	reason := ""
+	if errors.As(err, &paused) {
+		reason = paused.Reason
+	} else if err != nil {
+		j.log.Warn("syncjob: read whether network changes can be applied; the stored state stays", "serviceId", es.ID, "err", err)
+		return
+	}
+	now := j.now()
+	prev, _ := es.PVENetworkChanges()
+	if err := j.services.SetPVENetworkChanges(ctx, es.ID, externalservice.PVENetworkChanges{OK: reason == "", Reason: reason, At: now}); err != nil {
+		j.log.Error("syncjob: save whether network changes can be applied", "serviceId", es.ID, "err", err)
+		return // not announced: the next pass still sees the change
+	}
+	switch {
+	case prev.Reason == reason: // also a first read that finds nothing
+	case reason != "":
+		j.log.Error("network changes are paused on this provider: applying one could cut tenants off the platform or activate an edit that somebody has not applied",
+			"alert", "network_changes_paused", "serviceId", es.ID, "service", es.Name, "reason", reason)
+		j.providerAudit(es, auditNetworkChangesPaused, audit.OutcomeFailure, reason, now)
+	default:
+		j.log.Info("network changes are applied again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
+		j.providerAudit(es, auditNetworkChangesResumed, audit.OutcomeSuccess, "", now)
+	}
+}
+
+// lockSDN takes the lock that a network change holds while it is staged and applied; !ok = one is in progress. A
+// job without the lock (WithSDNLock) has none to wait for.
+func (j *Job) lockSDN(ctx context.Context) (unlock func(), ok bool, err error) {
+	if j.sdnLock == nil {
+		return func() {}, true, nil
+	}
+	start := j.sdnLock.Now(ctx)
+	ok, err = j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
+	return func() {
+		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
+	}, ok, err
 }
 
 func (j *Job) syncProject(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) int {
@@ -656,8 +719,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 	} else if !has {
 		return
 	}
-	start := j.sdnLock.Now(ctx)
-	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
+	unlock, ok, err := j.lockSDN(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: provider isolation: sdn lock, retried on the next sync", "serviceId", es.ID, "err", err)
 		return
@@ -666,9 +728,7 @@ func (j *Job) reconcileProviderIsolation(ctx context.Context, ps *pve.Service, e
 		j.log.Info("syncjob: provider isolation: the sdn lock is busy, skipped until the next sync", "serviceId", es.ID)
 		return
 	}
-	defer func() {
-		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
-	}()
+	defer unlock()
 	if err := ps.ReconcileProviderIsolation(ctx, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
 		j.log.Log(ctx, providerIsolationLevel(err), "syncjob: reconcile provider isolation", "serviceId", es.ID, "err", err)
 	}
@@ -693,14 +753,11 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	if j.sdnLock == nil || netCfg.CIDRPool == "" {
 		return
 	}
-	start := j.sdnLock.Now(ctx)
-	ok, err := j.sdnLock.Lock(ctx, project.SDNApplyLockName, project.SDNApplyMaxFor, start)
+	unlock, ok, err := j.lockSDN(ctx)
 	if err != nil || !ok {
 		return
 	}
-	defer func() {
-		_ = j.sdnLock.Unlock(context.WithoutCancel(ctx), project.SDNApplyLockName, 0, start, j.sdnLock.Now(ctx))
-	}()
+	defer unlock()
 	rows, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeNetwork)
 	if err != nil {
 		j.log.Error("syncjob: read verified isolation inventory", "project", p.ID, "serviceId", es.ID, "err", err)

@@ -101,6 +101,9 @@
         that: taken | length == 0
         fail_msg: "VNI {{ net.tag }} is taken by another vnet: set sandbox.network.tag to a free one"
         quiet: true
+    - name: Check that an SDN apply harms nobody
+      when: pc_sdn.results[1].json.data | selectattr('vnet', 'eq', net.vnet) | list | length == 0
+      ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
     - name: Create the vnet
       when: pc_sdn.results[1].json.data | selectattr('vnet', 'eq', net.vnet) | list | length == 0
       ansible.builtin.uri:
@@ -117,6 +120,9 @@
         url: "{{ pc_api }}/cluster/sdn/vnets/{{ net.vnet }}/subnets?pending=1"
         status_code: [200, 500]
       register: pc_subnets
+    - name: Check the same when only the subnet is missing
+      when: pc_vnet_made is not changed and (pc_subnets.status != 200 or pc_subnets.json.data | selectattr('cidr', 'eq', net.subnet) | list | length == 0)
+      ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
     - name: Create the subnet
       when: pc_subnets.status != 200 or pc_subnets.json.data | selectattr('cidr', 'eq', net.subnet) | list | length == 0
       ansible.builtin.uri:
@@ -210,6 +216,8 @@
     - name: Skip unless it is still on
       ansible.builtin.meta: end_play
       when: not pc_sbx_snat_off | default(false) | bool
+    - name: Check that an SDN apply harms nobody
+      ansible.builtin.include_tasks: tasks/sdn-apply-check.yml
     - name: Drop snat from the subnet
       ansible.builtin.uri:
         url: "{{ pc_api }}/cluster/sdn/vnets/{{ pc.sandbox.network.vnet }}/subnets/{{ pc_sandbox_zone }}-{{ pc.sandbox.network.subnet | replace('/', '-') }}"

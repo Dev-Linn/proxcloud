@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
 	var writes []string
+	var edited atomic.Bool // pve1 has a network edit that nobody applied
 	// The template at VM id 9200 on pve1, as Template updates names and tags a published import of that digest.
 	const digest = "sha256:0123456789abcdef0123456789abcdef"
 	tplName, tplTags := "pc-ghcr-ubuntu-2604-os-202611161812", "pc-img-ubuntu-2604;pc-public;pc-v-202611161812;pc-tu-import;pc-src-0123456789ab;proxcloud"
@@ -44,8 +46,18 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 		switch {
 		case r.Method != http.MethodGet:
 			writes = append(writes, r.Method+" "+path)
-		case path == "/cluster/sdn/zones":
+		case path == "/cluster/sdn/zones" || path == "/cluster/sdn/vnets":
 			fmt.Fprint(w, `{"data":[]}`)
+			return
+		case path == "/nodes":
+			fmt.Fprint(w, `{"data":[{"node":"pve1","status":"online"}]}`)
+			return
+		case path == "/nodes/pve1/network":
+			changes := ""
+			if edited.Load() {
+				changes = `,"changes":"+ iface vmbr9"`
+			}
+			fmt.Fprint(w, `{"data":[]`+changes+`}`)
 			return
 		case path == "/cluster/resources":
 			fmt.Fprintf(w, `{"data":[{"type":"qemu","node":"pve1","vmid":9200,"name":%q,"template":1,"pool":%q,"tags":%q}]}`, tplName, pve.TemplatePool, tplTags)
@@ -175,6 +187,9 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 		}
 	}
 	receipt(nil)
+	edited.Store(true)
+	call("admin-sub", http.MethodPost, `{"node":"pve1"}`, http.StatusConflict, "tenant_leg")
+	edited.Store(false)
 	if len(writes) != 0 {
 		t.Fatalf("a refused start wrote to Proxmox: %v", writes)
 	}

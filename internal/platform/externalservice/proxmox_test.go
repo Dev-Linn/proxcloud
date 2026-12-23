@@ -495,6 +495,9 @@ func TestValidatePVENetwork(t *testing.T) {
 		{"vlan range as a whole float", `{"zones":{"v":{"kind":"vlan","bridge":"vmbr0","vlanMin":100.0,"vlanMax":1.99e2}}}`, ""},
 		{"a range on another kind is not read", `{"zones":{"s":{"kind":"simple","vlanMin":0,"vlanMax":"x"}}}`, ""},
 		{"blank cidrPool", `{"cidrPool":""}`, ""},
+		{"apply guard off", `{"applyGuard":"off"}`, ""},
+		{"apply guard on", `{"applyGuard":"on"}`, ""},
+		{"apply guard of another kind", `{"applyGuard":false}`, "config.network.applyGuard must be on or off, not false"},
 
 		{"not an object", `["overlay"]`, "config.network must be an object"},
 		{"cidrPool /25", `{"cidrPool":"10.100.0.0/25"}`, "config.network.cidrPool must be an IPv4 range of /24 or larger"},

@@ -28,12 +28,12 @@ import (
 // writes are unavailable — apply MUST be serialized).
 func (h *Handler) SetSDNLock(l *lock.ShedLock) { h.sdnLock = l }
 
-// SDNApplyLockName serializes PUT /cluster/sdn platform-wide (it is global +
-// async on the PVE side and PVE itself does not serialize it).
+// SDNApplyLockName serializes PUT /cluster/sdn platform-wide: it is global + async
+// on the PVE side, and two network reloads at once on a node collide (pve/sdn.go).
 const SDNApplyLockName = "sdn-apply"
 
-// SDNApplyMaxFor bounds a crashed holder: the next apply may steal the lock
-// after this long.
+// SDNApplyMaxFor is the lock's lease: a holder extends it while it works
+// (ShedLock.Hold), and after a crashed one the next apply waits this long at most.
 const SDNApplyMaxFor = 3 * time.Minute
 
 // lockSDN takes the sdn-apply lock and returns its release; busy → 409.
@@ -41,26 +41,29 @@ func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
 	if h.sdnLock == nil {
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
 	}
-	now := h.sdnLock.Now(ctx) // the lock's clock is the database's (lock.ShedLock.Now)
-	ok, err := h.sdnLock.Lock(ctx, SDNApplyLockName, SDNApplyMaxFor, now)
+	release, ok, err := h.sdnLock.Hold(ctx, SDNApplyLockName, SDNApplyMaxFor, 0)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment")
 	}
-	return func() { _ = h.sdnLock.Unlock(context.WithoutCancel(ctx), SDNApplyLockName, 0, now, h.sdnLock.Now(ctx)) }, nil
+	return release, nil
 }
 
-// withSDNLock runs fn under the sdn-apply lock; busy → 409.
-func (h *Handler) withSDNLock(ctx context.Context, w http.ResponseWriter, fn func() error) bool {
+// withSDNLock runs fn, which stages a change on ps and applies it, under the sdn-apply lock; busy → 409. While the
+// site's network changes are paused (pve.BeforeApply) fn does not run: nothing is staged, 409.
+func (h *Handler) withSDNLock(ctx context.Context, w http.ResponseWriter, ps *pve.Service, fn func() error) bool {
 	unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		h.fail(w, err)
 		return false
 	}
 	defer unlock()
-	if err := fn(); err != nil {
+	if err = ps.BeforeApply(ctx); err == nil {
+		err = fn()
+	}
+	if err != nil {
 		// Validation done under the lock (CIDR checks) keeps its own status.
 		var he *httpx.HTTPError
 		if !errors.As(err, &he) {
@@ -102,7 +105,7 @@ func pveNetFlags(zoneKind string, zoneDHCP bool, data map[string]any) (dhcp, sna
 // /24 from the provider's cidrPool; a given cidr must sit inside the pool and
 // overlap no subnet on the cluster (any project).
 func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {
-	ctx := r.Context()
+	ctx := context.WithoutCancel(r.Context()) // see pveCreate
 	name := strAny(data["name"])
 	if name == "" {
 		h.fail(w, httpx.BadRequest("name is required"))
@@ -143,7 +146,7 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		return
 	}
 	var result *pve.NetworkResult
-	okRun := h.withSDNLock(ctx, w, func() error {
+	okRun := h.withSDNLock(ctx, w, ps, func() error {
 		// CIDR pick under the lock: the live subnet list then includes every staged
 		// network, so two concurrent creates cannot land on the same range.
 		used, err := ps.SubnetCIDRs(ctx)
@@ -174,11 +177,14 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		}
 		result = res
 		if err := ps.ApplyAndWait(ctx); err != nil {
-			// The apply failed with the vnet staged — unstage and re-apply so the SDN
-			// config never sits pending (risk #2 in the plan).
+			// Take the vnet out of the SDN config again. An apply whose task failed had committed it, so the removal is
+			// applied too. One that never started committed nothing, and one of unknown end (it hangs, or Proxmox stopped
+			// answering) may still reload the nodes, where a second reload fails: the next apply removes the vnet.
 			_ = ps.DeleteNetwork(ctx, proj.ID, res.Vnet)
 			_ = ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...)
-			_ = ps.ApplyAndWait(ctx)
+			if errors.As(err, new(*pve.TaskFailedError)) {
+				_ = ps.ApplyAndWait(ctx)
+			}
 			return fmt.Errorf("apply: %w", err)
 		}
 		return nil
@@ -256,7 +262,7 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		}
 	}
 	netCfg := es.PVENetworkConfig()
-	return h.withSDNLock(ctx, w, func() error {
+	return h.withSDNLock(ctx, w, ps, func() error {
 		// A freed CIDR may be carved for another tenant next, so no export may still list it.
 		return h.withShareAccessRevoked(ctx, proj.ID, networkCIDRs(cr), func() error {
 			if err := ps.DeleteNetwork(ctx, proj.ID, cr.ExternalID); err != nil {
@@ -295,6 +301,7 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 // zone (evpn-per-project; a no-op in shared mode) and its security groups.
 // Idempotent, so a failed teardown can simply be re-run.
 func (h *Handler) pveTeardownNetworks(ctx context.Context, ps *pve.Service, projectID string) error {
+	ctx = context.WithoutCancel(ctx) // see pveCreate
 	unlock, err := h.lockSDN(ctx)
 	if err != nil {
 		return err
@@ -614,7 +621,7 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 	if cr.Type != cloud.TypeNetwork || (action != "ADD_SUBNET" && action != "REMOVE_SUBNET" && action != "SET_SNAT") {
 		return false
 	}
-	ctx := r.Context()
+	ctx := context.WithoutCancel(r.Context()) // see pveCreate
 	ps, ok := h.pveService(w, es)
 	if !ok {
 		return true
@@ -642,7 +649,15 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, herr)
 		return true
 	}
-	if !h.withSDNLock(ctx, w, func() error {
+	unchanged := false // SET_SNAT to what the subnet has: no network reload for nothing
+	if action == "SET_SNAT" {
+		var err error
+		if unchanged, err = ps.SubnetSNATIs(ctx, proj.ID, cr.ExternalID, cidr, snat); err != nil {
+			h.fail(w, pveVolumeErr(err))
+			return true
+		}
+	}
+	if !unchanged && !h.withSDNLock(ctx, w, ps, func() error {
 		switch action {
 		case "ADD_SUBNET":
 			used, err := ps.SubnetCIDRs(ctx)

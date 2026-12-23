@@ -217,8 +217,13 @@ bridge is a vnet of a `simple` zone with a subnet whose gateway is the platform 
 node's saved network configuration holds the platform gateway on that bridge. It **warns** when a
 node that translates also hosts a platform machine and does not route the platform network, and
 when Proxmox could not be read. It never fails, because it opens no connection: an `ok` row is not
-proof that the path is open, and a warning stays after you added a node leg by hand (the row does
-not see runtime addresses). It also warns on a node that routes the platform VLAN on a VLAN
+proof that the path is open. Where the platform bridge is a vnet of a VLAN zone the warning names the
+[node leg command](#the-path-from-tenants-to-the-platform) and the one SNAT rule that a node needs when it has a
+connected address and tenant traffic leaves on that bridge directly, and it stays after either: the row cannot see
+them. It does see a leg that was added by hand and that the next network reload removes, except where the
+bridge has any other `iface` stanza on the node ([below](#an-existing-vlan-site-without-direct-egress-add-a-dedicated-leg)), and says so.
+(Proxmox reports `error <bridge>` for that vnet, and also for an IPv6 address from a router advertisement and for a
+connected address added with `ip addr add`.) It also warns on a node that routes the platform VLAN on a VLAN
 interface of its own (the gateway on `vmbr0.140`, say): the row does not read that interface, and
 by the rule above that layout should work (not tested). For a platform network of mode `routed`
 the row is `ok`: before the install because the install makes the network with the gateway on the
@@ -227,7 +232,8 @@ node, after it because the row finds that vnet and its subnet.
 **Test the tenant path.** The row reads; this test connects. It is a button in step 3 of an
 installed platform (`POST …/installations/{id}/tenant-path-probe`), never part of **Check**,
 because it writes to Proxmox and costs one VM clone and two SDN applies (each a network reload on
-every node). What it does, with the portal token:
+every node). While network changes are paused it is refused (`409 tenant_leg`): its applies would
+remove the leg that it tests. What it does, with the portal token:
 
 1. From the ProxCloud host it tries port 6443 and 5432 on the first 32 addresses of the load
    balancer range: a tenant cluster's API, a managed database. What opens is a target. With no
@@ -383,10 +389,11 @@ node's platform address (`platform0` in this example). Put the guarded delete co
 `post-down` line in the same stanza: keep the `if` through `fi` on one line, with `;` before `fi`,
 and leave out the count command. Use the bridge's existing stanza in `/etc/network/interfaces`
 if it is defined there. If Proxmox SDN defines it, a file of your own under `/etc/network/interfaces.d/`
-can carry the hooks for that bridge only if ifupdown2 merges the stanzas on your node. The reload
-caveats in the persistent recipe below also apply: a reload can interrupt connectivity, and the
-hook arrangement is not lab-verified. After a reboot or SDN Apply, use the **Verify** steps above.
-The full recipe's address and policy-routing checks and cleanup do not apply to this setup.
+can carry the hooks for that bridge only if ifupdown2 merges the stanzas on your node. The node's
+address must be in such a file too: a reload removes one that was added with `ip addr add`. A reload
+can interrupt connectivity, and the hook arrangement is not lab-verified. After a reboot or SDN
+Apply, use the **Verify** steps above. The node leg command below is not for this setup: it stops on
+a node that has a connected address on the platform bridge.
 
 **Undo.** Remove both hooks if you installed them, then remove the exact runtime rule and check
 that its comment no longer appears. If you find a duplicate of this exact rule, run the guarded
@@ -406,7 +413,7 @@ iptables-save -t nat | grep -Ec -- '--comment "?proxcloud-tenant-lb-snat"?([[:sp
 This rule covers only the platform's load balancer range. With `separate` sandbox placement, the
 sandbox proxy has its own address outside that range. If tenant traffic to that address needs
 the same correction, verify its route separately and use a separate matching rule for that address,
-or use the full recipe below.
+which the node leg command does not add: it stops on such a node.
 
 One QA site observed that this single rule was enough; do not add a duplicate address or policy
 route when the direct route already exists. The database sees the translated bridge address:
@@ -415,114 +422,396 @@ using each applicable address supplied by the operator. See [Managed databases](
 
 #### An existing VLAN site without direct egress: add a dedicated leg
 
-If either prerequisite above is missing, use the full recipe below. Give the node an address of its own on the platform
-bridge and send tenant traffic for the platform network out
-through it, so that the packet no longer passes the router and never enters the node a second
-time. The address must be on the bridge device itself: by the source a veth pair plugged into the
-bridge fails in the same way (not tested). The
-commands below were run by hand, as root, on the one production site, at runtime, and the path
-opened (a tenant server got an HTTP answer from the API address, `insert_failed` stopped growing,
-the node's own route was unchanged). They are **not lab-verified**. Replace the four values: the
-platform bridge (`plat140`), the platform network (`192.0.2.0/24`), a free address in it for
-the node (`192.0.2.2`) and the provider's tenant pool, `cidrPool` (`198.51.100.0/24`). Also
-substitute an actual tenant address and vnet and the tenant cluster's API address in the checks.
-Use an unused routing table number (`140`) and unused rule priorities (`1400`, `1401`).
+If either prerequisite above is missing, run the node leg command. The node gets an
+address of its own on the platform bridge, its *leg*, and sends tenant traffic for the platform
+network out through it. The packet then no longer passes the router and never enters the node a
+second time. **Node leg command** in step 3 of the page makes the command for your site; the API
+answers the same text:
 
-```sh
-# read first
-ip -br addr show plat140; ip rule; ip route show table 140; sysctl net.ipv4.conf.all.rp_filter
-arping -c 2 -I plat140 192.0.2.2            # expect no answer: the address is free
+```
+GET /api/v1/admin/setup/proxmox-script?installation=<installation id>&leg=<address, or empty>
 ```
 
+1. Choose a free address of the platform network for the node: not the gateway, the seed or the API
+   address, and outside the node range and the load balancer range. A node that has a leg already
+   keeps it: leave the address empty. For a **new** leg first add `<leg>/32` to the `allowedCidrs` of
+   the databases that tenants use: from then on the platform sees the leg as the source of every
+   subnet of the tenant pool, **also of subnets with SNAT off**, and a list that holds only a tenant's
+   own subnet shuts that tenant out. With the leg allowed, every tenant of the site passes that
+   filter: the database's password and TLS separate them ([managed-dbaas.md](managed-dbaas.md)).
+2. Paste the command into a root shell on **every node that translates tenant traffic and can host a
+   platform machine or a managed database**, each with an address of its own. For an EVPN zone that
+   is every exit node.
+3. **Test the tenant path**, and replace the workers that did not join (above).
+
+The API refuses the command (400, with the reason) where it does not belong: the network mode is
+`routed` or has a VLAN tag, the platform bridge is no vnet of a VLAN zone, the provider's default zone
+is a VLAN zone (and no tenant's network is left in another one), or the address is outside the network or used by the installation. The command itself
+stops and changes nothing when:
+
+- the main routing table uses the platform bridge. A node with a connected address there gets no leg. When the
+  route lookup of [SNAT only](#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only) shows
+  that tenant traffic leaves on that bridge directly, the one SNAT rule is what it lacks. A leg added
+  without `noprefixroute` looks the same: remove its route from the main table and run the command again. Any
+  other route over the bridge the command names;
+- the kernel setting `arp_ignore` is neither 0, 1 nor 3. The larger of `net.ipv4.conf.all.arp_ignore` and
+  `net.ipv4.conf.<bridge>.arp_ignore` counts. With 2 the node answers for an address only to machines in the
+  address's own subnet, and the leg is a `/32`: a leg made by hand as a `/24` works there and the same leg as a
+  `/32` cuts the tenants off. The command does not change the setting. Do not raise it later either;
+- `/etc/network/interfaces` does not read every file of `/etc/network/interfaces.d`
+  (`source /etc/network/interfaces.d/*`);
+- the address is in use, by another machine (also that of a leg which a reload has taken away) or on
+  another interface of the node;
+- the node has another leg, the bridge holds an address that no rule and no leg file calls a leg, or they
+  name different ones;
+- `/etc/network/interfaces` or another file of `/etc/network/interfaces.d` holds a leg or a part of one: the leg's
+  address, a policy rule from the tenant pool to the platform network, the routing table 140, or the rule priorities
+  1400 and 1401. It names the file and the lines. Take out only lines that are the leg. A line that the node needs for
+  something else must get another table or priority first. A rule for the node's own traffic to the platform network
+  is no part of a leg, and the command leaves it alone;
+- the address on the bridge expires (`valid_lft` of `ip addr show` is not `forever`): the leg would go with it;
+- a leg file (`zz-proxcloud-tenant-leg` or `pc-tenant-leg`) holds a line that the command does not know as a part
+  of one leg of this bridge, platform network and tenant pool: an IPv6 address, a route of your own, a `post-down`
+  line. The command replaces the whole file, so such a line would be lost at the next reload or reboot. It names
+  the lines: move them to a file of another name, below a line `iface <bridge>` of their own. Without that line
+  every reload fails and drops them;
+- the rule priorities 1400 and 1401 or the routing table 140 hold anything but the leg's own rules and route, or any
+  other policy rule uses table 140, also while that table is empty: the leg's route would take that rule's traffic.
+
+It adds the leg's own address, route, rules and SNAT rule and configures nothing anew, so what else is on
+the bridge or on the port under it stays as it is. Two runs at once wait for each other, and the second
+finds the leg of the first.
+
+What it does, here for the bridge `plat140`, the network `192.0.2.0/24` and the tenant pool
+`198.51.100.0/24` (`cidrPool`), with the address left empty. Take the command for your site from the
+page: these values are examples.
+
+<!-- generated: GET /api/v1/admin/setup/proxmox-script?installation=<id>&leg= -->
 ```sh
-# apply
-ip addr add 192.0.2.2/24 dev plat140 noprefixroute
-ip route add 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
-ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
-ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
-iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
+# ProxCloud: the leg of this node on the platform network, for the traffic of tenants.
+# Paste into a root shell on the node. Safe to run again.
+bash -c "$(cat <<'NODE_LEG'
+set -eu
+PC_BR='plat140'; PC_NET='192.0.2.0/24'; PC_POOL='198.51.100.0/24'; PC_ASKED=''
+PC_F=/etc/network/interfaces.d/zz-proxcloud-tenant-leg # beside the file "sdn", which every SDN apply writes anew
+PC_OLD=/etc/network/interfaces.d/pc-tenant-leg # a file written by hand, from the docs before v0.17
+stop() { echo "STOP: $*. Nothing was changed."; exit 1; }
+fail() { echo "NOT IN PLACE: $1. Tenants may be cut off: run this command again"; exit 1; }
+have() { ip -4 -o addr show dev "$PC_BR" | awk '{print $4}'; }
+bare() { sed 's,/.*,,' | sort -u; }
+rule() { ip -N rule show pref "$1" | sed 's/^[0-9]*:[[:space:]]*//; s/[[:space:]]*$//'; }
+num() { local IFS=.; set -- $1; echo $(((10#$1 << 24) + (10#$2 << 16) + (10#$3 << 8) + 10#$4)); }
+host() { local n=$(($(num "$1") - $(num "${2%/*}"))); [ $n -gt 0 ] && [ $n -lt $(((1 << (32 - ${2#*/})) - 1)) ]; }
+# all that must hold before a change, from what the node says now. PC_WAS: the addresses of the bridge; PC_HAS: the leg this node has or had
+look() {
+  local says f a c d x
+  [ -d "/sys/class/net/$PC_BR/bridge" ] || stop "this node has no bridge $PC_BR"
+  a=$(cat /proc/sys/net/ipv4/conf/all/arp_ignore "/proc/sys/net/ipv4/conf/$PC_BR/arp_ignore"); a=$(echo "$a" | sort -n | tail -n 1)
+  # with 2 the kernel answers only a sender of the address's own subnet, and a /32 has none; with 8 it answers nobody
+  [[ $a == [013] ]] || stop "arp_ignore is $a on $PC_BR (the larger of net.ipv4.conf.all.arp_ignore and net.ipv4.conf.$PC_BR.arp_ignore), so this node would not answer for the leg, which is a /32, and tenants would be cut off. This command does not change the setting: set both to 0 or 1 if your site allows it, then run this again"
+  grep -Eq '^[[:space:]]*source[[:space:]]+/etc/network/interfaces\.d/\*[[:space:]]*$' /etc/network/interfaces || stop "/etc/network/interfaces does not have the line: source /etc/network/interfaces.d/*"
+  a=$(ip -4 route show table main dev "$PC_BR"); c=$(ip -4 route show table main proto kernel dev "$PC_BR")
+  [ -z "$c" ] || stop "the main routing table uses $PC_BR: this node has a connected address there and gets no leg. If tenants do not reach the platform, look up the route of their traffic first (docs/managed-services.md, \"SNAT only\"): only when it leaves on $PC_BR with no router between is one SNAT rule what is missing. (A leg added without noprefixroute looks the same: remove its route, then run this again)"
+  [ -z "$a" ] || stop "the main routing table has a route over $PC_BR: $(echo $a). This command is made for a bridge without one. If nothing needs that route, remove it and run this again"
+  a=$(ip -4 -o addr show dev "$PC_BR" dynamic | awk '{print $4}')
+  [ -z "$a" ] || stop "$PC_BR has an address that expires (valid_lft): $(echo $a). A leg must stay: make the address permanent, then run this again"
+  PC_WAS=$(have); PC_HAS=$(echo "$PC_WAS" | bare)
+  [ "$(echo "$PC_HAS" | grep -c .)" -le 1 ] || stop "$PC_BR has more than one address: $(echo $PC_HAS)"
+  # what says that an address is a leg: a leg file, or the rule of a leg made by hand, which stays when a reload takes the address away
+  says=$(rule 1401 | sed -nE "s,^from ([0-9.]+) to $PC_NET lookup 140$,\1,p")
+  for f in "$PC_F" "$PC_OLD"; do
+    [ -e "$f" ] || continue
+    # this command replaces the whole file, so every line in it (d) must be one that it knows as a part of the one leg (a) that the rule 1401 names. x: the others
+    d=$(sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; /^(#|$)/d' "$f")
+    a=$(echo "$d" | sed -nE "s,^post-up .*ip rule add pref 1401 from ([0-9.]+)(/32)? to $PC_NET lookup 140( .*)?$,\1,p" | sort -u | paste -sd ' ' -)
+    c="ip addr (add|replace) $a/(32|${PC_NET#*/}) dev $PC_BR( noprefixroute)?|ip route (add|replace) $PC_NET dev $PC_BR( scope link)? src $a table 140"
+    c="$c|ip rule (del|list) pref 140[01]|ip rule add pref 1400 from $PC_POOL to $PC_NET lookup 140|ip rule add pref 1401 from $a(/32)? to $PC_NET lookup 140"
+    x="-s $PC_POOL -d $PC_NET -o $PC_BR -j SNAT --to-source $a"
+    c="($c|iptables( -w)? -t nat -[CIA] POSTROUTING( 1)? $x|grep -q [.]|true)( 2>/dev/null)?"
+    c="($c|[{] echo '[*]nat'; echo '-D POSTROUTING $x'; echo '-I POSTROUTING 1 $x'; echo COMMIT; [}] [|] iptables-restore -w -n)"
+    x=$(echo "$d" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
+    [ -n "$a" ] && [ -z "$x" ] && echo "$d" | grep -q '^iface ' && echo "$d" | grep -qE '^(address|post-up ip addr) ' ||
+      stop "$f is not one leg on $PC_BR for $PC_POOL to $PC_NET${x:+. Not a part of it: $(echo "$x" | sed 's/.*/"&"/' | paste -sd ' ' -)}. This command replaces the file. If those lines are something else, move them to a file of another name there, below a line \"iface $PC_BR\" of their own: without that line every reload fails and drops them. If they are the leg in other words, or if the file is not for this platform, move the whole file out of /etc/network/interfaces.d. Then reload nothing and run this again"
+    says="$says $a"
+  done
+  says=$(echo $says | xargs -n 1 | sort -u)
+  [ "$(echo "$says" | grep -c .)" -le 1 ] || stop "the leg files and the rule 1401 name more than one address: $(echo $says)"
+  [ -n "$PC_ASKED$says" ] || [ -z "$PC_HAS" ] || stop "$PC_BR has the address $PC_HAS and nothing says that it is a leg: enter it as the address if it is"
+  PC_HAS=${PC_HAS:-$says}
+  [ -z "$says" ] || [ "$says" = "$PC_HAS" ] || stop "$PC_BR has the address $PC_HAS, but the leg file or the rule 1401 names $says"
+  # kept, whatever it is: tenants' databases may name it
+  PC_LEG=${PC_ASKED:-$PC_HAS}
+  [ -n "$PC_LEG" ] || stop "this node has no leg yet: enter a free address of $PC_NET"
+  [ -z "$PC_HAS" ] || [ "$PC_HAS" = "$PC_LEG" ] || stop "$PC_BR has the address $PC_HAS, not $PC_LEG"
+  host "$PC_LEG" "$PC_NET" || stop "$PC_LEG is not a host address of $PC_NET"
+  a=$(ip -4 -o addr show to "$PC_LEG" | awk '{print $2}' | grep -vxF "$PC_BR" || true)
+  [ -z "$a" ] || stop "this node has $PC_LEG on $(echo $a) already"
+  # an active line of another file that is a part of a leg, however it is spaced: the leg's address, a rule from the tenants to this network,
+  # table 140, the priorities 1400 and 1401. A rule of the node itself to this network is none
+  c="[[:space:]]+"; a="$PC_LEG|from$c$PC_POOL$c(.*$c)?to$c$PC_NET|to$c$PC_NET$c(.*$c)?from$c$PC_POOL|(lookup|table)${c}140|(pref[a-z]*|prio[a-z]*|order)${c}140[01]"
+  a=$(grep -HsE "^[[:space:]]*[^#[:space:]](.*[^0-9.])?($a)([^0-9.]|$)" /etc/network/interfaces /etc/network/interfaces.d/* | grep -v -e "^$PC_F:" -e "^$PC_OLD:" -e 'ip -6 ' | sed -E 's/:[[:space:]]*/: /; s/.*/"&"/' | paste -sd ' ' -)
+  [ -z "$a" ] || stop "a leg, or a part of one, is written in another file too: $a. If these lines are the leg, take them out of the file (or move the file out of /etc/network/interfaces.d when it holds nothing else), reload nothing, and run this again. If this node needs one of them for something else, keep it: this command works only when that line uses another address, table and priority"
+  PC_R0="from $PC_POOL to $PC_NET lookup 140"; PC_R1="from $PC_LEG to $PC_NET lookup 140"
+  # also a rule that finds nothing in table 140 today: it would find the leg's route
+  a=$(ip -4 -N rule show); a=$(echo "$a" | sed -E 's/[[:space:]]+/ /g; s/ $//' | grep -E '^140[01]:| lookup 140( |$)' | grep -vxF -e "1400: $PC_R0" -e "1401: $PC_R1" || true)
+  [ -z "$a" ] || stop "the rule priorities 1400 and 1401 or the routing table 140 are used by something else (ip rule): $(echo $a)"
+  # of all tables: a read of table 140 alone fails for a table without a route as it does for one that cannot be read
+  a=$(ip -N -4 -o route show table all) || stop "the routes of this node could not be read"
+  a=$(echo "$a" | sed 's/$/ /' | grep ' table 140 ' | grep -vxE "$PC_NET dev $PC_BR table 140( proto [0-9]+)?( scope 253)? src $PC_LEG( linkdown)? *" || true)
+  [ -z "$a" ] || stop "the routing table 140 is used by something else: $(echo $a)"
+  # the leg's SNAT rule goes before every other rule. Before a wider one that is right. A rule that spares some tenant traffic on this bridge
+  # from NAT, or gives it another source, would end. x: the rules for another interface (041 is the exclamation mark), and those that end nothing, left out
+  PC_SNAT="-s $PC_POOL -d $PC_NET -o $PC_BR -j SNAT --to-source $PC_LEG"
+  a=$(iptables -w -t nat -S POSTROUTING) || stop "the NAT rules of this node could not be read"
+  x='$1 == "-A" { for (i = 4; i < NF; i++) if ($i == "-o") { o = $(i + 1); if ($(i - 1) == "\041" || o == br || o ~ /[+]$/) continue; next } print }'
+  a=$(echo "$a" | awk -v br="$PC_BR" "$x" | grep -E ' -j (ACCEPT|RETURN|SNAT|MASQUERADE|NETMAP)( |$)' | grep -vxF -e "-A POSTROUTING $PC_SNAT" |
+    grep -vxE -e "-A POSTROUTING( -s [0-9./]+)?([^-]* -o [^ ]+)? -j (MASQUERADE|SNAT --to-source [0-9.]+)( --random(-fully)?)?" | sed 's/.*/"&"/' | paste -sd ' ' - || true)
+  [ -z "$a" ] || stop "this node has NAT rules of its own that can match tenant traffic on $PC_BR, and the leg's rule would come before them at every network reload: $a. If nothing needs them, delete them where they are written and run this again. If this node needs them, this command is not made for it"
+}
+free() { # whenever the bridge has no address: that of a leg which comes back was free for anybody, and so it was during a wait
+  [ -z "$PC_WAS" ] || return 0
+  arping -V 2>&1 | grep -q iputils || stop "the package iputils-arping is needed to see whether $PC_LEG is free"
+  arping -q -D "$@" -I "$PC_BR" "$PC_LEG" || stop "$PC_LEG is in use on $PC_BR"
+}
+umask 022
+look; free -c 2 -w 3
+# the lock of ifupdown2, to the end: a reload that runs already would take the address away again, and neither a reload nor
+# another run of this command may start before the leg is whole. What was read before the wait is read again
+exec 9>>/run/network/.lock
+flock -w 120 9 || stop "a network reload, or another run of this command, has not ended"
+look; free -c 1 -w 1
+PC_ROUTE="$PC_NET dev $PC_BR( proto [a-z]+)?( scope link)? src $PC_LEG( linkdown)?[[:space:]]*"
+# the SNAT rule goes to the first place at every reload, in one step: the hook of another interface may have put a wider
+# rule before it. No backslash in the file: ifupdown2 makes a space of it
+cat > /etc/network/.proxcloud-tenant-leg.new <<LEG
+# Written by the ProxCloud node leg command. The address is a /32 of its own stanza: a reload keeps it.
+iface $PC_BR
+    address $PC_LEG/32
+    post-up ip route replace $PC_NET dev $PC_BR src $PC_LEG table 140
+    post-up ip rule add pref 1400 $PC_R0 2>/dev/null || true
+    post-up ip rule add pref 1401 $PC_R1 2>/dev/null || true
+    post-up iptables -w -t nat -C POSTROUTING $PC_SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $PC_SNAT'; echo '-I POSTROUTING 1 $PC_SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $PC_SNAT
+LEG
+mv /etc/network/.proxcloud-tenant-leg.new "$PC_F"
+# only now: one of the two files is there at every moment. The old one is kept, where no reload reads it
+if [ -e "$PC_OLD" ]; then mv --backup=numbered "$PC_OLD" /etc/network/pc-tenant-leg.replaced; fi
+# a leg made by hand: the same address as a /32 first, then its old form goes, so the address and its route never go away.
+# Not while another address is there: the kernel can delete it with the old form, as a secondary of the same network
+echo "$PC_WAS" | grep -qxF "$PC_LEG/32" || ip addr add "$PC_LEG/32" dev "$PC_BR" || fail "the address"
+if [ "$(have | bare)" = "$PC_LEG" ]; then for a in $PC_WAS; do [ "$a" = "$PC_LEG/32" ] || ip addr del "$a" dev "$PC_BR" || true; done; fi
+sed -n 's/^ *post-up //p' "$PC_F" | bash || true # what a reload runs
+[ "$(have | xargs)" = "$PC_LEG/32" ] || fail "the address ($PC_BR has $(echo $(have)))"
+ip -4 route show table 140 | xargs | grep -qxE "$PC_ROUTE" || fail "the route"
+[ "$(rule 1400)" = "$PC_R0" ] && [ "$(rule 1401)" = "$PC_R1" ] || fail "the two rules"
+[ "$(iptables -w -t nat -S POSTROUTING 1)" = "-A POSTROUTING $PC_SNAT" ] || fail "the SNAT rule, as the first one of POSTROUTING"
+[ -n "$PC_HAS" ] || echo "New: the platform sees $PC_LEG as the source of all tenant traffic that takes this leg, also from subnets with SNAT off. The allowedCidrs of the databases must hold it."
+echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way, and so can a NAT rule that is put before the leg's later. If this node has such rules of its own, test again after the next network reload."
+NODE_LEG
+)"
 ```
 
+**Why a file, and why this one.** Every network reload takes an address off the bridge that is in no
+file, also when nothing changed. Proxmox reloads the network at **every SDN Apply, every Apply
+Configuration on a node's network page and every reboot**, and ProxCloud applies SDN whenever a
+customer creates or deletes a network. A leg added with `ip addr add` is therefore lost at the next
+one, and every tenant cluster and database of the site loses the platform at once. The command writes
+the address as `address <leg>/32` into `/etc/network/interfaces.d/zz-proxcloud-tenant-leg`: a reload
+then leaves it alone, and a reboot brings it back.
+
+**A leg you made by hand: run the command, with the address empty.** It keeps the address, so the
+`allowedCidrs` of the databases stay valid, and it takes the old form over without a moment in which
+the path is closed: the new address, route and rules are there before the old ones go. It does so under
+the lock of Proxmox's network reload. A reload that runs already takes a leg made with `ip addr add` away
+first: the command lets it end, looks whether the address is still free and puts it back, which cost the
+tenants two to five seconds in our tests. A reload that somebody starts while the command makes its change
+(well under a second) ends with `Another instance of this program is already running`: apply again.
+
+- **A leg made with `ip addr add`** (the commands of this page before v0.17). ProxCloud sees it and
+  pauses network changes on the site until the command has run: creating and deleting networks and
+  **Test the tenant path** are refused, and nothing that runs is touched. The operator console says so
+  on the provider's page. `config.network.applyGuard: "off"` on the provider switches the pause off;
+  the next network change then cuts every tenant off the platform.
+  **ProxCloud does not see such a leg when anything else configures the bridge too**: any other `iface plat140`
+  stanza, in `/etc/network/interfaces` or in any file of `/etc/network/interfaces.d`, whatever its name or place (for
+  an IPv6 address, say). Proxmox shows the state of one stanza only, and then it is not the one with the fault. So
+  nothing pauses, the Check and the installer say nothing, and the next network change removes the leg. On the node
+  `grep -rnE 'iface\s+plat140' /etc/network/interfaces*` shows every stanza. Proxmox's own is in the file `sdn`. If
+  there is any other, you must run the command before anything applies the network.
+- **The file `/etc/network/interfaces.d/pc-tenant-leg`** (the persistent form of this page before
+  v0.17, or one you wrote yourself). If you wrote it, run the command: it writes its own file and moves
+  yours to `/etc/network/pc-tenant-leg.replaced`, which no reload reads. When your file holds more than the
+  leg, the command stops and names those lines (above). **The
+  console cannot see this form**, so nothing reminds you. The form of the docs loses single
+  connections at each reload, because it deletes and adds the address again.
+- **The same lines in a file of another name, or on a `dummy` interface of your own** (the other form of
+  this page before v0.17). The command stops and names the file: beside the command's file its lines
+  would delete and add the rules at every reload. Move the file out of `/etc/network/interfaces.d`,
+  reload nothing, and run the command again.
+- **A leg that a reload has taken away already.** The rules are still there and name the address: the
+  command, with the address empty, puts the same one back, unless another machine uses it now.
+
+**The pause without a leg: an IPv6 address from a router advertisement.** Proxmox reports
+`error <bridge>` for such an address on the platform bridge as it does for a leg made by hand, and
+ProxCloud cannot tell the two apart, so it pauses network changes for either. A node takes no such
+address by default: Proxmox's network reload turns IPv6 forwarding on for the bridge, and the kernel
+then ignores router advertisements. It takes one where the router of the platform VLAN sends them and
+the node has `net.ipv6.conf.all.accept_ra = 2`. `ip addr show dev plat140` on the named node tells: a
+leg is an `inet` line, this address an `inet6` line with `dynamic`. On a node that needs a leg (above)
+run the command, which ends the pause too. On any other node switch IPv6 off for that bridge, as root.
+It reloads nothing, holds over reloads and reboots, and leaves the IPv6 of the machines on the VLAN
+alone (`accept_ra = 0` for the bridge does not hold: the next reload sets it back):
+
+<!-- node leg: no IPv6 on the bridge -->
 ```sh
-# verify
-ip route get 192.0.2.100                           # unchanged: still through the router, the node's own path
-ip route get 192.0.2.100 from 198.51.100.10 iif tenant0    # "dev plat140 table 140"
-conntrack -S | head -3                             # compare insert_failed before and after the tenant request
-# from a tenant server: curl -k -m 5 https://192.0.2.100:6443/healthz   -> an HTTP answer
+echo 'net.ipv6.conf.plat140.disable_ipv6 = 1' > /etc/sysctl.d/90-plat140.conf
+sysctl -p /etc/sysctl.d/90-plat140.conf
 ```
 
+**The pause without a leg: a connected address added by hand.** A node that needs
+[SNAT only](#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only) has an address on the
+platform bridge and a route over it in the main table. When that address was added with `ip addr add`, Proxmox
+reports `error <bridge>` too, and the node leg command does not help: it stops, because such a node gets no leg. Write
+the address into a file, as root on the node. The file only describes what the node has already: it reloads nothing,
+ends the pause, and the address then stays over reloads and reboots. Use your bridge, address and prefix length:
+
+<!-- node leg: a connected address in a file -->
 ```sh
-# undo
-iptables -t nat -D POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
-ip rule del pref 1401; ip rule del pref 1400
-ip route flush table 140
-ip addr del 192.0.2.2/24 dev plat140
+printf 'iface plat140\n    address 192.0.2.2/24\n' > /etc/network/interfaces.d/zz-platform-address
 ```
+
+ProxCloud looks for a leg only where a node may need one, on the sites that the command is made for: a
+site whose tenant zone is a VLAN zone is not paused for the state of its platform bridge. (One
+exception: another provider's installation, with another kind of tenant zone, names a bridge of the
+same name.)
+
+**The other reasons for a pause.** A node that runs an older SDN configuration, where Proxmox does not
+say whether a leg was added by hand; a node that does not answer; a network edit of a node, or an SDN
+edit, that somebody saved and did not apply. The provider's page names the node or the object and what
+to do ([api.md](api.md) has the rules).
+
+The installer asks before it applies SDN too (`make add-node`, and an installer run that creates or changes the
+sandbox network) and stops with the reason. It looks for a leg on one bridge only, `services.network.bridge` of its
+settings, which `mode: split` uses. On an installer site whose platform was made on this page that setting is empty
+as a rule: the installer then finds unapplied edits and **no leg**, so run the node leg command before
+`make add-node`. It also misses a leg on a bridge that has any other `iface` stanza (above). **Proxmox's own pages do not ask at all**: run the command before you apply anything there.
+
+**A site whose services cluster the installer built (`mode: split`).** The portal knows no installation there
+([This path or the installer](#this-path-or-the-installer)). It does not look for a leg, so a customer's new network
+still removes one that was added by hand, and the page shows no node leg command. Take the command from above, put
+your own values into its line `PC_BR=…` (`PC_BR` is `services.network.bridge`, `PC_NET` the platform network as
+`192.0.2.0/24`, `PC_POOL` is `network.cidr_pool`; `PC_ASKED` stays empty for a leg that the node has), and run it
+before the next network change. It is for the layout described above only: the bridge is a vnet of a VLAN zone, and
+the tenants' zone is not a VLAN zone.
+
+Once the command has run, Proxmox shows the state of the leg's file for the platform vnet, not that of
+the vnet's own definition. A fault of the vnet itself on that node (its VLAN port is missing, say) then
+shows neither on Proxmox's SDN page nor to ProxCloud: `ifquery -c plat140` on the node prints both.
+
+**Measured** with the ifupdown2 of Proxmox (3.3.0-1+pmx14), in containers and in a test VM with bridge
+connection tracking on, not on a Proxmox node:
+
+| Leg | Network reloads |
+|---|---|
+| made with `ip addr add` | lost at every reload; without it 0 of 3 connections opened |
+| the file `pc-tenant-leg` of the earlier docs | 3 of 6,075 new connections failed in 8 reloads, the slowest took 4.0 s |
+| the command's file (in a container) | 0 of 5,630 failed in 8 reloads, the slowest took 0.019 s |
+
+Taking over a leg made by hand failed no connection in 6 runs. CI runs the command against that
+ifupdown2 (`TestNodeLeg`). Not run: a real SDN Apply and a real reboot of a Proxmox node with the
+command's file, several nodes with a leg each, and a tenant subnet with SNAT off (the address its
+database sees before and after).
+
+**To know.**
 
 - The rules select tenant sources only and the main routing table gets no route, so the node's
-  own traffic, the LAN and your other VMs keep their paths. If a line is lost, the path is closed
-  for tenants again and nothing else changes.
-- The platform now sees the leg's address as the source of every tenant: a database's
-  `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address before.
-- **It does not last.** The lines are lost at a reboot of the node, and whether they survive an
-  SDN Apply is not known: run the verify lines after each. The persistent form is below, and is
-  not verified.
-- On several nodes each node that hosts a platform machine needs its own leg and address. Not run.
-- Then replace the workers that did not join (above).
+  own traffic, the LAN and your other VMs keep their paths.
+- The command checks that the leg is set up, not that a tenant's packet takes it. A policy rule with a priority
+  below 1400 that matches tenant traffic (`ip rule`) can send it another way, and the path then stays closed. So
+  **Test the tenant path**, or connect from a tenant's server, after every first run.
+- The platform sees the leg's address as the source of every tenant that comes over it, also of subnets with SNAT off: a
+  database's `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address or
+  the tenant's subnet before.
+- That holds while no wider SNAT rule comes before the leg's. The command puts the leg's rule first, and every network
+  reload puts it first again, also when the hook of the port under the bridge has just inserted a wider one. (A
+  connection that a tenant opens between the two hooks can fail.) A rule that is inserted **later** still wins: by a
+  service, or at every reload by the hook of an interface that comes up after the bridge. Tenants are then cut off, or
+  the platform sees another address. On a node with NAT rules of your own look after a network reload:
+  `iptables -w -t nat -S POSTROUTING 1` must end with `--to-source <leg>`. Then test the tenant path once more.
+- A NAT rule of your own that lets some tenant traffic on this bridge pass without NAT, or with another source, would no
+  longer apply. The command stops and names such rules when they stand in `POSTROUTING`. It does not look into chains that
+  `POSTROUTING` jumps to, and a rule you add later loses its place at the next network reload.
+- One platform bridge per node: the file's name, the routing table 140 and the rule priorities 1400 and
+  1401 are fixed, so a second installation with another platform bridge gets no leg on the same node.
+- Another address: undo the leg first, then run the command with the new one. Databases whose
+  `allowedCidrs` name the old address must be changed too.
+- A platform network on a plain Linux bridge is not covered by the command.
+- A tenant zone made by hand with Proxmox's `dedicated-vrf` option looks routes up in a table of its
+  own and passes the leg by. ProxCloud makes no such zone.
+- The path may be closed when the command ends with `NOT IN PLACE`: run it again.
 
-**The leg in a persistent form. NOT lab-verified: do not rely on it before you tested it.**
-ProxCloud does not write this file and no script of its own does: these are commands for you, as
-root on the node, with the same four values as above. The file is one of your own in
-`/etc/network/interfaces.d/` (the default `/etc/network/interfaces` of Proxmox reads that
-directory; check that yours has the line `source /etc/network/interfaces.d/*`). It adds
-`post-up` lines to the platform bridge, each written so that running it twice changes nothing.
+Undo, as root on the node. It reads its values from the command's file, removes the leg's own address,
+route, rules and SNAT rule (every copy of it) and nothing else, needs no reload, and closes the path of the tenants on that
+node. It removes the file first. When it would take somebody else's rule or route along, when the file is not
+exactly as the command wrote it or cannot be removed, or when the node's addresses, rules or routes cannot be read, it
+stops, says why and changes nothing. When a part of the leg cannot be removed after that, it ends with `NOT COMPLETE`
+and the commands that are left to run.
+It does not bring `pc-tenant-leg.replaced` back:
 
+<!-- node leg: undo -->
 ```sh
-cat > /etc/network/interfaces.d/pc-tenant-leg <<'LEG'
-iface plat140
-    post-up ip addr replace 192.0.2.2/24 dev plat140 noprefixroute
-    post-up ip route replace 192.0.2.0/24 dev plat140 src 192.0.2.2 table 140
-    post-up ip rule del pref 1400 2>/dev/null; ip rule add pref 1400 from 198.51.100.0/24 to 192.0.2.0/24 lookup 140
-    post-up ip rule del pref 1401 2>/dev/null; ip rule add pref 1401 from 192.0.2.2 to 192.0.2.0/24 lookup 140
-    post-up iptables -t nat -C POSTROUTING -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2 2>/dev/null || iptables -t nat -I POSTROUTING 1 -s 198.51.100.0/24 -d 192.0.2.0/24 -o plat140 -j SNAT --to-source 192.0.2.2
-LEG
-ifreload -a
+bash -c "$(cat <<'NODE_LEG'
+F=/etc/network/interfaces.d/zz-proxcloud-tenant-leg
+stop() { echo "STOP: $*. Nothing was changed."; exit 1; }
+# not while the command or a network reload runs
+exec 9>>/run/network/.lock
+flock -w 120 9 || stop "the command or a network reload has not ended"
+[ -e "$F" ] || stop "no leg file of the command on this node"
+# the bridge, the leg, the tenant pool and the platform network, as the command wrote them
+TEXT=$(sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; /^(#|$)/d' "$F")
+set -- $(echo "$TEXT" | sed -n 's/^iface //p; s,^address \(.*\)/32$,\1,p; s/.* pref 1400 from \(.*\) to \(.*\) lookup 140 .*/\1 \2/p')
+SNAT="-s $3 -d $4 -o $1 -j SNAT --to-source $2"
+# every line, or the file is not this command's to remove
+[ "$TEXT" = "iface $1
+address $2/32
+post-up ip route replace $4 dev $1 src $2 table 140
+post-up ip rule add pref 1400 from $3 to $4 lookup 140 2>/dev/null || true
+post-up ip rule add pref 1401 from $2 to $4 lookup 140 2>/dev/null || true
+post-up iptables -w -t nat -C POSTROUTING $SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $SNAT'; echo '-I POSTROUTING 1 $SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $SNAT" ] ||
+  stop "$F is not as the command wrote it. Move the lines that are yours to a file of another name there, below a line \"iface $1\" of their own. If a line of the leg is missing or changed, move the whole file out of there. Then run the node leg command, which writes its file anew, and this again"
+# before any filter: a read that failed is not an empty one
+RULES=$(ip -N rule show) && ADDRS=$(ip -4 -o addr show) && ROUTES=$(ip -N -4 -o route show table all) || stop "the rules, addresses or routes of this node could not be read"
+# "ip rule del" also takes a rule that has a further condition (fwmark, iif)
+like() { echo "$RULES" | grep "^$1:" | grep -F "from $2 to $3 " | grep -E ' lookup 140( |$)' | grep -vE "^$1:[[:space:]]+from $2 to $3 lookup 140[[:space:]]*$"; }
+[ -z "$(like 1400 "$3" "$4"; like 1401 "$2" "$4")" ] || stop "a rule of priority 1400 or 1401 differs from the leg's by a condition only. Delete or move it first"
+# with the last address of a bridge the kernel drops every route over it, and with an address the routes that name it. The leg's own: the
+# kernel's local route of its address, and the one in table 140
+OVER=" src $2 "; [ "$(echo "$ADDRS" | awk -v br="$1" '$2 == br {print $4}')" != "$2/32" ] || OVER=" dev $1 "
+MORE=$(echo "$ROUTES" | sed 's/$/ /' | grep -vxE "(2|local) $2 dev $1 table 255 proto 2 scope 254 src $2 *|$4 dev $1 table 140( proto [0-9]+)?( scope 253)? src $2( linkdown)? *" | grep -F -e "$OVER" -e " src $2 ")
+[ -z "$MORE" ] || stop "other routes would go with the leg's address. Delete or move them first: $(echo $MORE)"
+rm -f "$F" || stop "$F could not be removed, and the next network reload would bring the leg back"
+# from here on nothing stops half way: what fails is named
+LEFT=
+try() { "$@" || LEFT="$LEFT
+  $*"; }
+try iptables -w -t nat -D POSTROUTING $SNAT
+# every copy: a file from before the command may have added one at each reload
+while [ -z "$LEFT" ]; do
+  NAT=$(iptables -w -t nat -S POSTROUTING) || { LEFT="
+  iptables -w -t nat -D POSTROUTING $SNAT # again and again, until it says that there is no such rule"; break; }
+  echo "$NAT" | grep -qxF -e "-A POSTROUTING $SNAT" || break
+  try iptables -w -t nat -D POSTROUTING $SNAT
+done
+try ip rule del pref 1400 from "$3" to "$4" lookup 140
+try ip rule del pref 1401 from "$2" to "$4" lookup 140
+# the address and the route went with the bridge, if it is gone
+if [ -d "/sys/class/net/$1" ]; then try ip route del "$4" dev "$1" src "$2" table 140; try ip addr del "$2/32" dev "$1"; fi
+[ -z "$LEFT" ] || { echo "NOT COMPLETE: the file is removed, but these commands failed. Run each again, unless what it removes is gone already (ip rule, ip route show table 140, ip addr, iptables -t nat -S):$LEFT"; exit 1; }
+NODE_LEG
+)"
 ```
-
-```sh
-# verify, now and after every SDN Apply and reboot
-ip -br addr show plat140; ip rule | grep -c 'lookup 140'      # the address; exactly 2 rules
-iptables -t nat -S POSTROUTING | grep -c -- '--to-source 192.0.2.2'    # exactly 1
-```
-
-```sh
-# undo: delete the file, then the undo block of the runtime commands above
-rm /etc/network/interfaces.d/pc-tenant-leg
-```
-
-What is not known about this form, and what would settle it (a lab, on a throwaway VLAN vnet, never
-on the bridge that carries a running platform):
-
-- Whether ifupdown2 accepts a second `iface` stanza for an interface that Proxmox's SDN defines in
-  `/etc/network/interfaces.d/sdn`, and merges the two. If it does not, the same five `post-up`
-  lines go on an interface of your own (a `dummy` interface with `auto` and `iface … inet manual`,
-  as the installer's `/etc/network/interfaces.d/proxcloud-sandbox-snat` does); that form does not
-  fix the order at boot (the bridge must exist before the lines run).
-- Whether a reload (`ifreload -a`, which every SDN Apply runs) removes an address it does not find
-  in the configuration before `post-up` puts it back, which would cut tenant connections for a
-  moment at each Apply.
-- That no rule is doubled: run `pvesh set /cluster/sdn` twice and repeat the verify lines. Proxmox's
-  own SDN rules are doubled at every Apply on a lab node (seen there), which is why each line above
-  tests before it adds.
-- The order at boot, and `rp_filter` in strict mode (rule 1401 is there for it; the production
-  value was not read).
-
-Until those are settled the runtime commands, run again after each reboot and checked after each
-SDN Apply, are the form that was seen to work on the one production site.
 
 For every other site (several nodes, tenants and platform machines on the same nodes) the layout
-without a node in the path is the VLAN tenant zone with your own router (the row above). Not
-decided and not tested: a connection-tracking zone for the platform bridge instead of the leg.
+without a node in the path is the VLAN tenant zone with your own router (the row above).
 
 ### The platform network: bridge, VLAN tag or routed
 
@@ -603,8 +892,8 @@ does not apply, and the platform sees the tenant's real address.
   refuses mode `routed` unless the seed, the control plane and every node group are on one node
   (`400 invalid_installation`), and it stays refused when you later add a node to a group: a
   platform installed in this mode stays on its node. A site that wants the platform on several
-  nodes uses mode `bridge` (for tenants there: the VLAN tenant zone with your own router, or a leg
-  per node).
+  nodes uses mode `bridge` (for tenants there: the VLAN tenant zone with your own router, or the
+  node leg command on each node).
 - **Remove** deletes the subnet and the vnet after the seed, and the zone when no other vnet is in
   it, and applies SDN. It finds the vnet by its alias, not by the settings, so the vnet of a draft
   whose install failed and whose settings were then renamed or switched to mode `bridge` goes too.
@@ -1852,7 +2141,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `network` | The platform network overlaps a tenant, sandbox or public network, a seed API source is a tenant network, the load balancer range is inside a blocked or management network, or a node did not report its networks | Correct the network in step 1 |
 | `isolation` | The seed, the API address or part of the node range is in no blocked or management network, or the cluster firewall's isolation rules are not the ones a sync writes | Press **Save settings** in step 1: the save adds the CIDRs the message names to the provider's blocked networks. By hand: add them to **Networks tenants must not reach** on the provider's page (`blockedCidrs`). The message lists the smallest ranges that are missing; one network that covers them does the same (`10.90.0.0/26` for a seed on `.5`, an API address on `.10` and nodes on `.20` to `.60`), as long as the load balancer range stays outside it. Then **Run a provider sync, then check again**: with the installation saved (step 1), the sync writes the provider's rules whether or not it has a project. Check that the datacenter firewall is on. Five messages name a cause no sync of a provider without a project repairs: `cidrPool … overlaps the management network …` (choose another `cidrPool`), `rules … are for another pool`, `rules … drop … to …, which this provider's cidrPool, blockedCidrs and sandboxCidrs do not`, `rules … have an ACCEPT …` or `have no ACCEPT …` and `rules … are not this provider's set …, and a project's rules for cidrPool … are in place` (another portal or provider shares the rules: give this provider its own `poolPrefix`; the provider's own older rules: delete them under Datacenter > Firewall and sync). ([More](#the-isolation-check-and-the-provider-sync)) |
 | `tenant-network` | Never. It reads the provider's default zone in Proxmox and **warns** when the zone has DHCP, when it does not exist yet and is configured as a `simple` zone without `"dhcp": false` (ProxCloud then creates it with DHCP), or when the zones could not be read: a tenant Kubernetes cluster create on a network of such a zone is refused with a `400` (not on a Kubernetes provider with shared workers, `cluster.shared`, which uses no tenant network). The row is `ok` for a zone without DHCP and absent when the provider names no zone | Nothing for the install or for databases. Before tenants create clusters: give the provider an EVPN or a VLAN zone as its default zone, or a `simple` zone without DHCP (Cloud providers, `config.network.zones` and `defaultZone`; [Prerequisites](#2-prerequisites)) |
-| `tenant-path` | Never, and absent when the provider names no zone. It reads the layout and **warns** when a node that translates tenant traffic (a `simple` default zone: the node of the tenant's VM; an EVPN default zone: its exit nodes) also hosts a platform machine and does not route the platform network itself, or when Proxmox could not be read: a tenant's TCP connection to the platform network is then dropped on that node, tenant Kubernetes workers never join and tenants cannot reach managed databases. It opens no connection: `ok` is not proof, and a leg added on a node by hand is not seen. It is `ok` for a platform network of mode `routed`. **Test the tenant path** below the rows opens the path on an installed platform. For a VLAN default zone that test is refused (`409 vlan_zone`), so the row names what to do instead: `curl -k -m 5 https://<a tenant cluster's API address>:6443/healthz` from a tenant's server | Nothing for the install. Before tenants create clusters or databases, choose a layout in [The path from tenants to the platform](#the-path-from-tenants-to-the-platform), including the [one-rule option](#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only) where it applies. |
+| `tenant-path` | Never, and absent when the provider names no zone. It reads the layout and **warns** when a node that translates tenant traffic (a `simple` default zone: the node of the tenant's VM; an EVPN default zone: its exit nodes) also hosts a platform machine and does not route the platform network itself, or when Proxmox could not be read: a tenant's TCP connection to the platform network is then dropped on that node, tenant Kubernetes workers never join and tenants cannot reach managed databases. It opens no connection: `ok` is not proof, and the warning stays after the node leg command was run or a SNAT rule was added. It names a node whose leg was added by hand and is lost at the next network reload. It is `ok` for a platform network of mode `routed`. **Test the tenant path** below the rows opens the path on an installed platform. For a VLAN default zone that test is refused (`409 vlan_zone`), so the row names what to do instead: `curl -k -m 5 https://<a tenant cluster's API address>:6443/healthz` from a tenant's server | Nothing for the install. Before tenants create clusters or databases, and at once when it names a leg added by hand: a layout of [The path from tenants to the platform](#the-path-from-tenants-to-the-platform): the node leg command of step 3, the [one-rule option](#an-existing-vlan-site-with-a-directly-connected-platform-bridge-snat-only) where it applies, or a routed network on a new site |
 | `csi-vmid` | Never. It **warns** when a guest of the cluster has VM id 9999, the id proxmox-csi names its volumes after, or when that could not be read | Nothing for the install. Never destroy VM 9999 with "Destroy unreferenced disks owned by guest" ([VM id 9999 and the CSI volumes](#vm-id-9999-and-the-csi-volumes)) |
 | `sandbox` | Present while the settings ask for sandboxes. The portal token lacks, on `/pool/proxcloud-sbx`, `Pool.Allocate` or a privilege of `ProxCloudCAPI` (it holds them through its platform role on `/pool`), or with `separate` the mint role on the platform's boot or ISO store, `/nodes` or the platform network's zone or vnet; the provider's `poolPrefix` is the start of the pool's name; or the pool holds a VM without this installation's tag. The datacenter firewall is off (Proxmox then enforces no VM firewall, so no sandbox machine is ever opened to sandboxes); a LoadBalancer Service of the platform cluster other than `sandbox-system/sandbox-proxy` holds `proxyAddress`. A warning when the ACL row of a built `shared` group is gone. A sandbox pool or sandbox network of another owner on the provider fails the `network` row, and the `capacity` row warns for small `kamaji` machines while a `separate` cluster is not built (its control plane takes about 0.6 GiB there) | Run the managed-services script again as root on a node (it names no sandbox pool: it restores the rows of the portal token that these rights come from); move the foreign VM to another pool; an apply writes a lost row again; switch the datacenter firewall on (Datacenter, Firewall, Options), after reading what else it puts in force; choose a free address |
 | `functions-portal` | Present while `spec.sandbox.functions` is enabled. The certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as `sandbox-proxy` would verify it: a compose portal in TLS mode `internal` fails here until it serves the certificate of its site CA and `portalCA` is that CA. A **warning** when the API got no certificate from there | Give the portal a certificate that names the host (compose TLS mode `acme-http` or `acme-dns-cloudflare`, or `internal` with its site CA `portal-ca.crt`), and set `portalCA` to the certificate that signed it when no public authority did ([The portal's certificate](#functions-on-the-sandbox-machines)) |
@@ -5092,8 +5381,9 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   a BOM that names cluster chart 0.1.14 or newer, as this build's does, and the network is fixed after the
   first install: a platform installed without a tag never gets one
   ([the three forms](#the-platform-network-bridge-vlan-tag-or-routed)).
-- **No automated node leg** for an existing VLAN site: the commands are in
-  [The path from tenants to the platform](#the-path-from-tenants-to-the-platform), by hand.
+- **The node leg of an existing VLAN site is one root command per node**, which ProxCloud makes and you
+  run: [The path from tenants to the platform](#the-path-from-tenants-to-the-platform). Not covered: a
+  platform network on a plain Linux bridge or with a VLAN tag.
 - **Control plane machines on one node only.** The count is 1 or 3, and all three are on one
   Proxmox node and one store. Machines on several nodes (`controlPlane.nodes`) are refused, and so is
   going from 3 back to 1 once a run has built three. Three need cluster chart 0.1.14 or newer, which this
@@ -5314,16 +5604,17 @@ platform gateway is on a router, so the warning was the layout's, not a seen dro
 lab: the two other `ok` cases (the node routes the platform network; the platform's machines are
 on other nodes), an EVPN zone, the warning for a Proxmox that could not be read, and the row
 against a path that is in fact closed. The mechanism is stated from
-source and fits what the production site showed, the node leg was run by hand on that one site at
-runtime only, and the layout with a platform network routed by the node was run nowhere.
+source and fits what the production site showed; the node leg command was run against Proxmox's
+ifupdown2 in containers and a test VM, not on a Proxmox node; and the layout with a platform network
+routed by the node was run nowhere.
 
 The network modes are not verified on a lab either
 ([The platform network: bridge, VLAN tag or routed](#the-platform-network-bridge-vlan-tag-or-routed)):
 mode `routed` (the zone, vnet and subnet the run makes, the install through its SNAT, forwarding
 from a tenant vnet, Remove), the VLAN tag (the seed's NIC, the machines' NICs with chart 0.1.14,
 the privilege on the tag's path, a bridge that is not VLAN-aware), the rows `bridge` and
-`privileges:capi` against a real cluster, **Test the tenant path** (every step of it), and the
-persistent form of the node leg.
+`privileges:capi` against a real cluster, **Test the tenant path** (every step of it), and the node leg
+command over a real SDN Apply and a real reboot.
 
 The k3s upgrade of the seed is not verified on a lab either ([The seed's k3s](#the-seeds-k3s)):
 no released BOM names a newer k3s, so it has run against a fake seed only. Open, and listed as

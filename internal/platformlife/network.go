@@ -11,6 +11,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,7 +23,31 @@ import (
 const CodePlatformNetwork = "platform_network_refused"
 
 // networkAlias marks the vnet of a routed platform network as the installation's own.
-func networkAlias(id string) string { return "proxcloud-platform:" + id }
+func networkAlias(id string) string { return pve.PlatformAlias + id }
+
+// applyNetwork runs stage, which stages SDN changes, and applies them, under the site's SDN apply lock. It waits (and
+// stages nothing) while another change holds the lock or an apply would do harm (pve.BeforeApply); then says what is
+// done once it can.
+func (x *acq) applyNetwork(ctx context.Context, then string, stage func() error) error {
+	ps := &pve.Service{C: x.portal, ApplyGuardOff: x.es.PVENetworkConfig().ApplyGuardOff, LegBridges: x.r.State.LegBridges}
+	busy, err := x.r.sdnLocked(ctx, func() error {
+		if err := ps.BeforeApply(ctx); err != nil {
+			return err
+		}
+		if err := stage(); err != nil {
+			return err
+		}
+		return ps.ApplyAndWait(ctx)
+	})
+	if busy {
+		return waiting(CodePlatformNetwork, "Another network change is being applied on this site; the platform network is %s after it.", then)
+	}
+	var refused *pve.ApplyRefused
+	if errors.As(err, &refused) {
+		return waiting(CodePlatformNetwork, "The platform network is %s when this is repaired: %s.", then, refused.Reason)
+	}
+	return classify(CodePlatformNetwork, err)
+}
 
 // sdnLocked runs fn under the site's SDN apply lock (Runner.SDNLock; none in tests). busy: another change holds it.
 func (r *Runner) sdnLocked(ctx context.Context, fn func() error) (busy bool, err error) {
@@ -119,7 +144,7 @@ func (x *acq) ensureNetwork(ctx context.Context) error {
 	if err := x.check(ctx); err != nil {
 		return err
 	}
-	busy, err := x.r.sdnLocked(ctx, func() error {
+	return x.applyNetwork(ctx, "made", func() error {
 		if zi < 0 {
 			if err := c.CreateSDNZone(ctx, RoutedZone, "simple", map[string]string{"ipam": "pve", "nodes": x.in.Spec.Seed.Node}); err != nil {
 				return fmt.Errorf("zone %s: %w", RoutedZone, err)
@@ -135,15 +160,8 @@ func (x *acq) ensureNetwork(ctx context.Context) error {
 				return fmt.Errorf("subnet %s: %w", n.Prefix, err)
 			}
 		}
-		return (&pve.Service{C: c}).ApplyAndWait(ctx)
+		return nil
 	})
-	if busy {
-		return waiting(CodePlatformNetwork, "Another network change is being applied on this site; the platform network is made after it.")
-	}
-	if err != nil {
-		return classify(CodePlatformNetwork, err)
-	}
-	return nil
 }
 
 // removeNetwork deletes every vnet that carries this installation's alias, with its subnets, and the zone pcplat when
@@ -179,7 +197,7 @@ func (x *acq) removeNetwork(ctx context.Context) (*StageItem, error) {
 	// The zone goes when it is the one ProxCloud made and no vnet but this installation's is in it.
 	dropZone := !slices.ContainsFunc(vnets, func(v pve.SDNVnet) bool { return v.Zone == RoutedZone && !slices.Contains(mine, v.Vnet) }) &&
 		slices.ContainsFunc(vnets, func(v pve.SDNVnet) bool { return v.Zone == RoutedZone && slices.Contains(mine, v.Vnet) })
-	busy, err := x.r.sdnLocked(ctx, func() error {
+	if err := x.applyNetwork(ctx, "removed", func() error {
 		for _, vnet := range mine {
 			subs, err := c.ListSDNSubnets(ctx, vnet)
 			if err != nil {
@@ -195,17 +213,11 @@ func (x *acq) removeNetwork(ctx context.Context) (*StageItem, error) {
 			}
 		}
 		if dropZone {
-			if err := c.DeleteSDNZone(ctx, RoutedZone); err != nil {
-				return err
-			}
+			return c.DeleteSDNZone(ctx, RoutedZone)
 		}
-		return (&pve.Service{C: c}).ApplyAndWait(ctx)
-	})
-	if busy {
-		return nil, waiting(CodePlatformNetwork, "Another network change is being applied on this site; the platform network is removed after it.")
-	}
-	if err != nil {
-		return nil, classify(CodePlatformNetwork, err)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return item("gone", fmt.Sprintf("The vnet %s and its subnets were deleted, and SDN was applied.", strings.Join(mine, ", "))), nil
 }

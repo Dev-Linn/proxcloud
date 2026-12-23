@@ -22,6 +22,7 @@ func TestPreflightTenantPath(t *testing.T) {
 		platSDN  = `[{"vnet":"plat140","zone":"platz"}]`
 		platZone = `{"zone":"platz","type":"simple"}`
 		subnets  = "/cluster/sdn/vnets/plat140/subnets"
+		content  = "/nodes/pve1/sdn/zones/lan/content"
 	)
 	simpleSite := Site{DefaultZone: "pcm0", DefaultZoneKind: "simple"}
 	evpnSite := Site{DefaultZone: "ev", DefaultZoneKind: "evpn"}
@@ -38,7 +39,16 @@ func TestPreflightTenantPath(t *testing.T) {
 		// Production, 2026-11-18: one node, a simple tenant zone, the platform network a VLAN behind the site's router.
 		{name: "simple zone, VLAN platform vnet on the same node", site: simpleSite,
 			zones: "[" + simple + "," + lan + "]", vnets: platVlan, bridge: "plat140", status: CheckWarn,
-			wants: "from pve1. The provider's default zone pcm0 is a simple zone|a vnet of the VLAN zone lan|never join|managed databases|one the node routes|a leg on the platform bridge|" + tenantPathGuide},
+			wants: "from pve1. The provider's default zone pcm0 is a simple zone|a vnet of the VLAN zone lan|never join|managed databases|one the node routes|needs one SNAT rule only|run the node leg command (Managed services, step 3)|cannot see whether the rule or the command is in place|" + tenantPathGuide,
+			extra: map[string]string{content: `[{"vnet":"plat140","status":"available"},{"vnet":"plat1401","status":"error","statusmsg":"error plat1401"}]`}},
+		// A leg added by hand reads as an error of the vnet: gone at the next reload (#1167).
+		{name: "simple zone, VLAN platform vnet with a hand-made leg", site: simpleSite,
+			zones: "[" + simple + "," + lan + "]", vnets: platVlan, bridge: "plat140", status: CheckWarn,
+			extra: map[string]string{content: `[{"vnet":"plat140","status":"error","statusmsg":"missing vx,error plat140"}]`},
+			wants: "Node pve1 has a leg on the platform bridge plat140 that was added by hand|next network reload there removes it|Run the node leg command|router advertisement|network changes are paused"},
+		{name: "simple zone, VLAN platform vnet, its state unread", site: simpleSite,
+			zones: "[" + simple + "," + lan + "]", vnets: platVlan, bridge: "plat140", status: CheckWarn,
+			extra: map[string]string{content: "!"}, wants: "run the node leg command|added by hand could not be read"},
 		{name: "simple zone, platform vnet routed by the node", site: simpleSite,
 			zones: "[" + simple + "," + platZone + "]", vnets: platSDN, bridge: "plat140", status: CheckOK,
 			extra: map[string]string{subnets: `[{"subnet":"platz-10.200.200.0-24","cidr":"10.200.200.0/24","gateway":"10.200.200.1","snat":1}]`},
@@ -113,6 +123,10 @@ func TestPreflightTenantPath(t *testing.T) {
 				t.Errorf("%s: a row without a zone: %+v", tc.name, c)
 			}
 			continue
+		}
+		// The command is for a vnet of a VLAN zone only: no other layout is sent to it.
+		if tc.vnets != platVlan && strings.Contains(c.Message, "leg command") {
+			t.Errorf("%s: the row recommends the node leg command: %s", tc.name, c.Message)
 		}
 		if c.Status != tc.status {
 			t.Errorf("%s: status %q, want %q: %s", tc.name, c.Status, tc.status, c.Message)

@@ -8,8 +8,9 @@ import (
 
 // SDN objects are cluster-global and staged: zone/vnet/subnet CRUD writes a PENDING
 // change; PUT /cluster/sdn commits + reloads the network on every node (one UPID).
-// ⚠ Apply is global and NOT serialized by PVE — the platform serializes it with a
-// pgdoc lock (key "sdn-apply"); see the network service in Phase 4.
+// ⚠ Apply is global. PVE locks the commit of the SDN config, not the reloads on the
+// nodes: of two at once on a node the second fails. The platform serializes its own
+// applies with a pgdoc lock (key "sdn-apply").
 
 // SDNZone is one row of GET /cluster/sdn/zones.
 type SDNZone struct {
@@ -196,37 +197,14 @@ func (c *Client) DeleteSDNSubnet(ctx context.Context, vnet, subnetID string) err
 }
 
 // ApplySDN commits all pending SDN changes cluster-wide (PUT /cluster/sdn → UPID).
-// The task fans out a reload to every node; WaitTask covers the whole rollout.
+// The task reloads the network of every node. It ends OK also when a node's reload
+// failed: that is a warning in its log. Call Service.ApplyAndWait, never this alone.
 func (c *Client) ApplySDN(ctx context.Context) (UPID, error) {
 	var upid UPID
 	if err := c.put(ctx, "/cluster/sdn", nil, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
-}
-
-// HasPendingSDN reports whether any zone/vnet still carries uncommitted state —
-// the reconciler uses it to detect a crashed apply.
-func (c *Client) HasPendingSDN(ctx context.Context) (bool, error) {
-	zones, err := c.ListSDNZones(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, z := range zones {
-		if z.State != "" || z.Pending != nil {
-			return true, nil
-		}
-	}
-	vnets, err := c.ListSDNVnets(ctx)
-	if err != nil {
-		return false, err
-	}
-	for _, v := range vnets {
-		if v.State != "" {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // ParseNodeList splits PVE's comma/semicolon node-list syntax.

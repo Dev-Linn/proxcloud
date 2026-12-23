@@ -893,6 +893,10 @@ test("the network is an existing bridge, with an optional VLAN tag, or a vnet th
   const [created] = await calls(page, "POST", "/admin/platform/installations")
   expect(created.body.spec.network).toEqual({ mode: "routed", bridge: "pcplat0", prefix: "10.90.0.0/24", gateway: "10.90.0.1", dns: ["10.90.0.1"] })
   await expect(page.getByRole("radio", { name: /Routed by the node/ })).toBeChecked()
+  // The node holds the gateway itself: no leg, so no command for one. Nor for a tag, which the command does not cover.
+  const leg = page.getByRole("region", { name: "Node leg command" })
+  await expect(page.getByRole("button", { name: "Check", exact: true })).toBeVisible()
+  await expect(leg).toHaveCount(0)
 
   // Back to a bridge with a tag, in the saved draft.
   await page.getByRole("radio", { name: /An existing bridge/ }).check()
@@ -903,6 +907,7 @@ test("the network is an existing bridge, with an optional VLAN tag, or a vnet th
   await expect.poll(async () => (await calls(page, "PUT", /\/installations\/pi-/)).length).toBe(1)
   const [saved] = await calls(page, "PUT", /\/installations\/pi-/)
   expect(saved.body.spec.network).toEqual({ bridge: "vmbr1", vlan: 140, prefix: "10.90.0.0/24", gateway: "10.90.0.1", dns: ["10.90.0.1"] })
+  await expect(leg).toHaveCount(0)
 })
 
 test("the tenant path is tested on demand, on an installed platform only", async ({ page }) => {
@@ -928,6 +933,32 @@ test("the tenant path is tested on demand, on an installed platform only", async
   expect(started.body).toEqual({ node: "pve1" })
   await expectAccessible(page)
   await shot(page, "tenant-path-test")
+})
+
+test("the node leg command is made for this installation and the typed address", async ({ page }) => {
+  await open(page, "ready")
+  await recordCalls(page)
+  const leg = page.getByRole("region", { name: "Node leg command" })
+  await expect(leg).toContainText("with the address left empty: it keeps the address the node has")
+  const asked = async () => new URL((await calls(page, "GET", "/admin/setup/proxmox-script")).filter((c) => /[?&]leg=/.test(c.path)).at(-1)!.path, "http://x").searchParams.get("leg")
+
+  await leg.getByRole("button", { name: "Show the command" }).click()
+  await expect(leg).toContainText("PC_ASKED=''")
+  expect(await asked()).toBe("")
+
+  // Another address takes the shown command away: it was made for the one before.
+  await leg.getByLabel("Address of the node (optional)").fill("10.90.0.3 ")
+  await expect(leg).not.toContainText("PC_ASKED=")
+  await leg.getByRole("button", { name: "Show the command" }).click()
+  await expect(leg).toContainText("PC_ASKED='10.90.0.3'")
+  expect(await asked()).toBe("10.90.0.3")
+  await expectAccessible(page)
+  await shot(page, "node-leg-command")
+
+  await leg.getByLabel("Address of the node (optional)").fill("nonsense")
+  await leg.getByRole("button", { name: "Show the command" }).click()
+  await expect(leg.getByRole("alert")).toContainText("is not a host address")
+  await expect(leg).not.toContainText("PC_ASKED=")
 })
 
 // The addresses and stores every preset test types in; a preset fills the nodes, counts and sizes.

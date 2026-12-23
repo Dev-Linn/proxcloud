@@ -2015,6 +2015,11 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	if errors.As(err, &nf) {
 		return httpx.NotFound(nf.Msg)
 	}
+	// Its reason names nodes and bridges: the operator reads it on the provider's page (syncjob.checkNetworkChanges).
+	var paused *pve.ApplyRefused
+	if errors.As(err, &paused) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "Network changes are paused on this site until its operator finishes a repair. Try again after that.")
+	}
 	if pve.IsNodeUnreachable(err) {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The host of this server does not answer. Try again when it is back")
 	}

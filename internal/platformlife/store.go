@@ -12,7 +12,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -168,6 +170,16 @@ func (s *Store) List(ctx context.Context) ([]Installation, error) {
 	out := []Installation{}
 	err := s.installations().Find(ctx, pgdoc.M{}, &out, pgdoc.Sort(pgdoc.AscK("createdAt", pgdoc.KTime)))
 	return out, err
+}
+
+// LegBridges is pve.Service.LegBridges over every installation, whichever provider it is on: an SDN apply reloads the
+// whole cluster, and two providers can be the same cluster.
+func (s *Store) LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error) {
+	all, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return legBridges(ctx, c, all, externalservice.NewRepo(s.DB).FindByID)
 }
 
 // Update replaces an installation with what change makes of it, under the lock a run start takes

@@ -852,6 +852,47 @@ function TenantPathTest({ installation, canManage }: { installation: Installatio
   )
 }
 
+// The node leg command (docs/managed-services.md, "The path from tenants to the platform"): a root command per node, made
+// by the API for this installation, which refuses it where no node needs a leg. Made when asked for, since most sites
+// need none.
+function NodeLeg({ installation }: { installation: Installation }) {
+  const [leg, setLeg] = useState("")
+  const script = useMutation({
+    mutationFn: () => fetchText(`/admin/setup/proxmox-script?${new URLSearchParams({ installation: installation.id, leg: leg.trim() })}`),
+  })
+  return (
+    <section aria-label="Node leg command" className="grid gap-2 border p-3 text-sm">
+      <h3 className="font-semibold">Node leg command</h3>
+      <p className="text-muted-foreground">
+        For a platform network on a VLAN behind your router: it gives a node an address of its own on the platform bridge, its leg, so that tenant
+        clusters and databases reach the platform, and it keeps that leg over network reloads and reboots. Run it on every node that translates tenant
+        traffic and can host a platform machine or a managed database, each with its own free address. For an EVPN zone: on every exit node.
+        A node that has a connected address on the platform bridge already gets no leg. If a route lookup shows that tenant traffic leaves on that bridge directly, it needs one source NAT rule only (<code>docs/managed-services.md</code>, &quot;SNAT only&quot;).
+      </p>
+      <p className="text-muted-foreground">
+        Did you add a leg by hand (<code>ip addr add</code>), or write the file <code>/etc/network/interfaces.d/pc-tenant-leg</code>? Run it too, with
+        the address left empty: it keeps the address the node has. The next network change in Proxmox removes a leg added by hand.
+      </p>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); script.mutate() }}>
+        <div className="grid gap-1.5">
+          <Label htmlFor="node-leg">Address of the node (optional)</Label>
+          {/* A command made for another address must not stay on the page beside this one. */}
+          <Input id="node-leg" className="font-mono" autoComplete="off" value={leg} onChange={(e) => { setLeg(e.target.value); script.reset() }}
+            placeholder="empty: keep the leg it has" aria-describedby="node-leg-hint" />
+        </div>
+        <Button type="submit" variant="outline" disabled={script.isPending}>{script.isPending ? "Making…" : "Show the command"}</Button>
+      </form>
+      <p id="node-leg-hint" className="text-xs text-muted-foreground">
+        A free address of <span className="font-mono">{installation.spec.network.prefix}</span>, outside the node range and the load balancer range.
+        For a new leg, first add it (as a /32) to the allowed networks of the databases that tenants use: the platform then sees it as the source of all
+        tenant traffic through this node, also from subnets with SNAT off. Every tenant of the site passes that filter; password and TLS separate them.
+      </p>
+      <ErrorNote title="There is no node leg command" error={script.error} />
+      {script.data ? <CopyBlock text={script.data} label="node leg command" /> : null}
+    </section>
+  )
+}
+
 export function CheckStep({ installation, canManage, dirty }: { installation: Installation; canManage: boolean; dirty: boolean }) {
   const check = useMutation({
     mutationFn: () => apiFetch<{ ok: boolean; checks: Check[] }>(`${base(installation.id)}/preflight`, { method: "POST", body: {} }),
@@ -878,6 +919,7 @@ export function CheckStep({ installation, canManage, dirty }: { installation: In
         </p>
       ) : null}
       <CheckRows checks={check.data?.checks} />
+      {installation.spec.network.mode === "routed" || installation.spec.network.vlan ? null : <NodeLeg installation={installation} />}
       {installation.status.bom ? <TenantPathTest installation={installation} canManage={canManage} /> : null}
       {failed.length ? (
         <div className="grid gap-2">

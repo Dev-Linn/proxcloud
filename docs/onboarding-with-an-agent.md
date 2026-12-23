@@ -424,7 +424,10 @@ the end. **The agent**, through MCP:
 On a one-node site whose platform network is a VLAN behind the router, check
 [the path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform) first.
 If the node already has a connected address on the platform bridge and the forwarded route lookup confirms
-direct egress, **you** add only the SNAT rule as root. Otherwise, run the full dedicated-leg recipe.
+direct egress, **you** add only the SNAT rule as root. Otherwise the node needs a leg on that bridge: the agent reads
+the node leg command, `GET $API/admin/setup/proxmox-script?installation=<inst>&leg=<a free platform address>`, to a
+file, and **you** run it as root on the node. A leg added by hand with `ip addr add` is lost at the next network
+change, so at a customer's next new network.
 
 Then from the workstation:
 

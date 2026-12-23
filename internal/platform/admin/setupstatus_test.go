@@ -194,6 +194,10 @@ func TestSetupStatus(t *testing.T) {
 			map[string]string{stepStorage: stateAttention}, map[string]string{"storage/importStore": stateAttention}},
 		{"live: the storages could not be read", withLive(ready(), &setupLive{Images: 1, ImportErr: "the cluster's storage could not be read"}),
 			map[string]string{stepStorage: stateUnknown}, map[string]string{"storage/importStore": stateUnknown}},
+		{"network changes are paused", ready(setupPinned, map[string]any{"networkChanges": map[string]any{"ok": false, "reason": "a leg", "at": "2026-12-22T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateAttention}, map[string]string{"network/networkChanges": stateAttention}},
+		{"network changes go through", ready(setupPinned, map[string]any{"networkChanges": map[string]any{"ok": true, "at": "2026-12-22T10:00:00Z"}}),
+			map[string]string{stepNetwork: stateDone}, map[string]string{"network/networkChanges": ""}},
 		// No seed choice is a warning in network and holds nothing back.
 		{"no seed choice warns and blocks nothing", withLive(ready(map[string]any{"metadata": map[string]any{"vendorData": "#cloud-config\n"}}), liveOK()),
 			map[string]string{stepNetwork: stateAttention, stepGoLive: stateTodo}, map[string]string{"network/seeds": stateAttention}},

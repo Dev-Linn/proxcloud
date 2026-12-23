@@ -34,7 +34,9 @@ package externalservice
 //	                          "exclude": ["203.0.113.53"]}],     // optional
 //	      "cidrPool": "10.100.0.0/16",         // REQUIRED: every tenant CIDR lives inside it, never overlapping
 //	      "isolation": "shared",               // "shared" (default zone + vnet DROP rules) | "evpn-per-project"
-//	      "evpnController": "proxcloud"        // evpn-per-project: the controller every project zone uses
+//	      "evpnController": "proxcloud",       // evpn-per-project: the controller every project zone uses
+//	      "applyGuard": "on"                   // "off": apply SDN also where it removes a leg added to a node by
+//	                                           // hand or activates an edit nobody applied (pve/applyguard.go)
 //	    },
 //	    "sandbox": {                           // the platform's sandbox workers, fenced by the sync (PVESandbox)
 //	      "pool": "proxcloud-sandbox", "nodes": ["192.0.2.10-192.0.2.29"], "loadBalancers": ["192.0.2.200-192.0.2.209"],
@@ -58,6 +60,9 @@ package externalservice
 //	      "ok": false, "reason": "the datacenter firewall is switched off ...", "at": "2026-11-30T10:00:00Z",
 //	      "warning": "rule 2 of the security group ... names the IP set ..., which the cluster does not hold ..."
 //	    },                                     // absent = no sync has read the site yet
+//	    "networkChanges": {                    // written by the services sync too: whether an SDN apply is refused now
+//	      "ok": false, "reason": "Proxmox reports \"error plat140\" on node pve1 ...", "at": "2026-12-22T10:00:00Z"
+//	    },
 //	    "storageClasses": {                    // per storage: admin override + installer fio suggestion
 //	      "nas-capacity": {"class": "capacity", "suggestedClass": "standard"}
 //	    },
@@ -298,6 +303,9 @@ type PVENetwork struct {
 	// from DefaultZone, controller EVPNController).
 	Isolation      string
 	EVPNController string
+	// ApplyGuardOff is config.network.applyGuard "off": network changes are applied also where that removes a node's
+	// hand-made leg or activates an edit that nobody applied (pve.Service.BeforeApply).
+	ApplyGuardOff bool
 }
 
 // PVEMetadata is config.metadata: how servers get their NoCloud seed (pve/seed.go).
@@ -355,6 +363,7 @@ func (e *ExternalService) PVENetworkConfig() PVENetwork {
 		Zones:          map[string]pve.ZoneConfig{},
 		Isolation:      pve.IsolationShared,
 		EVPNController: str(n["evpnController"]),
+		ApplyGuardOff:  str(n["applyGuard"]) == "off",
 	}
 	if str(n["isolation"]) == pve.IsolationEVPN {
 		out.Isolation = pve.IsolationEVPN
@@ -450,6 +459,9 @@ func pveNetworkProblems(raw any) (out []string) {
 		if _, isStr := m[k].(string); m[k] != nil && !isStr {
 			add("config.network.%s must be a string", k)
 		}
+	}
+	if g := m["applyGuard"]; g != nil && g != "on" && g != "off" {
+		add("config.network.applyGuard must be on or off, not %v", g)
 	}
 	if pool := str(m["cidrPool"]); pool != "" {
 		if _, err := ParseCIDRPool(pool); err != nil {
@@ -959,6 +971,28 @@ func (e *ExternalService) PVEFirewallEnforced() (state PVEFirewallEnforced, know
 // SetPVEFirewallEnforced stores config.firewallEnforced (a partial update, as DetectPVECapabilities).
 func (s *Service) SetPVEFirewallEnforced(ctx context.Context, id string, state PVEFirewallEnforced) error {
 	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.firewallEnforced": state}, nil)
+	return err
+}
+
+// PVENetworkChanges is config.networkChanges: whether the services sync last found that a network change would be
+// refused (pve.Service.BeforeApply). OK false: tenants' network changes answer 409, and Reason says why and what to run
+// (operator text, it names nodes). The sync is its only writer.
+type PVENetworkChanges struct {
+	OK     bool      `json:"ok"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// PVENetworkChanges reads config.networkChanges; known is false while no sync has read the site yet.
+func (e *ExternalService) PVENetworkChanges() (state PVENetworkChanges, known bool) {
+	b, err := json.Marshal(e.Config["networkChanges"])
+	known = err == nil && json.Unmarshal(b, &state) == nil && !state.At.IsZero()
+	return state, known
+}
+
+// SetPVENetworkChanges stores config.networkChanges (a partial update, as DetectPVECapabilities).
+func (s *Service) SetPVENetworkChanges(ctx context.Context, id string, state PVENetworkChanges) error {
+	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.networkChanges": state}, nil)
 	return err
 }
 

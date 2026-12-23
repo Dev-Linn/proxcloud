@@ -28,7 +28,7 @@ it on the way:
 | SNAT on, EVPN zone (the default zone kind) | the address of the zone's exit node, whatever node the VM runs on (not measured; it follows from where EVPN does its SNAT) | only exit node addresses. The tenant subnet never matches |
 | SNAT off, or a VLAN zone, and the site routes the tenant subnet to the pool without NAT | the VM's address | the tenant's subnet, or single addresses of it |
 | a site router that itself NATs tenants | that router's address | only that address, shared by every tenant behind it |
-| the node translates tenant traffic on the [platform bridge](managed-services.md#the-path-from-tenants-to-the-platform) | the node's translated platform-bridge address | the translated address (a `/32`), for example `192.0.2.2/32`. Ask the operator for each address your traffic can use |
+| any kind, SNAT on or off, and the node translates tenant traffic on the [platform bridge](managed-services.md#the-path-from-tenants-to-the-platform) (a node leg, or the one SNAT rule) | the platform-bridge address of the node that the traffic passes (not measured with SNAT off) | only these addresses (a `/32` each), for example `192.0.2.2/32`, shared by every tenant. The tenant subnet never matches. Ask the operator for each address your traffic can use |
 
 With SNAT, allowing a node's address is not isolation: **every tenant behind the same NAT address
 arrives with it and passes the filter**. In a `simple` zone that is every tenant whose VM runs on
@@ -50,7 +50,8 @@ What a site must do, one of:
   provider's isolation rules still keep tenants away from each other and from the rest of the
   services network. In a VLAN zone the site's router does the routing, so it must keep tenants
   apart and away from the rest of the services network itself; ProxCloud's firewall rules do not
-  see that traffic (not run on a lab).
+  see that traffic (not run on a lab). It cannot be combined with a node that
+  translates on the platform bridge: all tenant traffic then has that address, also from subnets with SNAT off.
 - **Accept it.** Keep SNAT, give tenants the node addresses to allow, and treat `allowedCidrs` as
   a filter against the outside only: a database is then reachable, at the network level, by every
   tenant of the installation, and its password and TLS are the boundary.

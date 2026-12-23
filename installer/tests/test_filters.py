@@ -282,6 +282,34 @@ assert f.sandbox_registry_problem({"registry": {"address": "192.0.2.226"}}, "192
 assert "inside" in f.sandbox_registry_problem({"registry": {"address": "192.0.2.230"}}, "192.0.2.210-192.0.2.229", "vm")
 assert "IPv4" in f.sandbox_registry_problem({"registry": {"address": ""}}, "192.0.2.210-192.0.2.229", "vm")
 assert "bucket" in f.sandbox_registry_problem({"registry": {"address": "192.0.2.226"}}, "192.0.2.210-192.0.2.229", "none")
+# An SDN apply of the installer is refused for what the portal refuses one for (pve/applyguard_test.go).
+kinds = [{"zone": "overlay", "type": "evpn"}, {"zone": "lan", "type": "vlan"}]
+plat = {"vnet": "plat140", "zone": "lan", "tag": 140}
+assert f.leg_zone(kinds, [plat], "plat140", "overlay") == "lan"
+assert f.leg_zone(kinds, [plat], "plat140", "new") == "lan"  # no tenant network was made yet
+assert f.leg_zone(kinds, [plat], "plat140", "lan") == ""  # no node translates
+assert f.leg_zone(kinds, [plat, {"vnet": "v1", "zone": "overlay", "alias": "st:p1:web"}], "plat140", "lan") == "lan"
+assert f.leg_zone(kinds, [{**plat, "zone": "overlay"}], "plat140", "overlay") == f.leg_zone(kinds, [plat], "vmbr0", "overlay") == f.leg_zone(kinds, [plat], "", "overlay") == ""
+
+
+def sdn(zones=(), vnets=(), networks=None, content=None):
+    rows = {n: {"data": [{"vnet": "plat140", **row}]} for n, row in (content or {}).items()}
+    return f.sdn_apply_problem("plat140", list(zones), list(vnets), networks or {"pve1": {"data": [], "changes": None}, "pve2": {"data": []}}, rows)
+
+
+leg = {"status": "error", "statusmsg": "missing vx, error plat140"}
+assert sdn(kinds, [plat], content={"pve1": {"status": "available"}}) == ""
+assert "on node pve2:" in sdn(content={"pve1": {"status": "available"}, "pve2": leg}) and "node leg command" in sdn(content={"pve2": leg})
+assert sdn(content={"pve1": {"status": "error", "statusmsg": "error plat1401"}}) == ""
+assert "node pve1 has not loaded" in sdn(content={"pve1": {"status": "pending", "statusmsg": "local sdn network configuration is too old, please reload"}})
+assert sdn(content={"pve1": {"status": "pending", "statusmsg": "local sdn network configuration is not yet generated, please reload"}}) == ""
+edit = {"pve2": {"data": [], "changes": "--- /etc/network/interfaces"}}
+assert "node pve2 has a network edit" in sdn(networks=edit) and "apply it or revert it there" in sdn(networks=edit)
+assert "apply it only after the node leg command" in sdn(networks=edit, content={"pve1": leg})
+assert "(zone lan, vnet plat140)" in sdn([{"zone": "lan", "state": "changed"}], [{**plat, "state": "deleted"}])
+assert "(vnet v1)" in sdn(vnets=[{"vnet": "v1", "alias": "st:p1:web", "state": "changed"}])
+assert sdn([{"zone": "p1", "state": "deleted"}, {"zone": "x", "state": "new"}], [{"vnet": "v1", "alias": "st:p1:web", "state": "deleted"},
+           {"vnet": "pcplat0", "alias": "proxcloud-platform:pi-1", "state": "deleted"}, {"vnet": "pcsbx", "state": "new"}]) == ""
 # Stage 60's connection/trust payload matrix runs with the normal installer test target too.
 import unittest  # noqa: E402
 import test_registration  # noqa: E402

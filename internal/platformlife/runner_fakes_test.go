@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -122,6 +123,20 @@ type fakeState struct {
 	mu            sync.Mutex
 	run, in, sec  []byte
 	notFoundAfter bool
+	others        []Installation // of other providers
+	tenantZone    string         // the kind of every provider's default zone t0; "" = simple
+}
+
+func (f *fakeState) LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error) {
+	_, in, _ := f.snapshot()
+	return legBridges(ctx, c, append([]Installation{*in}, f.others...), func(context.Context, string) (*externalservice.ExternalService, error) {
+		return providerWithZone("t0", cmp.Or(f.tenantZone, "simple")), nil
+	})
+}
+
+// providerWithZone is a provider whose only and default tenant zone is of this kind.
+func providerWithZone(zone, kind string) *externalservice.ExternalService {
+	return &externalservice.ExternalService{Config: map[string]any{"network": map[string]any{"zones": map[string]any{zone: map[string]any{"kind": kind}}}}}
 }
 
 func (f *fakeState) put(run *Run, in *Installation, sec *Secrets) {
@@ -280,6 +295,9 @@ type fakePVE struct {
 	// sandbox comment), and the datacenter firewall's switch.
 	fwGroups, fwSets []string
 	dcOff            bool
+	// What the apply guard reads (pve.Service.BeforeApply): the node with a network edit nobody applied, and the vnet
+	// a leg was added to by hand on every node.
+	editedNode, legOn string
 }
 
 // sdn answers the /cluster/sdn routes and the node's network lists; false when path is not one.
@@ -302,6 +320,20 @@ func (f *fakePVE) sdn(r *http.Request, path string, data func(any)) bool {
 			ifaces = append(ifaces, map[string]any{"iface": "eno1", "type": "eth"})
 		}
 		data(ifaces)
+		return true
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/network"): // the other nodes
+		data([]any{})
+		return true
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/content") && strings.Contains(path, "/sdn/zones/"):
+		out := []map[string]any{}
+		for _, v := range f.vnets {
+			row := map[string]any{"vnet": v.Vnet, "status": "available"}
+			if v.Vnet == f.legOn {
+				row["status"], row["statusmsg"] = "error", "error "+v.Vnet
+			}
+			out = append(out, row)
+		}
+		data(out)
 		return true
 	case !strings.HasPrefix(path, "/cluster/sdn"):
 		return false
@@ -451,7 +483,11 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(1 << 20)
 	}
 	data := func(v any) {
-		b, _ := json.Marshal(map[string]any{"data": v})
+		whole := map[string]any{"data": v}
+		if f.editedNode != "" && path == "/nodes/"+f.editedNode+"/network" {
+			whole["changes"] = "--- /etc/network/interfaces\n+++ /etc/network/interfaces.new\n"
+		}
+		b, _ := json.Marshal(whole)
 		_, _ = w.Write(b)
 	}
 	vmid := func() (int, *fakeVM) {

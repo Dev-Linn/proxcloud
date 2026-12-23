@@ -319,8 +319,9 @@ The customer console (`https://app.cloud.example.org`):
 3. **Kubernetes.** On a one-node site whose tenant zone is `simple` and whose platform network is a VLAN behind the
    router, check [the path from tenants to the platform](managed-services.md#the-path-from-tenants-to-the-platform).
    If the node is already addressed on the platform bridge and forwarded tenant traffic routes directly out that
-   bridge, only the SNAT rule is needed. Our original site used the full dedicated-leg recipe; its runtime settings
-   are lost at a node reboot. Then: create a cluster, version
+   bridge, only the SNAT rule is needed. Otherwise run the **Node leg command** of Managed services, step 3, as root
+   on the node, with a free address of the platform network. (Our site added its leg by hand in v0.13; a leg made that
+   way is lost at the next network change, also a customer's.) Then: create a cluster, version
    1.36.6, one worker of 2 vCPU and 2 GiB. Ready **about 2 min 40 s** after Create. Download the kubeconfig and run
    `kubectl get nodes`: the worker is Ready, v1.36.6.
 4. **Database.** PostgreSQL 18, small (1 vCPU, 2 GiB, 20 GiB): Ready **about 1 min 30 s** after Create.

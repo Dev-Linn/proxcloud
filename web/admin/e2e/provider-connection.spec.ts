@@ -89,6 +89,30 @@ test("a provider whose site firewall is not enforcing says so, with the reason",
   await expect(row).toHaveCount(0)
 })
 
+// #1167: the sync stores whether a network change would be refused (config.networkChanges). Paused is a red row with
+// the reason and what to run; a site where changes go through shows nothing.
+test("a provider whose network changes are paused says why and what to run", async ({ page }) => {
+  const reason = 'Proxmox reports "error plat140" on node pve1: a leg added by hand. Run the node leg command on that node (Managed services, step 3)'
+  const svc = (networkChanges: object) => ({
+    id: "svc-net", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", region: "az1", regions: { az1: { name: "az1" } }, networkChanges },
+  })
+  const row = page.getByRole("alert").filter({ hasText: "Network changes are paused on this site" })
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-net": svc({ ok: false, reason, at: "2026-12-22T10:00:00Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-net")
+  await expect(row).toContainText(reason)
+  await expect(row).toContainText('applyGuard: "off"')
+
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-net": svc({ ok: true, at: "2026-12-22T10:15:00Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-net")
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await expect(row).toHaveCount(0)
+})
+
 // A rule of the product's that names an IP set that is gone is skipped by Proxmox alone: the site still enforces, so
 // it is a note on the provider's page, not the red row.
 test("a provider whose firewall skips a rule of the product says which, as a note", async ({ page }) => {

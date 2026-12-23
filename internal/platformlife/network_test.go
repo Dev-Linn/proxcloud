@@ -2,11 +2,16 @@ package platformlife
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // routed puts the whole lab profile on pve1 with a routed network on the vnet pcplat0.
@@ -269,6 +274,145 @@ func TestSeedVMRoutedNetworkWaitsAndKeepsOneVnet(t *testing.T) {
 	}
 	if run, _, _ := e.state.snapshot(); !strings.Contains(run.Message, "already made the vnet first0") || e.pve.writeCount("") != 0 {
 		t.Errorf("run %q, writes %v", run.Message, e.pve.writes)
+	}
+}
+
+// The guard of an SDN apply (pve.Service.BeforeApply): the stage waits with the reason and stages nothing while a node
+// has an unapplied network edit, or while the bridge of a draft that was switched to mode bridge has a leg added by
+// hand; it goes on once that is repaired. The provider's applyGuard "off" switches it off.
+func TestPlatformNetworkWaitsForTheApplyGuard(t *testing.T) {
+	e := newEnv(t, RunApply)
+	e.only(StageSeedVM)
+	e.mutate(func(_ *Run, in *Installation, _ *Secrets) { routed(in) })
+	e.pve.editedNode = "pve2"
+	if end := e.once(); !strings.HasPrefix(end, "defer:") {
+		t.Fatalf("an unapplied edit: %s", end)
+	}
+	if s := e.stage(StageSeedVM); !strings.Contains(s.Message, "node pve2 has a network edit") || e.pve.writeCount("") != 0 {
+		t.Errorf("stage %q, writes %v", s.Message, e.pve.writes)
+	}
+	e.pve.editedNode = ""
+	if end := e.until(5); end != "complete" || e.pve.writeCount("PUT /cluster/sdn") != 1 {
+		t.Errorf("after the revert: end %s, writes %v", end, e.pve.writes)
+	}
+
+	// The leg is on the bridge of another provider's installation on the same cluster: this apply would remove it too.
+	// Where that provider's default zone is a VLAN zone no node has a leg to lose, and the state (an IPv6 address from a
+	// router advertisement, for one) holds nothing up.
+	for _, kind := range []string{"simple", "vlan"} {
+		e = newEnv(t, RunApply)
+		e.only(StageSeedVM)
+		e.mutate(func(_ *Run, in *Installation, _ *Secrets) { routed(in) })
+		e.state.others = []Installation{{ServiceID: "svc-other", Spec: Spec{Network: Network{Bridge: "plat140"}}}}
+		e.state.tenantZone = kind
+		e.pve.legOn = "plat140"
+		e.pve.zones, e.pve.vnets = []pve.SDNZone{{Zone: "lan", Type: "vlan"}}, []pve.SDNVnet{{Vnet: "plat140", Zone: "lan"}}
+		if kind == "vlan" {
+			if end := e.until(5); end != "complete" || e.pve.writeCount("PUT /cluster/sdn") != 1 {
+				t.Errorf("no node translates: end %s, writes %v", end, e.pve.writes)
+			}
+			continue
+		}
+		end := e.once()
+		if s := e.stage(StageSeedVM); !strings.HasPrefix(end, "defer:") || !strings.Contains(s.Message, "error plat140") || e.pve.writeCount("") != 0 {
+			t.Errorf("a leg of another provider's platform: end %s, stage %q, writes %v", end, s.Message, e.pve.writes)
+		}
+	}
+
+	for _, guard := range []string{"on", "off"} {
+		e = newEnv(t, RunRemove)
+		e.only(StageRemoveSeed)
+		e.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Network.Bridge = "plat140" })
+		provider := e.r.Provider
+		e.r.Provider = func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
+			es, err := provider(ctx, id)
+			c := *es
+			c.Config = maps.Clone(es.Config)
+			c.Config["network"] = map[string]any{"applyGuard": guard}
+			return &c, err
+		}
+		e.pve.legOn = "plat140"
+		e.pve.zones = []pve.SDNZone{{Zone: RoutedZone, Type: "simple"}, {Zone: "lan", Type: "vlan"}}
+		e.pve.vnets = []pve.SDNVnet{{Vnet: "first0", Zone: RoutedZone, Alias: "proxcloud-platform:" + inID}, {Vnet: "plat140", Zone: "lan"}}
+		end := e.until(5)
+		s := e.stage(StageRemoveSeed)
+		if guard == "off" {
+			if end != "complete" || len(e.pve.vnets) != 1 {
+				t.Errorf("the guard switched off: end %s, vnets %v", end, e.pve.vnets)
+			}
+		} else if !strings.HasPrefix(end, "defer:") || !strings.Contains(s.Message, "error plat140") || len(e.pve.vnets) != 2 || e.pve.writeCount("PUT /cluster/sdn") != 0 {
+			t.Errorf("a leg on the bridge: end %s, stage %q, vnets %v", end, s.Message, e.pve.vnets)
+		}
+	}
+}
+
+// Which bridges the guard looks at: those of every provider on which a node may need a leg, by the default tenant zone of
+// the installation's own provider, and not one of a removed platform. Where the guard looks, LegScript gives the command.
+func TestLegBridges(t *testing.T) {
+	kinds := map[string]string{"pcm0": "simple", "lan": "vlan", "ev": "evpn", "vx": "vxlan", "qq": "qinq"}
+	providers := map[string]*externalservice.ExternalService{"none": {}, "new": providerWithZone("new", "vlan")} // new: not in Proxmox yet
+	var zones []string
+	for zone, kind := range kinds {
+		zones = append(zones, fmt.Sprintf(`{"zone":%q,"type":%q}`, zone, kind))
+		providers[zone] = providerWithZone(zone, "simple") // Proxmox's own kind counts
+	}
+	const vnets = `{"vnet":"plat140","zone":"lan"},{"vnet":"plat150","zone":"lan"},{"vnet":"plate","zone":"ev"},{"vnet":"platx","zone":"vx"},{"vnet":"platq","zone":"qq"},{"vnet":"plats","zone":"pcm0"}`
+	for _, tc := range []struct {
+		name, provider string
+		net            Network
+		phase, vnet    string // vnet: one more
+		want           bool
+	}{
+		{name: "a simple tenant zone", provider: "pcm0", want: true},
+		{name: "an EVPN tenant zone", provider: "ev", want: true},
+		{name: "a VLAN tenant zone", provider: "lan"},
+		{name: "a VLAN tenant zone not made yet", provider: "new"},
+		{name: "a VLAN tenant zone, and a tenant's network from before in a simple one", provider: "lan", vnet: `,{"vnet":"v1","zone":"pcm0","alias":"st:p1:web"}`, want: true},
+		{name: "a VLAN tenant zone with a tenant's network", provider: "lan", vnet: `,{"vnet":"v1","zone":"lan","alias":"st:p1:web"}`},
+		{name: "a VLAN tenant zone, and a network that is no tenant's", provider: "lan", vnet: `,{"vnet":"v1","zone":"pcm0","alias":"office"}`},
+		{name: "no default zone", provider: "none"},
+		{name: "a provider that is gone", provider: "gone"},
+		{name: "an EVPN platform vnet", provider: "pcm0", net: Network{Bridge: "plate"}},
+		{name: "a VXLAN platform vnet", provider: "pcm0", net: Network{Bridge: "platx"}},
+		{name: "a QinQ platform vnet", provider: "pcm0", net: Network{Bridge: "platq"}},
+		{name: "a platform vnet of a simple zone", provider: "pcm0", net: Network{Bridge: "plats"}},
+		{name: "a bridge that is no vnet", provider: "pcm0", net: Network{Bridge: "vmbr1"}},
+		{name: "a VLAN tag", provider: "pcm0", net: Network{Bridge: "plat140", VLAN: 140}},
+		{name: "routed", provider: "pcm0", net: Network{Bridge: "plat140", Mode: NetworkRouted}},
+		{name: "removed", provider: "pcm0", phase: PhaseRemoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &preflightPVE{zones: "[" + strings.Join(zones, ",") + "]", vnets: "[" + vnets + tc.vnet + "]"}
+			srv := httptest.NewServer(http.HandlerFunc(f.serve))
+			defer srv.Close()
+			c := f.client(t, srv.URL, pve.DefaultPlatformTokenID)
+			if tc.net.Bridge == "" {
+				tc.net.Bridge = "plat140"
+			}
+			in := validInstallation(t)
+			in.ServiceID, in.Status.Phase = tc.provider, tc.phase
+			in.Spec.Network.Bridge, in.Spec.Network.VLAN, in.Spec.Network.Mode = tc.net.Bridge, tc.net.VLAN, tc.net.Mode
+			other := *in // another provider's platform on the same cluster is there whatever this one is
+			other.ServiceID, other.Status.Phase = "pcm0", PhaseReady
+			other.Spec.Network = Network{Bridge: "plat150"}
+			want := map[string]string{"plat150": "lan"}
+			if tc.want {
+				want["plat140"] = "lan"
+			}
+			provider := func(_ context.Context, id string) (*externalservice.ExternalService, error) {
+				return providers[id], nil
+			}
+			if got, err := legBridges(context.Background(), c, []Installation{*in, other}, provider); err != nil || !maps.Equal(got, want) {
+				t.Errorf("bridges %v %v, want %v", got, err, want)
+			}
+			if es := providers[tc.provider]; es != nil && tc.phase == "" {
+				tenants := es.PVENetworkConfig()
+				tenants.CIDRPool = "10.100.0.0/16"
+				if _, err := in.LegScript(context.Background(), c, tenants, ""); (err == nil) != tc.want {
+					t.Errorf("the command: %v, want it given: %v", err, tc.want)
+				}
+			}
+		})
 	}
 }
 

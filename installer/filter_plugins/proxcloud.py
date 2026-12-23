@@ -591,6 +591,58 @@ def sandbox_registry_problem(sb, services_metallb, object_store_mode):
     return ""
 
 
+def _tenant_vnet(v):
+    """The alias st:<project>:<name> of a tenant's vnet (pve/network.go, aliasProject)."""
+    alias = v.get("alias") or ""
+    return alias.startswith("st:") and alias.find(":", 3) > 3
+
+
+def leg_zone(zones, vnets, bridge, default_zone):
+    """The VLAN zone of the platform bridge when a node may need a leg on it, else "": the condition of the portal
+    (platformlife/nodeleg.go, legZone). In a VLAN zone no node translates tenant traffic, so no leg can be lost."""
+    kind = {z["zone"]: z.get("type") for z in zones}
+    zone = next((v.get("zone") for v in vnets if v["vnet"] == bridge), None)
+    if not bridge or kind.get(zone) != "vlan":
+        return ""
+    if kind.get(default_zone) == "vlan" and not any(_tenant_vnet(v) and kind.get(v.get("zone")) != "vlan" for v in vnets):
+        return ""
+    return zone
+
+
+def sdn_apply_problem(bridge, zones, vnets, networks, content):
+    """Why an SDN apply would do harm now, "" when it would not. zones and vnets are the SDN configuration with
+    pending=1, networks and content the answers of GET /nodes/{n}/network and /nodes/{n}/sdn/zones/{zone}/content per
+    node (tasks/sdn-apply-check.yml). The portal's BeforeApply (pve/applyguard.go) decides the same."""
+    why, by_hand, stale = [], [], []
+    for node, answer in sorted(content.items()):
+        for row in answer.get("data") or []:
+            if row.get("vnet") != bridge:
+                continue
+            msg = row.get("statusmsg") or ""
+            if "error " + bridge in [m.strip() for m in msg.split(",")]:
+                by_hand.append(node)
+            elif row.get("status") == "pending" and "not yet generated" not in msg:
+                stale.append(node)
+    if by_hand:
+        why.append(f'Proxmox reports "error {bridge}" on node {", ".join(by_hand)}: the platform bridge holds an address that is '
+                   "not in the node's network configuration, as a leg added by hand is, and an apply would remove it and cut "
+                   "tenant clusters and databases off the platform. Run the node leg command there first "
+                   '(docs/managed-services.md, "The path from tenants to the platform")')
+    if stale:
+        why.append(f"node {', '.join(stale)} has not loaded the current SDN configuration, so a leg added by hand on {bridge} would not "
+                   f"show. Look there with ip addr show dev {bridge}: if there is an address, run the node leg command. Then apply SDN in Proxmox")
+    then = "revert it, or apply it only after the node leg command has run" if by_hand else "apply it or revert it"
+    edits = [f"zone {z['zone']}" for z in zones if z.get("state") == "changed"]
+    edits += [f"vnet {v['vnet']}" for v in vnets if v.get("state") == "changed" or v.get("state") == "deleted"
+              and not _tenant_vnet(v) and not (v.get("alias") or "").startswith("proxcloud-platform:")]
+    if edits:
+        why.append(f"Proxmox has an SDN edit that was saved and not applied ({', '.join(edits)}): {then} there (Datacenter, SDN)")
+    edited = [node for node, answer in sorted(networks.items()) if answer.get("changes")]
+    if edited:
+        why.append(f"node {', '.join(edited)} has a network edit that was saved and not applied (the node, System, Network): {then} there")
+    return "; ".join(why)
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -614,6 +666,8 @@ class FilterModule:
             "pc_visible_stores": visible_stores,
             "pc_ip_cidrs": ip_cidrs,
             "pc_node_with_address": node_with_address,
+            "pc_leg_zone": leg_zone,
+            "pc_sdn_apply_problem": sdn_apply_problem,
             "pc_sandbox_net_problem": sandbox_net_problem,
             "pc_tenant_network_problem": tenant_network_problem,
             "pc_sandbox_guardrail_problem": sandbox_guardrail_problem,

@@ -37,6 +37,12 @@ type Service struct {
 	// KnownServers answers the vmids (as strings) the portal holds a SERVER row for in a project. With it, a pool VM
 	// without TagManaged gets a row only if it already has one (skipVM); nil = every VM without a build mark gets one.
 	KnownServers func(ctx context.Context, projectID string) (map[string]bool, error)
+	// LegBridges answers the platform bridges on which a node may need a leg, each with its SDN zone, as the cluster of
+	// c has them (platformlife.Store.LegBridges): BeforeApply looks for a leg added by hand there. Nil = not looked for:
+	// tools and tests.
+	LegBridges func(ctx context.Context, c *Client) (map[string]string, error)
+	// ApplyGuardOff is config.network.applyGuard "off": BeforeApply refuses nothing.
+	ApplyGuardOff bool
 }
 
 func (s *Service) knownServers(ctx context.Context, projectID string) (map[string]bool, error) {

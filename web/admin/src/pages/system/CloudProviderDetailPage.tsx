@@ -1873,6 +1873,15 @@ export default function CloudProviderDetailPage() {
           clears on the first sync after the site enforces again.
         </p>
       ) : null}
+      {p.config?.networkChanges?.ok === false ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
+          Network changes are paused on this site: {p.config.networkChanges.reason ?? "no reason was recorded"}. Tenants
+          cannot create, change or delete networks until this is repaired; running servers, clusters and databases are not touched.
+          Read by the services sync{p.config.networkChanges.at ? ` at ${new Date(p.config.networkChanges.at).toLocaleString()}` : ""}.
+          After the repair the next network change goes through, and this clears on the next sync.{" "}
+          <span className="font-mono">config.network.applyGuard: "off"</span> switches the pause off.
+        </p>
+      ) : null}
       {p.config?.firewallEnforced?.warning ? (
         <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
           Proxmox skips a rule of this product: {p.config.firewallEnforced.warning}. Every such rule only allows

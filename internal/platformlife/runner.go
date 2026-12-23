@@ -41,6 +41,7 @@ type JobStore interface {
 type RunState interface {
 	Load(ctx context.Context, runID string) (*Run, *Installation, *Secrets, error)
 	Mutate(ctx context.Context, runID string, fn func(*Run, *Installation, *Secrets) error) error
+	LegBridges(ctx context.Context, c *pve.Client) (map[string]string, error)
 }
 
 // Imports is what stage 2 uses of Template updates (TemplateUpdates in production).

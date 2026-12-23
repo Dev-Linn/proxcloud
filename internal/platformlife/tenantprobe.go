@@ -259,6 +259,13 @@ func (x *TenantProber) Start(ctx context.Context, in *Installation, node, actor 
 	if err != nil {
 		return nil, err
 	}
+	// The test applies SDN twice: it must not cut the path it tests.
+	var paused *pve.ApplyRefused
+	if err := x.Portal.BeforeApply(ctx); errors.As(err, &paused) {
+		return nil, refuse("tenant_leg", "The test makes and removes a network, and %s. Nothing was created.", paused.Error())
+	} else if err != nil {
+		return nil, err
+	}
 	image, tmpl, others := probeImage(x.Catalog(pve.DiscoverTemplates(rows)), rows, node, x.Imported)
 	if tmpl == 0 {
 		msg := fmt.Sprintf("No Ubuntu or Debian image of this portal is published on %s, so there is nothing to clone the test VM from. The test clones as a tenant's server create does, and only from an image that Template updates imported for this provider or that the provider's config.templates names with its VM id.", node)
@@ -419,10 +426,10 @@ func (x *TenantProber) step(ctx context.Context, p *TenantProbe, step string) er
 }
 
 func (x *TenantProber) locked(ctx context.Context, fn func() error) error {
-	if x.SDNLock == nil {
-		return fn()
+	release, ok, err := func() {}, true, error(nil)
+	if x.SDNLock != nil {
+		release, ok, err = x.SDNLock(ctx)
 	}
-	release, ok, err := x.SDNLock(ctx)
 	if err != nil {
 		return err
 	}
@@ -430,6 +437,9 @@ func (x *TenantProber) locked(ctx context.Context, fn func() error) error {
 		return errors.New("another network change is being applied on this site; try again in a moment")
 	}
 	defer release()
+	if err := x.Portal.BeforeApply(ctx); err != nil {
+		return err
+	}
 	return fn()
 }
 
@@ -672,6 +682,7 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 	if len(mine) == 0 {
 		return left
 	}
+	var paused *pve.ApplyRefused
 	if err := x.locked(ctx, func() error {
 		for _, v := range mine {
 			if err := x.Portal.DeleteNetwork(ctx, probeProject(id), v.Vnet); err != nil {
@@ -684,7 +695,9 @@ func (x *TenantProber) cleanup(ctx context.Context, id string, own int) (left []
 			}
 		}
 		return x.Portal.ApplyAndWait(ctx)
-	}); err != nil {
+	}); errors.As(err, &paused) { // the operator must not apply by hand either
+		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s) stays for now: %s. Then test again: the next test removes it.", mine[0].Vnet, mine[0].Alias, paused.Reason))
+	} else if err != nil {
 		left = append(left, fmt.Sprintf("The test network (vnet %s, alias %s): %v. Delete the vnet under Datacenter, SDN, VNets and apply.", mine[0].Vnet, mine[0].Alias, clip(err.Error())))
 	}
 	return left
