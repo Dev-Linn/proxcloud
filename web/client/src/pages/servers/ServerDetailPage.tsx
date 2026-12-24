@@ -39,7 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { apiFetch, type CloudScope } from "@/lib/api"
+import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
@@ -191,13 +191,13 @@ export function ServerDetailPage() {
     )
   }
 
-  // Only without data: a refresh that fails must not take a loaded page, and what is typed on it, away.
-  if (!server) {
+  // A loaded page gives way only to a 404: any other failed refresh must not take it, and what is typed on it, away.
+  if (!server || (error instanceof ApiError && error.status === 404)) {
     return (
       <>
         <PageHeader title="Server" eyebrow="Compute" />
         <div className="border bg-card p-6 text-sm text-muted-foreground">
-          {(error as Error | null)?.message ?? "Server not found."}
+          {error?.message}
         </div>
       </>
     )

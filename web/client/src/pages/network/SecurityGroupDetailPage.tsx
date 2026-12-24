@@ -278,13 +278,13 @@ export default function SecurityGroupDetailPage() {
     )
   }
 
-  // Only without data: a refresh that fails must not take a loaded page, and what is typed on it, away.
-  if (!group) {
+  // A loaded page gives way only to a 404: any other failed refresh must not take it, and what is typed on it, away.
+  if (!group || (error instanceof ApiError && error.status === 404)) {
     return (
       <>
         <PageHeader title="Security group" eyebrow="Network" breadcrumb={<SgBreadcrumb pid={pid} />} />
         <div className="border bg-card p-6 text-sm text-muted-foreground">
-          {(error as Error | null)?.message ?? "Security group not found."}
+          {error?.message}
         </div>
       </>
     )
