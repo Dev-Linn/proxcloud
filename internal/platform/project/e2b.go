@@ -184,7 +184,7 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			e2bErr(w, status, msg)
 			return
 		}
-		h.touchSandboxKey(k)
+		touchLastUsed(h.sbKeys, k.ID, k.LastUsedAt)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, e2bCtxKey{}, c)))
 	})
 }

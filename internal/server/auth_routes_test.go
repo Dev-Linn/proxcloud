@@ -56,6 +56,19 @@ func TestNoCredentialProtectedRoutesAnd404(t *testing.T) {
 		t.Fatalf("only %d protected routes walked", protected)
 	}
 
+	// The registry's token service takes no session: its own refusal names the login it wants, before it reads anything
+	// (this router's handlers have no database). A client that asks with a POST is sent to the GET.
+	w := send("GET", "/api/v1/internal/registry/token?service=registry.example.org&scope=repository:p/app:pull", "")
+	if w.Code != 401 || !strings.HasPrefix(w.Header().Get("WWW-Authenticate"), "Basic ") || !strings.Contains(w.Body.String(), `"UNAUTHORIZED"`) {
+		t.Errorf("the registry's token service without a login: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	if w := send("POST", "/api/v1/internal/registry/token", ""); w.Code != 405 {
+		t.Errorf("POST to the registry's token service: %d, want 405", w.Code)
+	}
+	if auth.IsPublic("/api/v1/internal/registry/tokens") || auth.IsPublic("/api/v1/internal/registry/token/x") {
+		t.Error("more than the one route of the token service is open")
+	}
+
 	for _, c := range []struct {
 		method, target, bearer string
 		want                   int

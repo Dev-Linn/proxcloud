@@ -165,6 +165,9 @@ type Handler struct {
 	lbCertKeys *textcrypt.BlobKeys
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
 	sbKeys *pgdoc.Store
+	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
+	// every login).
+	regTokens *pgdoc.Store
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
 	sbTemplates   *pgdoc.Store
 	sbBuildPinsDB *pgdoc.DB
@@ -346,6 +349,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// route is registered first: "activity" is no function id.
 	r.Post("/internal/functions/activity", h.functionActivity)
 	r.Post("/internal/functions/{functionID}/wake", h.functionWake)
+	r.Get("/internal/registry/token", h.registryPass) // the container registry's token service: the Basic login is the auth
 	r.Get("/project", h.list)
 	r.Post("/project", h.create)
 	r.Get("/project/{id}", h.get)
@@ -391,6 +395,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/sandbox-api-keys", h.sandboxKeyList)
 	r.Post("/project/{id}/sandbox-api-keys", h.sandboxKeyCreate)
 	r.Delete("/project/{id}/sandbox-api-keys/{keyId}", h.sandboxKeyDelete)
+	// Tokens of the project's container registry (registry_tokens.go).
+	r.Get("/project/{id}/registry/tokens", h.registryTokenList)
+	r.Post("/project/{id}/registry/tokens", h.registryTokenCreate)
+	r.Delete("/project/{id}/registry/tokens/{tokenId}", h.registryTokenDelete)
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)

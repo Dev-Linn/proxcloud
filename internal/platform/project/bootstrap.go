@@ -118,7 +118,7 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 	if err != nil {
 		return err
 	}
-	var cephES, kamajiES, dbaasES, pveES, truenasES, dnsES, sandboxES []*externalservice.ExternalService
+	var cephES, kamajiES, dbaasES, pveES, truenasES, dnsES, sandboxES, registryES []*externalservice.ExternalService
 	for i := range services {
 		// A provider whose attach policy is off is not provisioned automatically (config.attachToNewProjects): like a
 		// disabled one it is left out here, so a failure recorded while it was on is not retried either. The operator
@@ -141,9 +141,11 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 			dnsES = append(dnsES, &services[i])
 		case services[i].IsSandbox():
 			sandboxES = append(sandboxES, &services[i])
+		case services[i].IsRegistry():
+			registryES = append(registryES, &services[i])
 		}
 	}
-	if len(cephES) == 0 && len(kamajiES) == 0 && len(dbaasES) == 0 && len(pveES) == 0 && len(truenasES) == 0 && len(dnsES) == 0 && len(sandboxES) == 0 {
+	if len(cephES) == 0 && len(kamajiES) == 0 && len(dbaasES) == 0 && len(pveES) == 0 && len(truenasES) == 0 && len(dnsES) == 0 && len(sandboxES) == 0 && len(registryES) == 0 {
 		// No provider to provision onto (none configured, or none with the policy on): this still is the first
 		// bootstrap, so marked operator bindings become ordinary ones.
 		return h.clearMarks(context.WithoutCancel(ctx), p)
@@ -152,7 +154,7 @@ func (h *Handler) provisionAll(ctx context.Context, p *Project) error {
 	// A failure on a provider that has since gone or been disabled is nothing to retry.
 	live := map[string]bool{}
 	var lastErr error
-	for _, es := range slices.Concat(cephES, kamajiES, dbaasES, pveES, truenasES, dnsES, sandboxES) {
+	for _, es := range slices.Concat(cephES, kamajiES, dbaasES, pveES, truenasES, dnsES, sandboxES, registryES) {
 		live[es.ID] = true
 		failed, known := p.ProvisionFailures[es.ID]
 		switch {
@@ -441,6 +443,9 @@ func (h *Handler) BootstrapOnto(ctx context.Context, p *Project, es *externalser
 	}
 	if es.IsSandbox() {
 		return h.BootstrapSandboxOnto(ctx, p, es)
+	}
+	if es.IsRegistry() {
+		return h.bootstrapBindingOnto(ctx, p, es, "registry")
 	}
 	return fmt.Errorf("bootstrap: unsupported provider kind %q", es.Provider())
 }

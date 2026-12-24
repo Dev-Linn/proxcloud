@@ -253,7 +253,7 @@ func (h *Handler) CanAttach(es *externalservice.ExternalService) error {
 		if h.sandboxFor == nil {
 			return errors.New("sandboxes are not wired in this API")
 		}
-	case es.IsTrueNAS(), es.IsPowerDNS():
+	case es.IsTrueNAS(), es.IsPowerDNS(), es.IsRegistry():
 	default:
 		return fmt.Errorf("projects cannot be attached to a %q provider", es.Provider())
 	}

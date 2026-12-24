@@ -92,6 +92,12 @@ the organization's billing profile.
   E2B-compatible API under `/e2b` ([e2b-compat.md](e2b-compat.md)); only its
   SHA-256 is stored and it acts with its creator's project rights.
 
+- **Registry token** (`registry_tokens`) — a `pcr_…` password for `docker login` at the
+  platform's container registry, for one project, to pull or to pull and push; only its
+  SHA-256 is stored and it acts with its creator's project rights.
+- **Registry pass** — the 5-minute signed answer of the portal's token service that lets one
+  client pull or push in the repositories it names ([auth.md](auth.md#container-registry-logins)).
+
 ## Pricing and billing
 
 - **Price plan** (`pricePlan`) — a named, enable-able collection of pricing rules,

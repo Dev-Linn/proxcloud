@@ -52,6 +52,7 @@ func newTeardownEnv(t *testing.T) *teardownEnv {
 	e.h = project.NewHandler(svc, nil, nil, users, nil, bills, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), nil, nil, "r1")
 	e.h.SetSandboxKeys(db.C("sandbox_api_keys"))
+	e.h.SetRegistryTokens(db.C("registry_tokens"))
 	e.h.SetSandboxSafety(db.C("sandbox_safety"), nil)
 	e.h.SetDNSOwnership(db.C("dns_ownership"))
 	e.h.SetIdempotency(db.C("cloudIdempotency"), "k")
@@ -164,6 +165,41 @@ func TestTeardownRemovesTheProjectsRows(t *testing.T) {
 	e.mail(t, other, mailoutbox.Pending)
 	e.count(t, "function_hosts", pgdoc.M{"projectId": "p1"}, 1)
 	e.count(t, "sandbox_runtime_start", pgdoc.M{"projectId": "p1"}, 1)
+}
+
+// The registry's tokens go before the project is DELETED: after that no sweep comes back for them. One that cannot delete
+// them keeps the project, and the next sweep ends it. Another project's stay.
+func TestTeardownRemovesTheRegistryTokens(t *testing.T) {
+	ctx := t.Context()
+	e := newTeardownEnv(t)
+	for _, id := range []string{"p1", "p2"} {
+		mustInsert(t, e.db, "project", pgdoc.M{"_id": id, "name": id, "status": project.StatusEnabled})
+		mustInsert(t, e.db, "registry_tokens", pgdoc.M{"_id": "user-" + id, "projectId": id, "kind": "user"})
+		mustInsert(t, e.db, "registry_tokens", pgdoc.M{"_id": "build-" + id, "projectId": id, "kind": "build"})
+	}
+	if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusScheduledForDeletion,
+		"scheduledForDeletionAt": time.Now().UTC().Add(-time.Hour)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Pool.Exec(ctx, `CREATE FUNCTION no_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'down'; END $$;
+		CREATE TRIGGER no_delete BEFORE DELETE ON registry_tokens FOR EACH ROW EXECUTE FUNCTION no_delete()`); err != nil {
+		t.Fatal(err)
+	}
+	job := project.NewDeletionJob(project.NewRepo(e.db), teardownDeleter(e.h.TeardownProject), nil)
+	if n, err := job.ExecuteAll(ctx); err != nil || n != 0 {
+		t.Fatalf("a sweep that left the tokens deleted %d projects (%v)", n, err)
+	}
+	e.status(t, "p1", project.StatusDeleteInProgress)
+	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 2)
+	if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER no_delete ON registry_tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := job.ExecuteAll(ctx); err != nil || n != 1 {
+		t.Fatalf("the next sweep deleted %d projects, want 1 (%v)", n, err)
+	}
+	e.count(t, "project", pgdoc.M{"_id": "p1"}, 0)
+	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 0)
+	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p2"}, 2)
 }
 
 // No invitation gets into a project that is being deleted: refused when it is asked for, and when the deletion starts

@@ -183,6 +183,30 @@ or `Authorization: Bearer <key>` (`internal/platform/project/e2b.go`, `e2bAuth`)
 its creator must still hold cloud-resource rights there on every call: removing the
 member stops their keys.
 
+## Container registry logins
+
+The registry asks for a pass on every pull and push. The portal is its token service
+(`internal/platform/project/registry_tokens.go`, `GET /api/v1/internal/registry/token`, a public path): the client sends
+its login in the Basic header, and the login is the only proof, whoever passes it on. No release builds the registry yet;
+only the first login below can be made, and only once a registry exists. There are three logins:
+
+| Login | Who | May |
+|---|---|---|
+| A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push` |
+| The same, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
+| User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | A function's instances | Pull in its project, as long as the function's record exists |
+
+A member's token acts as that member: for every pass the member must still have `project:cloud_resource:api_access` in
+the project, as when the token was made. Nothing counts the attempts. The logins hold at least 160 bits, one of the wrong
+shape is refused before anything is read, and one address often stands for many innocent clients.
+
+The pass is a JWT signed with the provider's Ed25519 key (`secret.signingKey`, `alg: EdDSA`). It names `proxcloud` as its
+issuer and the registry's host as its audience, and holds for 5 minutes from the moment the login is read, or until its
+login ends if that is sooner. So **a revoked token or a lost right still counts for up to 5 minutes**, and a transfer
+that has begun is not cut. `iat` is a minute in the past, because the registry refuses a pass from its future and its clock is another one. Besides `access`,
+which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`, `cluster`, `build`, `function`),
+`quotaBytes` (what the project may store) and, for a build, `tag`.
+
 ## Organization roles and what follows them
 
 Tenant authorization is per organization: a member holds one role there, built-in
@@ -515,6 +539,7 @@ vary by auth), but no credential is required.
 | `/error` | Error rendering |
 | `/livez` | Liveness target of the API port (`cmd/api/main.go`); static `ok` |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
+| `/api/v1/internal/registry/token` | The container registry's token service (a registry token or a function's pull login in the Basic header is the auth, see [Container registry logins](#container-registry-logins)) |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
 | `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |

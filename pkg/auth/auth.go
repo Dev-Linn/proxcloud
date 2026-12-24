@@ -80,6 +80,7 @@ var publicExact = map[string]bool{
 	"/error":                                 true,
 	"/livez":                                 true, // liveness probe of the API port (cmd/api/main.go): static, no data
 	"/api/v1/platform-configuration/default": true,
+	"/api/v1/internal/registry/token":        true, // the container registry's token service — a registry token or a function's pull login (Basic) is the auth
 	// MCP + its OAuth discovery doc: Enforce passes through (still pre-validating
 	// any valid JWT into the RequestContext); the MCP handler does its own
 	// dual-scheme gate (JWT realm or `Bearer pk.sk` api key) and emits the

@@ -1071,6 +1071,35 @@ that names `*`, `all` or a blank project, or a negative rate limit or one above 
 `400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
 at once.
 
+Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1/project/{id}/registry/tokens`, and
+`DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
+password of `docker login`; the user name can be anything. `POST` answers `{id, token, projectId, kind, name, hint, push,
+sub, createdAt, expiresAt}` and is the only answer with the token in it: a `pcr_` token is stored as its SHA-256 (`id`,
+which `DELETE` takes, never the token). `sub` is the member who made it. `expiresAt` is absent when the token has no end.
+It needs a `name` of 1 to 100 characters, refuses a key it does not know and an `expiresAt` that is over (`400`), a
+suspended project, one that is being deleted and a registry the operator disabled (`409`), and a project without a
+container registry (`404`). `GET` lists the same fields without `token`, and `lastUsedAt`; it works without a registry
+too, and leaves out the logins of the platform's own builds. `DELETE` of an unknown id is a `404`. **No release can
+build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
+be made and the token service refuses every login.
+
+The registry's token service is `GET /api/v1/internal/registry/token?service=<registry host>&scope=repository:<project
+id>/<name>:pull,push`, the token authentication of the distribution project, called by the registry's clients and not by
+tenants or operators. The login is in the Basic header; no session is needed. It answers `{token, access_token,
+expires_in, issued_at}`, or `{errors: [{code, message}]}`, whose message `docker` prints (the `405` has the shape of the
+other routes):
+
+| Status | When |
+|---|---|
+| `200` | The part of the scopes that is granted. A refused pull beside a granted push is left out. Without a scope (`docker login`) nothing is granted and the login is proved |
+| `400` | `service` is not the host of a registry of this platform |
+| `401` | No login, or an unknown, revoked or expired one, or one of a deleted function |
+| `403` | A push that was asked for is refused, or nothing is granted: a pull-only token, another project's repository, a push to `<project id>/functions` or below it, where only the platform's builds write, a push to a suspended project or a disabled registry, a member who lost access to the project, a project that is being deleted or is not attached to the registry |
+| `405` | A `POST`, which containerd sends first before it falls back to `GET`, and every other method except `OPTIONS` (a CORS preflight, answered with `204` like on every route) |
+| `503` | The database or the provider's keys cannot be read, or two providers have the same host. The client may try again |
+
+[auth.md](auth.md#container-registry-logins) says what the answer holds and how long.
+
 Cloud service selection: the project cloud routes (`/project/{id}/cloud`, its
 actions and deletes, `quota-usage`, `gpu-capacity`, `public-networks`, the S3
 key routes) run against the service named by the `x-service-id` header (with

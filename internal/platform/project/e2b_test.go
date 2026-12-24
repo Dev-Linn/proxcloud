@@ -14,14 +14,14 @@ import (
 )
 
 // A key used within the minute is not written again (nor is a goroutine started for it).
-func TestSandboxKeyTouchDue(t *testing.T) {
+func TestTouchDue(t *testing.T) {
 	now := time.Now()
 	recent, old := now.Add(-10*time.Second), now.Add(-2*time.Minute)
 	for _, c := range []struct {
 		last *time.Time
 		want bool
 	}{{nil, true}, {&recent, false}, {&old, true}} {
-		if got := sandboxKeyTouchDue(&sandboxKey{LastUsedAt: c.last}, now); got != c.want {
+		if got := touchDue(c.last, now); got != c.want {
 			t.Errorf("lastUsedAt %v: due=%v, want %v", c.last, got, c.want)
 		}
 	}
