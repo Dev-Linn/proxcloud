@@ -8,6 +8,7 @@ package project
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -217,6 +218,29 @@ func (r *PublicIPRepo) PublicForProject(ctx context.Context, serviceID, projectI
 	return r.find(ctx, publicOfProject(serviceID, projectID))
 }
 
+// PublicOfService lists the public addresses the servers and balancers of a provider have, whatever its config says now.
+func (r *PublicIPRepo) PublicOfService(ctx context.Context, serviceID string) ([]PublicIP, error) {
+	return r.find(ctx, pgdoc.M{"serviceId": serviceID, "nic": publicNIC})
+}
+
+// stillOffered refuses a public address the provider stopped handing out after pn was read: another cluster may be
+// given it as soon as that change is stored (admin's comparison of Proxmox providers reads the allocations). The
+// provider's row stays locked until the allocation is stored, so the change comes before or after the two of them.
+func (r *PublicIPRepo) stillOffered(ctx context.Context, serviceID, networkID, ip string) error {
+	var es externalservice.ExternalService
+	found, err := r.col.DB().C("externalService").GetForUpdate(ctx, serviceID, &es)
+	if err != nil || !found {
+		return err
+	}
+	for _, pn := range es.PVENetworkConfig().PublicNetworks {
+		if pn.ID == networkID && pn.Offers(ip) {
+			return nil
+		}
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict,
+		fmt.Sprintf("The addresses of public network %s have just been changed. Try again", networkID))
+}
+
 // ReleaseNIC frees the address the server holds on one NIC.
 func (r *PublicIPRepo) ReleaseNIC(ctx context.Context, serviceID, serverID, nic string) error {
 	return r.release(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "nic": nic})
@@ -311,10 +335,20 @@ func (r *PublicIPRepo) allocate(ctx context.Context, serviceID, projectID, serve
 			if err := r.col.DB().LockXact(tc, allocationLock(serviceID, serverID, nic)); err != nil {
 				return err
 			}
+			if nic == publicNIC {
+				if err := r.stillOffered(tc, serviceID, pn.ID, ip); err != nil {
+					return err
+				}
+			}
 			_, err := r.col.InsertOne(tc, a)
 			return err
 		})
 		return a, err
+	}
+	if nic == publicNIC { // in a transaction a missing table is an error, not an empty one
+		if err := r.col.DB().C("externalService").Ensure(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return allocatePublicIP(pn, used, insert)
 }
@@ -414,49 +448,23 @@ func pickPublicIP(pn externalservice.PVEPublicNetwork, used []string) (string, i
 		return "", 0, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
 			fmt.Sprintf("Public network %s has no IP pool configured", pn.ID))
 	}
-	invalid := httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
-		fmt.Sprintf("Public network %s has an invalid IP pool", pn.ID))
-	_, pool, err := net.ParseCIDR(pn.CIDR)
-	if err != nil || pool.IP.To4() == nil {
-		return "", 0, invalid
+	spans, prefix, ok := pn.Pool()
+	if !ok {
+		return "", 0, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			fmt.Sprintf("Public network %s has an invalid IP pool", pn.ID))
 	}
-	ones, _ := pool.Mask.Size()
-	if ones > 30 {
-		return "", 0, invalid
-	}
-	u32 := func(ip net.IP) uint32 {
-		b := ip.To4()
-		return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
-	}
-	first := u32(pool.IP)
-	last := first | ^u32(net.IP(pool.Mask))
-	skip := map[uint32]bool{first: true, last: true}
-	for _, s := range append(append([]string{pn.Gateway}, pn.Exclude...), used...) {
-		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
-			skip[u32(ip)] = true
-		}
-	}
-	spans := [][2]uint32{{first, last}}
-	if len(pn.Ranges) > 0 {
-		spans = spans[:0]
-		for _, rg := range pn.Ranges {
-			lo, hi, _ := strings.Cut(rg, "-")
-			if hi == "" {
-				hi = lo
-			}
-			a, b := net.ParseIP(strings.TrimSpace(lo)), net.ParseIP(strings.TrimSpace(hi))
-			if a == nil || b == nil || a.To4() == nil || b.To4() == nil || !pool.Contains(a) || !pool.Contains(b) || u32(a) > u32(b) {
-				return "", 0, invalid
-			}
-			spans = append(spans, [2]uint32{u32(a), u32(b)})
+	taken := map[uint32]bool{}
+	for _, s := range used {
+		if ip := net.ParseIP(s).To4(); ip != nil {
+			taken[binary.BigEndian.Uint32(ip)] = true
 		}
 	}
 	for _, sp := range spans {
-		for n := sp[0]; ; n++ {
-			if !skip[n] {
-				return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)).String(), ones, nil
+		for n := sp.Lo; ; n++ {
+			if !taken[n] {
+				return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)).String(), prefix, nil
 			}
-			if n == sp[1] {
+			if n == sp.Hi {
 				break
 			}
 		}

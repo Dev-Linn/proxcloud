@@ -134,8 +134,8 @@ func IsNotFound(err error) bool {
 	return ae.Status == http.StatusInternalServerError && strings.Contains(ae.Error(), "does not exist")
 }
 
-// New builds a Client. It performs no network I/O — Version() is the connectivity probe.
-func New(cfg Config) (*Client, error) {
+// Endpoints are the API base URLs a client of the configuration uses, in the order it tries them, each once.
+func (cfg Config) Endpoints() []string {
 	var bases []string
 	for _, u := range append([]string{cfg.APIURL}, cfg.APIURLs...) {
 		base := strings.TrimRight(strings.TrimSpace(u), "/")
@@ -149,6 +149,12 @@ func New(cfg Config) (*Client, error) {
 			bases = append(bases, base)
 		}
 	}
+	return bases
+}
+
+// New builds a Client. It performs no network I/O — Version() is the connectivity probe.
+func New(cfg Config) (*Client, error) {
+	bases := cfg.Endpoints()
 	if len(bases) == 0 {
 		return nil, fmt.Errorf("pve: apiUrl is required")
 	}

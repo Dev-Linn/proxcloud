@@ -449,6 +449,7 @@ func run() error {
 	}
 	projectH.SetProxmox(pveWithHolderLock)
 	warnInsecureProxmoxTLS(esSvc, log)
+	fillProviders(esSvc, auditSvc, cfg.DefaultRegion, log)
 	// Proxmox flavor catalog (pgdoc `flavor`) — the admin-curated flavors PVE servers
 	// are created from (Proxmox itself has no flavor concept).
 	pveFlavorRepo := pveflavor.New(pg)
@@ -2477,5 +2478,30 @@ func warnInsecureProxmoxTLS(services *externalservice.Service, log *slog.Logger)
 			log.Warn("SECURITY: Proxmox provider is reached WITHOUT TLS certificate verification (insecureTls): its API token and its servers' passwords are exposed to anyone who can intercept the connection. Set the cluster's CA certificate or a fingerprint pin on the provider and turn insecureTls off",
 				"serviceId", es.ID, "name", es.Name, "apiUrl", es.PVEConfig().APIURL)
 		}
+	}
+}
+
+// fillProviders writes, once, what the provider rows of an older release leave open and what is certain: the region of a
+// Proxmox provider that names none, and the Proxmox provider each other row belongs to (externalservice/location.go).
+// A failure is logged and stops nothing: the rows are as before, and the next start tries again.
+func fillProviders(services *externalservice.Service, auditSvc *audit.Service, defaultRegion string, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	regions, moved, err := services.FillRegions(ctx, defaultRegion, auditSvc.Log)
+	if err != nil {
+		log.Warn("startup: could not write the region of the Proxmox providers that name none", "err", err)
+	}
+	for _, m := range moved {
+		log.Warn("startup: a Proxmox provider names no region, and it cannot be told which: set config.region to the one its resources carry", "provider", m)
+	}
+	locations, open, err := services.FillLocations(ctx, defaultRegion, auditSvc.Log)
+	if err != nil {
+		log.Warn("startup: could not write which Proxmox provider the other providers belong to", "err", err)
+	}
+	if len(open) > 0 {
+		log.Warn("startup: with several Proxmox providers it cannot be told which one these providers belong to (docs/cloud-integration.md, Several Proxmox clusters)", "providers", open)
+	}
+	for _, f := range append(regions, locations...) {
+		log.Info("startup: provider field written", "serviceId", f.ServiceID, "name", f.Name, "field", f.Field, "value", f.Value)
 	}
 }

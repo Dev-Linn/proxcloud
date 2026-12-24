@@ -435,6 +435,10 @@ func (h *Handler) projectAddExternalService(w http.ResponseWriter, r *http.Reque
 	} else {
 		err = h.projectCloud.Bootstrap(r.Context(), id, esID)
 	}
+	if shared := (*externalservice.SharedRangesError)(nil); errors.As(err, &shared) {
+		httpx.WriteError(w, question("shared_tenant_range", shared.Error()))
+		return
+	}
 	if err != nil {
 		// Bootstrap failure → 500 "Cannot sync the project with the infrastructure. ".
 		httpx.WriteError(w, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError,

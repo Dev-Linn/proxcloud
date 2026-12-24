@@ -57,7 +57,8 @@ the organization's billing profile.
   `config.provider` (`proxmox`, `ceph-s3`, `kamaji` or `dbaas`) and regions define
   where resources are created.
 - **Region** — a named location within a cloud external service (from its config).
-  One Proxmox cluster is one region. Resources, sync, and pricing scope are
+  One Proxmox cluster is one region. Its key is set once and never changes; its
+  display name and country can. Resources, sync, and pricing scope are
   addressed per region.
 - **Cloud resource** (`cloudResource`) — a locally cached record of one real
   cloud object (server, volume, network, security group, bucket, …), keyed by

@@ -305,6 +305,16 @@ func (c *Client) managementIfaces(ctx context.Context, nodes ...string) ([]mgmtI
 	return out, nil
 }
 
+// Members are the nodes of the cluster and the address each has in it; a machine that stands alone is its only member.
+// None is an error: the token cannot see them.
+func (c *Client) Members(ctx context.Context) (map[string]string, error) {
+	members, err := c.clusterNodeIPs(ctx)
+	if err == nil && len(members) == 0 {
+		err = errors.New("Proxmox names no node in /cluster/status")
+	}
+	return members, err
+}
+
 func (c *Client) clusterNodeIPs(ctx context.Context) (map[string]string, error) {
 	var status []struct {
 		Type string `json:"type"`

@@ -667,6 +667,11 @@ Referenced by `cloudResource.serviceId`, `cloudDownload.serviceId`,
 `externalResourceProvider.externalServiceId`, `pricePlan.serviceProviders[]`,
 `project.services[].serviceId`, `pvePublicIp.serviceId`.
 
+`region` of a Proxmox provider is set once. The other kinds, except `powerdns`, name the Proxmox provider they belong to:
+`config.cluster.proxmoxServiceId` (`kamaji`), `config.sandbox.proxmoxServiceId` (`sandbox`) or
+`config.proxmoxServiceId` (the rest); a row that a managed-services installation registered belongs to the
+installation's ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)).
+
 ### `cloudResource`
 The cache mirroring one Proxmox (or RGW / Kamaji / DBaaS) resource. `data` is
 type-specific (the `type` discriminates its shape); `updatedAt` is the
@@ -721,7 +726,9 @@ read.
 One allocated public address on a Proxmox public network
 (`internal/platform/project/publicip_pve.go`). The primary key
 `serviceId/networkId/ip` is the race guard: two concurrent attaches cannot claim
-the same address.
+the same address. The row is written with the provider's row locked, and only for an
+address its config still offers. As long as it is there, no other Proxmox provider can be
+given the address ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)).
 
 | Field | Type | Meaning |
 |---|---|---|

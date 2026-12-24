@@ -23,8 +23,8 @@ Open **System → Cloud providers**, choose **Add provider**, and pick the **Pro
 
 | Field | Description |
 |---|---|
-| Display name | A unique name; this is what clients see in the portal. |
-| Region | The region name for this cluster, e.g. `pve`. It can't be changed after creation. |
+| Display name | A unique name for the provider, for operators. |
+| Region | A short key for this cluster, e.g. `pve`. It is set once and never changes, and no two clusters have the same one. The name customers see is `config.regions.<region>.displayName`, which you can change through `PUT /api/v1/admin/service/{id}`. |
 | API URL | The cluster API endpoint, e.g. `https://pve1.example.com:8006`. |
 | API token ID | The full token identity, e.g. `proxcloud@pve!platform`. |
 | Token secret | The token's secret. It is encrypted at rest and never returned by the API. When you edit the provider later, leaving it blank keeps the stored secret. |
@@ -48,13 +48,31 @@ It **warns** without failing when:
 
 - the token belongs to `root@pam`;
 - the token lacks a `ProxCloudPlatform` privilege. A cluster without GPUs can, for example, leave out the PCI mapping privileges on purpose;
-- `gpus` is set on a saved provider and the token sees none of the PCI mappings named there. No GPU server can be created until you grant the token and its user `Mapping.Audit` and `Mapping.Use` on `/mapping/pci`, or correct the mapping ids.
+- `gpus` is set on a saved provider and the token sees none of the PCI mappings named there. No GPU server can be created until you grant the token and its user `Mapping.Audit` and `Mapping.Use` on `/mapping/pci`, or correct the mapping ids;
+- there is another Proxmox provider and the two are the same cluster, or share a region, public addresses, a CIDR pool, VLAN tags or an ASN; see *A second cluster* below.
 
 On success it reports the Proxmox VE version and how many nodes, storages and PCI mappings the token can see.
 
 ![Current Add cloud provider dialog showing Proxmox connection fields with an example.invalid endpoint and empty secret](/docs-img/add-proxmox-provider.png)
 
 *Local mock illustration of the connection fields; the dialog has additional options below the visible scroll area. No token was entered and no cloud connection was attempted.*
+
+## A second cluster
+
+Nodes that join a cluster you have already added need nothing here. Add a provider only for another cluster, or for a machine that stands alone. Before you save it, choose numbers that no other cluster uses:
+
+| Setting | Why |
+|---|---|
+| Region | One key per cluster. A key that is taken is refused. |
+| `cidrPool` and public addresses | Refused when another cluster has them, or a server there still has the address. Two clusters with one tenant range could open a file share to another customer's network. |
+| `vlanMin` and `vlanMax` of a VLAN zone | On one switch, equal tags put networks of two customers on one segment. |
+| `asn` of an EVPN zone (65000 when it is not set) | If the clusters peer with each other or with one route reflector, equal ASNs join networks of two customers. |
+
+For VLAN tags, the ASN and private addresses the save is refused with a question, because only you know how the clusters are wired. If they share no switch and no route reflector, send the same save through the API with `"acknowledgeOverlap": true` beside `config`. A cluster that is already registered is refused too: ProxCloud compares the names and addresses of the nodes. If another site only looks the same, or a cluster or one of the addresses you entered cannot answer at the moment, add `"differentCluster": true`. Both answers go to the audit log.
+
+New projects are not attached to a further cluster until you turn on *Attach new projects automatically* on its **Projects** tab. A project that has a file server is not attached to a second cluster with the same tenant range; the attach says why, in bulk too.
+
+If you had two clusters before this check existed, nothing changes for what runs. Run **Test connection** on each: it names what the two share.
 
 ## Proxmox resources
 
@@ -148,7 +166,7 @@ Always run **Test** after you change the source. A misconfigured source doesn't 
 ## After the provider is saved
 
 - **Bootstrap.** When a billing profile is activated (or an admin provisions a project), ProxCloud bootstraps each project onto the provider. It creates the project's pool and default security group; the provider's default quota applies to the project until it gets its own. See [Account Activation](/docs/platform-admin/account-activation).
-- **New and existing projects.** On the provider's **Projects** tab, *Attach new projects automatically* controls whether a new project is attached to this provider when it is first opened. It is on by default. Projects that existed before the provider are not attached on their own: use *Attach to existing projects* to attach all projects, the projects of chosen organizations, or chosen projects. It runs in the background and shows progress, up to 5000 projects per run. Projects already attached and projects being deleted are skipped, and suspended projects are attached and stay suspended. You can cancel a run, and retry the projects that failed; results are kept for 30 days. Starting a run needs both the *Manage external services* and the *Edit projects* permission. You can still attach a single project from that project's page.
+- **New and existing projects.** On the provider's **Projects** tab, *Attach new projects automatically* controls whether a new project is attached to this provider when it is first opened. It is on by default, but off on a Proxmox provider added beside another one. Projects that existed before the provider are not attached on their own: use *Attach to existing projects* to attach all projects, the projects of chosen organizations, or chosen projects. It runs in the background and shows progress, up to 5000 projects per run. Projects already attached and projects being deleted are skipped, and suspended projects are attached and stay suspended. You can cancel a run, and retry the projects that failed; results are kept for 30 days. Starting a run needs both the *Manage external services* and the *Edit projects* permission. You can still attach a single project from that project's page.
 - **Sync.** A periodic sync, every 15 minutes, keeps ProxCloud's cache of each project's servers, volumes, networks, security groups and templates in step with the cluster, so billing accrual reflects what exists. VMs outside the project pools are invisible to ProxCloud. The same cycle re-detects the storage capabilities. Each volume carries its storage profile and storage class, so a price rule can filter on `profile` or `storage_class` to price capacity storage separately.
 - **Firewall state.** Test connection checks the datacenter firewall and the nodes' firewall once. The sync reads both again on every cycle. If the datacenter firewall was switched off, or a node runs the legacy firewall, the provider's page shows a red row with the reason, the audit log gets one **FIREWALL_NOT_ENFORCED** event and the API log one error line with `alert=pve_firewall_not_enforced`; tenants see a warning on their servers and security groups. Nothing is blocked: servers can still be created, and their rules are not applied until the site enforces again. The row clears on the first sync after that, with one **FIREWALL_ENFORCED** event. While Proxmox cannot be reached the last state stays. The row also turns red when a VM's firewall names a security group that no longer exists: Proxmox then stops applying every firewall change on that VM's node, so the row names the node and the VM; delete that rule from the VM or make the group again. When a rule of the product's groups names an IP set that no longer exists, Proxmox skips only that rule: the page shows it as a note, not as a red row.
 - **Network changes.** A customer's network change makes Proxmox reload the network of every node. ProxCloud refuses it while a node holds an address on the managed-services bridge that was added by hand, because the reload would remove it and cut tenant clusters and databases off, and while a node, or the SDN configuration, has an edit that somebody saved and did not apply, because the change would activate it. It also waits while a node does not answer or has not loaded the current SDN configuration, because such an address would not show. Customers then read that network changes are paused; nothing that runs is touched. An IPv6 address that a node took from a router advertisement on the managed-services VLAN, and a connected address that was added with `ip addr add` on a node that needs no leg, look the same to Proxmox and pause changes too; `docs/managed-services.md`, "The path from tenants to the platform", says how to end each. ProxCloud does not see such an address when the same bridge has any other `iface` line on the node, in `/etc/network/interfaces` or in any file of `/etc/network/interfaces.d`, and does not look for one on a site whose services cluster the installer built. On such a site run the node leg command before the next network change: from **Managed services**, step 3, or, on a site of the installer, from that section of `docs/managed-services.md`. The provider's page shows a red row with the reason and what to run, the audit log gets one **NETWORK_CHANGES_PAUSED** event and the API log one error line with `alert=network_changes_paused`. After the repair the next network change goes through, and the row clears on the next sync with one **NETWORK_CHANGES_RESUMED** event.

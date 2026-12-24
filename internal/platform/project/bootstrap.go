@@ -7,11 +7,14 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -417,6 +420,9 @@ func (h *Handler) bootstrapBindingOnto(ctx context.Context, p *Project, es *exte
 // the project bootstrap, dispatched per provider kind. Does NOT flip status (the bootstrap never does; enableAndBootstrap sets ENABLED itself
 // before calling). Idempotent: a project already attached to this service is saved as-is.
 func (h *Handler) BootstrapOnto(ctx context.Context, p *Project, es *externalservice.ExternalService) error {
+	if err := h.refuseSharedRanges(ctx, p, es); err != nil {
+		return err
+	}
 	// A ceph-s3 service routes to the RGW-user bootstrap. This is what lets the
 	// admin "attach external service" leg onboard EXISTING projects onto a newly added ceph provider
 	// (enableAndBootstrap only provisions projects that have no service attached yet).
@@ -448,4 +454,100 @@ func (h *Handler) BootstrapOnto(ctx context.Context, p *Project, es *externalser
 		return h.bootstrapBindingOnto(ctx, p, es, "registry")
 	}
 	return fmt.Errorf("bootstrap: unsupported provider kind %q", es.Provider())
+}
+
+// refuseSharedRanges keeps a project off a provider that would give it a file server and two Proxmox clusters that use
+// the same tenant addresses. The portal writes every subnet of the project to every file server of the project
+// (shareNetworks), so the subnet it has on one cluster would open its shares to another customer's network on the
+// other. It is asked before anything is made, for every way to attach; a project that has all of it keeps it. The
+// bindings are read again (the caller holds the project's attach lock): a binding can be stored although the step that
+// made it failed, and p then does not have it.
+func (h *Handler) refuseSharedRanges(ctx context.Context, p *Project, es *externalservice.ExternalService) error {
+	if h.esSvc == nil || !es.IsProxmox() && !es.IsTrueNAS() {
+		return nil
+	}
+	if h.hasRepo() {
+		stored, err := h.svc.repo.FindByID(ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		if stored != nil {
+			p = stored
+		}
+	}
+	if p.HasService(es.ID) {
+		return nil
+	}
+	fileServer := es.IsTrueNAS()
+	var clusters []*externalservice.ExternalService
+	for _, id := range p.ServiceIDs() {
+		other, err := h.esSvc.Get(ctx, id)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		fileServer = fileServer || other.IsTrueNAS()
+		if other.IsProxmox() {
+			clusters = append(clusters, other)
+		}
+	}
+	if !fileServer || len(clusters) == 0 || es.IsTrueNAS() && len(clusters) == 1 {
+		return nil
+	}
+	if es.IsProxmox() {
+		clusters = append(clusters, es)
+	}
+	ranges := make([][]netip.Prefix, len(clusters))
+	for i, c := range clusters {
+		var err error
+		if ranges[i], err = h.tenantRanges(ctx, c); err != nil {
+			return err
+		}
+	}
+	for i, a := range clusters {
+		for k := i + 1; k < len(clusters); k++ {
+			b := clusters[k]
+			if es.IsProxmox() && b.ID != es.ID {
+				continue // these two it has already
+			}
+			for _, x := range ranges[i] {
+				for _, y := range ranges[k] {
+					if x.Overlaps(y) {
+						return &externalservice.SharedRangesError{Msg: fmt.Sprintf(
+							"%q cannot be attached: the project would have a file server and the Proxmox providers %q and %q, whose tenant networks use the same addresses (%s and %s). "+
+								"Its file shares would then open to another customer's network. Give one of the clusters a config.network.cidrPool of its own while it has no networks, "+
+								"or keep this project off the second cluster or off the file server", es.Name, a.Name, b.Name, x, y)}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// tenantRanges are the addresses tenant networks of a Proxmox provider use: its pool, and the networks of any project
+// that were made outside of it (the pool was another one then).
+func (h *Handler) tenantRanges(ctx context.Context, es *externalservice.ExternalService) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	if pool, err := externalservice.ParseCIDRPool(es.PVENetworkConfig().CIDRPool); err == nil {
+		out = append(out, pool)
+	}
+	if h.cloud == nil {
+		return out, nil
+	}
+	rows, err := h.cloud.FindByServiceAndType(ctx, es.ID, cloud.TypeNetwork)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		for _, c := range networkCIDRs(&rows[i]) {
+			n, err := netip.ParsePrefix(c)
+			if err == nil && !slices.ContainsFunc(out, func(p netip.Prefix) bool { return p.Bits() <= n.Bits() && p.Overlaps(n) }) {
+				out = append(out, n.Masked())
+			}
+		}
+	}
+	return out, nil
 }

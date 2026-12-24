@@ -119,6 +119,7 @@ var checkSteps = map[string]struct{ step, replaces string }{
 	"zone":            {stepNetwork, "zone"},
 	"cidr-pool":       {stepNetwork, "cidrPool"},
 	"frr":             {stepNetwork, ""},
+	"other-clusters":  {stepNetwork, ""},
 	"public-networks": {stepNetwork, ""},
 	"store-reach":     {stepNetwork, ""},
 	"storage-profile": {stepStorage, "defaultProfile"},
@@ -587,6 +588,9 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 	// may only read: the stored connection, every check. With all, a failed check is a row, never an error.
 	test, _ := pveConnectionTest(ctx, es.PVEConfig(), es, true, false)
 	l.Checks = test.Checks
+	if test.Version != "" {
+		l.Checks = append(l.Checks, h.otherClustersCheck(ctx, es.PVEConfig(), es)...)
+	}
 	if h.pveFor == nil {
 		l.ImportErr = "Proxmox access is not wired in this API"
 		return l

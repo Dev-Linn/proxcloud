@@ -66,6 +66,7 @@ const CODE_TEXT: Record<string, string> = {
   deleting: "Scheduled for deletion or being deleted",
   not_found: "Project no longer exists",
   provider_error: "The provider refused or failed (see the API log for this project)",
+  shared_tenant_range: "The project would have a file server and two clusters with the same tenant range; attach it on the project's page to read which",
   timeout: "The provider did not answer in time",
   provider_missing: "The provider was deleted",
   provider_disabled: "The provider was disabled",

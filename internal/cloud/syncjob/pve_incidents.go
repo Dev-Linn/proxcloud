@@ -61,6 +61,15 @@ func incidentUnknown(x *pveincident.SnapshotResult) {
 		x.LinksComplete = false
 	}
 }
+
+// incidentUnreachable records a cluster that did not answer at all: the provider and its nodes are unreachable, and
+// nothing is known of its servers. It is what incidentNodes finds of such a cluster, without another wait.
+func incidentUnreachable(x *pveincident.SnapshotResult) {
+	incidentUnknown(x)
+	if x != nil {
+		x.Trust.Provider, x.Trust.Nodes = pveincident.Unreachable, pveincident.Unreachable
+	}
+}
 func incidentServers(x *pveincident.SnapshotResult, ps *pve.ServerSyncProvider, ctx context.Context, refs []cloud.CloudResource) {
 	if x == nil {
 		return

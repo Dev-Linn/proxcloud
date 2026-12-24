@@ -85,6 +85,14 @@ it.
 The services sync also bounds each project (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`, 5 minutes) and starts its walk
 one project further at every run, so the projects a short run leaves out are the first of the next.
 
+A Proxmox cluster that does not answer costs a run one wait, not one for each project on it: at the first use of a
+provider, before the time limit of the project it comes with starts, the run reads `/version` once, with the client's
+own limits (5 seconds to connect, 30 for an answer, for each API address). When no address answers, the provider is
+left out for the rest of the run, one error is logged and its rows stay as they are. A refusal is an answer. The next
+run asks again. The minutely state sample (`pveStateSync`) makes the same read first, so a dead cluster costs it half
+of what it did; the provider's incident reads unreachable as before, and its metering goes stale after 30 minutes
+([billing.md](billing.md#metering-staleness)).
+
 `RunLocked` is exported with an injected `now` so the lock guard is
 deterministically testable without waiting on the cron clock.
 

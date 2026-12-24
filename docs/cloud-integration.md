@@ -137,7 +137,7 @@ The shape is documented in the header of `proxmox.go`:
   "name": "Proxmox Lab", "type": "CLOUD", "status": "PUBLIC",
   "config": {
     "provider": "proxmox",
-    "region":   "pve",                                   // 1 cluster = 1 region
+    "region":   "pve",                                   // 1 cluster = 1 region; set once, never changes
     "regions":  {"pve": {"displayName": "Homelab"}},
     "services": {"compute": {"pve": true}, "network": {"pve": true},
                  "volumev3": {"pve": true}, "image": {"pve": true}},
@@ -217,6 +217,8 @@ block does not have already: the console sends the stored block back with every
 Connection tab save, and a block saved before this check may work (a zone that
 exists in Proxmox is used as it is), so it must not lock the provider. A new
 problem, or a wrong value changed to another wrong value, is still refused.
+With another Proxmox provider on the site it is compared with that one too
+([Several Proxmox clusters](#several-proxmox-clusters)).
 
 Typed accessors used by the rest of the code:
 
@@ -242,6 +244,107 @@ Typed accessors used by the rest of the code:
 | `PVEDefaultQuota()` | `provisioning.quota` | quota of every project without its own (applied live) |
 | `MetricsSource()` | `metrics.source` | `pve` (the Proxmox default), `prometheus` or `none` |
 | `ServiceEnabledInRegion(slug, region)` | `services[slug][region]` | per-service toggle (below) |
+
+### Several Proxmox clusters
+
+One Proxmox cluster, or one machine that stands alone, is one provider and one
+region. Nodes that join a cluster need no provider of their own. A further
+cluster is a further provider, with these rules
+(`externalservice/clusters.go`, `admin/proxmoxproviders.go`). With one Proxmox
+provider only the rules about `region` and `config.provider` apply, and no save
+asks a cluster anything.
+
+| Rule | Answer |
+|---|---|
+| `config.region` is a key that is set once. A new provider has one key in `regions`, equal to `region` and to the switches in `services`, and no other Proxmox provider has it. A provider that names none is in `PROXCLOUD_DEFAULT_REGION` | `400` at the create |
+| It never changes, directly or through `regions`, and no key is added there or to a switch in `services`; a key with a blank more or less is another key. `displayName` and `country` in `regions.<key>` can change at any time, and a save without `regions` keeps them. A wrong key on a cluster nobody uses: delete the provider and add it again | `409`, `details.reason: region` |
+| One provider per cluster: a new one that has a node in common with a stored one, by name **and** address (`GET /cluster/status`), is refused. So is a new address (`apiUrl`, `apiUrls`) of a stored provider that leads to the cluster of another. Every new address is asked by itself, not only the first that answers. A create is also held when a cluster or one of its own addresses does not answer, because then nobody can tell; a new address of a stored provider that does not answer is taken, as it may be a node that is down | `409`, `same_cluster` |
+| `apiUrl` and `apiUrls` are nodes of one cluster | `400` |
+| `config.provider` does not change to or from `proxmox` | `400` |
+| No public address is handed out by two clusters: ranges less `exclude` and the gateway are compared. An address that a server or balancer of the other cluster still has counts too, also after its range was narrowed: release it first. No two clusters share a part of `cidrPool` | `400` |
+| VLAN tag ranges of two `vlan` zones, the ASN of two `evpn` zones (65000 when none is set) and private addresses in two public networks (RFC 1918 and `100.64.0.0/10`) | `409`, `overlap` |
+
+**The two questions.** Whether equal VLAN tags or an equal ASN do harm depends on
+the wiring, which the portal cannot see. On one switch the first tenant network of
+each cluster would get the same VLAN and two customers one segment; EVPN clusters
+that peer with each other or with one route reflector import each other's routes.
+Give every cluster a VLAN range and an ASN of its own. When the clusters share no
+switch and no route reflector, send the same save again with
+`"acknowledgeOverlap": true` beside `config`. Two sites behind address translation
+can have nodes of the same name and address: `"differentCluster": true` says that
+they are two. Both answers are for one save, are not stored, and are in the audit
+log with the operator (`resourceMetadata.operation`), written with the save or not
+at all. The operator console has no
+button for them yet: use the API.
+
+**Only a new problem is asked about.** A save that sends back what is stored
+passes, and so does one that makes an overlap smaller. A cluster that was
+registered twice before there was a check stays so, and its addresses can be
+changed: the save compares them with where the stored ones lead. If none of the
+stored ones answers, that cannot be told, and `differentCluster: true` is the
+answer there too. A save during which another provider is added or gets other
+addresses is a `409` without a reason: send it again. For what a site has already,
+Test connection has the row `other-clusters`: equal regions, several regions in one
+provider, a cluster that is registered twice, a cluster that could not be compared,
+every overlap, and an EVPN controller whose ASN in Proxmox is not the one in the
+config (ProxCloud never changes a controller that exists). The ASNs compared are
+those the controllers of both clusters have; when they cannot be read, the row says
+so and the config counts.
+
+**A further provider is held back.** Stored without `attachToNewProjects`, it gets
+`false`: new projects come to it when the operator turns the policy on or attaches
+them.
+
+**A file server and two clusters of one range.** The portal writes every subnet of a
+project to every file server of the project. If two clusters cut tenant networks
+from the same range, that opens a share to another customer's network on the other
+cluster. A project is therefore not attached to the last of the three (file server,
+first cluster, second cluster), in whatever order, before anything is made there. By
+hand it is a `409` with `details.reason: shared_tenant_range` and what to change; in
+a bulk attach the project fails with the code `shared_tenant_range`; when a project
+is first opened it gets the others, and the reason is on the page of the provider it
+did not get. `cidrPool` and the networks that were
+made outside it are compared. A project that has all three keeps them. A new
+`cidrPool` only counts for networks made after it, so change it on the cluster that
+has none.
+
+**Which cluster the other providers belong to** (`Service.LocationOf`):
+
+| Provider | Belongs to |
+|---|---|
+| Registered by a managed-services installation | the installation's Proxmox provider, whatever the row says |
+| `kamaji` | `config.cluster.proxmoxServiceId` |
+| `sandbox` | `config.sandbox.proxmoxServiceId` |
+| `dbaas`, `ceph-s3`, `rustfs`, `truenas` | `config.proxmoxServiceId`, the id of a Proxmox provider (`400` for anything else) |
+| `powerdns` | all of them |
+
+A save that does not name the link keeps it; an empty value takes it away. Nobody but
+a managed-services run sets `config.platformInstallationId`: a create with it is a
+`400`, and an update leaves it as it is. A Proxmox provider that another provider
+names cannot be deleted (`400`, with the names). To delete the only one, save an empty
+value in the providers that name it and delete it before the API starts again: a start
+writes the value into those that have none.
+
+Today one thing reads it for every kind: a new database is held to the storage
+profile of its own cluster, and to those of all clusters when its provider names
+none. The API writes a missing value at its start and before a second Proxmox
+provider is stored, never over one that is there, each field together with its
+audit event:
+
+- with **one** Proxmox provider, Kubernetes, database and sandbox providers get it.
+  An object store or a file server gets it when a key of its `regions` is that
+  provider's region; `config.region` of a store is its signing region and never
+  counts;
+- with **several**, a Kubernetes provider of an installation gets the installation's.
+  The others, but not Kubernetes, get the one Proxmox provider whose region is a key
+  of their `regions`. Everything else stays empty, and a warning at the start names
+  it: set the value yourself.
+
+At the same time a Proxmox provider without a region gets the one in effect written,
+so that another `PROXCLOUD_DEFAULT_REGION` cannot move it. If its projects or
+resources carry another region, nothing is written and the start warns; set
+`config.region` to the one they carry, which is the one change of region a save
+takes.
 
 ### Credentials
 
@@ -1024,7 +1127,7 @@ How it runs (`internal/providerattach`):
   `failed` and *Retry failed projects* picks up what it did not finish. A dead
   bulk attach job is not replayed from the durable-jobs replay endpoint (`409`).
 - **Fixed codes only.** An item ends `attached`, `skipped` (`already_attached`,
-  `deleting`, `not_found`), `failed` (`provider_error`, `timeout`,
+  `deleting`, `not_found`), `failed` (`provider_error`, `shared_tenant_range`, `timeout`,
   `provider_missing`, `provider_disabled`, `provider_unsupported`,
   `attempts_exhausted`) or `cancelled`. The provider's error text is never stored or returned: it is
   logged with the project id only, and the project's own provision failure is

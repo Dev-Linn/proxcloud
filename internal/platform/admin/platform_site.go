@@ -45,6 +45,7 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 	if err != nil || doc == nil {
 		return &siteChanges{Problem: "The provider could not be read, so its blocked networks were not filled: save the settings again."}
 	}
+	was := readOf(doc)
 	cfg := ensureConfig(doc)
 	network := ensureMap(cfg, "network")
 	n := es.PVENetworkConfig()
@@ -77,7 +78,7 @@ func (h *Handler) platformSiteDefaults(ctx context.Context, in *platformlife.Ins
 		}
 		return out
 	}
-	if err := h.writeProvider(ctx, in.ServiceID, doc, false, func(ctx context.Context) error {
+	if err := h.writeProvider(ctx, in.ServiceID, doc, was, func(ctx context.Context) error {
 		_, err := h.repo.SetFields(ctx, externalServiceCollection, in.ServiceID, pgdoc.M{"config": cfg})
 		return err
 	}); err != nil {

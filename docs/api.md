@@ -866,8 +866,9 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `cidr-pool` | Stored provider: `cidrPool` is an IPv4 range of /24 or larger; `warn` when it overlaps a management network of the nodes, or when a node's networks could not be read (that node was not compared) | `fail` |
 | `storage-profile` | Stored provider: a default storage profile is configured and exists | `fail` |
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
+| `other-clusters` | Only with another Proxmox provider: this cluster is not registered twice. Stored provider: also its region, address ranges, VLAN tags and ASN are its own, the ASN as Proxmox has it ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)). It is in `warnings` too | `warn` |
 
-The rows from `version` down exist only in `checks`: they never turn the default
+The rows from `version` to `frr` exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
 
 **After the save, the same two reads run on every services sync.** A site passes `firewall-datacenter` and
@@ -1564,6 +1565,28 @@ service enabled wins: `compute` for Proxmox, `kubernetes` for Kamaji, `database`
 `object-store` for Ceph S3 and RustFS, `shares` for TrueNAS and `dns` for PowerDNS. Sandbox accepts any enabled
 service. If none qualifies, the provider uses the first region by name.
 
+**A Proxmox provider** has one region, set once, and is compared with the other Proxmox providers at a save
+([the rules](cloud-integration.md#several-proxmox-clusters)). `POST /api/v1/admin/service` and
+`PUT /api/v1/admin/service/{id}` (also `/{id}/update`) answer:
+
+| Status | `errors.details.reason` | When | Send the same save with |
+|---|---|---|---|
+| `400` | none | a region another Proxmox provider has, `regions` or `services` with another key than `region`; a public address (offered, or still on a server) or a part of `cidrPool` that another one has; `apiUrl` and `apiUrls` that lead to two clusters; an update of `config.provider` to or from `proxmox` | - |
+| `409` | `region` | the save changes the region, or adds one to `regions` or to a switch in `services` | - |
+| `409` | `overlap` | VLAN tags, EVPN ASN or private public-network addresses that another one has | `"acknowledgeOverlap": true` |
+| `409` | `same_cluster` | the cluster is registered already, or, at a create, a cluster did not answer | `"differentCluster": true` |
+| `409` | none | a provider was added or got other addresses during the save | the same save |
+
+The two answers stand beside `config` in the body. They are not stored, and each is an `UPDATE` event of the provider in
+the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
+`config.attachToNewProjects: false` when the body does not say.
+
+`config.proxmoxServiceId` of a `dbaas`, `ceph-s3`, `rustfs` or `truenas` provider names the Proxmox provider it belongs
+to; an id that is no Proxmox provider is a `400`.
+
+`config.platformInstallationId` is set by managed-services runs: a create with it is a `400`, an update ignores it.
+`DELETE /api/v1/admin/service/{id}` of a Proxmox provider that another provider names is a `400`.
+
 ### Platform setup — `/api/v1/admin/setup`
 
 Operator console surface for bringing a new install to its first tenant.
@@ -1693,7 +1716,7 @@ does not block go-live.
   a read-only caller, every row as an item with the row's id (`ok` is `done`,
   `warn` is `attention`, `fail` is `todo`); the nodes with an active `import`
   store; the published OS images; and the imported templates by lifecycle
-  state. `zone`, `cidr-pool`, `frr`, `public-networks` and `store-reach` go to
+  state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach` and `other-clusters` go to
   `network`, `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`,
   every other row to `connect`. A row that asks what a database item asks
   takes that item's place and id: `zone` the item `zone`, `cidr-pool` the item `cidrPool`,

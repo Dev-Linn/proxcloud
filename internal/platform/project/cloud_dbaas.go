@@ -69,7 +69,7 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return
 	}
-	if msg := h.dbaasStorageRefusal(r.Context(), spec.StorageClass); msg != "" {
+	if msg := h.dbaasStorageRefusal(r.Context(), es, spec.StorageClass); msg != "" {
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, msg))
 		return
 	}
@@ -110,9 +110,10 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 // dbaasStorageRefusal refuses a database on a storage class that is a Proxmox storage profile
 // closed to databases (plan S18/S7: never on "capacity" HDD). Kubernetes storage classes on
 // Proxmox are named after the storage profile they provision on (proxmox-csi, one class per
-// profile), so the class name is looked up as a profile slug on every Proxmox provider. "" (the
-// DB cluster's default class) and classes that are no profile pass.
-func (h *Handler) dbaasStorageRefusal(ctx context.Context, storageClass string) string {
+// profile), so the class name is looked up as a profile slug on the Proxmox provider the database provider belongs to:
+// another cluster may have a profile of that name on other disks. A provider that belongs to none known is looked up on
+// every one. "" (the DB cluster's default class) and classes that are no profile pass.
+func (h *Handler) dbaasStorageRefusal(ctx context.Context, db *externalservice.ExternalService, storageClass string) string {
 	if storageClass == "" || h.esSvc == nil {
 		return ""
 	}
@@ -120,8 +121,12 @@ func (h *Handler) dbaasStorageRefusal(ctx context.Context, storageClass string) 
 	if err != nil {
 		return ""
 	}
+	at, err := h.esSvc.LocationOf(ctx, db)
+	if err != nil || !slices.ContainsFunc(services, func(e externalservice.ExternalService) bool { return e.IsProxmox() && e.ID == at }) {
+		at = "" // also when it names a provider that is gone
+	}
 	for i := range services {
-		if !services[i].IsProxmox() {
+		if !services[i].IsProxmox() || at != "" && services[i].ID != at {
 			continue
 		}
 		if msg := dbaasProfileRefusal(services[i].PVEStorageProfiles(), storageClass); msg != "" {

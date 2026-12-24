@@ -9,13 +9,14 @@ import (
 // Repo backs the `externalService` table. It returns the RAW (still-encrypted)
 // documents; the Service layer decrypts.
 type Repo struct {
+	db  *pgdoc.DB
 	col *pgdoc.Store
 	// installations is platformlife.InstallationCollection, read only (PlatformEtcd). That package imports this one.
 	installations *pgdoc.Store
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{col: db.C("externalService"), installations: db.C("platformInstallation")}
+	return &Repo{db: db, col: db.C("externalService"), installations: db.C("platformInstallation")}
 }
 
 // FindByID returns the service by _id (nil when absent).
@@ -67,7 +68,8 @@ func (r *Repo) SetTemplateImage(ctx context.Context, id, tmpl, from, to string) 
 
 func (r *Repo) find(ctx context.Context, filter pgdoc.M) ([]ExternalService, error) {
 	out := []ExternalService{}
-	if err := r.col.Find(ctx, filter, &out); err != nil {
+	// A fixed order: the callers that take the first of a kind must get the same one at every read.
+	if err := r.col.Find(ctx, filter, &out, pgdoc.Sort(pgdoc.Asc("name"), pgdoc.Asc("_id"))); err != nil {
 		return nil, err
 	}
 	return out, nil

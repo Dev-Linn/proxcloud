@@ -7,7 +7,7 @@ package externalservice
 //	  "name": "Proxmox Lab", "type": "CLOUD", "status": "PUBLIC",
 //	  "config": {
 //	    "provider": "proxmox",
-//	    "region":   "pve",                     // 1 cluster = 1 region
+//	    "region":   "pve",                     // 1 cluster = 1 region; set once (clusters.go)
 //	    "regions":  {"pve": {"displayName": "Homelab"}},
 //	    "services": {"compute": {"pve": true}, "network": {"pve": true},
 //	                 "volumev3": {"pve": true}, "image": {"pve": true}},

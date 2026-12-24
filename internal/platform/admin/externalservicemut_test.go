@@ -588,3 +588,34 @@ func TestProviderAPIRefusesTheFunctionWakeToken(t *testing.T) {
 		t.Fatalf("an update without the token: %#v %v", herr, doc["secret"])
 	}
 }
+
+// A save that read its row before the API wrote the link to the Proxmox provider keeps the link, whatever block holds
+// it, unless the save is about it. A link that is gone meanwhile does not come back.
+func TestKeepFilled(t *testing.T) {
+	at := func(block string, v any) map[string]any {
+		m := map[string]any{"proxmoxServiceId": v}
+		if v == nil {
+			m = map[string]any{}
+		}
+		if block == "" {
+			return m
+		}
+		return map[string]any{block: m}
+	}
+	for _, block := range []string{"", "cluster", "sandbox"} {
+		for _, tc := range []struct{ read, saved, stored, want any }{
+			{nil, nil, "a", "a"},
+			{"a", "a", "b", "b"},
+			{"a", "a", nil, nil},
+			{"a", "c", "b", "c"},
+			{"a", "", "a", ""},
+			{nil, "c", "a", "c"},
+		} {
+			was, doc := readOf(pgdoc.M{"config": at(block, tc.read)}), at(block, tc.saved)
+			keepFilled(at(block, tc.stored), doc, was.filled)
+			if got := fmt.Sprint(doc); got != fmt.Sprint(at(block, tc.want)) {
+				t.Errorf("%q, read %v, saved %v, stored %v: %s, want %v", block, tc.read, tc.saved, tc.stored, got, tc.want)
+			}
+		}
+	}
+}

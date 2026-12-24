@@ -151,6 +151,7 @@ const (
 	CodeDeleting          = "deleting"
 	CodeNotFound          = "not_found"
 	CodeProviderError     = "provider_error"
+	CodeSharedRange       = "shared_tenant_range" // externalservice.SharedRangesError
 	CodeTimeout           = "timeout"
 	CodeProviderMissing   = "provider_missing"
 	CodeProviderDisabled  = "provider_disabled"

@@ -349,6 +349,7 @@ jobs:
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -tags=integration ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
 
   # The sign-in drill (test/sso-drill; docs/ci-release.md, "The sign-in drill"): the Compose install's Keycloak, realm
   # job and seed, the API of this tree and fake identity providers, then every sign-in scenario and two races looped 50

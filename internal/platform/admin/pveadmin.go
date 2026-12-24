@@ -110,7 +110,18 @@ func (h *Handler) proxmoxAuth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("apiUrl, tokenId and tokenSecret are required"))
 		return
 	}
-	out, herr := pveConnectionTest(ctx, cfg, es, r.URL.Query().Get("checks") == "all", manage)
+	all := r.URL.Query().Get("checks") == "all"
+	out, herr := pveConnectionTest(ctx, cfg, es, all, manage)
+	if herr == nil && out.Version != "" {
+		for _, c := range h.otherClustersCheck(ctx, cfg, es) {
+			if all {
+				out.Checks = append(out.Checks, c)
+			}
+			if c.Status != checkOK {
+				out.Warnings = append(out.Warnings, c.Message)
+			}
+		}
+	}
 	if ev, ok := pveAuthAuditEvent(r, req, es, cfg, herr); ok && h.audit != nil {
 		h.logAuditNow(r, ev)
 	}

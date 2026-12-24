@@ -149,7 +149,7 @@ func (j *Job) WithShareAccess(f func(ctx context.Context, projectID string) erro
 // ponytail: no distributed lock — the cron sync is idempotent-upsert so a concurrent run is
 // harmless. Add a datastore lock (servicesSync-{p}-{es}, ~2min) if syncs ever fight.
 func (j *Job) SyncOne(ctx context.Context, projectID, serviceID string) error {
-	ctx = withInventoryFailures(ctx)
+	ctx = withRunAnswers(withInventoryFailures(ctx))
 	p, err := j.projects.FindByID(ctx, projectID)
 	if err != nil {
 		return err
@@ -234,7 +234,7 @@ func (j *Job) startAtBoot(ctx context.Context, ps *pve.Service, es *externalserv
 // Run syncs every ENABLED project's CLOUD-service resources. Returns the total SERVER+PORT
 // resources synced. Per-project / per-service failures are logged and skipped.
 func (j *Job) Run(ctx context.Context) (int, error) {
-	ctx = withInventoryFailures(ctx)
+	ctx = withRunAnswers(withInventoryFailures(ctx))
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
 		return 0, err
@@ -254,6 +254,7 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 			return total, ctx.Err()
 		}
 		p := &projects[(start+k)%len(projects)]
+		j.askClusters(ctx, p, esCache)
 		// One project whose provider hangs must not use up the run for the projects after it.
 		pctx, cancel := ctx, context.CancelFunc(func() {})
 		if j.projectTimeout > 0 {
@@ -288,6 +289,9 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context) {
 		ps, err := j.pveFor(es)
 		if err != nil {
 			j.log.Error("syncjob: build pve client for capability detection", "serviceId", es.ID, "err", err)
+			continue
+		}
+		if !j.answers(ctx, ps, es) {
 			continue
 		}
 		if _, err := j.services.DetectPVECapabilities(ctx, es, ps.C); err != nil {
@@ -438,15 +442,10 @@ func (j *Job) lockSDN(ctx context.Context) (unlock func(), ok bool, err error) {
 func (j *Job) syncProject(ctx context.Context, p *project.Project, esCache map[string]*externalservice.ExternalService) int {
 	count := 0
 	for _, serviceID := range p.ServiceIDs() {
-		es := esCache[serviceID]
-		if es == nil {
-			got, err := j.services.Get(ctx, serviceID)
-			if err != nil {
-				j.log.Error("syncjob: resolve external service", "project", p.ID, "serviceId", serviceID, "err", err)
-				continue
-			}
-			esCache[serviceID] = got
-			es = got
+		es, err := j.cachedService(ctx, serviceID, esCache)
+		if err != nil {
+			j.log.Error("syncjob: resolve external service", "project", p.ID, "serviceId", serviceID, "err", err)
+			continue
 		}
 		if es.Type != externalservice.TypeCloud {
 			continue
@@ -454,6 +453,23 @@ func (j *Job) syncProject(ctx context.Context, p *project.Project, esCache map[s
 		count += j.syncService(ctx, p, es)
 	}
 	return count
+}
+
+// cachedService is a provider as this run read it first.
+func (j *Job) cachedService(ctx context.Context, id string, esCache map[string]*externalservice.ExternalService) (*externalservice.ExternalService, error) {
+	if es := esCache[id]; es != nil {
+		return es, nil
+	}
+	es, err := j.services.Get(ctx, id)
+	if err == nil {
+		esCache[id] = es
+	}
+	return es, err
+}
+
+// syncsProxmox reports whether es is a Proxmox provider the sync reads.
+func syncsProxmox(es *externalservice.ExternalService) bool {
+	return es.IsProxmox() && es.ServiceEnabledInRegion("compute", es.PVERegion())
 }
 
 func (j *Job) syncService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
@@ -581,12 +597,15 @@ func (j *Job) syncPowerDNSService(ctx context.Context, p *project.Project, es *e
 // listed, and Reconcile's delete-of-vanished scan is ProjectScoped.
 func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
 	region := es.PVERegion()
-	if !es.ServiceEnabledInRegion("compute", region) {
+	if !syncsProxmox(es) {
 		return 0
 	}
 	ps, err := j.pveFor(es)
 	if err != nil {
 		j.log.Error("syncjob: build pve client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
+		return 0
+	}
+	if !j.answers(ctx, ps, es) {
 		return 0
 	}
 	count := 0

@@ -519,6 +519,10 @@ func (r *Runner) one(ctx context.Context, a *acquisition, runID string) (more bo
 // classify maps an attach outcome or error to the item's state and fixed code.
 func classify(outcome string, err error, timedOut bool) (string, string) {
 	if err != nil {
+		var shared *externalservice.SharedRangesError
+		if errors.As(err, &shared) {
+			return ItemFailed, CodeSharedRange
+		}
 		if timedOut || errors.Is(err, context.DeadlineExceeded) {
 			return ItemFailed, CodeTimeout
 		}

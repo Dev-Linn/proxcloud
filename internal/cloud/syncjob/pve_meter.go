@@ -132,6 +132,13 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		j.meterFailed(ctx, es, fmt.Errorf("build the Proxmox client: %w", err))
 		return 0
 	}
+	// Asked first, so that a dead cluster costs the pass one wait and not one for each read below.
+	// ponytail: one provider after the other; run them in parallel when a site has two clusters dead at once.
+	if err := noAnswer(ctx, ps); err != nil {
+		incidentUnreachable(observation)
+		j.meterFailed(ctx, es, err)
+		return 0
+	}
 	incidentNodes(observation, ps, ctx)
 	page, err := ps.C.ClusterResources(ctx, "vm")
 	if err != nil {
