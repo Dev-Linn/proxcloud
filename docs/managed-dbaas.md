@@ -649,7 +649,23 @@ Both answer `409` and change nothing. They are decided on the database's Applica
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 
-`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
+`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — for every engine, on a DB cluster that you set up
+yourself with the prerequisites below.
+
+**Not on a managed-services platform.** A platform run installs no VerticalPodAutoscaler. From v0.17.1 on
+`enabled: true` answers `400` with the reason on a provider that a platform run registered, for every engine, and the
+console says so on the database's page (`databaseAutoscaleRefusal` in the project's service list). It is refused also
+where you added the VPA to the platform cluster by hand, and for new ceilings of a database that has autoscale on.
+Before v0.17.1 it could be turned on: without the VPA the sync of the database's Application then fails on the
+VerticalPodAutoscaler, every later change of the database waits behind it, and the surcharge is billed. Such a
+database takes its changes again once its owner presses **Turn off autoscale** on its page (`enabled: false`). Every
+change that waited, such as a new size, then takes effect and can restart the database. ProxCloud does not turn it off
+by itself. On the platform cluster, this prints the id and the project of each database that has it on:
+
+```bash
+kubectl get applications.argoproj.io -A -l proxcloud.io/project -o jsonpath='{range .items[?(@.spec.source.helm.valuesObject.autoscale.enabled==true)]}{.metadata.name}{"\t"}{.metadata.labels.proxcloud\.io/project}{"\n"}{end}'
+```
+
 Design: **the VPA is the brain, ProxCloud is the hand**. The chart renders a
 VerticalPodAutoscaler in `updateMode: Off` (recommendation only — a VPA that evicts database
 pods on its own schedule is a data-safety hazard); each sync cycle ProxCloud reads the

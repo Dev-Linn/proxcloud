@@ -425,6 +425,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		}
 		maxCPU, maxMem, maxStorage := dbaasWhole(data["maxCpu"]), dbaasWhole(data["maxMemoryGiB"]), dbaasWhole(data["maxStorageGiB"])
 		if enabled {
+			// Turning it off stays possible: that is what frees a database that has it on.
+			if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+				h.fail(w, httpx.BadRequest(msg))
+				return true
+			}
 			if maxCPU < 1 || (cfg.Limits.MaxCPU > 0 && maxCPU > cfg.Limits.MaxCPU) {
 				h.fail(w, httpx.BadRequest(dbaas.LimitText("maxCpu", 1, cfg.Limits.MaxCPU)))
 				return true

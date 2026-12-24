@@ -369,6 +369,55 @@ func TestDbaasScalePlacement(t *testing.T) {
 	}
 }
 
+// A provider a platform run made has no VerticalPodAutoscaler: turning autoscale on there stopped every later change of the
+// database and was billed. It is refused with the reason, for every engine, and nothing is written. A database that has it
+// on takes every other change and can switch it off. A provider an operator made is as before.
+func TestDbaasAutoscaleOnPlatformProvider(t *testing.T) {
+	on := map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGiB": float64(16), "maxStorageGiB": float64(40)}
+	stored := map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": float64(0)}
+	for engine, can := range dbaas.Capabilities {
+		if !can["SET_AUTOSCALE"] {
+			t.Errorf("%s: autoscale is not an action of the engine", engine)
+		}
+		for _, tc := range []struct {
+			name, action string
+			platform     bool
+			before       any
+			data         map[string]any
+			code         int
+			after        any
+		}{
+			{"on", "SET_AUTOSCALE", true, nil, on, http.StatusBadRequest, nil},
+			{"new ceilings", "SET_AUTOSCALE", true, stored, on, http.StatusBadRequest, stored},
+			{"off", "SET_AUTOSCALE", true, stored, map[string]any{"enabled": false}, http.StatusOK, nil},
+			{"another change", "RESIZE", true, stored, map[string]any{"cpu": float64(3), "memoryGiB": float64(5)}, http.StatusOK, stored},
+			{"operator's provider", "SET_AUTOSCALE", false, nil, on, http.StatusOK,
+				map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGi": float64(16), "maxStorageGi": float64(40)}},
+		} {
+			h, a, p, es, cr := readInvariantFixture(engine, 1, false)
+			if tc.platform {
+				es.Config["platformInstallationId"] = "pi-0123abcd"
+			}
+			if tc.before != nil {
+				readInvariantValues(a.app)["autoscale"] = tc.before
+			}
+			markDatabaseApplied(a.app)
+			w := callReadInvariantAction(t, h, p, es, cr, tc.action, tc.data)
+			if w.Code != tc.code || (a.applies == 1) != (tc.code == http.StatusOK) {
+				t.Errorf("%s, %s: %d %s, %d applies, want %d", engine, tc.name, w.Code, w.Body, a.applies, tc.code)
+			}
+			if got := readInvariantValues(a.app)["autoscale"]; !reflect.DeepEqual(got, tc.after) {
+				t.Errorf("%s, %s: stored %v, want %v", engine, tc.name, got, tc.after)
+			}
+			// The console says the same sentence before the click.
+			note, _ := externalServiceDto(es)["databaseAutoscaleRefusal"].(string)
+			if (note != "") != tc.platform || tc.code == http.StatusBadRequest && !strings.Contains(w.Body.String(), `"message":"`+note+`"`) {
+				t.Errorf("%s, %s: the service list says %q, the answer %s", engine, tc.name, note, w.Body)
+			}
+		}
+	}
+}
+
 // createStopAPI ends a create at its first cluster write: a spec that gets there was accepted.
 type createStopAPI struct {
 	*readInvariantAPI

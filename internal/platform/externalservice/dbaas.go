@@ -81,6 +81,17 @@ func (e *ExternalService) IsDbaas() bool { return e.Provider() == "dbaas" }
 
 func (e *ExternalService) DbaasRegion() string { return e.providerRegion() }
 
+// DbaasAutoscaleRefusal is why autoscale cannot be turned on for a database of this provider, as one sentence for the
+// customer; "" when it can. A platform run installs no VerticalPodAutoscaler: the chart then renders an object the cluster
+// does not know, its sync fails, and every later change of the database waits behind it. For a cluster an operator set
+// up it stays a prerequisite (deploy/dbaas-cluster/README.md).
+func (e *ExternalService) DbaasAutoscaleRefusal() string {
+	if str(e.Config["platformInstallationId"]) == "" {
+		return ""
+	}
+	return "Autoscale is not offered at this location: the platform there does not come with the part that measures how much CPU and memory a database needs. Resize the database instead."
+}
+
 // dbaasBackupConfig assembles the operator-configured object store. The credentials come from
 // the provider SECRET, never from config: they are as sensitive as the kubeconfig and must be
 // stripped from admin reads by the same machinery. PlatformManaged is set only for a provider row
