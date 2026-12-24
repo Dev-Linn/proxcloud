@@ -39,6 +39,9 @@ type Function struct {
 	ProjectID string
 	Host      string // <name>-<6 hex>.<domain>
 	Suspended bool
+	// DeploymentID is the platform's record of the deployment whose snapshot is applied: Status tells by it whose
+	// rollout it looks at. Empty: the Deployment names none.
+	DeploymentID string
 	// Public is the mark of a function served on the public address; nil: none.
 	Public *Exposure
 	// Egress asks Service.Apply for the function's own egress policy before its Deployment (EgressPolicy). False: the
@@ -115,6 +118,9 @@ func BuildDeployment(cfg sandbox.Config, serviceID string, f Function, snap Snap
 	labels[LabelID] = f.ID
 	labels[LabelHost] = HostLabel(f.Host)
 	annotations := map[string]any{AnnotationPort: strconv.Itoa(snap.Port)}
+	if f.DeploymentID != "" {
+		annotations[AnnotationDeployment] = f.DeploymentID
+	}
 	if f.Suspended {
 		annotations[AnnotationSuspended] = "true"
 	}
