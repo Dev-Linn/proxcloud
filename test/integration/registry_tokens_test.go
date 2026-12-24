@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -547,6 +548,18 @@ const zotImage = "ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d47
 // The real registry, with nothing in front of it, takes the portal's passes for what they grant and refuses the rest.
 func TestRegistryPassesOnZot(t *testing.T) {
 	f := newRegFixture(t)
+	// The pull by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
+	for try := 1; ; try++ {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		out, err := exec.CommandContext(ctx, "docker", "pull", "-q", zotImage).CombinedOutput()
+		cancel()
+		if err == nil {
+			break
+		}
+		if try == 3 {
+			t.Fatalf("docker pull %s: %v\n%s", zotImage, err, out)
+		}
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	der, err := x509.MarshalPKIXPublicKey(f.pub)
