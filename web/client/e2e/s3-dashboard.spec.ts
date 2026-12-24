@@ -25,13 +25,15 @@ test("dashboard pairs each RustFS and Ceph endpoint with its own signing region"
     ;(globalThis as { __mockLocations?: unknown[] }).__mockLocations = [
       { serviceId: "a", serviceName: "Archive", provider: "ceph-s3", resourceTypes: ["BUCKET"], region: "west", s3Endpoint: "https://archive.example.test" },
       { serviceId: "b", serviceName: "Managed", provider: "rustfs", resourceTypes: ["BUCKET"], region: "east", s3Endpoint: "https://s3.example.test" },
+      { serviceId: "c", serviceName: "Lab Object Storage", provider: "rustfs", resourceTypes: ["BUCKET"], region: "sg1", s3Region: "us-east-1", s3Endpoint: "https://s3.lab.example.test" },
     ]
   })
   await page.goto(dashboard)
   const stores = endpoints(page).locator(":scope > div")
-  await expect(stores).toHaveCount(2)
+  await expect(stores).toHaveCount(3)
   await expect(stores.filter({ hasText: "https://archive.example.test" })).toContainText("Archive · Region: west")
   await expect(stores.filter({ hasText: "https://s3.example.test" })).toContainText("Managed · Region: east")
+  await expect(stores.filter({ hasText: "https://s3.lab.example.test" })).toContainText("Lab Object Storage · Region: us-east-1")
   await expectNoKeyRequests(page)
 })
 

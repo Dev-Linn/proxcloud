@@ -36,6 +36,8 @@ type BillingResource struct {
 	EarlierInterval bool
 	// Unobserved are written-off times: a unit that ended in one is not counted (getTimeUnitsDiff).
 	Unobserved []billingapi.Interval
+	// Past are the values before each of the last changes, oldest first (ChargeResource).
+	Past []billingapi.PastValues
 }
 
 // BillingResourceType declares the attributes (name→type) of a resource type.

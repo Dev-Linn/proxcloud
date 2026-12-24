@@ -147,7 +147,7 @@ attribute schema (`BillingResourceType`):
 | `server_protection` | `ServerProvider` | `size_gb` (the replica's space), `state`. The Protected add-on, one line per protection from its first successful replication sync until it is disabled; one disabled before the next charge still owes the hour it started in (see *Accrual onto the bill*). A server on shared storage has no replica and costs nothing | before the first sync |
 | `kubernetes_cluster` | `KubernetesClusterProvider` (`kubernetescluster.go`) | `version`, `status`, `endpoint`, `cp_replicas` (the replicas that exist, at most those the control plane was given), `node_groups`. The control-plane fee only: the worker VMs are the project's own servers and bill as such | until the control plane has an endpoint |
 | `database_cluster` | `DatabaseClusterProvider` (`databasecluster.go`) | `engine`, `version`, `status`, `replicas`, `vcpus_total`, `ram_gb_total`, `storage_gb_total`, `autoscale_enabled`, `read_endpoint_lb`. The full price (it runs on platform nodes), totals already multiplied by replicas | until it has an endpoint |
-| `bucket` | `BucketProvider` (`bucket.go`) | `size_gb` (used, rounded up), `quota_gb` (the quota, or the used size without one), `object_count` | — |
+| `bucket` | `BucketProvider` (`bucket.go`) | `size_gb` (used, rounded up), `quota_gb` (the quota, or the used size without one), `object_count`. The size changes while the bucket lives: *Resources whose values change*, below | — |
 | `share` | `ShareProvider` (`share.go`) | `protocol`, `size_gb` (used), `quota_gb` (allocated) | — |
 | `sandbox` | `SandboxProvider` (`sandbox.go`) | `template`, `status`, `vcpus`, `ram_gb`, `gpu_count`, `gpu_model`. Priced with `minute` rules, from the minute the sandbox became RUNNING to its end rounded up to whole minutes (at least one) | while PENDING (no item at all) |
 | `sandbox_snapshot` | `SandboxSnapshotProvider` (`sandboxsnapshot.go`) | `kind` (`pause` or `snapshot`), `size_gb`. From the moment it is stored until it is deleted | — |
@@ -523,7 +523,7 @@ stops and starts while its row lives (one that scales to zero) must be charged f
 only, on one bill item. The watermark alone cannot do that: it moves only when a pass charges or
 skips, never with the clock, so after an idle hour the next pass would count the hour. Three optional
 fields on the billing resource (`pkg/billingapi/resource.go`, copied by `pricing.FromAPIResource`)
-say what such a resource needs. The `function` provider sets them (*Functions*, below); a resource that sets
+say what such a resource needs. The `function` provider sets them (*Functions*, below), and a bucket sets `variableRate`; a resource that sets
 none of them is charged exactly as before, and serializes as before (all three are `omitempty`).
 
 | Field | What it says | What the engine does with it |
@@ -562,9 +562,9 @@ For whoever prices such a resource:
 Known limits. A pass that runs out of order charges the same minutes, all at the later pass's rate.
 An earlier interval that no minute pass saw while the provider still reported it is not charged. A
 stale pass (see *Metering staleness*) writes its time off for a running interval as for any
-resource. Under `PROXCLOUD_BILLING_PROVIDER=external` such a resource is not posted at all
-(`ResolveByProfileID`): a rating service that does not know the fields would bill every idle gap as
-running, so it bills nothing there instead.
+resource. Under `PROXCLOUD_BILLING_PROVIDER=external` a resource with `chargeFrom` or `earlierInterval` is not
+posted at all (`ResolveByProfileID`): a rating service that does not know the fields would bill every idle gap as
+running, so it bills nothing there instead. One with `variableRate` alone is posted.
 
 **The guard of this path.** `test/integration/billing_equality_test.go` charges one profile with a
 row of every billable type through 23 passes on PostgreSQL (a repeated pass, passes out of order, a
@@ -613,6 +613,32 @@ later. `test/integration/function_billing_test.go` charges each of these cases t
 job on PostgreSQL, to the cent at the seed's rule; `function_test.go` carries the provider's own
 cases through the engine pass by pass.
 
+### Resources whose values change
+
+A charge bills the units since the item's watermark at the values it finds. Mostly that is one unit. It is more when
+charges were missed, and when a rule rated the resource to nothing, because such a charge does not move the watermark:
+the first charge of a bucket that got data after nine empty days would bill the nine days too. The optional field `past`
+of the billing resource (`billingapi.PastValues`, `{until, values}`, oldest first) holds the values from before each of
+its last changes. A `minute` or `hour` charge (`pricing.ChargeResource`) first bills the units before each change that no
+charge has closed yet at the values of that time, and moves the watermark there also when they rate to nothing. Then it
+bills the rest at the values now. The minute or hour of the change counts at the new values. A `month` charge does not
+read the field.
+
+The bucket is the one type that sets it. The portal keeps up to 96 changes on the bucket's row (`data.pastUsage`,
+`client.KeepLastUsage`), one for each clock minute the used size, the quota or the number of objects changed in, with the
+time the portal saw the change. When the list is full, older changes keep only the first of each clock hour, which is
+all an `hour` rule needs; a `minute` charge later than that bills what lies between at the next size it still knows.
+What that means:
+
+- A minute or an hour is billed at the size its charge finds. Those nobody charged are billed at the size the portal knew
+  in them, and a quota or a fee per bucket is owed for them as for any other.
+- A bucket is `variableRate`: one that shrank is billed on at its new size. Without it the item would stand still at a
+  month of the smaller size, and bill those hours at the larger one after the bucket grew again.
+- A `month` rule charges the size it finds, up to the largest size of the month: a smaller size later in the month takes
+  nothing off.
+- A separate rating service (`PROXCLOUD_BILLING_PROVIDER=external`) must know `past` and `variableRate`. One that does not
+  bills all hours since its last charge at the size it is sent, and may stop at a month of that size.
+
 ### Month-end forecast
 
 The cost-info reads (`GET /project/{id}/cost-info`, `GET /bill/{bp}/cost-info`,
@@ -637,6 +663,8 @@ at the time-unit limit and the item's cap for that time unit.
   a minute it shares with them). A running function the reaper takes to zero stops at the end of its
   idle time after its last activity (`lastActiveAt` plus its idle seconds, on the charge's minute
   rounding); one kept at a floor of one instance runs to the month end.
+- A bucket is projected from its last change (`past`), at its size now. Units before it that no pass has closed are left
+  out until the next pass bills them.
 - **Only what keeps accruing** is projected: an ineligible resource (a server in `BUILD`/`ERROR`) and a
   deleted one add nothing more; an ended or timed sandbox stops at its end. A suspended profile or a
   disabled project projects nothing: forecast = current.

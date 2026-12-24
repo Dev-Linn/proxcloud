@@ -8,6 +8,8 @@ A **bucket** is a flat container for objects (files), each addressed by a key. C
 
 Buckets are stored on S3-compatible object storage (Ceph RGW or RustFS) that your operator connects to the platform. Website hosting and object-count quotas appear only where the backend offers them.
 
+The size and the number of objects shown for a bucket follow the store with a delay. The platform normally reads them every 15 minutes, and some stores count new uploads later than that. Storage is billed by this size.
+
 > **Bucket names are globally unique.** A name is shared across the whole platform (just like Amazon S3), so if a name is already taken you'll need to choose another.
 
 ## Working with objects

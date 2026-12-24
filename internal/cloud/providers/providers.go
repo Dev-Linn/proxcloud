@@ -116,7 +116,7 @@ type ReconcileStats struct{ Created, Updated, Deleted int }
 //     the wasUserDeletedAfter recreate guard);
 //   - cached + cloud differs → Update via the optimistic ts-guard (a newer DB doc wins);
 //     unchanged → skipped (isNeededToUpdate);
-//   - cached for this (service,type) but absent from the live list → DeleteAndArchive.
+//   - cached for this (service,type) since before the list, but absent from it → archived.
 //
 // `now` is the sync snapshot time (stamped on writes + the delete-guard cutoff).
 func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID string, now time.Time) (ReconcileStats, error) {
@@ -143,17 +143,16 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		}
 		return repo.FindByServiceAndType(ctx, serviceID, p.Type())
 	}
-	// The servers' rows from before the list: what tells an add-on that ended from one that began meanwhile
-	// (cloud.MergeServerAddons).
-	before := map[string]map[string]any{}
-	if p.Type() == cloud.TypeServer {
-		rows, err := scopeRows()
-		if err != nil {
-			return st, err
-		}
-		for i := range rows {
-			before[rows[i].ExternalID] = rows[i].Data
-		}
+	// The rows from before the list. For servers they tell an add-on that ended from one that began meanwhile
+	// (cloud.MergeServerAddons). For every type without a proof of its own they are what the list can show to be gone: a
+	// row written since belongs to a resource the list may be too old for.
+	before, beforeByID := map[string]map[string]any{}, map[string]cloud.CloudResource{}
+	rows, err := scopeRows()
+	if err != nil {
+		return st, err
+	}
+	for _, cr := range rows {
+		before[cr.ExternalID], beforeByID[cr.ID] = cr.Data, cr
 	}
 	// The rows are read after the list. A row that followed its resource onto another id since (a retype's follow,
 	// ChangeExternalID stamps ExternalIDSince with the wall clock) is newer than the list: the list may still show the
@@ -390,7 +389,12 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 		if cr.Moving(now) {
 			continue
 		}
-		if k, ok := p.(UnreadKeeper); ok {
+		listed, known := beforeByID[cr.ID]
+		if verified == nil && !known {
+			continue
+		}
+		k, rewrites := p.(UnreadKeeper)
+		if rewrites {
 			if keep, changed := k.KeepUnread(&cr); keep {
 				if changed {
 					t := now
@@ -406,7 +410,12 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 				continue
 			}
 		}
-		deleted, err := archive(&cr)
+		var deleted bool
+		if verified == nil && !rewrites {
+			deleted, err = repo.DeleteAndArchiveIfUnchanged(ctx, &listed, now) // changed since the list: the next sync tells
+		} else {
+			deleted, err = archive(&cr)
+		}
 		if err != nil {
 			return st, err
 		}

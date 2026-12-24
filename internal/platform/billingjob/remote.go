@@ -86,13 +86,14 @@ func (s *Service) ResolveByProfileID(ctx context.Context, profileID, timeUnit st
 		if err != nil {
 			return req, err
 		}
-		// A resource charged by its running intervals (ChargeFrom, VariableRate, EarlierInterval) is
+		// A resource charged by its running intervals (ChargeFrom, EarlierInterval) is
 		// not posted. A rating service that does not know the fields would count from the watermark
 		// and bill every idle gap as running, and an earlier interval as a second copy of the
 		// resource. Left out, such a resource bills nothing under the external provider, which is
-		// the safe side of wrong.
+		// the safe side of wrong. VariableRate alone (a bucket) has no idle gap: a service that does
+		// not know it caps the item at a month of its rate now, as this engine does without it.
 		resources = slices.DeleteFunc(resources, func(b *billingapi.BillingResource) bool {
-			return b.ChargeFrom != nil || b.VariableRate || b.EarlierInterval
+			return b.ChargeFrom != nil || b.EarlierInterval
 		})
 		// Services with no resources are included deliberately, not skipped. The in-process driver
 		// calls ChargeBillingResources once per external service regardless, and that call

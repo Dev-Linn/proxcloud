@@ -76,6 +76,24 @@ Two amounts say what is owed:
 `dueAmount` and every other amount except `payableAmount` are in `currency`, the
 base currency.
 
+### Project locations
+
+`GET /api/v1/project/{id}/resource-types` lists the locations of the project's providers with the resource types each
+offers. A location of an object store carries, for a caller who may read the project's API access:
+
+- `s3Endpoint`: the address S3 clients use.
+- `s3Region`: the region they sign with. It can differ from the location's `region`: a store installed by Managed
+  services is signed with `us-east-1` and sits under the site's own region key.
+
+Both are left out when the provider lists several regions and this location is not the signing one.
+
+### Bucket usage
+
+The `data` of a `BUCKET` resource holds the last usage that was read (`sizeInBytes`, `sizeInGb`, `objectCount`, and
+`quotaBytes` with a quota) and, once one of them changed, `pastUsage`: up to 96 entries, oldest first and at most one a
+minute, each with the numbers before a change and `until`, the time the portal saw it. The charge uses it for minutes or
+hours it has not billed yet.
+
 ### Billing profile summary
 
 `GET /api/v1/project/{id}/billing` (MCP `get_project_billing`), the billing profile reads

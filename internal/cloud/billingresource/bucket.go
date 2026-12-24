@@ -3,6 +3,7 @@ package billingresource
 import (
 	"context"
 	"math"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
@@ -16,6 +17,9 @@ import (
 //
 // BILL-BASIS: a rule picks what it bills through its attribute: `size_gb` = used (the default in the seed),
 // `quota_gb` = the allocated quota, or the used size for a bucket that has no quota.
+//
+// The size changes while the bucket lives, so its rate is variable (no money cap that a bucket which shrank would be
+// frozen at), and the hours before the portal saw a change are billed at what it had then (data.pastUsage).
 type BucketProvider struct{}
 
 func NewBucketProvider() *BucketProvider { return &BucketProvider{} }
@@ -27,11 +31,15 @@ func (p *BucketProvider) GetBillingInformation(_ context.Context, _ billingapi.B
 	if name == "" {
 		name = cr.ExternalID
 	}
-	values := map[string]any{
-		"display_name": name,
-		"size_gb":      sizeGB(cr.Data["sizeInBytes"]),
-		"quota_gb":     quotaGB(cr.Data["quotaBytes"], cr.Data["sizeInBytes"]),
-		"object_count": numOf(cr.Data["objectCount"]),
+	values := bucketUsage(cr.Data)
+	values["display_name"] = name
+	var past []billingapi.PastValues
+	changes, _ := cr.Data["pastUsage"].([]any)
+	for _, c := range changes {
+		was, _ := c.(map[string]any)
+		if until, err := time.Parse(time.RFC3339, str(was["until"])); err == nil {
+			past = append(past, billingapi.PastValues{Until: until, Values: bucketUsage(was)})
+		}
 	}
 	return []*billingapi.BillingResource{{
 		ResourceID:          cr.ID,
@@ -39,7 +47,18 @@ func (p *BucketProvider) GetBillingInformation(_ context.Context, _ billingapi.B
 		ResourceType:        "bucket",
 		Values:              values,
 		BillingResourceType: bucketType(),
+		VariableRate:        true,
+		Past:                past,
 	}}, nil
+}
+
+// bucketUsage are the priced numbers of a bucket's row, or of one entry of its pastUsage.
+func bucketUsage(d map[string]any) map[string]any {
+	return map[string]any{
+		"size_gb":      sizeGB(d["sizeInBytes"]),
+		"quota_gb":     quotaGB(d["quotaBytes"], d["sizeInBytes"]),
+		"object_count": numOf(d["objectCount"]),
+	}
 }
 
 func bucketType() *billingapi.BillingResourceType {

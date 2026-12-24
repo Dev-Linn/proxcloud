@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -494,6 +495,10 @@ func (r *rustfsBackend) projectBuckets(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rustfs: read policy %s: %w", r.uid, err)
 	}
+	// A project without buckets still has the Deny statement (projectPolicyDoc).
+	if info.Policy.Statement == nil {
+		return nil, fmt.Errorf("rustfs: read policy %s: the answer holds no policy", r.uid)
+	}
 	return policyBuckets(info.Policy.Statement), nil
 }
 
@@ -591,6 +596,8 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 	}
 	err = r.stripFromOtherPolicies(ctx, o.Name)
 	if err == nil {
+		// The name is still in the policy when its last bucket was deleted past the portal.
+		names = slices.DeleteFunc(names, func(n string) bool { return n == o.Name })
 		err = r.putProjectPolicy(ctx, append(names, o.Name))
 	}
 	if err == nil && quota > 0 {
@@ -650,7 +657,9 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged
-// unknown; the row must not vanish on a transient error. One that is really gone is dropped from the policy.
+// unknown; the row must not vanish on a transient error. One that is really gone is left out. It only reads: a policy
+// written from this list would take away a bucket created since. A gone bucket's ARN stays in the policy until its name
+// is created again (stripFromOtherPolicies, CreateBucket).
 func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, error) {
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
@@ -658,25 +667,16 @@ func (r *rustfsBackend) ListBuckets(ctx context.Context) ([]map[string]any, erro
 	}
 	use := r.usage(ctx)
 	out := make([]map[string]any, 0, len(names))
-	live := make([]string, 0, len(names))
 	for _, name := range names {
 		quota, err := r.bucketQuota(ctx, name)
 		if isAdminNotFound(err) {
 			continue
 		}
-		live = append(live, name)
 		d := r.data(name, use, quota)
 		if err != nil {
 			d["usageUnknown"] = true
 		}
 		out = append(out, d)
-	}
-	if len(live) != len(names) {
-		rustfsPolicyMu.Lock()
-		defer rustfsPolicyMu.Unlock()
-		if err := r.putProjectPolicy(ctx, live); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

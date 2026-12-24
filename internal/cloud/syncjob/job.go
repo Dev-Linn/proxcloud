@@ -514,8 +514,8 @@ func (j *Job) syncService(ctx context.Context, p *project.Project, es *externals
 // though the RGW bucket namespace is global.
 func (j *Job) syncCephService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
 	region := es.CephRegion()
-	// Honour the provider's Services-tab toggle.
-	if !es.ServiceEnabledInRegion("object-store", region) {
+	// Honour the provider's Services-tab toggle. Its key is not always the signing region.
+	if !es.ObjectStoreEnabled() {
 		return 0
 	}
 	cc, err := j.cephClientFor(ctx, es, region, p.ID)

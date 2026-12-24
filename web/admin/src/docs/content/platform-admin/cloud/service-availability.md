@@ -40,5 +40,5 @@ A new Proxmox provider starts with `compute`, `network`, `volumev3` and `image` 
 - Clients can no longer create new resources of that type there.
 - The periodic sync honours the toggle:
   - On a Proxmox provider, turning off `compute` stops the sync of all its resources: servers, volumes, templates, networks and security groups. The other three Proxmox toggles only change what the portal shows.
-  - Turning off `object-store`, `kubernetes` or `database` stops the sync of buckets, Kubernetes clusters or database clusters.
+  - Turning off `object-store`, `kubernetes` or `database` stops the sync of buckets, Kubernetes clusters or database clusters. An object store is read as long as `object-store` is on in one of its regions. Switched off, its buckets keep the last size that was read, and are billed by it. The same holds for a store installed from **Managed services** while its provider is disabled, except on a site whose region key is `us-east-1`: that store is still read, as every other object store of a disabled provider is.
 - Resources that already exist are left alone and keep accruing charges until they're removed. Disabling only blocks new orders and hides the UI. It deletes nothing.

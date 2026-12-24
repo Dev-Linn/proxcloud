@@ -344,12 +344,20 @@ func (b *cephBackend) adminDo(ctx context.Context, method, path string, q url.Va
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &adminError{Status: resp.StatusCode, Method: method, Path: path, Body: strings.TrimSpace(string(data))}
 	}
-	if out != nil && len(data) > 0 {
-		return json.Unmarshal(data, out)
+	if out == nil {
+		return nil
+	}
+	// A caller that wants an answer never gets a cut off or empty one as "nothing there": the sync would archive every
+	// bucket of the project.
+	if err == nil {
+		err = json.Unmarshal(data, out)
+	}
+	if err != nil {
+		return fmt.Errorf("object store admin %s %s: the answer is not whole: %w", method, path, err)
 	}
 	return nil
 }
@@ -443,6 +451,9 @@ func (b *cephBackend) ListBuckets(ctx context.Context) ([]map[string]any, error)
 	var stats []adminBucketStat
 	if err := b.adminDo(ctx, "GET", "/bucket", url.Values{"uid": {b.uid}, "stats": {"true"}}, nil, &stats); err != nil {
 		return nil, err
+	}
+	if stats == nil {
+		return nil, errors.New("ceph-s3: the answer to the bucket list holds no list")
 	}
 	out := make([]map[string]any, 0, len(stats))
 	for _, st := range stats {

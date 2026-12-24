@@ -431,6 +431,78 @@ func TestReconcileKeepsUnreadRows(t *testing.T) {
 	}
 }
 
+// overlapBuckets lists what its store has, and does something else before the answer is in.
+type overlapBuckets struct {
+	reconcileProv
+	meanwhile func()
+}
+
+func (p *overlapBuckets) ProjectID() string { return "projA" }
+func (p *overlapBuckets) List(ctx context.Context) ([]cloud.CloudResource, error) {
+	out, err := p.reconcileProv.List(ctx)
+	if p.meanwhile != nil {
+		p.meanwhile()
+	}
+	return out, err
+}
+
+// The list of a sync may be older than a create or a write that ends while it is read. The row keeps its id, and with it
+// its links and its line on the bill; a row from before the list that is not in it goes.
+func TestReconcileKeepsRowsNewerThanTheList(t *testing.T) {
+	ctx := context.Background()
+	repo := cloud.NewRepo(freshPG(t))
+	bucket := func(name string, size int) cloud.CloudResource {
+		return cloud.CloudResource{Type: cloud.TypeBucket, ExternalID: name, ServiceID: "svc1", ProjectID: "projA", Data: map[string]any{"bucketName": name, "sizeInBytes": size}}
+	}
+	put := func(name string, size int) *cloud.CloudResource {
+		t.Helper()
+		r := bucket(name, size)
+		saved, err := repo.Insert(ctx, &r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	old, touched := put("old", 1), put("touched", 1)
+	var made *cloud.CloudResource
+	p := &overlapBuckets{reconcileProv: reconcileProv{typ: cloud.TypeBucket}, meanwhile: func() {
+		made = put("made", 0)
+		put("touched", 2)
+	}}
+	st, err := providers.Reconcile(ctx, p, repo, "svc1", time.Now().UTC())
+	if err != nil || st.Deleted != 1 {
+		t.Fatalf("stats %+v, %v; want only the old row archived", st, err)
+	}
+	if row, _ := repo.FindByID(ctx, old.ID); row != nil {
+		t.Error("the row of a bucket that is gone stayed")
+	}
+	p.meanwhile, p.list = nil, []cloud.CloudResource{bucket("made", 0), bucket("touched", 2)}
+	for _, want := range []*cloud.CloudResource{made, touched} {
+		if row, _ := repo.FindByID(ctx, want.ID); row == nil {
+			t.Errorf("%s: archived by a list older than its write", want.ExternalID)
+		}
+	}
+	if st, err = providers.Reconcile(ctx, p, repo, "svc1", time.Now().UTC()); err != nil || st.Created+st.Deleted != 0 {
+		t.Fatalf("the next sync: %+v, %v", st, err)
+	}
+	if row, _ := repo.FindByServiceIDAndExternalID(ctx, "svc1", "made"); row == nil || row.ID != made.ID {
+		t.Errorf("row %+v, want the id %s of the create", row, made.ID)
+	}
+
+	// The same for a type that writes a row's last data before it goes (a sandbox): it is not asked about a newer row.
+	p.list, p.meanwhile = nil, func() { made = put("made later", 0) }
+	if st, err = providers.Reconcile(ctx, &overlapUnread{overlapBuckets: p}, repo, "svc1", time.Now().UTC()); err != nil || st.Deleted != 2 {
+		t.Fatalf("stats %+v, %v; want the two rows from before the list archived", st, err)
+	}
+	if row, _ := repo.FindByID(ctx, made.ID); row == nil {
+		t.Error("a new row was archived by an older list")
+	}
+}
+
+type overlapUnread struct{ *overlapBuckets }
+
+func (*overlapUnread) KeepUnread(*cloud.CloudResource) (keep, changed bool) { return false, false }
+
 // TestMeterState covers the heartbeat doc and the task event store on real Postgres.
 func TestMeterState(t *testing.T) {
 	ctx := context.Background()

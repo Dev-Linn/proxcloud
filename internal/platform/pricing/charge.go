@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 )
 
@@ -13,6 +14,52 @@ import (
 // A month nothing charged has no bill and no closing interval: that is no
 // reconciliation.
 var ErrChargeReconciliation = errors.New("billing cycle requires reconciliation (issued bill or missing closing bill)")
+
+// ChargeResource rates one resource onto the bill at its values now. A resource whose values changed since its last
+// charge (BillingResource.Past) is first charged up to the start of the unit of each change at the values it had then,
+// also when those rate to nothing: its watermark moves there, so the new values never reach back over that time.
+// A change behind the watermark is one a charge has passed already.
+func ChargeResource(eng *Engine, rc RatingContext, bc BillingContext, bill *Bill, rules []PricePlanRule, res *BillingResource) error {
+	rate := func(rc RatingContext, res *BillingResource) error {
+		results, err := eng.At(rc.CycleTimestamp).ApplyPricePlanRules(rules, res, rc.TimeUnit)
+		if err == nil {
+			SaveChargingToBill(rc, bc, bill, res, results, rc.CycleTimestamp)
+		}
+		return err
+	}
+	unit := map[string]time.Duration{TimeUnitMinute: time.Minute, TimeUnitHour: time.Hour}[rc.TimeUnit]
+	for _, past := range res.Past {
+		if unit == 0 || res.NotEligibleForBilling {
+			break
+		}
+		upTo := past.Until.UTC().Truncate(unit)
+		if upTo.After(rc.CycleTimestamp) {
+			upTo = rc.CycleTimestamp
+		}
+		if res.DeletedAt != nil && res.DeletedAt.Before(upTo) {
+			upTo = *res.DeletedAt
+		}
+		last := watermark(bill, res, rc.TimeUnit)
+		if last == nil {
+			last = getLastRateTime(bill, res)
+		}
+		if last == nil || !upTo.After(*last) {
+			continue
+		}
+		then, was := rc, *res
+		then.CycleTimestamp, was.Past, was.Values = upTo, nil, maps.Clone(res.Values)
+		maps.Copy(was.Values, past.Values)
+		if err := rate(then, &was); err != nil {
+			return err
+		}
+		for i := range bill.Items {
+			if it := &bill.Items[i]; it.ResourceID == res.ResourceID && it.ResourceType == res.ResourceType {
+				advanceWatermark(then, it, &was)
+			}
+		}
+	}
+	return rate(rc, res)
+}
 
 // ChargeBillingResources performs the per-(profile, service) charge step: under the profile lock,
 // get or create the cycle's OPEN bill, rate each billing resource through the Engine, accumulate it
@@ -92,11 +139,9 @@ func ChargeBillingResources(
 			if res.CreatedAt != nil && res.CreatedAt.After(rc.CycleTimestamp) {
 				continue
 			}
-			results, err := eng.At(rc.CycleTimestamp).ApplyPricePlanRules(rules, res, rc.TimeUnit)
-			if err != nil {
+			if err := ChargeResource(eng, rc, bc, bill, rules, res); err != nil {
 				return err
 			}
-			SaveChargingToBill(rc, bc, bill, res, results, rc.CycleTimestamp)
 		}
 		if adjust != nil {
 			adjust(bill)

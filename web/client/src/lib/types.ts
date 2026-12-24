@@ -231,6 +231,8 @@ export type ProjectQuotaUsage = {
 export type Location = {
   /** Only supplied on an enabled S3 location for callers with API access. */
   s3Endpoint?: string
+  /** The region S3 requests are signed with, sent with s3Endpoint. It can differ from `region`. */
+  s3Region?: string
   serviceId?: string
   region?: string
   displayName?: string

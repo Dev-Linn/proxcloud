@@ -169,3 +169,63 @@ func TestMonthEndForecastFollowsTheCharge(t *testing.T) {
 		t.Fatalf("over the cap: err = %v, want ErrForecastTooLarge", err)
 	}
 }
+
+// A bucket that was empty until 10:07 on the 10th, through the real charge job: the forecast before its first charge, the
+// charges and the forecast after them all count from that hour, not from the start of the month.
+func TestBucketForecastCountsFromTheChange(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	created := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	seen := time.Date(2026, 11, 10, 10, 7, 0, 0, time.UTC)
+	billingRepo := billing.NewRepo(db)
+	mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+	profileID := mustInsertID(t, db, "billingProfile", pgdoc.M{
+		"status": billing.StatusActive, "currency": "USD", "pricePlanConfig": pgdoc.M{"includePublicPricePlans": true},
+	})
+	projectID := mustInsertID(t, db, "project", pgdoc.M{
+		"name": "p1", "status": project.StatusEnabled, "billingProfileId": profileID,
+		"memberships": []any{}, "services": []any{pgdoc.M{"serviceId": "s3"}},
+	})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "type": externalservice.TypeCloud, "name": "store", "config": pgdoc.M{"provider": "rustfs"}})
+	if _, err := cloud.NewRepo(db).Insert(ctx, &cloud.CloudResource{
+		ExternalID: "photos", ServiceID: "s3", ProjectID: projectID, Type: cloud.TypeBucket, CreatedAt: &created, UpdatedAt: &seen,
+		Data: map[string]any{"bucketName": "photos", "sizeInBytes": 5 << 30,
+			"pastUsage": []any{map[string]any{"until": seen.Format(time.RFC3339), "sizeInBytes": 0}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "pp", Enabled: true, AccessMode: pricing.AccessPublic})
+	mustInsert(t, db, "pricePlanRule", pricing.PricePlanRule{
+		PricePlanID: "pp", TimeUnit: pricing.TimeUnitHour, ResourceType: "bucket",
+		Prices: []pricing.PricePlanRulePrice{{AttributeName: "size_gb", Tiers: []pricing.PriceTier{{Value: dptr("1")}}}},
+	})
+	driver := billingjob.New(billingjob.Deps{
+		Billing: billingRepo, ExternalServices: externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k")),
+		Projects: project.NewRepo(db), Orgs: org.NewRepo(db), Pricing: pricing.NewRepo(db),
+		Engine: pricing.NewEngine(pricing.SystemClock()), Cloud: cloud.NewRepo(db),
+		Registry: map[string]billingresource.Provider{cloud.TypeBucket: billingresource.NewBucketProvider()},
+	})
+	check := func(when time.Time, billed, monthEnd string) {
+		t.Helper()
+		bills, err := billingRepo.BillsByBillingProfile(ctx, profileID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, _ := billing.MonthlyBillCosts(bills, when)
+		end := cur.Add(billing.MonthEndForecast(ctx, driver, profileID, bills, when).Projected)
+		if !cur.Equal(decimal.RequireFromString(billed)) || !end.Equal(decimal.RequireFromString(monthEnd)) {
+			t.Errorf("%s: billed %s and %s at the month end, want %s and %s", when.Format("02 15:04"), cur, end, billed, monthEnd)
+		}
+	}
+	const all = "2470" // 494 hours from 10:00 on the 10th, 5 GB
+	check(seen.Add(10*time.Minute), "0", all)
+	for _, c := range []struct {
+		at     time.Time
+		billed string
+	}{{seen.Truncate(time.Hour).Add(time.Hour), "5"}, {time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC), "2465"}} {
+		if err := driver.ChargeProfileByID(ctx, profileID, pricing.TimeUnitHour, c.at); err != nil {
+			t.Fatal(err)
+		}
+		check(c.at.Add(time.Minute), c.billed, all)
+	}
+}

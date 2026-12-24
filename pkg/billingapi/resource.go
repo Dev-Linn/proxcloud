@@ -58,6 +58,17 @@ type BillingResource struct {
 	// Unobserved are times the resource's state was not known in and that are written off: a charge leaves out each
 	// minute or hour after the watermark that ended in one.
 	Unobserved []Interval `json:"unobserved,omitempty"`
+	// Past are the values the resource had before each of its last changes, oldest first. A minute or hour charge bills
+	// the units before a change that no charge has closed yet at the values of that time, and the rest at Values. A month
+	// charge does not read them.
+	Past []PastValues `json:"past,omitempty"`
+}
+
+// PastValues are the values a resource had up to Until, on top of its Values: only those that can change are in it. The
+// minute or hour Until is in counts at the values after it.
+type PastValues struct {
+	Until  time.Time      `json:"until"`
+	Values map[string]any `json:"values"`
 }
 
 // Interval is the time after From and before To.

@@ -1485,9 +1485,14 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	if err != nil || b == nil {
 		return
 	}
-	client.KeepLastUsage(cr.Data, b)
-	cr.Data = b
-	if saved, err := h.cloud.Insert(ctx, cr); err == nil {
+	h.storeBucket(ctx, cr, b)
+}
+
+// storeBucket writes the bucket as read just now over its row as it is now, and not over the one the caller read: an
+// upload can last long, and a sync or another request may have recorded a size since.
+func (h *Handler) storeBucket(ctx context.Context, cr *cloud.CloudResource, fresh map[string]any) {
+	cr.Data = fresh
+	if saved, err := h.cloud.Upsert(ctx, cr, client.KeepLastUsage); err == nil {
 		*cr = *saved
 	}
 }

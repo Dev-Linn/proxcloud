@@ -89,3 +89,40 @@ func TestServiceEnabledInRegion(t *testing.T) {
 		})
 	}
 }
+
+func TestObjectStoreEnabled(t *testing.T) {
+	on := func(keys ...string) map[string]any {
+		m := map[string]any{}
+		for _, k := range keys {
+			m[k] = true
+		}
+		return map[string]any{"object-store": m}
+	}
+	off := func(key string) map[string]any {
+		return map[string]any{"object-store": map[string]any{key: false}}
+	}
+	sg1 := map[string]any{"sg1": map[string]any{}}
+	for _, c := range []struct {
+		name string
+		cfg  map[string]any
+		want bool
+	}{
+		{"managed store: signing region apart from the switch", map[string]any{"region": "us-east-1", "regions": sg1, "services": on("sg1")}, true},
+		{"managed store switched off", map[string]any{"region": "us-east-1", "regions": sg1, "services": off("sg1")}, false},
+		{"ceph row on", map[string]any{"region": "zg", "services": on("zg")}, true},
+		{"ceph row off", map[string]any{"region": "zg", "services": off("zg")}, false},
+		{"a switch of a region the row does not have", map[string]any{"region": "zg", "regions": map[string]any{"zg": map[string]any{}}, "services": on("old")}, false},
+		{"no services map = on", map[string]any{"region": "zg"}, true},
+		{"nothing for object-store", map[string]any{"region": "zg", "services": map[string]any{"compute": map[string]any{"zg": true}}}, false},
+	} {
+		if got := (&ExternalService{Config: c.cfg}).ObjectStoreEnabled(); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+		// A DISABLED provider: the store with its switch apart is not read, one with a single key as before.
+		regions, _ := c.cfg["regions"].(map[string]any)
+		_, apart := regions["sg1"]
+		if got := (&ExternalService{Status: StatusDisabled, Config: c.cfg}).ObjectStoreEnabled(); got != (c.want && !apart) {
+			t.Errorf("%s, DISABLED: got %v, want %v", c.name, got, c.want && !apart)
+		}
+	}
+}

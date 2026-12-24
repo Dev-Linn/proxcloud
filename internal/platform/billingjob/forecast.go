@@ -109,6 +109,11 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 				CreatedAt: res.CreatedAt, EndsAt: res.DeletedAt,
 				ChargeFrom: res.ChargeFrom, VariableRate: res.VariableRate,
 			}
+			// The values now count from the last change on. ponytail: units before it that no pass has closed (at most
+			// the time since the last charge) are left out until the next pass bills them at the values of that time.
+			if n := len(res.Past); n > 0 && fr.ChargeFrom == nil {
+				fr.ChargeFrom = &res.Past[n-1].Until
+			}
 			if fr.EndsAt == nil && res.ResourceType == "sandbox" {
 				fr.EndsAt = s.sandboxPlannedEnd(ctx, res.ResourceID)
 			}

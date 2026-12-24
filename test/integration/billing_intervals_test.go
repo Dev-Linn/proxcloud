@@ -159,7 +159,8 @@ func TestRunningIntervalsThroughTheChargeJob(t *testing.T) {
 	charge(minute, at(10, 33, 30), cRuns)
 	want("the same charge again", 8, "0.17", at(10, 33, 0))
 
-	// The external charge path posts none of them: each of the three fields alone keeps a resource out.
+	// The external charge path posts none of them: a running or an earlier interval alone keeps a resource out. One whose
+	// rate only changes (a bucket) is posted.
 	plain := func(cr *cloud.CloudResource, id string) *billingapi.BillingResource {
 		return &billingapi.BillingResource{ResourceID: id, ProjectID: cr.ProjectID, ResourceType: "interval_test", BillingResourceType: typ(), Values: map[string]any{"instances": 1}}
 	}
@@ -173,7 +174,7 @@ func TestRunningIntervalsThroughTheChargeJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(req.Services) != 1 || len(req.Services[0].Resources) != 1 || req.Services[0].Resources[0].ResourceID != "plain" {
-		t.Fatalf("posted to the external billing service: %+v, want only the plain resource", req.Services)
+	if len(req.Services) != 1 || len(req.Services[0].Resources) != 2 || req.Services[0].Resources[0].ResourceID != "plain" || req.Services[0].Resources[1].ResourceID != "variable" {
+		t.Fatalf("posted to the external billing service: %+v, want the plain resource and the one with a changing rate", req.Services)
 	}
 }

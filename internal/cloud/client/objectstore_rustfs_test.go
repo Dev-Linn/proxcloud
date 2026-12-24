@@ -7,10 +7,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 func TestProjectPolicyRoundTrip(t *testing.T) {
@@ -45,6 +54,206 @@ func TestKeepLastUsage(t *testing.T) {
 	KeepLastUsage(old, known)
 	if known["sizeInBytes"] != int64(7) {
 		t.Fatalf("known usage overwritten: %v", known)
+	}
+}
+
+// Every change of a billed number leaves what the row had until then, the first one in a minute only. A failed scan is no
+// change, and the entries stay on the row, pastUsageKept of them at most.
+func TestKeepLastUsagePastUsage(t *testing.T) {
+	entry := func(until time.Time, size float64) any {
+		return map[string]any{"until": until.UTC().Format(time.RFC3339), "sizeInBytes": size}
+	}
+	now := time.Date(2026, 11, 10, 10, 45, 1, 0, time.UTC)
+	early := entry(now.Add(-3*time.Hour), 0)
+	var many []any
+	for h := pastUsageKept; h > 0; h-- {
+		many = append(many, entry(now.Add(-time.Duration(h)*time.Hour), float64(h)))
+	}
+	busy := []any{early}
+	for m := pastUsageKept - 1; m > 0; m-- {
+		busy = append(busy, entry(now.Truncate(time.Hour).Add(-time.Duration(m)*30*time.Second), float64(m)))
+	}
+	for _, c := range []struct {
+		name       string
+		old, fresh map[string]any
+		kept       []any // the entries before
+		added      bool
+	}{
+		{"filled", map[string]any{"sizeInBytes": 0.0}, map[string]any{"sizeInBytes": int64(5)}, nil, true},
+		{"a stale size", map[string]any{"sizeInBytes": 3.0, "pastUsage": []any{early}}, map[string]any{"sizeInBytes": int64(5)}, []any{early}, true},
+		{"emptied", map[string]any{"sizeInBytes": 5.0}, map[string]any{"sizeInBytes": int64(0)}, nil, true},
+		{"a new quota", map[string]any{"sizeInBytes": 5.0}, map[string]any{"sizeInBytes": int64(5), "quotaBytes": int64(9)}, nil, true},
+		{"the same", map[string]any{"sizeInBytes": 5.0, "objectCount": 2.0, "pastUsage": []any{early}}, map[string]any{"sizeInBytes": int64(5), "objectCount": int64(2)}, []any{early}, false},
+		{"scan failed", map[string]any{"sizeInBytes": 5.0, "pastUsage": []any{early}}, map[string]any{"sizeInBytes": int64(0), "usageUnknown": true}, []any{early}, false},
+		{"a second change in the minute", map[string]any{"sizeInBytes": 5.0, "pastUsage": []any{early, entry(now, 0)}}, map[string]any{"sizeInBytes": int64(9)}, []any{early, entry(now, 0)}, false},
+		{"a second change in the hour", map[string]any{"sizeInBytes": 5.0, "pastUsage": []any{early, entry(now.Add(-2*time.Second), 0)}}, map[string]any{"sizeInBytes": int64(9)}, []any{early, entry(now.Add(-2*time.Second), 0)}, true},
+		{"full", map[string]any{"sizeInBytes": 5.0, "pastUsage": many}, map[string]any{"sizeInBytes": int64(9)}, many[1:], true},
+		// Many changes in one hour do not push out the first of an earlier hour.
+		{"full, with several in an hour", map[string]any{"sizeInBytes": 5.0, "pastUsage": busy}, map[string]any{"sizeInBytes": int64(9)}, slices.Delete(slices.Clone(busy), 2, 3), true},
+	} {
+		size := c.old["sizeInBytes"]
+		keepLastUsage(c.old, c.fresh, now)
+		got, _ := c.fresh["pastUsage"].([]any)
+		if c.added {
+			if len(got) == 0 {
+				t.Errorf("%s: no entry", c.name)
+				continue
+			}
+			last := got[len(got)-1].(map[string]any)
+			got = got[:len(got)-1]
+			if last["until"] != now.Format(time.RFC3339) || last["sizeInBytes"] != size {
+				t.Errorf("%s: entry %v, want the old size %v until now", c.name, last, size)
+			}
+		}
+		if len(got) != len(c.kept) || (len(got) > 0 && !reflect.DeepEqual(got, c.kept)) {
+			t.Errorf("%s: kept %v, want %v", c.name, got, c.kept)
+		}
+	}
+}
+
+// A bucket created empty at 10:05, a quota at 10:15, 100 GB at 10:45 and 75 GB at 10:48: what the sync keeps on the row,
+// through the provider and the engine at 1 per GB and unit. Every minute is billed at the size it had.
+func TestPastUsageBillsEachUnit(t *testing.T) {
+	at := func(h, m, s int) time.Time { return time.Date(2026, 11, 10, h, m, s, 0, time.UTC) }
+	everyMinuteTo := func(last time.Time) (out []time.Time) {
+		for m := at(10, 6, 0); !m.After(last); m = m.Add(time.Minute) {
+			out = append(out, m)
+		}
+		return out
+	}
+	created, one := at(10, 5, 0), decimal.NewFromInt(1)
+	for _, c := range []struct {
+		name, unit string
+		charges    []time.Time
+		want       int64
+	}{
+		{"the first minute with data", pricing.TimeUnitMinute, everyMinuteTo(at(10, 46, 0)), 100},
+		{"three minutes at 100 and two at 75", pricing.TimeUnitMinute, everyMinuteTo(at(10, 50, 0)), 450},
+		{"the same in one late charge", pricing.TimeUnitMinute, []time.Time{at(10, 50, 0)}, 450},
+		{"an hour price takes the size at the end of the hour", pricing.TimeUnitHour, []time.Time{at(11, 0, 0)}, 75},
+	} {
+		row := map[string]any{"bucketName": "photos", "sizeInBytes": int64(0)}
+		changes := []struct {
+			at        time.Time
+			gb, quota int64
+		}{{at: at(10, 15, 0), quota: 500}, {at: at(10, 45, 1), gb: 100, quota: 500}, {at: at(10, 48, 1), gb: 75, quota: 500}}
+		rules := []pricing.PricePlanRule{{ID: "r", TimeUnit: c.unit, ResourceType: "bucket", ApplyMethod: pricing.ApplyAddToTotal,
+			Prices: []pricing.PricePlanRulePrice{{AttributeName: "size_gb", Tiers: []pricing.PriceTier{{Value: &one}}}}}}
+		bill := &pricing.Bill{InvoiceCurrency: "USD", BillingCycle: &pricing.BillBillingCycle{StartDate: &created}}
+		for _, now := range c.charges {
+			for ; len(changes) > 0 && !changes[0].at.After(now); changes = changes[1:] {
+				fresh := map[string]any{"bucketName": "photos", "sizeInBytes": changes[0].gb << 30, "quotaBytes": changes[0].quota << 30}
+				keepLastUsage(row, fresh, changes[0].at)
+				row = fresh
+			}
+			rs, err := billingresource.NewBucketProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{},
+				&cloud.CloudResource{ID: "r1", ProjectID: "p1", Type: cloud.TypeBucket, ExternalID: "photos", Data: row})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := pricing.FromAPIResource(rs[0])
+			res.CreatedAt = &created
+			rc := pricing.RatingContext{TimeUnit: c.unit, CycleTimestamp: now}
+			if err := pricing.ChargeResource(pricing.NewEngine(nil), rc, pricing.BillingContext{}, bill, rules, res); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := bill.Items[0].NetAmount; !got.Equal(decimal.NewFromInt(c.want)) {
+			t.Errorf("%s: %s, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// The list the sync archives rows by: an answer that is not whole is an error and never "no buckets", a policy without a
+// grant is none, and a bucket that is gone is left out without a write to the policy.
+func TestRustFSListBuckets(t *testing.T) {
+	const deny = `{"Effect":"Deny","Action":["s3:CreateBucket","s3:DeleteBucket"],"Resource":["arn:aws:s3:::*"]}`
+	for _, c := range []struct {
+		name, policy string
+		truncated    bool
+		noQuota      bool // the answer to the quota read is empty
+		want         []string
+		wantErr      bool
+	}{
+		{name: "one lives, one is gone", policy: `{"policy":{"Statement":[` + deny + `,{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::gone","arn:aws:s3:::photos"]}]}}`, want: []string{"photos"}},
+		{name: "the quota answer is empty", policy: `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos"]}]}}`, noQuota: true, want: []string{"photos"}},
+		{name: "no grant", policy: `{"policy":{"Statement":[` + deny + `]}}`, want: []string{}},
+		{name: "cut off before the body", truncated: true, wantErr: true},
+		{name: "empty", wantErr: true},
+		{name: "no policy in it", policy: `{}`, wantErr: true},
+		{name: "null", policy: `null`, wantErr: true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Errorf("%s: the list wrote: %s %s", c.name, r.Method, r.URL)
+			}
+			switch strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/") {
+			case "info-canned-policy":
+				if c.truncated {
+					w.Header().Set("Content-Length", "200")
+					return
+				}
+				_, _ = io.WriteString(w, c.policy)
+			case "datausageinfo":
+				_, _ = io.WriteString(w, `{"buckets_usage":{"photos":{"size":5,"objects_count":1}}}`)
+			case "quota/photos":
+				if c.noQuota {
+					return
+				}
+				_, _ = io.WriteString(w, `{"quota":null}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		cc, err := NewRustFS(context.Background(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := cc.ListBuckets(context.Background())
+		srv.Close()
+		if (err != nil) != c.wantErr {
+			t.Errorf("%s: err %v, want an error: %v", c.name, err, c.wantErr)
+			continue
+		}
+		names := []string{}
+		for _, b := range list {
+			names = append(names, b["bucketName"].(string))
+			if unknown, _ := b["usageUnknown"].(bool); unknown != c.noQuota {
+				t.Errorf("%s: usageUnknown %v, want %v: the old quota must stay when it was not read", c.name, unknown, c.noQuota)
+			}
+		}
+		if !c.wantErr && !reflect.DeepEqual(names, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, names, c.want)
+		}
+	}
+}
+
+// A bucket deleted past the portal leaves its name in the project's policy. Created again it is in there once.
+func TestRustFSCreateBucketWithItsNameStillInThePolicy(t *testing.T) {
+	policy := `{"Statement":[{"Effect":"Deny","Action":["s3:CreateBucket"],"Resource":["arn:aws:s3:::*"]},{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::photos","arn:aws:s3:::other"]}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead:
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/info-canned-policy"):
+			_, _ = io.WriteString(w, `{"policy":`+policy+`}`)
+		case strings.HasSuffix(r.URL.Path, "/list-canned-policies"):
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/add-canned-policy"):
+			body, _ := io.ReadAll(r.Body)
+			policy = string(body)
+		}
+	}))
+	defer srv.Close()
+	cc, err := NewRustFS(context.Background(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cc.CreateBucket(context.Background(), CreateBucketOpts{Name: "photos"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(policy, `"arn:aws:s3:::photos"`); n != 1 || !strings.Contains(policy, `"arn:aws:s3:::other"`) {
+		t.Errorf("photos is %d times in the policy, want once and other kept: %s", n, policy)
 	}
 }
 

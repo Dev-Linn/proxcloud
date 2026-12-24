@@ -391,8 +391,10 @@ everything enabled):
 Public IPs have no page of their own: they are a server action
 (`ATTACH_PUBLIC_NETWORK`), see [api.md](api.md).
 
-A service with `Status == "DISABLED"` contributes no menu items and is skipped
-by sync and the charge loop.
+A service with `Status == "DISABLED"` contributes no menu items. Its resources go on being billed as last known. A
+store installed by Managed services is not read while its provider is DISABLED; an object store whose `object-store`
+switch is under its own signing region (`config.region`) is, also one of Managed services on a site whose region key is
+`us-east-1`.
 
 ---
 
@@ -1267,14 +1269,19 @@ idempotent per `cloudResourceId` and copies only
 `cloudResourceId/region/serviceId/type/data/createdAt/externalId/projectId +
 deletedAt`. History backs the recreate guard above.
 
+A row that was written while the cloud's list was being read is newer than the list. `Reconcile` archives only rows it
+read before the list and, for a type without a proof or an unread rule of its own, only if they have not changed since.
+A resource created during a sync so keeps its row, its id and its line on the bill.
+
 ### The sync job
 
 `internal/cloud/syncjob/job.go`:
 
 - `Run(ctx)` — every **ENABLED** project → each attached CLOUD service → the
   provider-kind leg: `syncProxmoxService` (servers, volumes, templates, networks,
-  security groups; gated on the `compute` toggle), `syncCephService` (buckets;
-  `object-store`), `syncKamajiService` (`kubernetes`), `syncDbaasService`
+  security groups; gated on the `compute` toggle), `syncCephService` (buckets of Ceph RGW and RustFS;
+  `object-store` on in any region of the row, because `config.region` is the signing region and can differ from the
+  region key of the toggle; `ObjectStoreEnabled`), `syncKamajiService` (`kubernetes`), `syncDbaasService`
   (`database`). Per-project and per-service failures are logged and skipped.
   Each cycle also re-detects the storage capabilities of every non-disabled
   Proxmox provider (`detectProxmoxCapabilities`).
@@ -1910,7 +1917,8 @@ Quirks handled: `GET /quota/<bucket>` answers `503 "authoritative bucket usage i
 the scanner has seen a new bucket (waited out for decisions, flagged unknown in sync, `503` to the user if it
 lasts); `list-canned-policies` needs `bucket=` next to `format=json`. Any bucket's ARN is removed from other
 project policies when that name is created, so an owner who deleted a bucket directly through a key granted
-by a custom policy cannot reach the next owner's bucket.
+by a custom policy cannot reach the next owner's bucket. The sync leaves such a bucket out of its list and does not
+write the policy: a policy written from a list that is a moment old would take away a bucket created since.
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.
@@ -2045,7 +2053,9 @@ all funnel through it. Cached `ProjectID` is **not** proof of live ownership.
 - **Sync** (`syncjob.go: syncCephService`) — admin-keyed client, `uid`-scoped
   bucket list with stats → the `BUCKET` cache carries
   `{objectCount, sizeInBytes, sizeInGb}`, which the `"bucket"` pricing rules
-  rate. The `uid` filter IS the leak-guard.
+  rate, and `pastUsage`, what they were before the last changes
+  ([billing.md](billing.md#resources-whose-values-change)). The `uid` filter IS the leak-guard.
+  The sync only reads the store. An answer that is cut off or holds no list is an error, never "no buckets".
 - **Teardown** (`project/teardown.go`) — force-delete this project's buckets via
   Admin Ops `purge-objects` (owner-checked), purge each child-key user then the
   parent user, and drop the stored credentials. **Fail closed:** a local

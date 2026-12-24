@@ -406,6 +406,18 @@ func (e *ExternalService) ServiceEnabledInRegion(slug, region string) bool {
 	return b
 }
 
+// ObjectStoreEnabled reports whether the Services tab leaves this object store on in any region of the row. config.region
+// is the region S3 requests are signed with; the switch sits under the site's region key, which can be another one: a
+// managed-services run registers its store with region "us-east-1" and the switch under the Proxmox provider's key. Such
+// a store is off while the provider is DISABLED; one whose switch is under the signing region is read then too, as the
+// other providers are.
+func (e *ExternalService) ObjectStoreEnabled() bool {
+	return e.ServiceEnabledInRegion("object-store", e.CephRegion()) ||
+		e.IsNotDisabled() && slices.ContainsFunc(e.RegionNames(), func(region string) bool {
+			return e.ServiceEnabledInRegion("object-store", region)
+		})
+}
+
 func str(v any) string {
 	if s, ok := v.(string); ok {
 		return s
