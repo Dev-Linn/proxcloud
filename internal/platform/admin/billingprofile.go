@@ -37,6 +37,7 @@ package admin
 // response are faithful, which is what the admin UI exercises.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -515,19 +516,22 @@ func (h *Handler) billingProfileTaxConfiguration(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	// A pinned rule that does not exist would be passed over for the automatic rates (billing.TaxTable): refuse it here.
-	if req.DisableAutomaticTaxCalculation && req.TaxRuleID != nil && *req.TaxRuleID != "" {
-		rate, err := h.repo.FindDoc(r.Context(), taxCollection, *req.TaxRuleID)
-		if httpx.WriteError(w, err) {
-			return
-		}
-		if rate == nil {
-			httpx.WriteError(w, httpx.BadRequest("The tax rule does not exist"))
-			return
-		}
-	}
 	existing["taxConfiguration"] = req.doc()
-	if _, err := h.repo.SetFields(r.Context(), billingProfileCollection, id, pgdoc.M{"taxConfiguration": req.doc()}); httpx.WriteError(w, err) {
+	err := h.withTaxRates(r.Context(), func(ctx context.Context) error {
+		// A pinned rule that does not exist would be passed over for the automatic rates (billing.TaxTable): refuse it here.
+		if req.DisableAutomaticTaxCalculation && req.TaxRuleID != nil && *req.TaxRuleID != "" {
+			rate, err := h.repo.FindDoc(ctx, taxCollection, *req.TaxRuleID)
+			if err != nil {
+				return err
+			}
+			if rate == nil {
+				return httpx.BadRequest("The tax rule does not exist")
+			}
+		}
+		_, err := h.repo.SetFields(ctx, billingProfileCollection, id, pgdoc.M{"taxConfiguration": req.doc()})
+		return err
+	})
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event for the tax-config change (CONFIGURE, ORGANIZATION).

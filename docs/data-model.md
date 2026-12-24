@@ -448,7 +448,7 @@ Nothing enforces one bill per profile and cycle except that lock.
 | `appliedAccountCredits` | array | `accountCreditId → accountCredit` applications |
 | `appliedPromotionalCredits` | array | `promotionalCreditId → promotionalCredit` |
 | `collectedAmounts` | array | `collectTransactionId → collectTransaction` |
-| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill and on one issued before 0.17 |
+| `taxRates` | array | the `taxRate`s the bill was issued with, `[]` for no tax; absent on an open bill. A bill issued before 0.17 gets them at the first start of 0.18 |
 | `dueAt`, `sentAt` | time | lifecycle timestamps (older rows may also carry an unread `lockedAt`) |
 
 ### `accountCredit`

@@ -142,7 +142,8 @@ func SettleBillAmount(bill *Bill, amount decimal.Decimal, promoCredits []*Promot
 
 // settleAccountCreditLeg builds one
 // AppliedAccountCredit per settlement (invoiceAmount = scaleHalfUp(invoiceExchangeRate
-// × settled); grossAmount = tax(invoiceAmount); amount = scaleHalfUp(settled)) and
+// × settled); grossAmount = tax(invoiceAmount), in whole units for a currency without cents;
+// amount = scaleHalfUp(settled)) and
 // decrements the running gross by the RAW settled. Returns the leftover gross.
 // A nil InvoiceExchangeRate defaults to 1: some stored credits lack the field, and a settleable
 // credit already passed the same-currency identity exchange above, where the rate is exactly 1.
@@ -157,7 +158,7 @@ func settleAccountCreditLeg(bill *Bill, accountCredits []*AccountCredit, grossDi
 			invRate = *s.AccountCredit.InvoiceExchangeRate
 		}
 		invoiceAmount := scaleHalfUp(invRate.Mul(s.Settled))
-		gross := CalculateGrossAmount(invoiceAmount, taxRates)
+		gross := ChargeableAmount(CalculateGrossAmount(invoiceAmount, taxRates), s.AccountCredit.InvoiceCurrency)
 		amt := scaleHalfUp(s.Settled)
 		rate := invRate
 		bill.AppliedAccountCredits = append(bill.AppliedAccountCredits, AppliedAccountCredit{

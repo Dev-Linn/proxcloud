@@ -176,8 +176,22 @@ its window falls back to the automatic selection, and is an error (`ErrTaxRuleUn
 when that selects nothing: the bill is not issued, the deposit or order is refused. `ForBill`
 uses `ForProfile` for an open bill, and shows it without tax while the rule is unresolved. The
 send stores the rates on the bill (`bill.taxRates`, an empty list for no tax), and an issued bill
-keeps them. A bill issued before they were stored gets the automatic selection at its `sentAt`.
+keeps them. A bill issued before they were stored (before 0.17) gets the automatic selection at its
+`sentAt`; every start of the API stores that selection on the bills that hold none
+(`Repo.KeepIssuedTaxRates`), so later edits of a rate or of the customer's country do not move them.
 Rates that cannot be read are an error: nothing is issued or charged.
+
+`sendBill` reads the profile and the rates again under the profile lock: the daily run loads the
+profiles at its start, and a tax setting or a country saved since then counts. A change of a
+profile's status writes only its own fields (`Repo.setFields`), so it does not undo what an operator
+saves at the same moment. The update and the delete of a rate and the pin of a profile to one hold
+one advisory lock (`withTaxRates`).
+
+An order (API only) keeps the tax it was made with, rounded for each item. A payment that names an
+unpaid order of the paying profile charges the order's stored total, whatever amount the client sends
+and whatever the tax is by then (`order.Repo.Owed`); a total with a fraction of the currency's smallest
+unit is rounded up. The tax of an order with a net above zero is never below zero. A payment that names
+any other order, or one with a net of zero, is charged as a deposit.
 
 The **base (product) currency** is `billingConfiguration.baseCurrency`
 (`Repo.BaseCurrency`). On a site with several billing configurations it is the first one's by id, while every other
@@ -921,7 +935,8 @@ credits for the remainder:
   appending `AppliedPromotionalCredit` sub-docs (all base-currency math).
 - `SettleAccountCredits` — 1:1, converting each leg through the credit's invoice
   currency; builds `AppliedAccountCredit` sub-docs (`invoiceAmount =
-  scaleHalfUp(invoiceExchangeRate × settled)`, `grossAmount = tax(invoiceAmount)`).
+  scaleHalfUp(invoiceExchangeRate × settled)`, `grossAmount = tax(invoiceAmount)`, rounded to
+  what a charge in the invoice currency can carry).
 
 A completed **card** payment is applied via `ApplyPaidCollectOnBill`, which appends
 an `AppliedCollectedCredit` using the transaction's **own frozen** exchange rate
@@ -973,9 +988,10 @@ Payment gateways are `thirdPartyIntegration` docs (`billing/gateway.go`);
 
 `payment.AddFundsService.AddFunds` (deposit):
 
-1. KYC gate (all verifications must pass) + amount/gateway/min-deposit validation.
+1. KYC gate (all verifications must pass) + amount/gateway/min-deposit validation. The minimum
+   does not apply to a bill, a savings contract or an order.
 2. FX the requested amount to the profile currency, then tax to a **gross**
-   amount.
+   amount. A bill or an order sets both itself.
 3. Persist a **`PENDING`** `AccountCreditTransaction`.
 4. For **Stripe**: get-or-create the customer, create a `PaymentIntent`
    (`setup_future_usage = off_session`), and return its **client secret** for the frontend to
@@ -1016,7 +1032,10 @@ sequenceDiagram
   payment**: it is the paying profile's, the gross covers what it owes, and nothing paid it before.
   Otherwise the money becomes spendable credit like any deposit, the transaction is stamped
   `metadata.orderNotBound` and an `ERROR` line with `alert=payment_order_not_bound` is logged: a
-  payment is never taken for nothing. A card charge with an `orderId` does the same;
+  payment is never taken for nothing. A card charge with an `orderId` does the same. That credit is
+  the net of the order, but no more than a deposit of the same money gave when the payment was opened,
+  as the order may hold less tax than the customer pays now (`orderPrice.charge`, kept on the
+  transaction as `metadata.creditIfOrderNotBound`);
 - `savingsContractId` present (stashed in metadata) → **activate** the savings
   contract;
 - otherwise → create a **spendable `AccountCredit`** from the transaction amount

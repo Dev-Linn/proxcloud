@@ -124,15 +124,33 @@ func CoversOrderTotal(o *Order, gross decimal.Decimal) bool {
 	if o == nil {
 		return false
 	}
-	net := decimal.Zero
+	_, total := o.amounts()
+	return gross.GreaterThanOrEqual(total)
+}
+
+// amounts returns the order's stored net and its total with tax. Nil amounts count as zero. A tax below zero on a net
+// above zero counts as zero too: before 0.18 the rounding of very small items stored one, down to a fraction of the net.
+func (o *Order) amounts() (net, total decimal.Decimal) {
 	if o.NetAmount != nil {
 		net = *o.NetAmount
 	}
-	tax := decimal.Zero
-	if o.TaxAmount != nil {
-		tax = *o.TaxAmount
+	total = net
+	if o.TaxAmount != nil && !(net.IsPositive() && o.TaxAmount.IsNegative()) {
+		total = net.Add(*o.TaxAmount)
 	}
-	return gross.GreaterThanOrEqual(net.Add(tax))
+	return net, total
+}
+
+// Owed returns what a payment of this profile for the order has to charge: the net and the total with the tax the order
+// was made with. ok is false when the order sets no price for a payment of this profile: it is another profile's, paid or
+// gone, or its net is not above zero.
+func (r *Repo) Owed(ctx context.Context, id, billingProfileID string) (net, total decimal.Decimal, ok bool, err error) {
+	o, err := r.Get(ctx, id)
+	if err != nil || o == nil || o.BillingProfileID != billingProfileID || o.Status == StatusPaid {
+		return net, total, false, err
+	}
+	net, total = o.amounts()
+	return net, total, net.IsPositive(), nil
 }
 
 // Get loads a typed order by id (nil when missing) — the payment seam uses it to check

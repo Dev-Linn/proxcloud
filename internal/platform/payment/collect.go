@@ -50,6 +50,7 @@ type CollectService struct {
 	reviewer    billing.ProfileReviewer
 	billLink    billing.BillLinkFunc
 	orderStatus OrderBinder
+	orderTotal  OrderTotal
 }
 
 func NewCollectService(b *billing.Repo, p *pricing.Repo, gatewayFor GatewayFactory) *CollectService {
@@ -67,6 +68,9 @@ func (s *CollectService) SetOrderStatusUpdater(f OrderBinder) {
 	s.orderStatus = f
 }
 
+// SetOrderTotal wires the amounts of an order (see AddFundsService.SetOrderTotal).
+func (s *CollectService) SetOrderTotal(f OrderTotal) { s.orderTotal = f }
+
 // SetNotifier wires the email hook (thank-you, bill paid, payment failed, no card). Nil → no-op.
 func (s *CollectService) SetNotifier(n billing.Notifier) { s.notifier = n }
 
@@ -79,6 +83,13 @@ func (s *CollectService) SetBillLink(fn billing.BillLinkFunc) { s.billLink = fn 
 func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.BillingProfile, req CollectRequest) (*pricing.CollectTransaction, error) {
 	if req.CardID == "" {
 		return nil, httpx.BadRequest("Card id is required.")
+	}
+	order, err := priceOfOrder(ctx, s.orderTotal, req.OrderID, profile.ID)
+	if err != nil {
+		return nil, err
+	}
+	if order != nil {
+		req.Amount = &order.net // the order's price, whatever the client sent
 	}
 	if req.Amount == nil || !req.Amount.IsPositive() {
 		return nil, httpx.BadRequest("Amount is required and must be positive.")
@@ -101,9 +112,12 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 	}
 
 	now := time.Now().UTC()
-	amount, gross, rate, err := s.fxTax(ctx, profile, *req.Amount, now)
+	amount, gross, credit, rate, err := s.fxTax(ctx, profile, *req.Amount, order, now)
 	if err != nil {
 		return nil, err
+	}
+	if !credit.IsPositive() {
+		return nil, ErrCreditAmount
 	}
 	txn := &pricing.CollectTransaction{
 		Currency:         profile.Currency,
@@ -116,7 +130,7 @@ func (s *CollectService) CollectByCard(ctx context.Context, profile *billing.Bil
 		Status:           pricing.CollectTransactionStatusPending,
 		CreditCardID:     card.ID,
 		GrossAmount:      &gross,
-		Metadata:         map[string]any{},
+		Metadata:         orderCreditMetadata(amount, credit),
 	}
 	if txn, err = s.billing.SaveCollectTransaction(ctx, txn); err != nil {
 		return nil, err
@@ -451,6 +465,7 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 				return nil, err
 			}
 			if !bound {
+				txn.Amount = unboundAmount(txn.Amount, txn.Metadata)
 				ac, err := newAccountCredit(ctx, s.billing, txn.BillingProfileID, txn.Currency, txn.Amount)
 				if err != nil {
 					return nil, err
@@ -682,17 +697,15 @@ func billHolds(bill *pricing.Bill, txnID string) bool {
 	return false
 }
 
-// fxTax converts a requested amount to the profile currency (rate) + computes the tax-gross.
-func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, requested decimal.Decimal, now time.Time) (amount, gross, rate decimal.Decimal, err error) {
+// fxTax converts a requested amount to the profile currency (rate) + computes the tax-gross; an order is charged at the
+// price it was made with. credit is what the payment is worth as account credit (see orderPrice.charge).
+func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProfile, requested decimal.Decimal, order *orderPrice, now time.Time) (amount, gross, credit, rate decimal.Decimal, err error) {
 	baseCcy, _ := s.billing.BaseCurrency(ctx)
 	x := pricing.NewExchanger(nil)
 	rate, err = x.GetExchangeRate(baseCcy, profile.Currency, now)
 	if err != nil {
 		return
 	}
-	// Rounded like AddFunds: the credit minted from this amount must not carry a fraction of a cent
-	// the card was never charged for (rate × requested has the rate's decimals).
-	amount = rate.Mul(requested).Round(2)
 	taxes, err := billing.LoadTaxTable(ctx, s.pricing)
 	if err != nil {
 		return
@@ -701,6 +714,14 @@ func (s *CollectService) fxTax(ctx context.Context, profile *billing.BillingProf
 	if err != nil {
 		return
 	}
+	if order != nil {
+		amount, gross, credit = order.charge(rate, profile.Currency, rates)
+		return
+	}
+	// Rounded like AddFunds: the credit minted from this amount must not carry a fraction of a cent
+	// the card was never charged for (rate × requested has the rate's decimals).
+	amount = rate.Mul(requested).Round(2)
+	credit = amount
 	gross = ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
 	return
 }

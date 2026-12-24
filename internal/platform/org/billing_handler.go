@@ -1107,10 +1107,14 @@ func (h *BillingHandler) createOrder(w http.ResponseWriter, r *http.Request) {
 		if req.Items[i].NetAmount != nil {
 			net = *req.Items[i].NetAmount
 		}
-		tax := pricing.CalculateTaxAmount(net, rates)
+		// Rounded to what a charge in the currency can carry, so that the order's total can be charged.
+		tax := pricing.ChargeableTax(net, rates, bp.Currency)
 		req.Items[i].TaxAmount = &tax
 		totalNet = totalNet.Add(net)
 		totalTax = totalTax.Add(tax)
+	}
+	if totalNet.IsPositive() && totalTax.IsNegative() { // many small discounts, each with its tax rounded
+		totalTax = decimal.Zero
 	}
 	o := &order.Order{
 		BillingProfileID: bp.ID, NetAmount: &totalNet, TaxAmount: &totalTax,

@@ -106,22 +106,38 @@ func (s *BillSendService) sendEndedBills(ctx context.Context, profile *BillingPr
 // sendBill finalizes one bill under the profile lock: delete it if empty, skip SKIP profiles, scale up,
 // settle against credits, then flip OPEN→PAID (fully covered) or OPEN→SENT (+dueAt = sentAt + 7 days).
 // The bill is read again inside the lock: a charge landing after the caller's read would otherwise be
-// replaced by that older copy.
+// replaced by that older copy. So are the profile and the tax rates: the daily run reads the profiles at its
+// start, and a tax setting or a country saved since then counts for this bill.
 func (s *BillSendService) sendBill(ctx context.Context, profile *BillingProfile, billID string, now time.Time) (bool, error) {
 	// Read before the lock's transaction: a failed read would abort it, and the base currency tolerates failure.
 	baseCcy, _ := s.repo.BaseCurrency(ctx)
 	x := pricing.NewExchanger(nil)
-	taxes, err := LoadTaxTable(ctx, s.pricing)
-	if err != nil {
+	// This read makes the table when there is none yet, which cannot be done inside the transaction.
+	if _, err := LoadTaxTable(ctx, s.pricing); err != nil {
 		return false, err
 	}
 	var rates []pricing.TaxRate
 	key := "bill_is_paid"
 	var bill *pricing.Bill
 	sent, settled := false, false
-	err = s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
+	err := s.repo.WithProfileLock(ctx, profile.ID, func(ctx context.Context) error {
 		var err error
 		if bill, err = s.repo.BillByID(ctx, billID); err != nil || bill == nil || bill.Status != pricing.BillStatusOpen {
+			return err
+		}
+		fresh, err := s.repo.FindByIDReadOnly(ctx, profile.ID)
+		if err != nil {
+			return err
+		}
+		if fresh != nil {
+			if fresh.Currency == "" {
+				fresh.Currency = profile.Currency // the caller's read filled it in (fillCurrency)
+			}
+			profile = fresh
+		}
+		// After the profile: a rule it is pinned to exists by then.
+		taxes, err := LoadTaxTable(ctx, s.pricing)
+		if err != nil {
 			return err
 		}
 		if s.chargeBacklog != nil && bill.BillingCycle != nil && bill.BillingCycle.StartDate != nil && bill.BillingCycle.EndDate != nil {

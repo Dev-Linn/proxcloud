@@ -13,6 +13,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
 
@@ -100,12 +101,10 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 	bp.ActivatedAt = &now
 	// The currency comes with the billing details. An operator can activate a profile that has none, and every bill read
 	// then failed on the blank currency: such a profile bills in the base currency, as saving details would have set.
-	if bp.Currency == "" {
-		if base, err := s.repo.BaseCurrency(ctx); err == nil {
-			bp.Currency = base
-		}
-	}
-	if _, err := s.repo.Update(ctx, bp); err != nil {
+	filled := []BillingProfile{*bp}
+	s.repo.fillCurrency(ctx, filled)
+	bp.Currency = filled[0].Currency
+	if err := s.repo.setFields(ctx, bp, pgdoc.M{"activationConstraints": bp.ActivationConstraints}); err != nil {
 		return err
 	}
 	s.log.Info("billing profile activated", "id", bp.ID, "source", source)
@@ -124,7 +123,7 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 // it, then the cloud leg (suspendClouds says what happens when it fails), the customer email and the SYSTEM audit.
 func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, source string) error {
 	bp.Status = StatusSuspended
-	if _, err := s.repo.Update(ctx, bp); err != nil {
+	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
 		return err
 	}
 	// The walk outlives the request: the status is saved, so stopping halfway only leaves work for the next pass.
@@ -143,7 +142,7 @@ func (s *ActivationService) Suspend(ctx context.Context, bp *BillingProfile, sou
 // resume (resumeClouds says what happens when it fails) and the customer email.
 func (s *ActivationService) Unsuspend(ctx context.Context, bp *BillingProfile, source string) error {
 	bp.Status = StatusActive
-	if _, err := s.repo.Update(ctx, bp); err != nil {
+	if err := s.repo.setFields(ctx, bp, pgdoc.M{"status": bp.Status}); err != nil {
 		return err
 	}
 	s.log.Info("resumed billing profile", "id", bp.ID, "source", source)
@@ -172,8 +171,7 @@ func (s *ActivationService) MarkKycVerificationsAsVerified(ctx context.Context, 
 			bp.Verifications[i] = v
 		}
 	}
-	_, err := s.repo.Update(ctx, bp)
-	return err
+	return s.repo.setFields(ctx, bp, pgdoc.M{"verifications": bp.Verifications})
 }
 
 // SuspendProcessIfExists marks a suspension process if one exists: an IN_PROGRESS dunning

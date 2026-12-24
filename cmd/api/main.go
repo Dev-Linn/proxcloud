@@ -188,6 +188,12 @@ func run() error {
 	// Billing-profile read endpoints (BillingSummary) + the billing-domain list endpoints
 	// (bill/promo/savings/collect → typed DTOs; pricingRepo supplies tax rates for BillDto gross).
 	pricingRepo := pricing.NewRepo(pg)
+	// Before anything can edit a tax rate: bills issued before 0.17 hold none and would follow the edit.
+	if n, err := billingRepo.KeepIssuedTaxRates(ctx, pricingRepo); err != nil {
+		log.Error("tax rates of bills issued before 0.17 not stored: until the next start, do not edit a tax rate or a customer's country", "stored", n, "err", err)
+	} else if n > 0 {
+		log.Info("stored the tax rates of bills issued before 0.17", "bills", n)
+	}
 	// mail + message templates: seed the 18 system templates (idempotent) + build the mail.Service.
 	// The gateway is resolved per-send: the admin-configured SMTP integration (DB) wins, else the
 	// PROXCLOUD_MAIL_* env gateway; NoopMailer when neither is configured → email side-effects no-op.
@@ -956,12 +962,14 @@ func run() error {
 	// order PAID flip, and the deposit-targets-a-bill settle leg.
 	addFundsSvc.SetReviewer(suspensionJob)
 	addFundsSvc.SetOrderStatusUpdater(bindOrderPaid)
+	addFundsSvc.SetOrderTotal(orderRepo.Owed)
 	addFundsSvc.SetBillPayer(func(ctx context.Context, profile *billing.BillingProfile, billID string) error {
 		_, err := payService.PayBillWithCredits(ctx, profile, billID, time.Now().UTC())
 		return err
 	})
 	collectSvc.SetReviewer(suspensionJob)
 	collectSvc.SetOrderStatusUpdater(bindOrderPaid)
+	collectSvc.SetOrderTotal(orderRepo.Owed)
 	// Monthly bill finalization: finalize each profile's previous-month OPEN bill (OPEN→SENT/PAID) so
 	// the collect + dunning crons have SENT bills to act on.
 	billSendSvc := billing.NewBillSendService(billingRepo, pricingRepo)

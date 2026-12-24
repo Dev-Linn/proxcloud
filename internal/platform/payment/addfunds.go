@@ -54,6 +54,7 @@ type AddFundsService struct {
 	notifier    billing.Notifier
 	reviewer    billing.ProfileReviewer
 	orderStatus OrderBinder
+	orderTotal  OrderTotal
 	billPayer   func(ctx context.Context, profile *billing.BillingProfile, billID string) error
 	adminURL    string // admin console base URL ({{adminUrl}} in operator notifications)
 }
@@ -101,6 +102,64 @@ func logOrderNotBound(flow, transactionID, orderID, billingProfileID, accountCre
 // transaction, and says whether the order took the payment. Nil → no order takes one.
 func (s *AddFundsService) SetOrderStatusUpdater(f OrderBinder) {
 	s.orderStatus = f
+}
+
+// OrderTotal answers what a payment for the order has to charge: the net and the total with the tax the order was made
+// with. ok is false when the order sets no price for a payment of the profile (it is another's, paid, gone or free).
+type OrderTotal func(ctx context.Context, orderID, billingProfileID string) (net, total decimal.Decimal, ok bool, err error)
+
+// SetOrderTotal wires the amounts of an order (order.Repo.Owed). Nil → a payment for an order charges the amount the
+// client sent, with the tax of now.
+func (s *AddFundsService) SetOrderTotal(f OrderTotal) { s.orderTotal = f }
+
+// orderPrice is what an order charges.
+type orderPrice struct{ net, total decimal.Decimal }
+
+// charge returns the net and the gross to charge for the order. The gross covers the order in every currency: a total
+// with a fraction of the smallest unit is rounded up, or the order would not take its own payment.
+//
+// credit is what the payment is worth when the order does not take it after all (another payment was first): the net, but
+// never more than a deposit of the same gross gives at the customer's rates of now. The order may hold less tax than that.
+func (p orderPrice) charge(rate decimal.Decimal, currency string, rates []pricing.TaxRate) (amount, gross, credit decimal.Decimal) {
+	amount, gross = rate.Mul(p.net).Round(2), rate.Mul(p.total).RoundUp(pricing.ChargeExponent(currency))
+	credit = amount
+	if ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), currency).GreaterThan(gross) {
+		credit = pricing.NetOfGross(gross, rates)
+	}
+	return amount, gross, credit
+}
+
+// metaOrderCredit keeps orderPrice.charge's credit on the transaction, where it is below the net.
+const metaOrderCredit = "creditIfOrderNotBound"
+
+func orderCreditMetadata(amount, credit decimal.Decimal) map[string]any {
+	m := map[string]any{}
+	if credit.LessThan(amount) {
+		m[metaOrderCredit] = credit.String()
+	}
+	return m
+}
+
+// unboundAmount is the net of a payment that its order did not take.
+func unboundAmount(amount *decimal.Decimal, metadata map[string]any) *decimal.Decimal {
+	s, _ := metadata[metaOrderCredit].(string)
+	if credit, err := decimal.NewFromString(s); err == nil && amount != nil && credit.LessThan(*amount) {
+		return &credit
+	}
+	return amount
+}
+
+// priceOfOrder looks the order up; nil when the payment names none, or one that does not take it: such a payment is
+// charged as a deposit of the amount the client sent, and becomes credit when it settles.
+func priceOfOrder(ctx context.Context, f OrderTotal, orderID, billingProfileID string) (*orderPrice, error) {
+	if f == nil || orderID == "" {
+		return nil, nil
+	}
+	net, total, ok, err := f(ctx, orderID, billingProfileID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &orderPrice{net, total}, nil
 }
 
 // grossOrZero derefs a gross-amount pointer (nil → zero) for the order-binding seam.
@@ -155,6 +214,15 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	if contract != nil {
 		req.Amount = contract.UpfrontAmount // the contract's price, whatever the client sent
 	}
+	var order *orderPrice
+	if req.BillID == "" {
+		if order, err = priceOfOrder(ctx, s.orderTotal, req.OrderID, profile.ID); err != nil {
+			return nil, err
+		}
+	}
+	if order != nil {
+		req.Amount = &order.net // the order's price, whatever the client sent
+	}
 	if req.BillID == "" && (req.Amount == nil || !req.Amount.IsPositive()) {
 		return nil, httpx.BadRequest("Amount is required and must be positive.")
 	}
@@ -166,8 +234,8 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	if gw == nil {
 		return nil, httpx.NotFound("Payment gateway not found")
 	}
-	// minDeposit guard (skipped when paying a specific bill).
-	if req.BillID == "" && contract == nil {
+	// minDeposit guard (skipped when paying a specific bill, contract or order: each has its own price).
+	if req.BillID == "" && contract == nil && order == nil {
 		if min := gw.MinDeposit(); min > 0 && req.Amount.LessThan(decimal.NewFromFloat(min)) {
 			return nil, httpx.BadRequest("The amount is less than the minimum deposit.")
 		}
@@ -184,8 +252,7 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 	if err != nil {
 		return nil, err
 	}
-	var amount decimal.Decimal
-	var rates []pricing.TaxRate
+	var amount, gross, credit decimal.Decimal
 	if req.BillID != "" {
 		// Paying a specific bill: the deposit NET is the bill's unpaid net (product currency), so the
 		// gross computed below is exactly the invoice's unpaid gross. The client-supplied amount is
@@ -204,20 +271,26 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		if !amount.IsPositive() {
 			return nil, httpx.BadRequest("The bill has no unpaid amount.")
 		}
-		rates = taxes.ForBill(profile, bill, now)
+		gross, credit = pricing.CalculateGrossAmount(amount, taxes.ForBill(profile, bill, now)), amount
 	} else {
-		if rates, err = taxes.ForProfile(profile, now); err != nil {
+		rates, err := taxes.ForProfile(profile, now)
+		if err != nil {
 			return nil, err
 		}
-		amount = rate.Mul(*req.Amount).Round(2) // scaleHalfUp(rate × requested)
-		if !amount.IsPositive() {
+		if order != nil {
+			amount, gross, credit = order.charge(rate, profile.Currency, rates)
+		} else {
+			amount = rate.Mul(*req.Amount).Round(2) // scaleHalfUp(rate × requested)
+			gross, credit = pricing.CalculateGrossAmount(amount, rates), amount
+		}
+		if !credit.IsPositive() {
 			return nil, httpx.BadRequest("Amount is required and must be positive.")
 		}
 	}
 
 	// The gross is what the gateway is asked for: rounded to what a charge in the currency can carry
 	// (whole yen, two decimals of a dinar), so the transaction records the amount that is charged.
-	gross := ChargeableAmount(pricing.CalculateGrossAmount(amount, rates), profile.Currency)
+	gross = ChargeableAmount(gross, profile.Currency)
 
 	// Persist the PENDING transaction (invoiceGatewayId falls back to the payment gateway until
 	// a default invoice gateway is configured — invoice generation lands with the callback).
@@ -232,7 +305,7 @@ func (s *AddFundsService) AddFunds(ctx context.Context, profile *billing.Billing
 		GrossAmount:      &gross,
 		BillID:           req.BillID,
 		ExchangeRate:     &rate,
-		Metadata:         pgdoc.M{},
+		Metadata:         orderCreditMetadata(amount, credit),
 	}
 	txn, err = s.billing.SaveAccountCreditTransaction(ctx, txn)
 	if err != nil {
@@ -449,6 +522,7 @@ func (s *AddFundsService) settleClaimed(ctx context.Context, txn *billing.Accoun
 			if !bound {
 				// The money came in and no order took it: it stands as spendable credit, where the
 				// customer can use it and the operator can refund it.
+				txn.Amount = unboundAmount(txn.Amount, txn.Metadata)
 				if err := s.createAccountCredit(ctx, profile, txn); err != nil {
 					return nil, err
 				}

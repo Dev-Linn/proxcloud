@@ -197,3 +197,19 @@ func TestGetUnpaidAmount(t *testing.T) {
 		}
 	})
 }
+
+// The applied credit shows the amount the bill shows: whole yen, two decimals elsewhere.
+func TestSettleAccountCreditGrossFollowsTheCurrency(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	for currency, want := range map[string]string{"JPY": "106", "USD": "106.05", "": "106.05"} {
+		amount := mustDec("500")
+		bill := &Bill{Items: []BillItem{{NetAmount: mustDec("101")}}}
+		credit := &AccountCredit{Amount: &amount, Currency: currency, InvoiceCurrency: currency, CreatedAt: &now}
+		if _, _, err := SettleBillAmount(bill, mustDec("101"), nil, []*AccountCredit{credit}, []TaxRate{taxRate(lvl(0, 5))}, currency, currency, NewExchanger(nil), now); err != nil {
+			t.Fatal(err)
+		}
+		if got := bill.AppliedAccountCredits[0]; !got.GrossAmount.Equal(mustDec(want)) || !got.Amount.Equal(mustDec("101")) || !credit.Amount.Equal(mustDec("399")) {
+			t.Errorf("%q: gross %s of %s, %s left, want %s of 101, 399 left", currency, got.GrossAmount, got.Amount, credit.Amount, want)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +39,22 @@ func (h *Handler) routeTax(r chi.Router) {
 	r.Post("/tax", h.taxCreate)
 	r.Put("/tax/{id}", h.taxUpdate)
 	r.Delete("/tax/{id}", h.taxDelete)
+}
+
+// withTaxRates runs fn in a transaction, one at a time over the site: an update of a rate reads and replaces it, and the
+// delete of one and the pin of a billing profile to it (billingProfileTaxConfiguration) each check what the other writes.
+func (h *Handler) withTaxRates(ctx context.Context, fn func(ctx context.Context) error) error {
+	for _, c := range []string{taxCollection, billingProfileCollection} { // a table cannot be made on first use in there
+		if err := h.repo.c(c).Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := h.repo.db.LockXact(ctx, "tax-rates"); err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
 }
 
 // taxLevelReq holds a tax level (primitive ints level + percentage).
@@ -147,20 +164,23 @@ func (h *Handler) taxUpdate(w http.ResponseWriter, r *http.Request) {
 			delete(ud, k)
 		}
 	}
-	existing, err := h.repo.FindDoc(r.Context(), taxCollection, id)
+	var existing, before pgdoc.M
+	err = h.withTaxRates(r.Context(), func(ctx context.Context) error {
+		var err error
+		if existing, err = h.repo.FindDoc(ctx, taxCollection, id); err != nil {
+			return err
+		}
+		if existing == nil {
+			return httpx.NotFound("Tax rate not found")
+		}
+		before = maps.Clone(existing)
+		for _, k := range drop {
+			delete(existing, k)
+		}
+		maps.Copy(existing, ud)
+		return h.repo.ReplaceDoc(ctx, taxCollection, id, existing)
+	})
 	if httpx.WriteError(w, err) {
-		return
-	}
-	if existing == nil {
-		httpx.WriteError(w, httpx.NotFound("Tax rate not found"))
-		return
-	}
-	before := maps.Clone(existing)
-	for _, k := range drop {
-		delete(existing, k)
-	}
-	maps.Copy(existing, ud)
-	if err := h.repo.ReplaceDoc(r.Context(), taxCollection, id, existing); httpx.WriteError(w, err) {
 		return
 	}
 	// UPDATE audit: field-level diff (the audit middleware compares the before/after snapshots).
@@ -177,23 +197,25 @@ func (h *Handler) taxDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	existing, err := h.repo.FindDoc(r.Context(), taxCollection, id)
+	err := h.withTaxRates(r.Context(), func(ctx context.Context) error {
+		existing, err := h.repo.FindDoc(ctx, taxCollection, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return httpx.NotFound("Tax rate not found")
+		}
+		n, err := h.repo.CountBy(ctx, billingProfileCollection, pgdoc.M{"taxConfiguration.taxRuleId": id, "taxConfiguration.disableAutomaticTaxCalculation": true})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return httpx.BadRequest(fmt.Sprintf("Cannot delete tax rate because it is used in %d billing profiles", n))
+		}
+		_, err = h.repo.DeleteDoc(ctx, taxCollection, id)
+		return err
+	})
 	if httpx.WriteError(w, err) {
-		return
-	}
-	if existing == nil {
-		httpx.WriteError(w, httpx.NotFound("Tax rate not found"))
-		return
-	}
-	n, err := h.repo.CountBy(r.Context(), billingProfileCollection, pgdoc.M{"taxConfiguration.taxRuleId": id, "taxConfiguration.disableAutomaticTaxCalculation": true})
-	if httpx.WriteError(w, err) {
-		return
-	}
-	if n > 0 {
-		httpx.WriteError(w, httpx.BadRequest(fmt.Sprintf("Cannot delete tax rate because it is used in %d billing profiles", n)))
-		return
-	}
-	if _, err := h.repo.DeleteDoc(r.Context(), taxCollection, id); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event when a tax rate is deleted.

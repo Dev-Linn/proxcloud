@@ -95,11 +95,16 @@ func (r *Repo) PromotionalCreditCandidates(ctx context.Context, billingProfileID
 // Reads inside fn must hit tables that exist: an undefined table aborts the transaction, so the ones
 // a fresh install may not have yet are created first.
 func (r *Repo) WithProfileLock(ctx context.Context, profileID string, fn func(ctx context.Context) error) error {
-	for _, t := range []*pgdoc.Store{r.acctCredits, r.promoCredit, r.counters, r.bills, r.collects} {
+	for _, t := range []*pgdoc.Store{r.acctCredits, r.promoCredit, r.counters, r.bills, r.collects, r.profiles} {
 		if err := t.Ensure(ctx); err != nil {
 			return err
 		}
 	}
+	return r.lockProfile(ctx, profileID, fn)
+}
+
+// lockProfile is WithProfileLock for a caller that made sure of the tables itself.
+func (r *Repo) lockProfile(ctx context.Context, profileID string, fn func(ctx context.Context) error) error {
 	db := r.acctCredits.DB()
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.LockXact(ctx, pricing.ProfileLockKey(profileID)); err != nil {

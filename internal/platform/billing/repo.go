@@ -515,6 +515,15 @@ func (r *Repo) Update(ctx context.Context, bp *BillingProfile) (*BillingProfile,
 	return bp, nil
 }
 
+// setFields writes only these fields of the profile. A status change must not write the rest of the document back: an
+// operator may have saved the Tax tab, or any other, since the caller read it.
+func (r *Repo) setFields(ctx context.Context, bp *BillingProfile, set pgdoc.M) error {
+	now := time.Now().UTC()
+	bp.UpdatedAt, set["updatedAt"] = &now, now
+	_, err := r.profiles.SetByID(ctx, bp.ID, set, nil)
+	return err
+}
+
 // autoActivationFlow reads billingConfiguration.autoActivationFlow;
 // nil when the subdoc is absent
 // (→ auto-activation is not configured).

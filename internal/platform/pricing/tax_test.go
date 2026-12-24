@@ -3,6 +3,8 @@ package pricing
 import (
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 func lvl(level, pct int) TaxLevel { return TaxLevel{Level: level, Percentage: pct} }
@@ -88,4 +90,31 @@ func names(rates []TaxRate) []string {
 		out[i] = r.Name
 	}
 	return out
+}
+
+func TestChargeableTaxAndNetOfGross(t *testing.T) {
+	ten, compound := []TaxRate{taxRate(lvl(0, 10))}, []TaxRate{taxRate(lvl(0, 9), lvl(1, 7)), taxRate(lvl(0, 3))}
+	for _, tc := range []struct {
+		net, currency, want string
+		rates               []TaxRate
+	}{
+		{"10.10", "USD", "1.01", ten}, {"0.0045", "USD", "0", ten}, {"0.44", "JPY", "0", ten}, {"101", "JPY", "10", ten},
+		{"10.005", "USD", "0", nil}, {"-0.0045", "USD", "0", ten}, {"-10", "USD", "-1", ten},
+	} {
+		if got := ChargeableTax(mustDec(tc.net), tc.rates, tc.currency); !got.Equal(mustDec(tc.want)) {
+			t.Errorf("tax of %s %s = %s, want %s", tc.net, tc.currency, got, tc.want)
+		}
+	}
+	for _, rates := range [][]TaxRate{nil, ten, compound} {
+		for cents := int64(1); cents < 30000; cents += 37 {
+			gross := decimal.New(cents, -2)
+			net := NetOfGross(gross, rates)
+			if CalculateGrossAmount(net, rates).GreaterThan(gross) || CalculateGrossAmount(net.Add(mustDec("0.02")), rates).LessThan(gross) {
+				t.Fatalf("net of %s = %s", gross, net)
+			}
+		}
+	}
+	if net := NetOfGross(mustDec("110"), ten); !net.Equal(mustDec("100")) {
+		t.Errorf("net of 110 = %s", net)
+	}
 }
