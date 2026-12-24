@@ -1,9 +1,12 @@
 package pricing
 
 import (
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 // round16 rounds to scale 16, HALF_UP (used as a
@@ -272,6 +275,10 @@ func getTotalCap(bc BillingContext, timeUnit string, results []PricePlanRuleResu
 // to the end of the interval before it. Cut to the unit, because a started unit is a billed unit at
 // this end too; never earlier than the watermark, so a unit two intervals share is charged once.
 // ChargeFrom after the charge counts nothing (the floor). A nil watermark counts 1 whatever it says.
+//
+// Of a resource with Unobserved times no unit counts whose end is in one of them. A pass that ran in such a time has
+// moved the watermark over its unit already. This leaves out the units no pass closed then: the resource was not known
+// yet, the API was down, or the pass runs late.
 func getTimeUnitsDiff(bc BillingContext, rc RatingContext, item *BillItem, res *BillingResource) int64 {
 	chargeTime := rc.CycleTimestamp
 	if res.DeletedAt != nil && res.DeletedAt.Before(chargeTime) {
@@ -304,6 +311,16 @@ func getTimeUnitsDiff(bc BillingContext, rc RatingContext, item *BillItem, res *
 	units := int64(elapsed / unit)
 	if elapsed%unit > 0 {
 		units++
+	}
+	if len(res.Unobserved) > 0 {
+		var observed int64
+		for at := start.Truncate(unit); at.Before(chargeTime); {
+			at = at.Add(unit)
+			if !slices.ContainsFunc(res.Unobserved, func(u billingapi.Interval) bool { return u.Covers(at) }) {
+				observed++
+			}
+		}
+		units = min64(units, observed)
 	}
 	return max(0, min64(units, limit-used))
 }

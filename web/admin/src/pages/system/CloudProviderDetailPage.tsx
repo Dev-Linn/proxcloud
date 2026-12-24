@@ -1901,6 +1901,23 @@ export default function CloudProviderDetailPage() {
           traffic, so it allows nothing until the set is there again; this clears on the first sync after that.
         </p>
       ) : null}
+      {p.meteringWaits?.length ? (
+        <div role="status" className="mb-4 rounded-md border border-warning/50 bg-warning/5 p-3 text-sm">
+          <p>
+            The servers of these projects cannot be verified in Proxmox now. Each is billed at its last known state for 30
+            minutes, then not billed until it can be verified again. Other projects are not affected. To end the wait,
+            clear the cause named here: bring the node back, or unlock a VM whose lock no running task holds.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {p.meteringWaits.map((w) => (
+              <li key={w.projectId} className="break-words">
+                {w.project || w.projectId} (<span className="font-mono">{w.projectId}</span>):{" "}
+                {w.billingStopped ? "billing stopped" : "still billed"}, last verified {new Date(w.lastOkAt).toLocaleString()}. {w.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {p.configNotes?.length ? (
         <ul aria-label="Notes on this provider's settings" className="mb-4 space-y-1 border border-warning/50 bg-warning/5 p-3 text-sm">
           {p.configNotes.map((n) => <li key={n} className="break-words">{n}</li>)}

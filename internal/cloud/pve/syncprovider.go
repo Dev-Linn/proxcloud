@@ -223,6 +223,9 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 		cached := p.cached[itoa0(r.VMID)]
 		if p.isSampled && (cached == nil || vmRowUUID(cached) != "") {
 			data = p.sampledData(r)
+		} else if r.Lock != "" {
+			// The row has no uuid to know the VM by and must learn it from a full read, which a lock can garble.
+			return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "VM is locked ("+r.Lock+") and its row has no uuid yet", nil)
 		} else {
 			st, err := p.svc.C.GetVMStatus(ctx, r.Node, r.VMID)
 			if err != nil || st.QMPStatus == "" {
@@ -271,6 +274,29 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	return out, nil
 }
 
+// GoneDisks answers those of the project's VOLUME rows whose VM is gone or has given its number to another VM, proved as
+// the full sync proves it, from the servers' inventory this provider has just verified. The full sync reads no project
+// with a locked VM, and a disk that went with its server would be billed for as long as the lock stays. Of the disks
+// that are there this says nothing: what a locked VM's config lists is never taken for its disks.
+func (p *ServerSyncProvider) GoneDisks(ctx context.Context, volumes []cloud.CloudResource) ([]cloud.CloudResource, error) {
+	var gone []cloud.CloudResource
+	for i := range volumes {
+		cr := &volumes[i]
+		id, err := vmRowID(cr)
+		if err != nil || CSIClusterOf(cr.Data) != "" || moveUnresolved(cr) {
+			continue
+		}
+		if cfg := p.inventory.configs[id]; cfg != nil && (vmRowUUID(cr) == "" || vmRowUUID(cr) == vmConfigUUID(cfg)) {
+			continue
+		}
+		gone = append(gone, *cr)
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	return gone, p.inventory.verify(ctx, cloud.TypeVolume, gone, nil)
+}
+
 // KeepUnread: a VM on a dead node is still the tenant's. Its row stays, with what it knew; only the status changes,
 // which also stops the server's bill for as long as nobody can use it.
 //
@@ -293,6 +319,9 @@ const PendingRowKeep = 24 * time.Hour
 // the cached row so a sample never undoes what the last full pass learned. /cluster/resources calls
 // a paused VM running; a resume is a task, and the task poller re-syncs on it.
 func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
+	if startedForBackup(r) {
+		r.Status = "stopped"
+	}
 	var addrs, specs map[string]any
 	carried := map[string]any{} // what only a full pass reads, and billing rates
 	if c := p.cached[itoa0(r.VMID)]; c != nil && vmRowUUID(c) != "" && vmRowUUID(c) == vmConfigUUID(p.inventory.configs[r.VMID]) {

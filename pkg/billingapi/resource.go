@@ -55,7 +55,19 @@ type BillingResource struct {
 	// EarlierInterval marks a closed interval [ChargeFrom, DeletedAt] that ended before the one the
 	// same resource reports after it. It is rated on minute charges only.
 	EarlierInterval bool `json:"earlierInterval,omitempty"`
+	// Unobserved are times the resource's state was not known in and that are written off: a charge leaves out each
+	// minute or hour after the watermark that ended in one.
+	Unobserved []Interval `json:"unobserved,omitempty"`
 }
+
+// Interval is the time after From and before To.
+type Interval struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// Covers reports whether t is in the interval.
+func (i Interval) Covers(t time.Time) bool { return t.After(i.From) && t.Before(i.To) }
 
 // BillingResourceType declares the attributes (name→type) of a resource type. The rating engine
 // resolves every priced/filtered attribute against this schema, so an attribute that is absent here

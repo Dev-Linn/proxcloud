@@ -8,7 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveincident"
@@ -30,7 +34,12 @@ func (r *incidentRecorder) Observe(_ context.Context, x pveincident.SnapshotResu
 }
 func TestIncidentSamplerRecordsBuildFailureOncePerProvider(t *testing.T) {
 	r := &incidentRecorder{}
-	j := &Job{incidents: r, now: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil)), pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
+	pool, err := pgxpool.New(context.Background(), "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1") // refuses: the meter state cannot be read
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	j := &Job{incidents: r, cloud: cloud.NewRepo(&pgdoc.DB{Pool: pool}), now: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil)), pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
 		return nil, errors.New("private raw error")
 	}}
 	es := &externalservice.ExternalService{ID: "provider", Config: map[string]any{"provider": "proxmox", "region": "region", "tokenId": "operator@pve!portal"}, Secret: map[string]any{"tokenSecret": "DO-NOT-PERSIST"}}

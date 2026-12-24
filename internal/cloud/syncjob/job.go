@@ -366,10 +366,10 @@ func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *ex
 	case !next.OK:
 		j.log.Error("proxmox firewall not enforcing: security groups, address filters and tenant isolation are not applied on this provider",
 			"alert", "pve_firewall_not_enforced", "serviceId", es.ID, "service", es.Name, "reason", reason)
-		j.providerAudit(es, auditFirewallNotEnforced, audit.OutcomeFailure, reason, now)
+		j.providerAudit(es, auditFirewallNotEnforced, audit.OutcomeFailure, reason, now, nil)
 	default:
 		j.log.Info("proxmox firewall enforcing again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
-		j.providerAudit(es, auditFirewallEnforced, audit.OutcomeSuccess, "", now)
+		j.providerAudit(es, auditFirewallEnforced, audit.OutcomeSuccess, "", now, nil)
 	}
 }
 
@@ -415,10 +415,10 @@ func (j *Job) checkNetworkChanges(ctx context.Context, ps *pve.Service, es *exte
 	case reason != "":
 		j.log.Error("network changes are paused on this provider: applying one could cut tenants off the platform or activate an edit that somebody has not applied",
 			"alert", "network_changes_paused", "serviceId", es.ID, "service", es.Name, "reason", reason)
-		j.providerAudit(es, auditNetworkChangesPaused, audit.OutcomeFailure, reason, now)
+		j.providerAudit(es, auditNetworkChangesPaused, audit.OutcomeFailure, reason, now, nil)
 	default:
 		j.log.Info("network changes are applied again", "serviceId", es.ID, "service", es.Name, "was", prev.Reason)
-		j.providerAudit(es, auditNetworkChangesResumed, audit.OutcomeSuccess, "", now)
+		j.providerAudit(es, auditNetworkChangesResumed, audit.OutcomeSuccess, "", now, nil)
 	}
 }
 

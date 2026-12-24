@@ -63,6 +63,8 @@ export type CloudProvider = {
   // What a Kubernetes provider's stored config does not say by itself: a value read as its default because it is not
   // valid, repair keys on a chart that renders no health check. Computed by the API at each read.
   configNotes?: string[]
+  // The projects whose VMs the per-minute sampler cannot prove now, and why (GET /admin/service/{id} only).
+  meteringWaits?: { projectId: string; project?: string; lastOkAt: string; reason: string; billingStopped: boolean }[]
   config?: {
     apiUrl?: string
     provider?: string

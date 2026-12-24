@@ -34,6 +34,7 @@ type vmInventory struct {
 	online         map[string]bool
 	verified       bool
 	addressUnknown map[int]bool
+	wholeCluster   bool // the proof is about every VM of the cluster, not the project's alone (ProveVMAndAddressUnused)
 }
 
 // ErrListNameLags is the one reason a VM inventory cannot be proved that passes by itself within seconds: Proxmox
@@ -58,9 +59,9 @@ type passReads struct {
 // each before and after: six reads of every VM a pass (about 80 GETs a minute for three VMs on a site). Every proof
 // still reads the census itself (VM page, pool, nodes, cluster status, ACL tree, free VMIDs), so a VM that appears,
 // goes, moves, locks, changes name, tags, size or power, or that the token stops seeing, during the pass still fails
-// it. An edit of a config alone, or a role edited without an ACL change (a permission answer), during the pass is read
-// by the next pass: the node observation's second authority check then compares the ACL tree only. The 15-minute sync
-// runs without it, and the public IP release proof reads everything fresh (freshReads).
+// its project's proof. An edit of a config alone, or a role edited without an ACL change (a permission answer), during
+// the pass is read by the next pass: the node observation's second authority check then compares the ACL tree only. The
+// 15-minute sync runs without it, and the public IP release proof reads everything fresh (freshReads).
 func WithPassReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, passReadsKey{}, &passReads{raws: map[string]json.RawMessage{}})
 }
@@ -133,8 +134,8 @@ func (c *Client) inventoryVMPage(ctx context.Context, pool string) ([]ClusterRes
 			}
 			// "paused" is what Proxmox lists for a VM someone paused, and for every VM of a suspended project
 			// (drill N3-5): a state as known as the other two.
-			if r.Status != "running" && r.Status != "stopped" && r.Status != "paused" {
-				return nil, errors.New("project VM status unknown")
+			if r.Status != "running" && r.Status != "stopped" && r.Status != "paused" && !startedForBackup(r) {
+				return nil, fmt.Errorf("the status of VM %d on node %s is unknown (%q)", r.VMID, r.Node, r.Status)
 			}
 			for _, k := range []string{"maxcpu", "maxmem", "maxdisk"} {
 				var n float64
@@ -153,26 +154,50 @@ func (c *Client) inventoryVMPage(ctx context.Context, pool string) ([]ClusterRes
 	return page, nil
 }
 
-func vmPageManifest(page []ClusterResource) string {
+// startedForBackup: Proxmox starts a stopped VM without running its guest to back it up, and lists it as "prelaunch".
+func startedForBackup(r ClusterResource) bool { return r.Status == "prelaunch" && r.Lock == "backup" }
+
+// lockKeepsConfig: the locks under which a VM's current config, its identity, node and disks included, stays what it
+// was: a backup and a snapshot only read it. Every other lock is of something that writes or replaces the VM (create,
+// clone, restore, rollback, migrate, disk move): what is read then may be half of it, or another VM's.
+func lockKeepsConfig(lock string) bool {
+	return lock == "backup" || lock == "snapshot" || lock == "snapshot-delete"
+}
+
+// vmPageManifest is what two reads of the page must agree on for one pool ("" = every VM of the cluster) and for the
+// VMIDs of evidence, in whatever pool. A project's proof compares its own pool: a VM of another project that starts,
+// locks or dies meanwhile is no reason to distrust it, unless the proof rests on that VM (vmGone).
+func vmPageManifest(page []ClusterResource, pool string, evidence map[int]string) string {
 	// Ignore counters: they change between two valid reads. Identity, ownership,
 	// shape and readiness must agree (including migrations/template conversion).
 	rows := make([]string, 0, len(page))
 	for _, r := range page {
+		if _, used := evidence[r.VMID]; pool != "" && r.Pool != pool && !used {
+			continue
+		}
 		rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%d|%s|%s|%s|%g|%d|%d", r.ID, r.Node, r.Pool, r.Name, r.Template, r.Tags, r.Lock, r.Status, r.MaxCPU, r.MaxMem, r.MaxDisk))
 	}
 	slices.Sort(rows)
 	return strings.Join(rows, "\n")
 }
 
+// readVMInventory reads what one project's proof rests on. The sampler's proof (isSampled) takes a VM a backup or a
+// snapshot has locked (lockKeepsConfig): it goes on running and is billed. The full sync does not: it also reads the
+// VM's snapshots and disks, which those tasks change.
 func (s *Service) readVMInventory(ctx context.Context, project, typ string, sampled []ClusterResource, isSampled bool) (*vmInventory, error) {
 	bad := func(err error) (*vmInventory, error) {
 		return nil, vmInventoryError(typ, "", "cannot prove VM inventory; cached rows retained", err)
+	}
+	for _, r := range sampled { // said first: the page below keeps such a VM as last seen for minutes (markNodeDown)
+		if r.Pool == s.PoolFor(project) && r.NodeDown {
+			return bad(fmt.Errorf("node %s of VM %d is not online", r.Node, r.VMID))
+		}
 	}
 	page, err := s.C.inventoryVMPage(ctx, s.PoolFor(project))
 	if err != nil {
 		return bad(err)
 	}
-	if isSampled && vmPageManifest(page) != vmPageManifest(sampled) {
+	if isSampled && vmPageManifest(page, s.PoolFor(project), nil) != vmPageManifest(sampled, s.PoolFor(project), nil) {
 		return bad(errors.New("sample changed or was incomplete"))
 	}
 	pool, err := s.holderPool(ctx, s.PoolFor(project))
@@ -213,15 +238,18 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 		if r.Type != "qemu" {
 			continue
 		}
-		if !online[r.Node] || rowUnread(r) || r.Status == "unknown" || r.Lock != "" {
-			return bad(errors.New("project VM is offline, locked or unreadable"))
+		if r.Lock != "" && !(isSampled && lockKeepsConfig(r.Lock)) {
+			return bad(fmt.Errorf("VM %d is locked (%s)", r.VMID, r.Lock))
+		}
+		if !online[r.Node] || rowUnread(r) || r.Status == "unknown" {
+			return bad(fmt.Errorf("VM %d on node %s is offline or unreadable", r.VMID, r.Node))
 		}
 		if err := s.C.vmInventoryPermission(ctx, "/vms/"+strconv.Itoa(r.VMID), "VM.Audit", false); err != nil {
 			return bad(err)
 		}
-		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID)
+		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, r.Lock)
 		if err != nil {
-			return bad(err)
+			return bad(fmt.Errorf("VM %d: %w", r.VMID, err))
 		}
 		if err := validVMInventoryConfig(cfg); err != nil {
 			return bad(err)
@@ -396,8 +424,7 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 		if cr.PendingCreate() {
 			continue // no VM yet: its create job owns the row (KeepUnread)
 		}
-		d, _ := cr.Data["volume"].(map[string]any)
-		if cr.MovingSince != nil || cr.Data["volumeMovingSince"] != nil || d["volumeMovingSince"] != nil || d["holderCarrier"] != nil {
+		if moveUnresolved(cr) {
 			return bad(cr.ExternalID, "resource move is unresolved", nil)
 		}
 		id, err := vmRowID(cr)
@@ -433,10 +460,11 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 		if r != nil && r.Pool == v.pool.PoolID && v.configs[id] != nil {
 			// Positive template/holder conversion or a removed disk in an unlocked,
 			// current config is not absence. Disk migrations/restore are fenced above.
+			// A disk of the VM that took the number has the same name and is another disk.
 			if typ == cloud.TypeVolume {
-				d, _ := cr.Data["volume"].(map[string]any)
-				if configHasVolume(v.configs[id], cr.ExternalID) || d["holderCarrier"] != nil || d["volumeMovingSince"] != nil {
-					return bad(cr.ExternalID, "disk still exists or carrier transition unresolved", nil)
+				sameVM := vmRowUUID(cr) == "" || vmRowUUID(cr) == vmConfigUUID(v.configs[id])
+				if sameVM && configHasVolume(v.configs[id], cr.ExternalID) {
+					return bad(cr.ExternalID, "disk still exists", nil)
 				}
 			}
 			retiring = true
@@ -476,8 +504,12 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 			return bad("", "node readiness changed during proof", nil)
 		}
 	}
+	compared := v.pool.PoolID
+	if v.wholeCluster {
+		compared = ""
+	}
 	page, err := v.svc.C.inventoryVMPage(ctx, v.pool.PoolID)
-	if err != nil || vmPageManifest(page) != vmPageManifest(v.page) {
+	if err != nil || vmPageManifest(page, compared, absent) != vmPageManifest(v.page, compared, absent) {
 		return bad("", "VM census changed during proof", err)
 	}
 	pool, err := v.svc.holderPool(ctx, v.pool.PoolID)
@@ -486,7 +518,7 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 	}
 	for id, cfg := range v.configs {
 		r := v.row(id)
-		now, err := v.svc.inventoryCurrentConfig(ctx, r.Node, id)
+		now, err := v.svc.inventoryCurrentConfig(ctx, r.Node, id, r.Lock)
 		if err != nil || !reflect.DeepEqual(cfg, now) {
 			return bad(strconv.Itoa(id), "VM configuration changed during proof", err)
 		}
@@ -507,6 +539,12 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 	v.verified = true
 	return nil
 }
+
+// moveUnresolved reports a row whose disk or VM the portal is moving: where it is now is not known.
+func moveUnresolved(cr *cloud.CloudResource) bool {
+	d, _ := cr.Data["volume"].(map[string]any)
+	return cr.MovingSince != nil || cr.Data["volumeMovingSince"] != nil || d["volumeMovingSince"] != nil || d["holderCarrier"] != nil
+}
 func strInventory(v any) string { s, _ := v.(string); return s }
 func sameVMPool(a, b *PoolInfo) bool {
 	if a == nil || b == nil || a.PoolID != b.PoolID {
@@ -523,11 +561,13 @@ func sameVMPool(a, b *PoolInfo) bool {
 // has another SMBIOS UUID (Proxmox hands out the lowest free VMID, so a VM of
 // another project takes the number). A VMID held by a guest the token cannot
 // see keeps the row: a VM moved out of the project pool or hidden by an ACL is
-// still this portal's, and the token cannot tell it from a foreign guest.
+// still this portal's, and the token cannot tell it from a foreign guest. The
+// holder's config is read at each call, not from the pass's answers: a row is
+// archived on it.
 func (v *vmInventory) vmGone(ctx context.Context, typ string, id int, uuid string) error {
 	ext := strconv.Itoa(id)
 	if r := v.row(id); r != nil {
-		cfg, err := v.svc.inventoryCurrentConfig(ctx, r.Node, id)
+		cfg, err := v.svc.inventoryCurrentConfig(freshReads(ctx), r.Node, id, "")
 		if now := vmConfigUUID(cfg); err != nil || r.Type != "qemu" || uuid == "" || now == "" || now == uuid {
 			return vmInventoryError(typ, ext, "VM exists outside the expected pool; owner transition needs operator reconciliation", err)
 		}

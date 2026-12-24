@@ -144,8 +144,9 @@ func addressesMissing(old, fresh any) bool {
 }
 
 // inventoryCurrentConfig is stricter than legacy convenience readers. Pending
-// [{}], null members or a malformed NIC cannot mean an empty pending set.
-func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id int) (VMConfig, error) {
+// [{}], null members or a malformed NIC cannot mean an empty pending set. lock is the lock the caller read on the VM's
+// row and accepts ("" = none): the config must carry that one.
+func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id int, lock string) (VMConfig, error) {
 	path := qemuPath(node, id)
 	var current, merged VMConfig
 	if err := s.C.inventoryRead(ctx, path+"/config", url.Values{"current": {"1"}}, &current); err != nil {
@@ -154,7 +155,7 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 	if err := s.C.inventoryRead(ctx, path+"/config", url.Values{"current": {"0"}}, &merged); err != nil {
 		return nil, err
 	}
-	if current == nil || merged == nil || current.Str("lock") != "" || merged.Str("lock") != "" {
+	if current == nil || merged == nil || current.Str("lock") != lock || merged.Str("lock") != lock {
 		return nil, errors.New("VM configuration unknown or locked")
 	}
 	var pending []map[string]json.RawMessage

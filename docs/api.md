@@ -1411,6 +1411,20 @@ When an advance has already published a node and then cannot start its next job,
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
 
+### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
+
+A Proxmox provider's answer has `meteringWaits` while the per-minute sampler cannot prove the VMs of one or more
+projects. It is read at each request, and absent when no project waits:
+
+```json
+"meteringWaits": [{"projectId": "p1", "project": "Shop", "lastOkAt": "2026-12-22T10:40:00Z", "billingStopped": true,
+  "reason": "VM 101 is locked (migrate)"}]
+```
+
+`lastOkAt` is the last sample that proved the project. `billingStopped` is true once that is more than 30 minutes ago:
+its resources on this provider are not billed until it is proved again, and that time is not billed later
+([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
+
 ### Provider region — `/api/v1/admin/service`
 
 When `config.regions` names more than one region, set `config.region` to the one the provider should use.

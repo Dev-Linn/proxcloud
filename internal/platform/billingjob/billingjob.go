@@ -12,6 +12,7 @@ package billingjob
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -359,8 +360,10 @@ func (s *Service) profileProjects(ctx context.Context, billingProfileID string) 
 // what it ran up to the moment it stopped is billed, and the time since is written off.
 //
 // While the provider's state is stale nothing it reports is billed and the elapsed time is written
-// off: the resources behind that time could not be observed (plan decision 12). For a sandbox
-// provider that is its function rows only. stale reports that such a write-off was made.
+// off: the resources behind that time could not be observed (plan decision 12). The same holds for one project
+// whose own state is (cloud.MeterState.ProjectStale), and for no other project of the provider. For a sandbox
+// provider that is its function rows only. A project that is not rated is judged at its stop, as its deletion judges it
+// (chargeProjectAt): it is not sampled after that. stale reports that such a write-off was made.
 func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []chargedProject, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) (out []*billingapi.BillingResource, stale bool, err error) {
 	out = []*billingapi.BillingResource{}
 	pbc := pricing.ToAPIBillingContext(bc)
@@ -375,13 +378,19 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 		if err != nil {
 			return nil, false, err
 		}
+		at := &cycleTimestamp
 		if !p.rated {
 			brs = held(brs, p.BillingStoppedAt, timeUnit, cycleStart)
+			at = earlier(p.BillingStoppedAt, at)
 		}
+		wrote, err := s.writeOffStale(ctx, es, brs, *at)
+		if err != nil {
+			return nil, false, err
+		}
+		stale = stale || wrote
 		out = append(out, brs...)
 	}
-	stale, err = s.writeOffStale(ctx, es, out, cycleTimestamp)
-	return out, stale, err
+	return out, stale, nil
 }
 
 // projectResources are one project's billing resources on one service: its live rows, and on a minute
@@ -404,13 +413,16 @@ func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingCo
 func (s *Service) writeOffStale(ctx context.Context, es *externalservice.ExternalService, out []*billingapi.BillingResource, at time.Time) (bool, error) {
 	serviceID := es.ID
 	stale := false
-	if es.IsProxmox() && !es.IsDisabled() {
+	if es.IsProxmox() {
 		state, err := s.d.Cloud.MeterState(ctx, serviceID)
 		if err != nil {
 			return false, err
 		}
-		if state.Stale(at) {
-			for _, b := range out {
+		for _, b := range out {
+			// A time that began after `at` says nothing of what is judged at `at`: a project that stopped before it is
+			// owed the unit it stopped in, also when that unit's pass runs after the time.
+			b.Unobserved = slices.DeleteFunc(state.UnobservedOf(b.ProjectID), func(i billingapi.Interval) bool { return !i.From.Before(at) })
+			if !es.IsDisabled() && state.ProjectStale(b.ProjectID, at) {
 				b.NotEligibleForBilling, b.SkipInterval = true, true
 				stale = true
 			}

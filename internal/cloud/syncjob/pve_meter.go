@@ -7,6 +7,8 @@ package syncjob
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,7 +90,31 @@ func (j *Job) RunPVEState(ctx context.Context) (int, error) {
 	for i := range services {
 		total += j.samplePVE(ctx, &services[i], projects)
 	}
-	return total, nil
+	return total, j.meterDisabled(ctx, projects)
+}
+
+// meterDisabled keeps the heartbeat of each disabled Proxmox provider. It is not sampled, and the charge bills it at its
+// last known state whatever its heartbeat says (billingjob writeOffStale), so none of that time may be announced or
+// recorded as written off when it is enabled again (meterSampled).
+func (j *Job) meterDisabled(ctx context.Context, projects []project.Project) error {
+	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		return err
+	}
+	for i := range services {
+		es := &services[i]
+		if !es.IsDisabled() || !es.IsProxmox() {
+			continue
+		}
+		attached := map[string]string{}
+		for k := range projects {
+			if projects[k].HasService(es.ID) {
+				attached[projects[k].ID] = projects[k].Name
+			}
+		}
+		j.meterSampled(ctx, es, j.now(), attached, nil)
+	}
+	return nil
 }
 
 func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService, projects []project.Project) int {
@@ -101,18 +127,19 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 	now := j.now()
 	ps, err := j.pveFor(es)
 	if err != nil {
-		j.log.Error("syncjob: build pve client for state sample", "serviceId", es.ID, "err", err)
 		incidentUnknown(observation)
+		j.meterFailed(ctx, es, fmt.Errorf("build the Proxmox client: %w", err))
 		return 0
 	}
 	incidentNodes(observation, ps, ctx)
 	page, err := ps.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		incidentUnknown(observation)
-		j.meterFailed(ctx, es, now, err)
+		j.meterFailed(ctx, es, err)
 		return 0
 	}
-	allOK := true
+	attached := map[string]string{} // id -> name of the projects this pass answers for
+	unproved := map[string]error{}  // those it could not prove, and why
 	region := es.PVERegion()
 	count := 0
 	for i := range projects {
@@ -120,8 +147,10 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		if !p.HasService(es.ID) {
 			continue
 		}
+		attached[p.ID] = p.Name
 		cached, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeServer)
 		if err != nil {
+			unproved[p.ID] = err
 			j.log.Error("syncjob: read cached servers", "project", p.ID, "serviceId", es.ID, "err", err)
 			incidentUnknown(observation)
 			continue
@@ -130,7 +159,6 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		for k := range cached {
 			byExt[cached[k].ExternalID] = &cached[k]
 		}
-		proved := true
 		serverProvider := ps.SampledServerProvider(region, p.ID, page, byExt)
 		for _, prov := range []providers.Provider{
 			serverProvider,
@@ -138,15 +166,23 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		} {
 			st, err := providers.Reconcile(ctx, prov, j.cloud, es.ID, now)
 			if err != nil {
-				proved, allOK = false, false
+				if unproved[p.ID] == nil { // the first cause; the image read mostly repeats it
+					unproved[p.ID] = err
+				}
 				markInventoryFailure(ctx, es.ID, p.ID)
 				j.log.Warn("syncjob: VM inventory unverified; retaining rows and allocations, repair provider visibility", "project", p.ID, "serviceId", es.ID, "type", prov.Type(), "err", err)
 			}
 			count += st.Created + st.Updated + st.Deleted
 		}
-		if !proved {
+		if unproved[p.ID] != nil {
 			incidentUnknown(observation)
 			continue
+		}
+		if n, err := j.retireGoneDisks(ctx, serverProvider, es.ID, p.ID, now); err != nil {
+			// As the full sync, which tries it too: the disk's row stays, the servers' proof stands.
+			j.log.Warn("syncjob: the disks of a VM that is gone are not proved gone; retaining their rows", "project", p.ID, "serviceId", es.ID, "err", err)
+		} else {
+			count += n
 		}
 		if observation != nil {
 			refs, err := j.cloud.FindByServiceProjectAndType(ctx, es.ID, p.ID, cloud.TypeServer)
@@ -164,17 +200,36 @@ func (j *Job) samplePVE(ctx context.Context, es *externalservice.ExternalService
 		}
 		st, err := providers.Reconcile(ctx, j.floatingIPProvider(region, p.ID, es.ID), j.cloud, es.ID, now)
 		if err != nil {
-			allOK = false
-			j.log.Error("syncjob: floating IP inventory", "err", err)
+			unproved[p.ID] = err
+			j.log.Error("syncjob: floating IP inventory", "project", p.ID, "serviceId", es.ID, "err", err)
 		}
 		count += st.Created + st.Updated + st.Deleted
 	}
-	if allOK {
-		j.meterOK(ctx, es, now)
-	} else {
-		j.meterFailed(ctx, es, now, errors.New("VM inventory or allocation proof incomplete"))
-	}
+	j.meterSampled(ctx, es, now, attached, unproved)
 	return count
+}
+
+// retireGoneDisks archives the project's VOLUME rows that p proves went with their VM (pve GoneDisks).
+func (j *Job) retireGoneDisks(ctx context.Context, p *pve.ServerSyncProvider, serviceID, projectID string, now time.Time) (int, error) {
+	volumes, err := j.cloud.FindByServiceProjectAndType(ctx, serviceID, projectID, cloud.TypeVolume)
+	if err != nil {
+		return 0, err
+	}
+	gone, err := p.GoneDisks(ctx, volumes)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := range gone {
+		archived, err := j.cloud.DeleteAndArchiveIfUnchanged(ctx, &gone[i], now)
+		if err != nil {
+			return n, err
+		}
+		if archived {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // releaseOrphanIPs frees the addresses of VMs destroyed outside the portal, which would otherwise
@@ -230,25 +285,128 @@ func orphanIPs(allocs []project.PublicIP, listed map[string]bool, rows map[strin
 	return out
 }
 
-// meterOK records a good sample and closes an open alert.
-func (j *Job) meterOK(ctx context.Context, es *externalservice.ExternalService, now time.Time) {
+// meterSampled records a pass over a provider that answered. A project the pass could not prove waits alone
+// (cloud.UnprovedProject): its rows stay as last known, past cloud.MeterStaleAfter the charge job writes its time off
+// and one alert names it (alertWaits), and every other project is metered. A pass that proved no project is a failed
+// sample of the provider. The heartbeat and the waiting projects are one write: a heartbeat that moved without them
+// would read as every project proved. The stale times that end here are kept in it too (cloud.UnobservedTime).
+//
+// Whether to announce something is asked at the clock of the write, not of the pass's start: every charge that went by
+// the state replaced here was for a time up to now, so none can have written off what is not announced. The stale time
+// itself ends at the pass's start, when the project was read: one that stops while the pass runs was proved before.
+//
+// A disabled provider passes here with every project proved (meterDisabled): billing goes on for all of them.
+func (j *Job) meterSampled(ctx context.Context, es *externalservice.ExternalService, now time.Time, attached map[string]string, unproved map[string]error) {
 	state, err := j.cloud.MeterState(ctx, es.ID)
 	if err != nil {
 		j.log.Error("syncjob: read meter state", "serviceId", es.ID, "err", err)
 		return
 	}
-	if state != nil && state.AlertedAt != nil {
-		j.log.Info("proxmox metering recovered: billing resumes", "serviceId", es.ID, "service", es.Name, "staleSince", state.LastOKAt)
-		j.providerAudit(es, "METERING_RECOVERED", audit.OutcomeSuccess, "", now)
+	if state == nil {
+		state = &cloud.MeterState{}
 	}
-	if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"lastOkAt": now}, "alertedAt"); err != nil {
+	if es.IsDisabled() { // what was not announced before was billed: the clock starts again. The rest ends now.
+		if state.AlertedAt == nil {
+			state.LastOKAt = &now
+		}
+		for id := range attached {
+			if w, waits := state.Unproved[id]; waits && w.AlertedAt == nil {
+				w.LastOKAt = now
+				state.Unproved[id] = w
+			}
+		}
+	}
+	at := j.now()
+	lastOK := now // a provider or project that was never proved starts the clock
+	if state.LastOKAt != nil {
+		lastOK = *state.LastOKAt
+	}
+	j.alertWaits(es, state, at)
+	unobserved := slices.DeleteFunc(state.Unobserved, func(u cloud.UnobservedTime) bool { return u.To.Before(at.AddDate(0, -2, 0)) }) // no open bill reaches back further
+	waits := map[string]cloud.UnprovedProject{}
+	for id, w := range state.Unproved {
+		// Not of this pass: a disabled, deleted or detached project. A charge may still owe it its last interval.
+		if _, ok := attached[id]; !ok && now.Sub(w.At) < taskRetention {
+			waits[id] = w
+		}
+	}
+	var cause error
+	for _, id := range slices.Sorted(maps.Keys(attached)) {
+		w, waited := state.Unproved[id]
+		if !waited {
+			w.LastOKAt = lastOK
+		}
+		if unproved[id] == nil {
+			if w.AlertedAt != nil {
+				j.log.Info("proxmox metering of a project recovered: its billing resumes", "serviceId", es.ID, "service", es.Name, "project", id, "lastOkAt", w.LastOKAt)
+				j.providerAudit(es, "METERING_RECOVERED", audit.OutcomeSuccess, "", at, waitAbout(id, w))
+			}
+			if waited && w.Stale(now) {
+				unobserved = append(unobserved, cloud.UnobservedTime{ProjectID: id, From: w.LastOKAt.Add(cloud.MeterStaleAfter), To: now})
+			}
+			continue
+		}
+		cause = unproved[id]
+		w.Name, w.At, w.Reason = attached[id], now, waitReason(cause)
+		waits[id] = w
+	}
+	if len(attached) > 0 && len(unproved) == len(attached) {
+		if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"unproved": waits}); err != nil {
+			j.log.Error("syncjob: save meter state", "serviceId", es.ID, "err", err)
+		}
+		j.meterFailed(ctx, es, fmt.Errorf("the VMs of no project could be proved, one because of: %w", cause))
+		return
+	}
+	if state.Stale(now) {
+		unobserved = append(unobserved, cloud.UnobservedTime{From: lastOK.Add(cloud.MeterStaleAfter), To: now})
+	}
+	j.alertStale(es, state, at, errors.New("no sample before this one was good"))
+	if state.AlertedAt != nil {
+		j.log.Info("proxmox metering recovered: billing resumes", "serviceId", es.ID, "service", es.Name, "staleSince", state.LastOKAt)
+		j.providerAudit(es, "METERING_RECOVERED", audit.OutcomeSuccess, "", at, nil)
+	}
+	if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"lastOkAt": now, "unproved": waits, "unobserved": unobserved}, "alertedAt"); err != nil {
 		j.log.Error("syncjob: save meter state", "serviceId", es.ID, "err", err)
 	}
 }
 
+// alertWaits announces, once for each, the projects of the state whose wait has passed cloud.MeterStaleAfter, and reports
+// whether there was one. It is asked before a pass, good or failed, changes the state: a project that is proved again, or
+// was disabled while it waited, or waits on while the provider stops answering, has had its time written off too. A
+// project last proved by the provider's last good sample goes stale with the provider, whose alert covers it.
+func (j *Job) alertWaits(es *externalservice.ExternalService, state *cloud.MeterState, now time.Time) (alerted bool) {
+	for _, id := range slices.Sorted(maps.Keys(state.Unproved)) {
+		w := state.Unproved[id]
+		if w.AlertedAt != nil || !w.Stale(now) || state.LastOKAt == nil || !w.LastOKAt.Before(*state.LastOKAt) {
+			continue
+		}
+		j.log.Error("proxmox metering of a project stale: billing of its resources is stopped until its VMs can be proved again",
+			"alert", "pve_metering_stale", "serviceId", es.ID, "service", es.Name, "project", id, "lastOkAt", w.LastOKAt, "err", w.Reason)
+		j.providerAudit(es, "METERING_STALE", audit.OutcomeFailure, w.Reason, now, waitAbout(id, w))
+		w.AlertedAt = &now
+		state.Unproved[id] = w
+		alerted = true
+	}
+	return alerted
+}
+
+// waitReason is what the operator reads: the lock or the node itself, not what the proof did about it.
+func waitReason(err error) string {
+	var u *cloud.InventoryUntrustedError
+	if errors.As(err, &u) && u.ExternalID == "" && u.Err != nil {
+		return u.Err.Error()
+	}
+	return err.Error()
+}
+
+func waitAbout(id string, w cloud.UnprovedProject) map[string]any {
+	return map[string]any{"projectId": id, "project": w.Name, "lastOkAt": w.LastOKAt}
+}
+
 // meterFailed keeps the last-known state, and past cloud.MeterStaleAfter raises the alert once per
 // outage (the charge job reads the same heartbeat and stops billing the provider's resources).
-func (j *Job) meterFailed(ctx context.Context, es *externalservice.ExternalService, now time.Time, cause error) {
+func (j *Job) meterFailed(ctx context.Context, es *externalservice.ExternalService, cause error) {
+	now := j.now()
 	j.log.Warn("syncjob: proxmox state sample failed, keeping last-known state", "serviceId", es.ID, "err", cause)
 	state, err := j.cloud.MeterState(ctx, es.ID)
 	if err != nil {
@@ -262,18 +420,33 @@ func (j *Job) meterFailed(ctx context.Context, es *externalservice.ExternalServi
 		}
 		return
 	}
-	if !state.Stale(now) || state.AlertedAt != nil {
-		return
+	if j.alertWaits(es, state, now) {
+		if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"unproved": state.Unproved}); err != nil {
+			j.log.Error("syncjob: save meter state", "serviceId", es.ID, "err", err)
+		}
 	}
-	j.log.Error("proxmox metering stale: billing of this provider's resources is stopped until it answers again",
-		"alert", "pve_metering_stale", "serviceId", es.ID, "service", es.Name, "lastOkAt", state.LastOKAt, "err", cause)
-	j.providerAudit(es, "METERING_STALE", audit.OutcomeFailure, cause.Error(), now)
-	if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"alertedAt": now}); err != nil {
-		j.log.Error("syncjob: save meter state", "serviceId", es.ID, "err", err)
+	if j.alertStale(es, state, now, cause) {
+		if err := j.cloud.SetMeterFields(ctx, es.ID, pgdoc.M{"alertedAt": now}); err != nil {
+			j.log.Error("syncjob: save meter state", "serviceId", es.ID, "err", err)
+		}
 	}
 }
 
-func (j *Job) providerAudit(es *externalservice.ExternalService, action, outcome, errMsg string, now time.Time) {
+// alertStale announces once for each outage, and reports whether it did now, that the provider's last good sample is
+// older than cloud.MeterStaleAfter. A good pass asks it too: the outage may have passed that age since the last failed
+// one, and a charge in between has written the time off.
+func (j *Job) alertStale(es *externalservice.ExternalService, state *cloud.MeterState, now time.Time, cause error) bool {
+	if !state.Stale(now) || state.AlertedAt != nil {
+		return false
+	}
+	j.log.Error("proxmox metering stale: billing of this provider's resources is stopped until it answers again",
+		"alert", "pve_metering_stale", "serviceId", es.ID, "service", es.Name, "lastOkAt", state.LastOKAt, "err", cause)
+	j.providerAudit(es, "METERING_STALE", audit.OutcomeFailure, cause.Error(), now, nil)
+	state.AlertedAt = &now
+	return true
+}
+
+func (j *Job) providerAudit(es *externalservice.ExternalService, action, outcome, errMsg string, now time.Time, metadata map[string]any) {
 	if j.audit == nil {
 		return
 	}
@@ -282,6 +455,7 @@ func (j *Job) providerAudit(es *externalservice.ExternalService, action, outcome
 	ev.ResourceType = resourceProvider
 	ev.ResourceID = es.ID
 	ev.ResourceDisplayName = es.Name
+	ev.ResourceMetadata = metadata
 	ev.Outcome = outcome
 	ev.ErrorMessage = errMsg
 	ev.Timestamp = &now

@@ -29,6 +29,7 @@ func FromAPIResource(in *billingapi.BillingResource) *BillingResource {
 		ChargeFrom:            in.ChargeFrom,
 		VariableRate:          in.VariableRate,
 		EarlierInterval:       in.EarlierInterval,
+		Unobserved:            in.Unobserved,
 		BillingResourceType:   FromAPIResourceType(in.BillingResourceType),
 	}
 }

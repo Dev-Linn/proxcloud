@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -1114,6 +1115,7 @@ func shapeExternalService(d pgdoc.M) {
 	// Computed at each read, never stored: what a kamaji config does not say by itself (a stored value that is not
 	// valid and reads as its default, repair keys on a chart that does not render them).
 	delete(d, "configNotes")
+	delete(d, "meteringWaits") // serviceByID reads it
 	if cfg, _ := d["config"].(map[string]any); cfg["provider"] == "kamaji" {
 		if notes := externalservice.KamajiConfigNotes(cfg); len(notes) > 0 {
 			d["configNotes"] = notes
@@ -1145,6 +1147,15 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shapeExternalService(doc)
+	if h.cloud != nil { // read here, not stored on the provider: the projects the state sampler cannot prove now
+		state, err := h.cloud.MeterState(r.Context(), chi.URLParam(r, "id"))
+		if httpx.WriteError(w, err) {
+			return
+		}
+		if waits := meteringWaits(state, time.Now().UTC()); len(waits) > 0 {
+			doc["meteringWaits"] = waits
+		}
+	}
 	httpx.OK(w, doc)
 }
 

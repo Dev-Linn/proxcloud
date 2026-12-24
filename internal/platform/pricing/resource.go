@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -33,6 +34,8 @@ type BillingResource struct {
 	// EarlierInterval is a closed interval [ChargeFrom, DeletedAt] that ended before the one fed
 	// after it: rated on minute charges only (SaveChargingToBill).
 	EarlierInterval bool
+	// Unobserved are written-off times: a unit that ended in one is not counted (getTimeUnitsDiff).
+	Unobserved []billingapi.Interval
 }
 
 // BillingResourceType declares the attributes (name→type) of a resource type.

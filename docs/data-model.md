@@ -845,7 +845,7 @@ inferred from read/write usage.
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
 | `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |
-| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert (`internal/cloud/meter.go`). |
+| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert, and in `unproved` the projects whose VMs the last samples could not prove, each with its own last good sample and the cause, and in `unobserved` the stale times of the last two months that are over (`internal/cloud/meter.go`). |
 | `vmTaskEvent` | yes | One finished Proxmox task on a VM (`_id` = UPID): what `LIST_EVENTS` and the task-poll audit read. |
 | `nicCounter` | yes | One public NIC's byte counters between samples, so a QEMU restart loses little (`internal/cloud/metrics/pve.go`). |
 | `csiVolume` | yes | The CSI gateway's registry: which tenant cluster each disk belongs to (written before the disk) (`internal/cloud/csigw`). |

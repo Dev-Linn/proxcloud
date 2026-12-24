@@ -3,6 +3,8 @@ package pricing
 import (
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 // Older queued cycles may run after a newer one; they must not rewind a watermark
@@ -125,6 +127,41 @@ func TestChargedUpTo(t *testing.T) {
 		}
 		if got := ChargedUpTo(bill, []*BillingResource{res}, TimeUnitHour, cutoff); got != c.want {
 			t.Errorf("%s: ChargedUpTo = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A charge leaves out each unit that ended in an unobserved time, whichever pass opened the item and whether or not one
+// has moved it before.
+func TestUnobservedUnitsAreNotCounted(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 7, h, m, 0, 0, time.UTC) }
+	cycle := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	rule := []PricePlanRuleResult{result("rule1", ApplyAddToTotal, amt("vcpus", "1"))}
+	unobserved := []billingapi.Interval{{From: at(10, 40), To: at(12, 10)}, {From: at(11, 30), To: at(12, 0)}} // the two overlap
+	for _, tc := range []struct {
+		name          string
+		created       time.Time
+		first, second int // the hours of two charges; second 0 = none
+		deleted       *time.Time
+		want          int64
+	}{
+		{"every hour but the last closed unobserved", at(10, 5), 13, 0, nil, 1},
+		{"hours before the time and after it count", at(8, 30), 14, 0, nil, 4}, // 8, 9, 12 and 13
+		{"the time ends with the charge", at(10, 5), 12, 13, nil, 1},
+		{"an item that was moved before the time", at(9, 5), 10, 13, nil, 2}, // 9 and 12
+		{"deleted in the time", at(10, 5), 13, 0, new(at(11, 40)), 0},
+	} {
+		bill := &Bill{InvoiceCurrency: "USD", BillingCycle: &BillBillingCycle{StartDate: &cycle}}
+		res := billRes("r", nil)
+		res.CreatedAt, res.DeletedAt, res.Unobserved = &tc.created, tc.deleted, unobserved
+		SaveChargingToBill(RatingContext{TimeUnit: TimeUnitMinute, CycleTimestamp: at(tc.first, 0)}, BillingContext{}, bill, res, nil, cycle) // no minute rule
+		for _, h := range []int{tc.first, tc.second} {
+			if h > 0 {
+				SaveChargingToBill(RatingContext{TimeUnit: TimeUnitHour, CycleTimestamp: at(h, 0)}, BillingContext{}, bill, res, rule, cycle)
+			}
+		}
+		if it := onlyItem(t, bill); *it.TimeUnits.Hour != tc.want {
+			t.Errorf("%s: %d hours, want %d", tc.name, *it.TimeUnits.Hour, tc.want)
 		}
 	}
 }

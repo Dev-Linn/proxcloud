@@ -74,6 +74,7 @@ func newUnratedFixture(t *testing.T, config pgdoc.M) *unratedFixture {
 		Cloud: f.cloud,
 		Registry: map[string]billingresource.Provider{
 			"FLAT_TEST": flatProvider{}, cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)),
+			cloud.TypeVolume: billingresource.NewVolumeProvider(),
 		},
 		Now: func() time.Time { return f.now },
 	})
