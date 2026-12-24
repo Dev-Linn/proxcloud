@@ -116,8 +116,8 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 // From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
 // the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
 // the grace period), and nothing else: the Services with the site's address,
-// the certificates and the issuers stay as they are. A previous BOM that pins the version in the tree (0.17.0-rc.1
-// and 0.17.0) changes nothing.
+// the certificates and the issuers stay as they are. A previous BOM that pins the version in the tree (0.17.0-rc.1,
+// 0.17.0 and 0.17.1) changes nothing.
 func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	helm := helmBin(t)
 	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
