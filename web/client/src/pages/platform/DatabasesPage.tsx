@@ -994,6 +994,13 @@ function DatabaseFormDialog({
             </div>
           </div>
           {replicas > 1 && placementNote ? <p role="note" className="text-xs text-muted-foreground">{placementNote}</p> : null}
+          {replicas === 1 ? (
+            <p className="text-xs text-muted-foreground" data-testid="db-one-replica">
+              With 1 replica the database is away while it restarts, when its platform machine stops, and when a platform upgrade
+              replaces that machine (75 seconds and about 4 minutes in two tests).{" "}
+              <Link to="/docs/guides/high-availability" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">What stops when</Link>
+            </p>
+          ) : null}
 
           {engine === "opensearch" ? (
             <div className="flex items-center justify-between border p-3">

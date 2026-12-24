@@ -206,7 +206,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 				out = append(out, cr)
 			}
 		}
-		httpx.List(w, out)
+		httpx.List(w, r, out)
 		return
 	}
 	pg, ok := paging.FromRequest(w, r)
@@ -236,7 +236,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, cr)
 	}
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // resourceOwnedBy is the project-scoped ownership gate (§5/§7): a cloudResource is usable by a

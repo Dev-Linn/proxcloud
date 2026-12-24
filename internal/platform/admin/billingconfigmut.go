@@ -222,7 +222,7 @@ type updateInvoiceGatewayReq struct {
 }
 
 // billingConfigUpdateInvoiceGateway handles updateInvoiceGateway (PUT /invoice-gateway):
-// getBillingConfiguration (the first config; 400 "Billing is not configured " when none) → set
+// the configuration the console edits (the default one, else the first; 400 "Billing is not configured " when none) → set
 // invoiceGatewayId → save → single. Gated ADMIN_BILLING_CONFIG_UPDATE.
 func (h *Handler) billingConfigUpdateInvoiceGateway(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, billingConfigUpdatePerm) {
@@ -233,9 +233,7 @@ func (h *Handler) billingConfigUpdateInvoiceGateway(w http.ResponseWriter, r *ht
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	// getBillingConfiguration = findAll().stream().findFirst() — the first config doc, NOT keyed by
-	// defaultConfiguration. (getById/current differ; this one is the unconditional first.)
-	existing, err := h.repo.FindOneBy(r.Context(), billingConfigCollection, pgdoc.M{})
+	existing, err := h.repo.currentConfigDoc(r.Context(), billingConfigCollection)
 	if httpx.WriteError(w, err) {
 		return
 	}

@@ -61,7 +61,7 @@ Grants a credit to a billing profile. The credit is denominated in the platform 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `billing_profile_id` | string | yes | Must reference an existing billing profile. |
-| `amount` | number | yes | The credit amount (decimal), greater than zero. |
+| `amount` | number | yes | The credit amount (decimal), greater than zero, with at most 2 decimals. |
 
 Response `200`:
 
@@ -83,9 +83,9 @@ Errors:
 
 | Status | Condition |
 |---|---|
-| `400 BAD_REQUEST` | Malformed body, or `Invalid amount` (an amount that is missing, or zero or below). Nothing is stored. |
+| `400 BAD_REQUEST` | Malformed body, or `Invalid amount` (an amount that is missing, or zero or below), or `Invalid amount: a credit can have at most 2 decimals.` (trailing zeros do not count: `10.500` is accepted). Nothing is stored. |
 | `404 NOT_FOUND` | Billing profile doesn't exist. |
-| `501 NOT_IMPLEMENTED` | **Not currently supported:** creating a credit for a profile whose invoice currency differs from the platform base currency (that would require an exchange-rate lookup). |
+| `501 NOT_IMPLEMENTED` | **Not currently supported:** creating a credit for a profile whose invoice currency differs from the platform base currency (that would require an exchange-rate lookup). A profile stored without a currency takes the credit in the base currency. |
 
 ## DELETE /admin-api/v1/account_credits/{id}
 

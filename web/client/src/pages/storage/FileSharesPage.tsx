@@ -142,6 +142,7 @@ export default function FileSharesPage() {
       {
         id: "actions",
         header: "",
+        meta: { width: "w-52" },
         cell: ({ row }) => (
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="sm" onClick={() => { setPassword(null); setDetails(row.original) }}>

@@ -40,6 +40,26 @@ cases are not unknown, and were treated as if they were until v0.11.0-rc.1:
   between its two VMs and belong to the balancer. Its row is its configuration. A row that cached a balancer's address
   is rewritten by the next services sync, in whatever state the VM is.
 
+## A VM that is locked
+
+A lock in a VM's config says that a task is at work on it, and the proof used to refuse every one of them: during a
+create, clone, restore, rollback, migration or disk move the config may be half written, or be replaced by one with
+another SMBIOS UUID, other disks or another node. A backup and a snapshot (locks `backup`, `snapshot` and
+`snapshot-delete`) only read the VM's current config, so its UUID, name, tags, node and size are proved as for an
+unlocked VM: from the page, the pool and the config, which must carry the same lock, before and after.
+
+- **The per-minute sampler** accepts these three locks. It writes SERVER, IMAGE and FLOATING_IP rows only. A stopped VM
+  that Proxmox starts for its backup without running the guest (`prelaunch`) stays `SHUTOFF`. A row that has not
+  learned its VM's UUID yet still waits: it needs the full read. (That is a server in its first minute: the next
+  sample or sync without a lock writes the UUID.)
+- **The 15-minute sync** still waits for the lock to go. It also reads the VM's snapshots and disks, and a
+  snapshot being taken or removed is in that list before it is there or after it is gone. The disks of a VM that is
+  gone, or whose number another VM has, do not wait for it: the sampler proves that by the rule of a retired row
+  (below) and archives their rows. It takes nothing from the locked VM's list of disks.
+- **The release of an address** still refuses any locked VM of the cluster.
+
+Tests only: not run on a lab. How a project that waits is billed: [billing.md](billing.md#metering-staleness).
+
 ## What an unproved inventory holds back
 
 One project's failed proof holds back what is decided from an absence in that project's inventory, and nothing else:
@@ -88,6 +108,13 @@ UUID, a server that became a template, a disk gone from a current config) rests
 on the VM the token read itself. Both also need Sys.Audit on `/` (independent
 cluster membership), every member online and the cluster quorate, and stable
 bracketed pool, VM and configuration reads; the VMID is asked again after them.
+The bracket is the project's own pool and every VMID the decision rests on, in
+whatever pool: a VM of another project that holds the number must be on both
+pages alike, and its configuration is read again, not taken from what the pass
+has read. The release of an address brackets every VM of the cluster, on every
+page it reads. A disk whose row names another SMBIOS UUID than the VM that has
+the number now is the old VM's: its row is retired, though the new VM has a disk
+of the same name.
 
 Until v0.8.0 both decisions asked for a view of every guest instead: Sys.Audit
 on `/access` (the full ACL tree), propagated VM.Audit on `/vms`, `/pool` and

@@ -170,6 +170,23 @@ func (c *Client) GetVMStatus(ctx context.Context, node string, vmid int) (*VMSta
 	return &st, nil
 }
 
+// VMCPULastHour is the share of its cores (0 to 1) a VM used in the last hour, by Proxmox's own record of one row a minute,
+// and how many of those rows have a figure: a VM that was off or is new has fewer. It takes VM.Audit on the VM.
+func (c *Client) VMCPULastHour(ctx context.Context, node string, vmid int) (use float64, minutes int, err error) {
+	var rows []struct {
+		CPU *float64 `json:"cpu"`
+	}
+	if err := c.get(ctx, qemuPath(node, vmid)+"/rrddata", formVals{"timeframe": "hour", "cf": "AVERAGE"}.values(), &rows); err != nil {
+		return 0, 0, err
+	}
+	for _, r := range rows {
+		if r.CPU != nil {
+			use, minutes = use+*r.CPU, minutes+1
+		}
+	}
+	return use / float64(max(minutes, 1)), minutes, nil
+}
+
 // vmPower issues one of the status verbs. All return a UPID.
 func (c *Client) vmPower(ctx context.Context, node string, vmid int, verb string, form url.Values) (UPID, error) {
 	return c.postTask(ctx, qemuPath(node, vmid)+"/status/"+verb, form)

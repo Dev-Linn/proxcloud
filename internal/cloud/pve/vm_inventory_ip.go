@@ -29,6 +29,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 	if err != nil {
 		return err
 	}
+	inv.wholeCluster = true
 	if inv.row(id) != nil {
 		return vmInventoryError(cloud.TypeServer, old.ExternalID, "VMID still exists or was reused; retain address", nil)
 	}
@@ -66,7 +67,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 				return vmInventoryError(cloud.TypeServer, old.ExternalID, "holder mutation can use allocation", err)
 			}
 		}
-		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID)
+		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, "")
 		if err != nil {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "global IP reference configuration unreadable", err)
 		}
@@ -92,7 +93,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		configs[r.VMID] = cfg
 	}
 	for _, r := range inv.page {
-		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID)
+		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, "")
 		if err != nil || !reflect.DeepEqual(cfg, configs[r.VMID]) {
 			return vmInventoryError(cloud.TypeServer, old.ExternalID, "IP reference configuration changed", err)
 		}
@@ -101,7 +102,7 @@ func (s *Service) ProveVMAndAddressUnused(ctx context.Context, project string, o
 		return err
 	}
 	page, err := s.C.inventoryVMPage(ctx, inv.pool.PoolID)
-	if err != nil || vmPageManifest(page) != vmPageManifest(inv.page) {
+	if err != nil || vmPageManifest(page, "", nil) != vmPageManifest(inv.page, "", nil) {
 		return errors.Join(err, errors.New("IP reference census changed"))
 	}
 	after, err := s.C.completeVMVisibility(ctx)

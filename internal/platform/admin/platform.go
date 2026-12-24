@@ -283,7 +283,7 @@ func (h *Handler) platformList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 func (h *Handler) platformGet(w http.ResponseWriter, r *http.Request) {
@@ -837,6 +837,8 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {
 			return platformlife.ReadEtcd(r.Context(), in, b, h.rollSite(r.Context(), in, portal))
 		})
+		// Whether the machines of the customers' control planes have CPU to spare, by what they used in the last hour.
+		plan.NeedKamajiCPU(r.Context(), in, h.rollSite(r.Context(), in, portal).CAPI)
 	}
 	httpx.OK(w, plan)
 }
@@ -916,7 +918,19 @@ func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, p
 		}
 	}
 	site.Seed, site.Workload = platformlife.RollClients(ctx, in, sec)
+	site.ProjectName = h.PlatformProjectName
 	return site
+}
+
+// PlatformProjectName is a project's name for a message to the operator, "" when it could not be read
+// (platformlife.Runner.ProjectName).
+func (h *Handler) PlatformProjectName(ctx context.Context, id string) string {
+	if h.repo == nil {
+		return ""
+	}
+	doc, _ := h.repo.projectByID(ctx, id)
+	name, _ := doc["name"].(string)
+	return name
 }
 
 // seedBackup is the seed-backup row for the plan and the run start, where a move needs the backup: a warning unless
@@ -1035,7 +1049,7 @@ func (h *Handler) platformRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.List(w, runs)
+	httpx.List(w, r, runs)
 }
 
 func (h *Handler) platformRun(w http.ResponseWriter, r *http.Request) {

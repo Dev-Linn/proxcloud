@@ -38,6 +38,8 @@ A Proxmox provider meters the traffic of public NICs out of the box; see [Connec
 
 With scheduled sync/metering enabled and healthy authoritative reads, the minutely sampling path normally follows cluster changes, including changes made outside the portal; this is not an exact freshness guarantee. An hourly rule bills every clock hour a resource existed in: created at 10:20 and deleted at 12:50 is three hours. If a cluster stops answering, billing carries on from the last known state for 30 minutes, then stops for that provider's resources until it answers again, and that gap is never back-billed. Look for the `METERING_STALE` event in the audit log.
 
+The same rule holds for a single project when the cluster answers but one of the project's VMs cannot be verified, for example because its node is offline or a migration or restore has locked it. Only that project waits: it is billed from its last known state for 30 minutes, then not billed until its VMs can be verified again, and that gap is never back-billed. Every other project is billed as usual. The provider's page (**System → Cloud Providers**) lists the projects that wait, since when and why, and the audit log gets one `METERING_STALE` and one `METERING_RECOVERED` event for each. A backup or a snapshot of a VM does not make its project wait.
+
 ## Deciding what to charge for
 
 You don't need a rule for every type. In practice most operators bill for:

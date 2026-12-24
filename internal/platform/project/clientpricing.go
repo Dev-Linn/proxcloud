@@ -87,7 +87,7 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if profile == nil {
-		httpx.List(w, []pricingResourceDTO{})
+		httpx.List(w, r, []pricingResourceDTO{})
 		return
 	}
 	var req pricingTypesReq
@@ -108,7 +108,7 @@ func (h *Handler) pricingTypes(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, dto)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // previewProfile is pricingProfile for the project of a preview request.

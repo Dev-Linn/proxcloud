@@ -132,8 +132,8 @@ func thirdPartyRefused(c PlanChange) bool {
 // v1.21.3 -> v1.21.4 on both clusters, cilium 1.18.16 -> 1.19.12, proxmox-csi 0.5.15 -> 0.5.17, cnpg 0.29.1 -> 0.29.2,
 // kamaji-crds and kamaji 26.11.2-edge -> 26.12.4-edge and kamaji-etcd 0.18.1 -> 0.19.0. barman-cloud stays at 0.8.1: a
 // new plugin would restart every database with backups (its row is there only from a BOM that has none, class added). Only
-// a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1 has every pin of this
-// build's BOM: the release alone. The plan of the three is
+// a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1 and 0.17.0 have
+// every pin of this build's BOM: the release alone. The plan of the three is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart and workload/mariadb-operator, which this BOM adds (class added from every
 // kept BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
 // other kept BOM is on Kubernetes 1.36.6 or 1.35.10 and is refused on exactly those rows: the pair gate's sentence names what else the pair changes and the pins the other upgrade must
@@ -176,11 +176,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1",
+		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0",
 	} {
 		switch {
-		case release == "0.17.0-rc.1":
-			// 0.17.0-rc.1 keeps this build's pins: the release line alone.
+		case strings.HasPrefix(release, "0.17."):
+			// 0.17.0-rc.1 and 0.17.0 keep this build's pins: the release line alone.
 			rows[release] = []string{"/release"}
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
@@ -244,7 +244,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			}
 		}
 		want := moves
-		if b.Release == "0.17.0-rc.1" { // this build's pins
+		if strings.HasPrefix(b.Release, "0.17.") { // this build's pins
 			want = nil
 		}
 		if !slices.Equal(moved, want) {
@@ -654,6 +654,12 @@ func TestClassifyProviderImages(t *testing.T) {
 	}
 	if len(rows) != 3 || rows["release"].Class != ClassRecordOnly {
 		t.Fatalf("rows: %+v", rows)
+	}
+	// The release row is in every plan, so it carries what the run does whatever the BOMs hold (providerRoom).
+	for _, want := range []string{"restarts the Cluster API providers for Proxmox and for Kamaji once", "under " + providerMemory, "start when none is being made"} {
+		if !strings.Contains(rows["release"].Impact, want) {
+			t.Errorf("the impact of the release does not say %q: %s", want, rows["release"].Impact)
+		}
 	}
 	for _, name := range []string{"images.capmox", "images.clusterctl"} {
 		if c := rows[name]; c.Class != ClassProviderImage || c.Blocking != "" || c.Impact == "" || c.To == "" {

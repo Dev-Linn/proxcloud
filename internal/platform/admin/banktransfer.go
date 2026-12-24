@@ -93,7 +93,7 @@ func (h *Handler) bankTransferApprove(w http.ResponseWriter, r *http.Request) {
 		if httpx.WriteError(w, err) {
 			return
 		}
-		if txn != nil && txn.Status == "PENDING" && (txn.Amount == nil || !txn.Amount.IsPositive()) {
+		if txn != nil && txn.Status == "PENDING" && (txn.Amount == nil || !txn.Amount.Round(2).IsPositive()) {
 			httpx.WriteError(w, payment.ErrCreditAmount)
 			return
 		}

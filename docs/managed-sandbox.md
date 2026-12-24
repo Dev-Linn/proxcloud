@@ -851,7 +851,7 @@ from before 2026-11-08. 0.2.5 pins the build of `a87bff35`, the same runtime bui
 and pinned by the platform BOMs of 0.15.0-rc.2 to 0.15.3 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4). 0.2.6
 pins the same builds; it changes only the warming deny-all policy (§4.1, the move to 0.2.6) and is pinned by the
 platform BOMs of 0.16.0-rc.1 to 0.16.1 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 and 0.2.5). 0.2.7 pins the same
-runtime and is named by the BOM of `main`.
+runtime and is pinned by the platform BOMs of 0.17.0-rc.1 and 0.17.0.
 
 ### 3.2 Billing
 
@@ -1074,8 +1074,8 @@ alone, and from 0.2.2, 0.2.3 and
 **The move to chart 0.2.7.** 0.2.7 changes the proxy image and nothing else ([§4.4](#44-wake-and-the-tokens-a-tenant-needs)
 says what the new proxy does). The apply of a BOM that pins it replaces `sandbox-proxy` one replica at a time with the
 drain above: a stream through a replaced replica that is still open about 125 s after its delete is cut once.
-`node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOM of the candidate
-0.17.0-rc.1 pins 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
+`node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOMs of
+0.17.0-rc.1 and 0.17.0 pin 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
 (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
 a cluster.
 
@@ -1349,8 +1349,9 @@ and failed on a busy node; they are not a current startup SLA.
 
 On a managed platform with placement `shared`, the `template-prepull` DaemonSet in `sandbox-system` prepares
 the two images in order. During a build or upgrade the `pc-platform-sandbox` row can name one waiting pod,
-the image and its Kubernetes waiting reason. This is not a download counter. If the wave times out, check
-the pod events and the DaemonSet before [retrying the run](managed-services.md#how-long-running-states-look).
+the image and its Kubernetes waiting reason. This is not a download counter. The run does not wait for the
+images once the rest of the sandbox chart is ready, and on a machine that is not set up yet it starts these
+pulls last ([how it looks](managed-services.md#how-long-running-states-look)). When an image does not come, check the pod events.
 This check uses the run's existing workload client. It neither changes the sandbox provider's permissions nor
 adopts a template.
 

@@ -78,12 +78,8 @@ func (s *ActivationService) Activate(ctx context.Context, bp *BillingProfile, so
 	if bp.Status != StatusNew {
 		return nil
 	}
-	flow, err := s.repo.autoActivationFlow(ctx)
-	if err != nil {
+	if ok, err := s.repo.mayActivate(ctx, bp, source); err != nil || !ok {
 		return err
-	}
-	if !canActivate(bp, source, flow) {
-		return nil
 	}
 	now := time.Now().UTC()
 	// Only one activation of a profile mints its credits. Two that both read NEW (a deposit callback

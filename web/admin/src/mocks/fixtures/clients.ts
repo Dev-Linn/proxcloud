@@ -517,7 +517,7 @@ export const bills: Doc[] = [
     id: "bill-2026-06-0002",
     billingProfileId: "bp-0002",
     billingProfile: { id: "bp-0002", fullName: "Bob Kowalski", firstName: "Bob", lastName: "Kowalski", email: "finance@northwindlabs.com" },
-    status: "UNPAID",
+    status: "SENT",
     invoiceCurrency: "EUR",
     items: [
       { netAmount: 344.1, resourceType: "SERVER" },
@@ -554,7 +554,7 @@ export const billOverviewsByBp: Record<string, Doc[]> = {
   "bp-0002": [
     {
       id: "bill-2026-06-0002",
-      status: "UNPAID",
+      status: "SENT",
       totalAmount: 402.33,
       totalInvoiceAmount: 402.33,
       unpaidAmount: 42.1,

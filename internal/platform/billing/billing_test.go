@@ -73,11 +73,12 @@ func TestValidateBillingDetails(t *testing.T) {
 // a NEW profile activates.
 func TestCanActivateNoFlow(t *testing.T) {
 	bp := &BillingProfile{Status: StatusNew}
-	if !canActivate(bp, SourceFillingBillingDetails, nil) {
+	if !canActivate(bp, nil, activationFacts{}) {
 		t.Error("want canActivate=true when no auto-activation flow is configured")
 	}
-	if !canActivate(bp, SourceAdmin, nil) {
-		t.Error("admin source always activates")
+	// An operator activates without a read: this Repo has no database.
+	if ok, err := (&Repo{}).mayActivate(t.Context(), bp, SourceAdmin); err != nil || !ok {
+		t.Errorf("admin source always activates: %v %v", ok, err)
 	}
 }
 

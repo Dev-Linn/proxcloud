@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 // Classes of a change in an upgrade plan.
@@ -39,7 +40,8 @@ const (
 // From and To the counts, with Stage and Impact), or the cluster firewall rule a run writes because Proxmox does not
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
 // access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
-// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory). From "" is an install, To "" a removal. Class and Wave
+// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or the CPU request the tenants' etcd gets (Name etcd.cpu, class chart), or machines the settings give another size (Name
+// controlPlane.size or size/<group>, class machines: Plan.NeedRecord). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
 // the address.
 type PlanChange struct {
@@ -134,8 +136,9 @@ type Plan struct {
 	Replacement *Upgrade `json:"replacement,omitempty"`
 }
 
-// NeedRecord adds to p.Blocking why an apply without a target is refused on a platform that runs newer charts than its
-// record says (olderThanLive), as the run finds it before it writes a chart. The upgrade stays on offer: it is the way
+// NeedRecord adds the rows of machines that get another size (sizeChanges), and to p.Blocking why an apply without a
+// target is refused on a platform that runs newer charts than its record says (olderThanLive), as the run finds it
+// before it writes a chart. The upgrade stays on offer: it is the way
 // out, unless the settings would take machines away (takesAway) or change machines that no apply has made yet (unapplied),
 // which blocks every upgrade. A seed that does not answer within five seconds adds nothing: the run asks again. Of site only
 // Portal and Imports are read, for the node templates; without them those are not compared.
@@ -149,6 +152,9 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 	}
 	if why, err := olderThanLive(ctx, seed, in, b.BOM); err == nil && why != "" {
 		p.Blocking = append(p.Blocking, CodeRecordOutdated+": "+why)
+	}
+	if in.Status.TargetBOM == nil { // else the apply continues the upgrade, which refuses other sizes (below)
+		p.Changes = append(p.Changes, in.sizeChanges(ctx, seed)...)
 	}
 	if p.Upgrade == nil && p.Replacement == nil {
 		return
@@ -178,6 +184,69 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 	}
 }
 
+// sizeChanges are the plan rows controlPlane.size and size/<group> of an installed platform: the cores, memory or disk of
+// the settings against the Applications of the platform cluster and of a separate sandbox cluster on the seed, which hold
+// what the last run applied. An apply replaces those machines. None for a cluster that cannot be read.
+func (in *Installation) sizeChanges(ctx context.Context, seed *kamajik8s.Client) (out []PlanChange) {
+	if len(in.Spec.Clusters) == 0 {
+		return nil
+	}
+	values := func(app string) any {
+		live, _ := seed.GetApplication(ctx, argoNamespace, app)
+		return dig(live, "spec", "source", "helm", "valuesObject")
+	}
+	const room = " The Proxmox node needs memory for one machine more of the new size meanwhile: without it the apply ends with " + CodeMachineFailed +
+		" and the old machine goes on running."
+	add := func(c PlanChange, had any, cores, memoryMiB, diskGiB int) {
+		size := func(cores, memoryMiB, diskGiB int) string {
+			return fmt.Sprintf("%d cores, %s, %d GiB disk", cores, memoryText(memoryMiB), diskGiB)
+		}
+		c.From = size(intAt(had, "machineCores"), intAt(had, "machineMemoryMiB"), intAt(had, "machineRootVolume", "diskSize"))
+		if c.To = size(cores, memoryMiB, diskGiB); had != nil && c.From != c.To {
+			c.Class, c.Impact = ClassMachines, c.Impact+room
+			out = append(out, c)
+		}
+	}
+	groups := func(cluster, stage string, values any, want []NodeGroup) {
+		live, _ := dig(values, "nodeGroups").([]any)
+		for _, g := range want {
+			i := slices.IndexFunc(live, func(v any) bool { return dig(v, "name") == g.Name })
+			if i < 0 {
+				continue
+			}
+			impact := "The apply replaces the machines of the group one by one: a new one joins, then an old one is removed."
+			switch {
+			case g.Name == groupKamaji && min(g.floor(), intAt(live[i], "machineCount")) <= 1: // also when the same apply adds machines
+				impact += " The group has one machine: every customer API is away for that, for minutes. Tell the customers before."
+			case g.Name == groupKamaji:
+				impact += " The API of a customer cluster with one control plane replica is away while it moves to another machine."
+			case g.Name == GroupDBaaS:
+				impact += " A database with one instance is away while it moves to another machine; one with several fails over."
+			case g.Name == SandboxGroup:
+				impact += " Every sandbox that runs on a replaced machine ends."
+			}
+			add(PlanChange{Cluster: cluster, Name: "size/" + g.Name, Stage: stage, Impact: impact}, live[i], g.Cores, g.MemoryMiB, g.DiskGiB)
+		}
+	}
+	c, live := in.Spec.platformCluster(), values(ClusterName)
+	impact := "The apply replaces the control plane machine: a second one joins, then the old one is removed. The platform's own API is away for about a minute: " +
+		"nothing is created, changed or failed over then. Customers' clusters and databases keep running. On test sites, in applies that also added kamaji machines, " +
+		"open connections to them were cut and new ones refused for about 3 to 12 seconds, once for 21. Object storage was away for up to 10 seconds, webhooks and the metrics API of " +
+		"customer clusters for 20 to 63 seconds."
+	if len(in.Status.Clusters) > 0 && in.Status.Clusters[0].ControlPlaneReplicas > 1 {
+		impact = "The apply replaces the control plane machines one after the other. The others are expected to keep the platform's own API. Measured once, for three machines: about 9 minutes. " +
+			"Object storage was away for 38 seconds, the API of a customer cluster with one replica refused for 2 seconds, and webhooks and the metrics API of customer clusters were away for " +
+			"about 20 seconds. Databases noticed nothing."
+	}
+	add(PlanChange{Cluster: ClusterName, Name: "controlPlane.size", Stage: stageCluster, Impact: impact}, dig(live, "controlPlane", "kubeadm"),
+		c.ControlPlane.Cores, c.ControlPlane.MemoryMiB, c.ControlPlane.DiskGiB)
+	groups(ClusterName, stageCluster, live, c.NodeGroups)
+	if in.Spec.sandboxMode() == SandboxSeparate {
+		groups(SandboxClusterName, stageWorkloadPlatform, values(SandboxClusterName), in.Spec.sandboxGroups())
+	}
+	return out
+}
+
 // refuse holds the move for reason, both of its parts too: either one starts the upgrade.
 func (u *Upgrade) refuse(reason string) {
 	u.Blocking, u.Allowed, u.Confirm = append(u.Blocking, reason), false, ""
@@ -203,6 +272,7 @@ func refOf(b Embedded) BOMRef { return BOMRef{Release: b.Release, SHA256: b.SHA2
 // build, Replacement is the move to this build's. An installed BOM this build does not embed blocks with
 // bom_unsupported. Changes of an installed platform are the control plane counts above what a run built (whether the
 // new machines fit needs a read of Proxmox, which the route adds to Blocking: Preflight.GrowthBlocking), the
+// machines that get another size (which needs a read of the seed: NeedRecord), the
 // address of the platform cluster's ArgoCD and the bounds of the groups that autoscale where the settings differ from
 // what a run built (argoAccessChange, autoscaleChanges; the route completes the latter with NeedAutoscale).
 func PlanFor(in *Installation, target string) (Plan, error) {
@@ -963,8 +1033,9 @@ func Classify(from, to *BOM) []PlanChange {
 	k3s := func(k K3s) string {
 		return k.Version + " (binary " + k.Binary.SHA256 + " " + k.Binary.URL + ", install script " + k.InstallScript.SHA256 + " " + k.InstallScript.URL + ")"
 	}
-	pin("release", from.Release, to.Release, ClassRecordOnly,
-		"Nothing is synced for it: the platform's record and the labels of its objects name the new release.")
+	pin("release", from.Release, to.Release, ClassRecordOnly, "Nothing is synced for it: the platform's record and the labels of its objects name the new release. "+
+		"The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under "+providerMemory+": it raises it (providers that have it are not touched). "+
+		"For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts.")
 	// The three pins in every machine's spec. A new node image replaces every machine of the platform cluster, and so
 	// does a new Kubernetes version (which always comes with its image: BOM.Validate ties the image's tag to the
 	// version). The run orders it (roll.go), which needs the cluster chart that can hold a MachineDeployment back.
@@ -1142,6 +1213,15 @@ func Classify(from, to *BOM) []PlanChange {
 			}
 			out = append(out, c)
 		}
+	}
+	// Where the control planes of tenant clusters start to request CPU, etcd does too (etcdValues). It replaces the members,
+	// which no other row says when their chart stays.
+	if f, t := etcdComponent(from), etcdComponent(to); f != nil && t != nil && f.Chart.Version == t.Chart.Version &&
+		!kamaji.ChartHasControlPlaneCPU(from.TenantCharts.Kubernetes.Version) && kamaji.ChartHasControlPlaneCPU(to.TenantCharts.Kubernetes.Version) {
+		out = append(out, PlanChange{Cluster: ClusterName, Name: etcdCPU, To: etcdMemberCPU, Class: ClassChart, Stage: stageWorkloadPlatform,
+			Impact: "The etcd that holds the state of every tenant cluster requests CPU, as the control planes of cluster chart " + kamaji.ControlPlaneCPUChartVersion +
+				" do: without it a busy machine would serve etcd last. Its members are replaced for it: three one at a time, so that the tenant API servers keep serving. A single member restarts, " +
+				"and every tenant API server is away for some seconds; the upgrade is refused while a tenant cluster there has several control planes."})
 	}
 	// A third-party chart moves in a release of its own: the seed's charts sync after its k3s (stage 5a), the platform
 	// cluster's after the roll, so in one run the old chart would meet the new Kubernetes first.

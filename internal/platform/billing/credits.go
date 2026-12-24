@@ -9,7 +9,19 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// ErrCreditDecimals refuses an account credit an operator grants or edits with a fraction of a cent, which no bill can use.
+var ErrCreditDecimals = httpx.BadRequest("Invalid amount: a credit can have at most 2 decimals.")
+
+// CheckCreditDecimals answers ErrCreditDecimals for an amount of more than 2 decimals; trailing zeros do not count.
+func CheckCreditDecimals(amount decimal.Decimal) error {
+	if !amount.Equal(amount.Truncate(2)) {
+		return ErrCreditDecimals
+	}
+	return nil
+}
 
 // Repo access for the credit-settlement pay path: the bill, the
 // spendable account-credit balance docs (accountCredit) + promotional credits, and the

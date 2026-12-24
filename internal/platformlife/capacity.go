@@ -265,7 +265,7 @@ func (in *Installation) newShares() (grow, scales map[string]bool) {
 
 // sandboxControlPlaneNote warns, until the separate sandbox cluster is built, when the machines of the kamaji group
 // are small against what its control plane takes there (sandboxControlPlaneMiB, not a request: a Kamaji control plane
-// asks for nothing, so the scheduler places it anywhere and the machine runs out of memory later). "" otherwise.
+// asks for no memory, so the scheduler places it anywhere and the machine runs out of memory later). "" otherwise.
 // ponytail: a fixed share of the machine, not a read of what the group's pods use; read the nodes' metrics if this
 // warns where there is room.
 func (in *Installation) sandboxControlPlaneNote() string {
@@ -345,7 +345,7 @@ func readMemory(ctx context.Context, capi *pve.Client, id string, more ...pve.Cl
 			continue
 		}
 		m := mem[r.Node]
-		if slices.Contains(strings.FieldsFunc(r.Tags, func(c rune) bool { return c == ';' || c == ',' || c == ' ' }), "pc-platform-"+id) {
+		if hasTag(r.Tags, "pc-platform-"+id) {
 			m.own += r.MaxMem
 			m.names = append(m.names, r.Name)
 			if r.Status == "running" {

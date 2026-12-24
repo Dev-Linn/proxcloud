@@ -112,7 +112,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	for i := range orgs {
 		dtos = append(dtos, h.toDto(r.Context(), &orgs[i], u.Sub))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -406,5 +406,5 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos = append(dtos, d)
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }

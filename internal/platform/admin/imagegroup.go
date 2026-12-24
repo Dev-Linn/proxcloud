@@ -250,7 +250,7 @@ func (h *Handler) imageGroupsByCategory(w http.ResponseWriter, r *http.Request) 
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // --- ImageGroup handlers ---

@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // invoice.go — the issuer identity printed on bill documents (the billingConfiguration
@@ -47,10 +45,7 @@ type issuerConfig struct {
 // loadIssuerConfig reads the default billingConfiguration (else the first); found=false when none.
 func (r *Repo) loadIssuerConfig(ctx context.Context) (issuerConfig, bool, error) {
 	var cfg issuerConfig
-	found, err := r.configs.FindOne(ctx, pgdoc.M{"defaultConfiguration": true}, &cfg)
-	if err == nil && !found {
-		found, err = r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
-	}
+	found, err := r.currentConfig(ctx, &cfg)
 	return cfg, found, err
 }
 

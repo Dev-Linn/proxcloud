@@ -280,7 +280,9 @@ endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The l
 operator's choice; customers only pick a schedule and a retention. A project reads which it is
 on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupConfigured`. Where
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
-store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
+store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups. The engine is
+asked first: for one without backups all three answer `400 engine <engine> does not support backups`, with a
+store or without.
 
 Operator-configured stores do not advertise a managed policy. On the platform-managed store every
 backup-capable engine the provider offers (postgresql, ferretdb, mariadb, mysql) gets the policy, the
@@ -739,7 +741,8 @@ while a sync runs.
 
 An upgrade of a managed-services platform that replaces the platform cluster's machines checks
 this before it starts: its plan lists every PodDisruptionBudget on the platform cluster that
-allows no disruption (`drain_blocked`, with namespace and name), and the replacement is refused
+allows no disruption (`drain_blocked`, with namespace and name, the customer's name of the database and
+the project), and the replacement is refused
 until none is left. For a database that is the bump above
 ([managed-services.md](managed-services.md#the-platform-clusters-machines)). The database is then
 down while its machine is replaced; take a backup of it first.
@@ -770,9 +773,14 @@ Application CR is readable by anyone with argocd read).
   (requests equal limits, at least 1 CPU). A create is not refused for it; the database's row
   carries the scheduler's sentence in `database.status_message` (the tenant's database page
   shows it under the status), for example `0/4 nodes are available: 1 Insufficient cpu, ...`.
-  The pod starts by itself once room is free: delete or shrink another database, or add a
-  machine to the group. The field is absent while every pod has a node and once the database
-  is READY. Nothing counts the room before a create.
+  The pod starts by itself once a node it can run on has room. A group of a fixed size needs you:
+  delete or shrink another database, or add a machine. A group that
+  [autoscales](managed-services.md#node-autoscaling) may be adding a machine already, or may be unable to: it is at its
+  maximum, or at its share of it on the one Proxmox node this instance needs (the maximum is split evenly over the nodes).
+  The portal's token may not read which, so the text names both. The autoscaler writes it on the pod
+  (`kubectl -n pc-db-<project> describe pod <pod>`): `TriggeredScaleUp` means that a machine is on its way,
+  `NotTriggerScaleUp` that none comes, with the reason; then raise the group's maximum. The field is
+  absent while every pod has a node and once the database is READY. Nothing counts the room before a create.
 - **Replica pod Pending** — the zone anti-affinity is a hard rule; fewer zones than
   `instances` leaves the surplus pod unschedulable. Add a zone, lower the replica count or set
   `config.database.scheduling.zoneKey` to a key the nodes do vary on; from chart 0.6.2 `antiAffinity: preferred`

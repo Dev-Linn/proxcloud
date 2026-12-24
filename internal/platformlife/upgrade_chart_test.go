@@ -284,7 +284,7 @@ func TestThirdPartyMoveRenders(t *testing.T) {
 	for _, b := range prev {
 		boms = append(boms, b.BOM)
 		for _, c := range Classify(b.BOM, cur) {
-			if c.Class != ClassChart {
+			if c.Class != ClassChart || c.Name == etcdCPU { // not a component's move
 				continue
 			}
 			target := compBOM(cur, c.Cluster, c.Name)

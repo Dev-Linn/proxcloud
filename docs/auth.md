@@ -18,8 +18,8 @@ A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 
 seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
 there on (each wait up to a fifth shorter, so that replicas do not ask together).
 A realm found starts the short waits again for the ones still missing, and is not
-asked again itself. The log has one `oidc issuer discovery failed` line per realm
-and cause, not one per try, and one `oidc realm discovered` line per realm.
+asked again itself. The log has one `oidc issuer discovery failed` line each time
+the error of a realm changes, not one per try, and one `oidc realm discovered` line per realm.
 See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
@@ -264,7 +264,7 @@ second organization as well, or has moved the owner organization to another prof
 of the profile still asks only the profile's own organization (its `organizationId`;
 `GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
 bank transfers, savings and every change of it answer a member of the owner organization under
-the role held there, the read of the profile answers any member of it (below), and a person who
+the role held there. Only the read of the profile itself reads no role: it answers any member of it (below). A person who
 is a member only of another organization that pays with the profile gets the profile's `404`,
 whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
 caller's organizations pay with now, each where the caller holds `billing_profile:read` in its
@@ -404,6 +404,11 @@ alone, never from the provider's name. The realm job (`files/keycloak-sso.json`)
 two flows for these providers: `proxcloud first login` links an address that already
 has an account only after a sign-in to that account (no automatic link, no mail link,
 no profile page), and `proxcloud post login` asks for the account's one-time code.
+While the realm has a mail server the page of that sign-in offers "Forgot password?",
+and a reset finished in the same browser counts as the sign-in. The third flow,
+`proxcloud reset password`, asks for the account's one-time code between the mail and the
+new password, where Keycloak's own reset flow sets up a new one without it. The job puts
+the realm on it (`resetCredentialsFlow`) in the Keycloak ProxCloud installs only.
 Organizations' providers get `proxcloud first login` too (`orgFirstLogin` in
 `service.go`): on every save, and in the reconcile for an instance made before the
 realm had it. Without the flow they get Keycloak's stock `first broker login`, logged;
@@ -434,6 +439,25 @@ its `reason` distinguishes a missing endpoint, timeout, cancellation, or another
 request failure. Only `flow list read successfully but expected flows are missing`
 means Keycloak returned a list without the expected aliases named in `missing`.
 These messages do not change how provider bindings are reconciled.
+
+**Mail server of the customer realm** (`realmmail.go` in `internal/platform/sso`). Only
+with `PROXCLOUD_SSO_KC_MANAGE_MAIL=true`, which the Compose install and the chart
+(`keycloakx.enabled` with `auth.sso.enabled`) set for the Keycloak they run, together with
+the role `manage-realm` of the service account in the customer realm. The bundled Keycloak
+of a chart with `auth.sso.enabled` off is not touched. `SyncMail` brings the realm's `smtpServer`
+to the portal's mail settings (`mail.Gateway`) at API start, in the 5-minute reconcile
+and after an integration is saved or deleted, under an advisory lock so that one replica
+writes at a time. It turns `resetPasswordAllowed` on with the first server and off
+without one. `sso_realm_mail` holds what ProxCloud wrote last, the password encrypted: a
+server in the realm that differs from it was set by hand and is left alone, and a password
+changed in the portal is found there. Keycloak masks its own, so one changed only in
+Keycloak is not seen, and the portal's next change overwrites it. No first server is set
+while an organization's provider is on Keycloak's stock first-login flow; the link is then
+off too. A write also sends back, as just read, the realm's `attributes` and its two device
+code settings, which Keycloak otherwise puts back to its defaults (`KCAdmin.UpdateRealm`).
+Each write is audited (`sso.realm_mail_updated`) without the password. The operators' realm is not touched:
+`manage-realm` there would reach all of Keycloak. The steps for operators are in
+[Password reset mail](../web/client/src/docs/content/self-hosting/sso.md#password-reset-mail).
 
 **Provisioning** (`Service.Provision` in `internal/platform/sso/service.go`). With
 `autoProvision` on, the first sign-in through an organization's IdP of someone not yet in

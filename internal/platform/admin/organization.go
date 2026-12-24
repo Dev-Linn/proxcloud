@@ -185,7 +185,7 @@ func (h *Handler) organizationList(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos = append(dtos, dto)
 	}
-	emitAdminList(w, pg, dtos, total)
+	emitAdminList(w, r, pg, dtos, total)
 }
 
 // organizationByID returns the rich OrganizationDto, or
@@ -443,7 +443,7 @@ func (h *Handler) organizationMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, dto)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // organizationUpdateMemberRole handles the update-member-role endpoint (ADMIN_ORGANIZATION_UPDATE):

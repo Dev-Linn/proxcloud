@@ -329,7 +329,7 @@ func (h *Handler) savingsContractsByBillingProfile(w http.ResponseWriter, r *htt
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // savingsContractsBySavingsPlan returns the contracts for a savings plan, each joined to its
@@ -345,7 +345,7 @@ func (h *Handler) savingsContractsBySavingsPlan(w http.ResponseWriter, r *http.R
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // --- pure helpers (unit-tested) ---

@@ -100,6 +100,7 @@ export default function SsoPage() {
         id: "actions",
         header: () => null,
         enableSorting: false,
+        meta: { width: "w-28" },
         cell: ({ row: { original: r } }) => (
           <div className="text-right">
             <Button size="sm" variant="outline" disabled={toggle.isPending} onClick={() => toggle.mutate(r)}>

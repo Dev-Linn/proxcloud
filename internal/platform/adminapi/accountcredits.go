@@ -1,7 +1,7 @@
 package adminapi
 
 // accountcredits.go serves /admin-api/v1/account_credits. Create follows the /api/v1/admin
-// build: amount/initialAmount as full-precision decimals, currency =
+// build: amount/initialAmount as decimals of at most 2 places, currency =
 // billingConfiguration.baseCurrency, invoiceCurrency = the profile's; a cross-currency create
 // needs the external ExchangeClient (not wired) → 501.
 
@@ -15,6 +15,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 )
 
 type apiAccountCredit struct {
@@ -107,6 +108,9 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 		BaseCurrency string `json:"baseCurrency"`
 	}
 	_, _ = h.db.C("billingConfiguration").FindOne(r.Context(), pgdoc.M{}, &cfg)
+	if bp.Currency == "" { // a profile stored without a currency bills in the base currency
+		bp.Currency = cfg.BaseCurrency
+	}
 	if cfg.BaseCurrency != bp.Currency {
 		seam(w, "account credit exchange-rate lookup not implemented")
 		return
@@ -114,6 +118,10 @@ func (h *Handler) creditCreate(w http.ResponseWriter, r *http.Request) {
 	amt, err := decimal.NewFromString(req.Amount.String())
 	if err != nil || !amt.IsPositive() {
 		badRequest(w, "Invalid amount")
+		return
+	}
+	if err := billing.CheckCreditDecimals(amt); err != nil {
+		badRequest(w, err.Error())
 		return
 	}
 	one := decimal.NewFromInt(1)

@@ -31,6 +31,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -558,6 +559,10 @@ func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.Extern
 		}
 		app, berr := h.lbBuildAppliance(ctx, nil, proj, es, ps, lb)
 		if berr != nil {
+			// Once for a reason: the build is tried again every few minutes, and a site without room must not fill the log.
+			if fault := lbBuildFault(berr); fault != lb.Cluster.BuildFault {
+				h.lbClusterBuildAudit(proj, lb, ext, "", fault, berr)
+			}
 			_, err := h.lbEdit(ctx, es, ext, func(lb *loadBalancer) {
 				lb.Cluster.BuildFailedAt, lb.Cluster.BuildFault = time.Now().UTC().Format(time.RFC3339), lbBuildFault(berr)
 				if len(lb.Appliances) == 0 { // with one, the apply that follows says it
@@ -588,7 +593,33 @@ func (h *Handler) lbClusterBuild(ctx context.Context, es *externalservice.Extern
 			}
 			return err
 		}
+		h.lbClusterBuildAudit(proj, lb, ext, app.ServerID, "", nil)
 	}
+}
+
+// lbClusterBuildAudit records an appliance the platform built for a cluster's balancer, or could not build, under the
+// balancer as the customer sees it. Nobody asked for it (the cluster's first Service did), so the actor is the platform.
+// fault is what the customer is told, cause what only the operator reads.
+func (h *Handler) lbClusterBuildAudit(proj *Project, lb *loadBalancer, ext, serverID, fault string, cause error) {
+	if h.audit == nil {
+		return
+	}
+	ev := audit.SystemEvent()
+	ev.EventContext, ev.Action, ev.Outcome = audit.ContextProject, "CLOUD_RESOURCE_CREATE", audit.OutcomeSuccess
+	ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = audit.ResourceLoadBalancer, ext, lb.Name
+	ev.OrganizationID, ev.ProjectID = proj.OrganizationID, proj.ID
+	ev.ResourceMetadata = map[string]any{"projectName": proj.Name, "resourceType": cloud.TypeLoadBalancer, "part": "appliance", "clusterId": lb.Cluster.ID}
+	if serverID != "" {
+		ev.ResourceMetadata["serverId"] = serverID
+	}
+	if cause != nil {
+		reason := cause.Error()
+		if he := (*httpx.HTTPError)(nil); errors.As(cause, &he) && he.Cause != nil {
+			reason = he.Cause.Error()
+		}
+		ev.Outcome, ev.ErrorMessage, ev.InternalReason = audit.OutcomeFailure, fault, reason
+	}
+	h.audit.LogAsync(ev)
 }
 
 // lbBuildFault says why an appliance of a cluster's balancer could not be built, for the tenant: on the balancer's

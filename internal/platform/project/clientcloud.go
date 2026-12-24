@@ -188,7 +188,7 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, dto)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // serviceOfProject loads an external service that must be ATTACHED to the project: an unknown or
@@ -413,7 +413,7 @@ func (h *Handler) projectLocations(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // instanceMetadataOptions returns the admin-configured metadata options the client create-form
@@ -424,7 +424,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.metadata == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	opts, err := h.metadata.AvailableOptions(r.Context(), r.Header.Get("x-service-id"), r.Header.Get("x-region-id"))
@@ -432,7 +432,7 @@ func (h *Handler) instanceMetadataOptions(w http.ResponseWriter, r *http.Request
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, opts)
+	httpx.List(w, r, opts)
 }
 
 // pricingSingle / pricingTypes live in clientpricing.go — they rate the FE's
@@ -544,7 +544,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // searchValuesForResource returns the per-type searchable flat fields the FE Fuse.js filters on,

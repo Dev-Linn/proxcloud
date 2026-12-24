@@ -137,7 +137,10 @@ type Runner struct {
 	// alone, with the provider as it is now: why the settings do not fit, or nothing. Nil in tests: no lock, no check.
 	PlaceLock func(ctx context.Context, serviceID string) (release func(), acquired bool, err error)
 	Capacity  func(ctx context.Context, in *Installation) (short []string, err error)
-	Log       *slog.Logger
+	// ProjectName is a project's name as its owner gave it ("" when it is not known), for a message that has to say whose
+	// database stands in the way (databasesIn). The admin handler implements it. Nil: the message has the id alone.
+	ProjectName func(ctx context.Context, id string) string
+	Log         *slog.Logger
 	// SkipRolloutGate turns off the check an upgrade run makes before it lets the cluster chart of the target BOM sync
 	// (rolloutGate; PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE). The check reads ArgoCD's comparison and has not run on a
 	// lab: the switch is for a site where ArgoCD reports it otherwise than the check expects. On a run that replaces

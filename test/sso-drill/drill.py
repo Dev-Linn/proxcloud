@@ -7,6 +7,9 @@ on Keycloak (admin API) and on the API; a failed check is printed and the drill 
 Standard library only.
 """
 import base64
+import email as mailparser
+import email.policy
+import glob
 import hashlib
 import hmac
 import html.parser
@@ -35,6 +38,7 @@ APP = "https://" + os.environ["APP_HOST"]
 CALLBACK = APP + "/callback"
 DIR = os.environ["DRILL_DIR"]
 COMPOSE = json.loads(os.environ["DRILL_COMPOSE"])
+os.environ["KC_CLI_PASSWORD"] = os.environ["KC_ADMIN_PASSWORD"]  # for kcadm.sh inside the container
 MAIL, ORG_DOMAIN = "people.test", "orgco.test"  # outside drill.test, which the portal's own hosts reserve
 FIRST, POST = "proxcloud first login", "proxcloud post login"
 LOOPS = 50  # each race, every run (docs/ci-release.md: a loop of a race test is never shortened)
@@ -329,6 +333,19 @@ def totp(secret, at=None):
     return "%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
+def type_code(code, seen=None):
+    """Type a one-time code once; seen gets whether the page showed an error."""
+    def act(page, state):
+        f = page.form_with("otp")
+        if not f or state.get(code):
+            return None
+        state[code] = True
+        if seen is not None:
+            seen.append("Invalid" in page.text())
+        return "POST", f["action"], dict(f["inputs"], otp=code)
+    return act
+
+
 def next_window():
     time.sleep(31 - time.time() % 30)  # Keycloak refuses a code it has already taken
 
@@ -587,17 +604,7 @@ def otp_after_social():
     wrong = "%06d" % ((int(right) + 1) % 1000000)
     seen = []
 
-    def otp(code):
-        def act(page, state):
-            f = page.form_with("otp")
-            if not f or state.get(code):
-                return None
-            state[code] = True
-            seen.append("Invalid" in page.text())
-            return "POST", f["action"], dict(f["inputs"], otp=code)
-        return act
-
-    hops, end = sign_in(Browser(), "google", [google("g-tom", email)], chain(otp(wrong), otp(right)))
+    hops, end = sign_in(Browser(), "google", [google("g-tom", email)], chain(type_code(wrong, seen), type_code(right, seen)))
     check("an account with OTP is asked for it after a Google sign-in: a wrong code refused, the right one accepted",
           seen == [False, True] and end["end"] == "signed-in", "OTP pages %s (error shown), %s" % (seen, end["end"]))
     hops, end = sign_in(Browser(), "google", [google("g-ann", "ann@" + MAIL)])
@@ -677,6 +684,158 @@ def verify_email_rule():
           off and ADMIN_API.idp("google")["enabled"] is True, "github on %s, google (control) on %s" % (
               ADMIN_API.idp("github")["enabled"], ADMIN_API.idp("google")["enabled"]))
     ADMIN_API.call("PUT", "", {"verifyEmail": False})
+
+
+def sql(database, statement):
+    return subprocess.run(COMPOSE + ["exec", "-T", "postgres", "psql", "-U", "proxcloud", "-d", database, "-v", "ON_ERROR_STOP=1", "-qtAc", statement],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def realm_mail():
+    """The customer realm's mail server and whether "Forgot password?" is on. The password from Keycloak's database:
+    its admin API masks it."""
+    realm = ADMIN_API.call("GET", "")
+    smtp = realm["smtpServer"]
+    if "password" in smtp:
+        smtp["password"] = sql("keycloak", "SELECT s.value FROM realm_smtp_config s JOIN realm r ON r.id = s.realm_id "
+                                           "WHERE r.name = 'clients' AND s.name = 'password'")
+    return smtp, realm["resetPasswordAllowed"]
+
+
+def forgot_link():
+    verifier, challenge = pkce()
+    browser = Browser()
+    url = authorize_url("proxcloud-ui", CALLBACK, challenge)
+    page = Page(browser.fetch("GET", url)[2])
+    return browser, next((urllib.parse.urljoin(url, l["href"]) for l in page.links if "reset-credentials" in l.get("href", "")), None)
+
+
+def ask_reset(who):
+    """Ask for a reset on the sign-in page: the browser, and the link of the mail (None: no mail within 30 seconds)."""
+    old = set(glob.glob(DIR + "/mail/*.eml"))
+    browser, link = forgot_link()
+    form_page = Page(browser.fetch("GET", link)[2]).form_with("username")
+    browser.fetch("POST", urllib.parse.urljoin(link, form_page["action"]), {"username": who})
+    eventually(lambda: set(glob.glob(DIR + "/mail/*.eml")) - old, 30)
+    mails = [mailparser.message_from_bytes(open(f, "rb").read(), policy=mailparser.policy.default)
+             for f in set(glob.glob(DIR + "/mail/*.eml")) - old]
+    urls = [w for m in mails for w in m.get_body(("plain",)).get_content().split() if "/login-actions/action-token" in w]
+    check("the reset mail arrives from the portal's sender", len(mails) == 1 and mails[0]["To"] == who and len(urls) == 1
+          and mails[0]["From"] == "Drill Cloud <no-reply@drill.test>", repr([(m["From"], m["To"], m["Subject"]) for m in mails]))
+    return browser, urls[0] if urls else REALM
+
+
+def choose_password(password):
+    def act(page, state):
+        f = page.form_with("password-new")
+        if not f or state.get("chosen"):
+            return None
+        state["chosen"] = True
+        return "POST", f["action"], dict(f["inputs"], **{"password-new": password, "password-confirm": password})
+    return act
+
+
+def reset_with_otp():
+    """An account with a one-time code: the mail alone sets no password and no new code."""
+    who, key, new_password = "omar@" + MAIL, "drill-omar-secret-20", secrets.token_urlsafe(18)
+    ADMIN_API.call("POST", "/users", {"username": who, "email": who, "emailVerified": True, "enabled": True, "credentials": [
+        {"type": "password", "value": PASSWORD, "temporary": False},
+        {"type": "otp", "secretData": json.dumps({"value": key}), "credentialData": json.dumps(
+            {"subType": "totp", "digits": 6, "counter": 0, "period": 30, "algorithm": "HmacSHA1"})}]})
+    user_id = ADMIN_API.user(who)["id"]
+
+    def codes():
+        return [c["id"] for c in ADMIN_API.call("GET", "/users/%s/credentials" % user_id) if c["type"] == "otp"]
+
+    before, link = codes(), ask_reset(who)[1]
+    right = totp(key)
+    wrong = "%06d" % ((int(right) + 1) % 1000000)
+    # In another browser than the one that asked, as a mail is often opened.
+    hops, end = follow(Browser(), link, [], chain(type_code(wrong), type_code(right), choose_password(new_password)))
+    forms = [n for _, _, p in hops if p for n in ("otp", "totpSecret", "password-new") if p.form_with(n)]
+    check("a reset of an account with OTP asks for its code before the new password: a wrong one refused, no new one set up",
+          forms == ["otp", "otp", "password-new"] and codes() == before, "%s, codes %d -> %d" % (forms, len(before), len(codes())))
+    next_window()
+    hops, end = sign_in(Browser(), None, [], chain(type_password(new_password, who), type_code(totp(key))))
+    check("then the new password signs in with the code of before", end["end"] == "signed-in", repr(end.get("text", end["end"])))
+
+
+def smtp_integration(username="", password=""):
+    """The operator's SMTP integration, straight into the database (the password in plain text, which the API takes)."""
+    sql("proxcloud", """INSERT INTO "thirdPartyIntegration" (id, doc) VALUES ('drill-smtp', '%s') ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc"""
+        % json.dumps({"thirdParty": "SMTP", "config": {"domain": "fake-smtp", "port": 25, "username": username,
+                      "fromName": "Drill Cloud", "fromEmail": "no-reply@drill.test"}, "secret": {"password": password}}))
+    restart_api()
+
+
+def realm_mail_rule():
+    # As an installation made before v0.17.1 has it, with settings changed by hand that Keycloak resets when a write
+    # leaves them out.
+    device = {"oauth2DeviceCodeLifespan": 607, "oauth2DevicePollingInterval": 12}
+    changed = dict({k: str(v) for k, v in device.items()}, parRequestUriLifespan="99", cibaBackchannelTokenDeliveryMode="ping",
+                   cibaExpiresIn="300", cibaInterval="9")
+    ADMIN_API.call("PUT", "", dict(device, resetPasswordAllowed=True, attributes=dict(ADMIN_API.call("GET", "")["attributes"], **changed)))
+
+    def others():
+        return {k: v for k, v in ADMIN_API.call("GET", "").items() if k not in ("smtpServer", "resetPasswordAllowed")}
+
+    def check_others(when):
+        now = others()
+        check("%s changes no other setting of the realm" % when, now == by_hand,
+              repr({k: (by_hand.get(k), now.get(k)) for k in by_hand.keys() | now.keys() if by_hand.get(k) != now.get(k)}))
+
+    by_hand = others()
+    check("the settings changed by hand are in the realm", changed.items() <= by_hand["attributes"].items(), repr(by_hand["attributes"]))
+    restart_api()
+    off = eventually(lambda: realm_mail() == ({}, False))
+    check("without a mail server the sign-in page does not offer Forgot password?", off and forgot_link()[1] is None, repr(realm_mail()))
+    check_others("turning the link off")
+
+    who = "maya@" + MAIL
+    ADMIN_API.make_user(who, True)
+    smtp_integration()
+    on = eventually(lambda: realm_mail()[1])
+    link = forgot_link()[1]
+    if not check("the SMTP integration reaches the customer realm and the sign-in page offers Forgot password?",
+                 on and link is not None, repr(realm_mail())):
+        return
+    check_others("writing the mail server")
+    browser, url = ask_reset(who)
+    new_password = secrets.token_urlsafe(18)
+    follow(browser, url, [], choose_password(new_password))
+    hops, end = sign_in(Browser(), None, [], type_password(new_password, who))
+    check("the link of the mail sets a new password that signs in", end["end"] == "signed-in", repr(end.get("text", end["end"])))
+
+    reset_with_otp()
+
+    ADMIN_API.call("PUT", "", {"resetCredentialsFlow": "reset credentials"})  # as before v0.17.1: the job below sets it
+    smtp_integration("relay", "drill-mail-secret")
+    wrote = eventually(lambda: realm_mail()[0].get("password") == "drill-mail-secret")
+    before = realm_mail()
+    compose("run", "--rm", "-e", "IMPORT_CACHE_ENABLED=false", "keycloak-config")
+    check("a password set in the integration reaches the realm, and the realm job run again keeps the mail server",
+          wrote and realm_mail() == before and before[1], "%s -> %s" % (sorted(before[0]), sorted(realm_mail()[0])))
+    flow = ADMIN_API.call("GET", "")["resetCredentialsFlow"]
+    check("the realm job puts an older realm on the reset flow that asks for the one-time code", flow == "proxcloud reset password", flow)
+    logs = subprocess.run(COMPOSE + ["logs", "api", "keycloak"], capture_output=True, text=True).stdout
+    trail = sql("proxcloud", """SELECT string_agg(doc::text, ' ') FROM "auditEvent" WHERE doc->>'action' = 'sso.realm_mail_updated'""")
+    check("the password is in no log and no audit event", "fake-smtp" in trail and "drill-mail-secret" not in logs + trail, trail[:300])
+
+    ADMIN_API.call("PUT", "", {"smtpServer": {"host": "by-hand.drill.test", "from": "it@drill.test"}})
+    restart_api()
+    time.sleep(5)
+    check("a mail server set in Keycloak by hand stays", realm_mail()[0].get("host") == "by-hand.drill.test", repr(realm_mail()))
+    # The command of the self-hosting guide (sso.md).
+    kcadm = "/opt/keycloak/bin/kcadm.sh"
+    compose("exec", "-T", "-e", "KC_CLI_PASSWORD", "keycloak", kcadm, "config", "credentials", "--config", "/tmp/kcadm.config",
+            "--server", "http://localhost:8080", "--realm", "master", "--user", "admin")
+    compose("exec", "-T", "keycloak", kcadm, "update", "realms/clients", "--config", "/tmp/kcadm.config", "-s", "smtpServer={}")
+    restart_api()
+    check("removed there, the portal's comes back", eventually(lambda: realm_mail()[0].get("host") == "fake-smtp"), repr(sorted(realm_mail()[0].items())))
+
+    sql("proxcloud", """DELETE FROM "thirdPartyIntegration" WHERE id = 'drill-smtp'""")
+    restart_api()
+    check("the integration removed takes the mail server and the link away", eventually(lambda: realm_mail() == ({}, False)), repr(realm_mail()))
 
 
 # ---------------------------------------------------------------- races
@@ -835,7 +994,7 @@ def killed_realm_job():
 
 SCENARIOS = (pins, new_person, invited_person, second_provider, other_external_id, no_address, unverified_google,
              password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
-             verify_email_rule, races, realm_job_again, killed_realm_job)
+             verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
 
 if __name__ == "__main__":
     setup()

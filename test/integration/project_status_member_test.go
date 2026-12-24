@@ -23,6 +23,7 @@ import (
 
 // TestMemberCannotLiftSuspension drives a project owner's three routes back to ENABLED through the real handler: cancel,
 // a billing profile change and opening the project. None may lift DISABLED, and none may touch a project in teardown.
+// The billing profile change of a project in teardown is in TestDeletingProjectRefusesBillingAndOrganizationChange.
 func TestMemberCannotLiftSuspension(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
@@ -86,9 +87,6 @@ func TestMemberCannotLiftSuspension(t *testing.T) {
 		{"attach an ACTIVE profile on DISABLED", http.MethodPost, "/project/p1/billing/bp-active", project.StatusDisabled, 200, project.StatusDisabled},
 		{"attach an ACTIVE profile on ENABLED", http.MethodPost, "/project/p1/billing/bp-active", project.StatusEnabled, 200, project.StatusEnabled},
 		{"attach a NEW profile disables", http.MethodPost, "/project/p1/billing/bp-new", project.StatusEnabled, 200, project.StatusDisabled},
-		{"attach while scheduled", http.MethodPost, "/project/p1/billing/bp-active", project.StatusScheduledForDeletion, 400, project.StatusScheduledForDeletion},
-		{"attach mid teardown", http.MethodPost, "/project/p1/billing/bp-active", project.StatusDeleteInProgress, 400, project.StatusDeleteInProgress},
-		{"attach on DELETED", http.MethodPost, "/project/p1/billing/bp-active", project.StatusDeleted, 400, project.StatusDeleted},
 		// An open that cannot bring the project up says so (#216): 409, and the status stays.
 		{"open DISABLED", http.MethodPost, "/project/p1/init", project.StatusDisabled, 409, project.StatusDisabled},
 		{"open mid teardown", http.MethodPost, "/project/p1/init", project.StatusDeleteInProgress, 409, project.StatusDeleteInProgress},

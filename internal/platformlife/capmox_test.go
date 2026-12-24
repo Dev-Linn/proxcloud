@@ -1,6 +1,7 @@
 package platformlife
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func TestCAPMOXImageIsSetBeforeAMachineIsDeleted(t *testing.T) {
 		}
 		want := "restarts with this release's image (" + capmoxPin + ", was " + capmoxUpstream + ")"
 		if look > 0 {
-			want = "has not finished its restart with " + capmoxPin + ": 1 of 1 pods run the image"
+			want = "has not finished its restart (image " + capmoxPin + "): 1 of 1 pods are new"
 		}
 		if msg := p.stage(stageCluster).Message; !strings.Contains(msg, "on the seed") || !strings.Contains(msg, want) {
 			t.Fatalf("look %d: %q", look, msg)
@@ -164,6 +165,71 @@ func TestCAPMOXImageLeftAlone(t *testing.T) {
 			}
 			if capmoxPatches(p.seed)+capmoxPatches(p.wl) != 0 {
 				t.Fatalf("the provider was written: %v %v", p.seed.writes, p.wl.writes)
+			}
+		})
+	}
+}
+
+// The two providers that cache every Secret get a larger memory limit than upstream's manifests give them (#1094), on
+// both clusters and whatever image the BOM names. A larger limit, and one that somebody took away, stay.
+func TestProviderMemory(t *testing.T) {
+	for file, providers := range map[string]int{"files/services-platform.sh": 2, "50-services-cluster.yml": 1} {
+		raw, err := os.ReadFile("../../installer/playbooks/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "--limits=memory="+providerMemory) {
+			t.Errorf("the installer's %s does not give the providers %s", file, providerMemory)
+		}
+		for _, p := range providerDeploys[:providers] {
+			if !strings.Contains(string(raw), p[1]) {
+				t.Errorf("the installer's %s does not name %s", file, p[1])
+			}
+		}
+	}
+	const kamajiPath = "/apis/apps/v1/namespaces/kamaji-system/deployments/capi-kamaji-controller-manager"
+	provider := func(container, limit string) map[string]any {
+		d := capmoxDeployment(capmoxPin)
+		c := dig(d, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+		c["name"] = container
+		if limit != "" {
+			c["resources"] = map[string]any{"limits": map[string]any{"cpu": "500m", "memory": limit}}
+		}
+		return d
+	}
+	for _, tc := range []struct{ limit, want, bom string }{
+		{"128Mi", "512Mi", capmoxPin}, {"128Mi", "512Mi", ""}, {"1Gi", "1Gi", capmoxPin}, {"", "", capmoxPin},
+	} {
+		t.Run(tc.limit+" "+tc.bom, func(t *testing.T) {
+			p := pinnedCAPMOX(t, capmoxPin)
+			withCurrentBOM(t, func(b *BOM) { b.Images.CAPMOX = tc.bom })
+			p.seed.put(capmoxPath, provider(capmoxContainer, tc.limit))
+			p.wl.put(capmoxPath, provider(capmoxContainer, tc.limit))
+			p.wl.put(kamajiPath, provider("controller", tc.limit))
+			p.upTo(stageCluster)
+			end := ""
+			for range 40 {
+				if end = p.once(); !strings.HasPrefix(end, "defer:") {
+					break
+				}
+				capmoxRolls(p.seed)
+				capmoxRolls(p.wl)
+			}
+			if end != "complete" {
+				t.Fatalf("end %s: %+v", end, p.stage(stageWorkloadPlatform))
+			}
+			for name, d := range map[string]map[string]any{"seed": p.seed.obj(capmoxPath), "platform cluster": p.wl.obj(capmoxPath), "Kamaji's": p.wl.obj(kamajiPath)} {
+				c := dig(d, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+				if got := str(c, "resources", "limits", "memory"); got != tc.want {
+					t.Errorf("%s: memory limit %q, want %q", name, got, tc.want)
+				}
+			}
+			want := 0
+			if tc.limit != tc.want {
+				want = 1
+			}
+			if s, w := capmoxPatches(p.seed), capmoxPatches(p.wl); s != want || w != want {
+				t.Errorf("%d writes on the seed and %d on the platform cluster, want %d", s, w, want)
 			}
 		})
 	}

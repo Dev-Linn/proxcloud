@@ -54,11 +54,13 @@ func blockedSandboxWave(t *testing.T) *platform {
 	p.seed.unsynced["pc-platform-sandbox"] = true
 	// Let the preceding clusterctl hook finish before setting the status of
 	// the sandbox Application to a comparison against the rendered values.
+	// The first build applied them without the prepull; here it has come.
 	for range 5 {
 		if end := p.once(); end != "defer:waiting_workload_platform" {
 			t.Fatalf("unexpected end %s: %s", end, p.stage(stageWorkloadPlatform).Message)
 		}
 		if app := p.seed.obj(sandboxApp); app != nil {
+			dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)["prepull"] = sandboxPrepullRefs()
 			app["status"] = map[string]any{
 				"sync":           map[string]any{"status": "Synced", "comparedTo": map[string]any{"source": dig(app, "spec", "source"), "destination": dig(app, "spec", "destination")}},
 				"health":         map[string]any{"status": "Progressing"},
@@ -121,6 +123,172 @@ func TestSharedSandboxPrepullWait(t *testing.T) {
 	p.leaks(t, "private-marker")
 }
 
+// pullingSandboxWave is a platform where the prepull waits for an image and everything else of the sandbox chart is
+// ready on both sandbox machines. own are those other objects, by kind/name.
+func pullingSandboxWave(t *testing.T) (p *platform, live, ds, pod map[string]any, own map[string]map[string]any) {
+	t.Helper()
+	p = blockedSandboxWave(t)
+	live = p.seed.obj(sandboxApp)
+	ds, pod = pendingPrepull(t, "PodInitializing")
+	ds["metadata"].(map[string]any)["generation"] = 2.0
+	ds["status"] = map[string]any{"observedGeneration": 2.0, "desiredNumberScheduled": 2.0, "updatedNumberScheduled": 2.0, "numberAvailable": 1.0}
+	p.wl.put(prepullDSPath, ds)
+	p.wl.put(prepullPodPath+prepullPodName, pod)
+
+	// The workloads are those of the chart the run pins, so another kind in it fails here.
+	cur, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := cur.Feature(FeatureSandbox)
+	var resources []any
+	paths := map[string]string{"DaemonSet": "/apis/apps/v1/namespaces/%s/daemonsets/%s", "Deployment": "/apis/apps/v1/namespaces/%s/deployments/%s", "Service": "/api/v1/namespaces/%s/services/%s"}
+	own = map[string]map[string]any{}
+	for _, o := range byKindName(t, helmBin(t), pinnedChart(t, c.Chart), c.Name, c.Namespace, dig(live, "spec", "source", "helm", "valuesObject")) {
+		kind, ns, name := str(o, "kind"), str(o, "metadata", "namespace"), str(o, "metadata", "name")
+		resources = append(resources, map[string]any{"kind": kind, "namespace": ns, "name": name, "status": "Synced"})
+		if paths[kind] == "" || name == prepullSet {
+			continue
+		}
+		obj := map[string]any{"metadata": map[string]any{"namespace": ns, "name": name, "generation": 1.0}, "spec": o["spec"]}
+		switch kind {
+		case "DaemonSet":
+			obj["status"] = map[string]any{"observedGeneration": 1.0, "desiredNumberScheduled": 2.0, "updatedNumberScheduled": 2.0, "numberAvailable": 2.0}
+		case "Deployment":
+			obj["status"] = map[string]any{"observedGeneration": 1.0, "replicas": 2.0, "updatedReplicas": 2.0, "availableReplicas": 2.0} // the chart asks for 2 at most
+		case "Service":
+			obj["status"] = map[string]any{"loadBalancer": map[string]any{"ingress": []any{map[string]any{"ip": "192.0.2.150"}}}}
+		}
+		own[kind+"/"+name] = obj
+		p.wl.put(fmt.Sprintf(paths[kind], ns, name), obj)
+	}
+	for _, want := range []string{"DaemonSet/node-setup", "DaemonSet/sandbox-telemetry", "Deployment/sandbox-proxy", "Service/sandbox-proxy"} {
+		if own[want] == nil {
+			t.Fatalf("no %s in the chart", want)
+		}
+	}
+	live["status"].(map[string]any)["resources"] = resources
+	return p, live, ds, pod, own
+}
+
+func (p *platform) prepullValue() any {
+	return dig(p.seed.obj(sandboxApp), "spec", "source", "helm", "valuesObject", "prepull")
+}
+
+// A prepull that waits for an image holds no run once the rest of the chart is ready.
+func TestSharedSandboxPrepullHoldsNoRun(t *testing.T) {
+	p, live, ds, pod, own := pullingSandboxWave(t)
+	resources := dig(live, "status", "resources").([]any)
+
+	// Whatever else is not ready still holds the wave, and so does a prepull that is not at the image. The prepull stays.
+	proxy, lb, prepull := own["Deployment/sandbox-proxy"]["status"].(map[string]any), own["Service/sandbox-proxy"]["status"].(map[string]any),
+		ds["status"].(map[string]any)
+	for _, no := range []struct {
+		what, key string
+		in        map[string]any
+		value     any
+	}{
+		{"old proxy pods serve, the new ones do not start", "updatedReplicas", proxy, 0.0},
+		{"the proxy has no address", "loadBalancer", lb, map[string]any{}},
+		{"another prepull pod does not start for another reason", "numberAvailable", prepull, 0.0},
+		{"the new prepull is not observed", "observedGeneration", prepull, 1.0},
+	} {
+		was := no.in[no.key]
+		no.in[no.key] = no.value
+		if end := p.once(); end != "defer:waiting_workload_platform" || p.prepullValue() == nil {
+			t.Fatalf("%s: %s, prepull %v", no.what, end, p.prepullValue())
+		}
+		no.in[no.key] = was
+	}
+	for _, kind := range []string{"StatefulSet", "DaemonSet"} { // a kind nobody reads, and an object that is not there
+		live["status"].(map[string]any)["resources"] = append(slices.Clone(resources), map[string]any{"kind": kind, "namespace": sandboxNamespace, "name": "new", "status": "Synced"})
+		if end := p.once(); end != "defer:waiting_workload_platform" {
+			t.Fatalf("a new %s: %s", kind, end)
+		}
+	}
+	live["status"].(map[string]any)["resources"] = resources
+
+	// Its last sync was of another source, so ArgoCD is asked to compare again (compareAgain): only its answer counts.
+	refreshed, answer := 0, "OutOfSync"
+	p.seed.onRefresh = func(_ string, app map[string]any) {
+		refreshed++
+		delete(app["metadata"].(map[string]any)["annotations"].(map[string]any), refreshAnnotation)
+		status := app["status"].(map[string]any)
+		status["reconciledAt"], status["sync"].(map[string]any)["status"] = fmt.Sprint("compared ", refreshed), answer
+	}
+	if end := p.once(); end != "defer:waiting_workload_platform" || refreshed != 1 {
+		t.Fatalf("%s after %d comparisons: the chart was not synced", end, refreshed)
+	}
+	answer = "Synced"
+	dig(p.seed.obj(sandboxApp), "status", "sync").(map[string]any)["status"] = answer
+
+	// A pull error is no other state: one that was cut and runs again reads the same.
+	for _, reason := range []string{"ImagePullBackOff", "PodInitializing"} {
+		states := dig(pod, "status", "initContainerStatuses").([]any)
+		dig(states[1], "state", "waiting").(map[string]any)["reason"] = reason
+		p.again(stageWorkloadPlatform)
+		if end := p.once(); end != "complete" {
+			t.Fatalf("%s: %s: %s", reason, end, p.stage(stageWorkloadPlatform).Message)
+		}
+		it := item(p.stage(stageWorkloadPlatform), "pc-platform-sandbox")
+		if it == nil || it.State != "Synced/Progressing" || !strings.Contains(it.Message, prepullPodName) || !strings.Contains(it.Message, "sandbox-code-interpreter") ||
+			!strings.Contains(it.Message, reason) || !strings.HasSuffix(it.Message, "check the pod events.") {
+			t.Fatalf("%s: the row does not say what is missing: %+v", reason, it)
+		}
+	}
+}
+
+// A node pulls one image at a time: on a first build the template images come after the chart's own.
+func TestSharedSandboxPrepullComesLast(t *testing.T) {
+	p := sandboxPlatform(t, RunApply, sharedSandbox())
+	p.only(stageWorkloadPlatform)
+	p.seed.unsynced["pc-platform-sandbox"] = true
+	for i := 0; i < 5 && p.seed.obj(sandboxApp) == nil; i++ {
+		p.once()
+	}
+	for range 2 {
+		if end := p.once(); end != "defer:waiting_workload_platform" || p.seed.obj(sandboxApp) == nil || p.prepullValue() != nil {
+			t.Fatalf("the templates are pulled with the chart's own images: %s, prepull %v", end, p.prepullValue())
+		}
+	}
+	delete(p.seed.unsynced, "pc-platform-sandbox")
+	if end := p.once(); end != "complete" || !sameJSON(p.prepullValue(), sandboxPrepullRefs()) {
+		t.Fatalf("%s, prepull %v: %s", end, p.prepullValue(), p.stage(stageWorkloadPlatform).Message)
+	}
+}
+
+// The same holds for a sandbox machine that is new on a platform whose Application has the prepull: one that an apply
+// adds or replaces, or that an earlier ProxCloud built in a run that failed.
+func TestSharedSandboxPrepullWaitsForNewMachine(t *testing.T) {
+	for _, no := range []struct {
+		set, key string
+		value    any
+	}{
+		{"node-setup", "numberAvailable", 1.0},
+		{"node-setup", "updatedNumberScheduled", 1.0},
+		{"node-setup", "observedGeneration", 0.0},
+		{"sandbox-telemetry", "numberAvailable", 1.0},
+	} {
+		t.Run(no.set+" "+no.key, func(t *testing.T) {
+			p, _, _, _, own := pullingSandboxWave(t)
+			status := own["DaemonSet/"+no.set]["status"].(map[string]any)
+			was := status[no.key]
+			status[no.key] = no.value
+			if end := p.once(); end != "defer:waiting_workload_platform" || p.prepullValue() != nil {
+				t.Fatalf("the templates are pulled before the machine is ready: %s, prepull %v", end, p.prepullValue())
+			}
+			status[no.key] = was // ready, but ArgoCD has not said so yet
+			if end := p.once(); end != "defer:waiting_workload_platform" || p.prepullValue() != nil {
+				t.Fatalf("%s, prepull %v", end, p.prepullValue())
+			}
+			delete(p.seed.unsynced, "pc-platform-sandbox")
+			if end := p.once(); end != "complete" || !sameJSON(p.prepullValue(), sandboxPrepullRefs()) {
+				t.Fatalf("%s, prepull %v: %s", end, p.prepullValue(), p.stage(stageWorkloadPlatform).Message)
+			}
+		})
+	}
+}
+
 func TestSharedSandboxPrepullRecovery(t *testing.T) {
 	p := blockedSandboxWave(t)
 	ds, pod := pendingPrepull(t, "ErrImagePull")
@@ -157,7 +325,10 @@ func TestSharedSandboxPrepullSelection(t *testing.T) {
 	states[0].(map[string]any)["state"] = map[string]any{"waiting": map[string]any{"reason": "ErrImagePull"}}
 	states[1].(map[string]any)["state"] = map[string]any{"waiting": map[string]any{"reason": "PodInitializing"}}
 	for _, pods := range [][]map[string]any{{one, two, three}, {three, one, two}, {two, three, one}} {
-		got := prepullWait(pods, "ds-uid", refs)
+		got, waiting := prepullWait(pods, "ds-uid", refs)
+		if waiting != 3 {
+			t.Fatalf("%d pods wait", waiting)
+		}
 		if !strings.Contains(got, "template-prepull-yyyyy") || !strings.Contains(got, "sandbox-base init container waiting (ErrImagePull)") || strings.Contains(got, "code-interpreter") {
 			t.Fatalf("wrong pod or image: %s", got)
 		}
@@ -204,7 +375,7 @@ func TestSharedSandboxPrepullIgnoresUnrelatedPods(t *testing.T) {
 			case "unknown container":
 				states[1].(map[string]any)["name"] = "not-p1"
 			}
-			if got := prepullWait([]map[string]any{pod}, "ds-uid", sandboxPrepullRefs()); got != "" {
+			if got, _ := prepullWait([]map[string]any{pod}, "ds-uid", sandboxPrepullRefs()); got != "" {
 				t.Fatalf("misleading hint: %s", got)
 			}
 		})
@@ -336,8 +507,8 @@ func TestSharedSandboxPrepullReads(t *testing.T) {
 			case "cancelled":
 				cancel()
 			}
-			hint := sandboxPrepullHint(ctx, client, app, observed)
-			if (hint != "") != (name == "current" || name == "running") || calls.Load() != want || strings.Contains(hint, "private-marker") {
+			hint, only := sandboxPrepullHint(ctx, client, app, observed)
+			if only || (hint != "") != (name == "current" || name == "running") || calls.Load() != want || strings.Contains(hint, "private-marker") {
 				t.Fatalf("hint %q after %d reads, wanted %d", hint, calls.Load(), want)
 			}
 		})

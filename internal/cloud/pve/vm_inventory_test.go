@@ -1,11 +1,13 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +74,18 @@ func fakeVMInventoryService(t *testing.T, page []ClusterResource, configs map[in
 	}
 	_, c := fakePVE(t, routes)
 	return &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}, page
+}
+
+// wholeClusterRoutes add what a retirement and an address release ask of the whole cluster.
+var wholeClusterRoutes = fakeRoutes{
+	"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{r.URL.Query().Get("path"): map[string]int{"Sys.Audit": 1, "VM.Audit": 1}}})
+	},
+	"GET /api2/json/cluster/status": say(`{"data":[{"type":"cluster","name":"c","quorate":1},{"type":"node","name":"n1","online":1}]}`),
+	"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"data":%q}`, r.URL.Query().Get("vmid"))
+	},
+	"GET /api2/json/access/acl": say(`{"data":[]}`),
 }
 
 func TestVMInventoryRejectsMalformedPermissions(t *testing.T) {
@@ -157,5 +171,186 @@ func TestPassReadsOnceButIPReleaseReadsFresh(t *testing.T) {
 	}
 	if inPass, outside := release(ctx), release(context.Background()); inPass != outside || inPass < 8 {
 		t.Fatalf("IP release proof read VM 102 %d times in a pass, %d outside one", inPass, outside)
+	}
+}
+
+// A backup or a snapshot locks a VM that goes on running, and only reads its config: the sampler proves it by the same
+// identity as an unlocked one. Every other lock refuses, as do the full sync under any lock, a config that carries
+// another lock than the page, and a row that never learned the VM's uuid.
+func TestLockedVMProof(t *testing.T) {
+	const uuid = "00000000-0000-4000-8000-000000000101"
+	row := func(id, status string) map[string]*cloud.CloudResource {
+		return map[string]*cloud.CloudResource{"101": {ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{vmUUIDKey: id, "server": map[string]any{"status": status}}}}
+	}
+	for _, tt := range []struct {
+		lock, cfgLock, status string
+		cached                map[string]*cloud.CloudResource
+		full                  bool
+		want                  string // the row's status; "" = refused
+	}{
+		{lock: "", status: "running", want: "ACTIVE"},
+		{lock: "backup", status: "running", want: "ACTIVE"},
+		{lock: "backup", status: "prelaunch", cached: row(uuid, "SHUTOFF"), want: "SHUTOFF"},
+		{lock: "snapshot", status: "running", want: "ACTIVE"},
+		{lock: "snapshot-delete", status: "stopped", want: "SHUTOFF"},
+		{lock: "", status: "prelaunch"},
+		{lock: "backup", status: "running", cached: row("", "ACTIVE")},
+		{lock: "backup", cfgLock: "restore", status: "running"},
+		{lock: "backup", status: "running", full: true},
+		{lock: "migrate", status: "running"}, {lock: "clone", status: "stopped"}, {lock: "create", status: "stopped"},
+		{lock: "rollback", status: "running"}, {lock: "disk", status: "running"}, {lock: "suspended", status: "stopped"},
+	} {
+		cached := tt.cached
+		if cached == nil {
+			cached = row(uuid, "ACTIVE")
+		}
+		cfg := VMConfig{}
+		if l := cmp.Or(tt.cfgLock, tt.lock); l != "" {
+			cfg["lock"] = l
+		}
+		s, page := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 101, Node: "n1", Pool: "pc-p1", Name: "a", Status: tt.status, Lock: tt.lock, Tags: CreatedTag(7)}}, map[int]VMConfig{101: cfg})
+		p := s.SampledServerProvider("r", "p1", page, cached)
+		if tt.full {
+			p = s.ServerSyncProvider("r", "p1", nil)
+		}
+		list, err := p.List(context.Background())
+		if err == nil {
+			err = p.VerifyInventory(context.Background(), []cloud.CloudResource{*cached["101"]}, list)
+		}
+		got := ""
+		if err == nil {
+			got = list[0].Data["server"].(map[string]any)["status"].(string)
+		}
+		if got != tt.want {
+			t.Errorf("%+v: status %q, err %v", tt, got, err)
+		}
+	}
+}
+
+// One project's proof compares its own pool: a VM of another project that locks or dies between the sample and the
+// proof is no reason to distrust this one, and one of its own is.
+func TestProofComparesItsOwnPool(t *testing.T) {
+	s, page := fakeVMInventoryService(t, []ClusterResource{
+		{Type: "qemu", VMID: 101, Node: "n1", Pool: "pc-p1", Name: "a"},
+		{Type: "qemu", VMID: 102, Node: "n1", Pool: "pc-p2", Name: "b", Status: "running"},
+	}, map[int]VMConfig{})
+	sample := slices.Clone(page)
+	page[1].Lock, page[1].Status = "backup", "stopped"
+	if _, err := s.readVMInventory(context.Background(), "p1", cloud.TypeServer, sample, true); err != nil {
+		t.Fatal(err)
+	}
+	page[0].Name = "renamed"
+	if _, err := s.readVMInventory(context.Background(), "p1", cloud.TypeServer, sample, true); err == nil {
+		t.Fatal("the project's own VM changed since the sample")
+	}
+}
+
+// What a proof takes from another pool is compared and read again: the VM that holds a retired row's number, and for the
+// release of an address every VM of the cluster, on each of the pages read.
+func TestProofComparesItsForeignEvidence(t *testing.T) {
+	old := &cloud.CloudResource{ProjectID: "p1", Type: cloud.TypeServer, ExternalID: "101", Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101"}}
+	const otherVM = `{"data":{"name":"x","smbios1":"uuid=00000000-0000-4000-8000-0000000000ff"}}`
+	own := ClusterResource{Type: "qemu", ID: "qemu/103", VMID: 103, Node: "n1", Pool: "pc-p1", Name: "own", Status: "running", MaxCPU: 1, MaxMem: 1 << 30}
+	foreign := func(id int) ClusterResource {
+		return ClusterResource{Type: "qemu", ID: fmt.Sprintf("qemu/%d", id), VMID: id, Node: "n1", Pool: "pc-p2", Name: "x", Status: "running"}
+	}
+	// site answers pages in turn (the last one from then on), and another VM's config for as many reads as configs.
+	site := func(t *testing.T, id, configs int, pages ...[]ClusterResource) *Service {
+		pageNo, configNo := 0, 0
+		routes := maps.Clone(wholeClusterRoutes)
+		routes["GET /api2/json/cluster/resources"] = func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": pages[min(pageNo, len(pages)-1)]})
+			pageNo++
+		}
+		at := fmt.Sprintf("GET /api2/json/nodes/n1/qemu/%d", id)
+		routes[at+"/config"] = func(w http.ResponseWriter, r *http.Request) {
+			if configNo++; configNo > configs {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(otherVM))
+		}
+		routes[at+"/pending"] = say(`{"data":[]}`)
+		s, _ := fakeVMInventoryService(t, []ClusterResource{own}, map[int]VMConfig{}, routes)
+		return s
+	}
+	const always = 1000
+	for name, tt := range map[string]struct {
+		configs int
+		pages   [][]ClusterResource
+		proved  bool
+	}{
+		"holder stays":            {always, [][]ClusterResource{{own, foreign(101)}}, true},
+		"holder leaves":           {2, [][]ClusterResource{{own, foreign(101)}, {own}}, false},
+		"holder comes":            {always, [][]ClusterResource{{own}, {own, foreign(101)}}, false},
+		"holder unreadable":       {2, [][]ClusterResource{{own, foreign(101)}}, false},
+		"another foreign VM goes": {always, [][]ClusterResource{{own, foreign(101), foreign(102)}, {own, foreign(101)}}, true},
+	} {
+		s := site(t, 101, tt.configs, tt.pages...)
+		ctx := WithPassReads(context.Background())
+		inv, err := s.readVMInventory(ctx, "p1", cloud.TypeServer, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := inv.verify(ctx, cloud.TypeServer, []cloud.CloudResource{*old}, nil); (err == nil) != tt.proved {
+			t.Errorf("%s: retirement: %v", name, err)
+		}
+	}
+	for name, tt := range map[string]struct {
+		pages  [][]ClusterResource
+		unused bool
+	}{
+		"no other VM":                 {[][]ClusterResource{{own}}, true},
+		"one on the second page only": {[][]ClusterResource{{own}, {own, foreign(102)}, {own}}, false},
+	} {
+		s := site(t, 102, always, tt.pages...)
+		if err := s.ProveVMAndAddressUnused(context.Background(), "p1", old, "198.51.100.3"); (err == nil) != tt.unused {
+			t.Errorf("%s: address release: %v", name, err)
+		}
+	}
+}
+
+// Under a backup's lock the sampler proves which disks went with their VM: the full sync, which retires them otherwise,
+// reads no project with a locked VM. A disk of a VM that is there, one whose VM is not known and one that is being moved
+// or belongs to a tenant cluster stay, and nothing goes when the VM's number is held by a guest the token cannot see.
+func TestGoneDisksUnderALock(t *testing.T) {
+	const old = "00000000-0000-4000-8000-0000000000ff"
+	disk := func(name string, vmid int, uuid string, extra map[string]any) cloud.CloudResource {
+		vol := map[string]any{"vmid": vmid, vmUUIDKey: uuid}
+		maps.Copy(vol, extra)
+		return cloud.CloudResource{ProjectID: "p1", Type: cloud.TypeVolume, ExternalID: name, Data: map[string]any{"volume": vol}}
+	}
+	volumes := []cloud.CloudResource{
+		disk("own", 101, "00000000-0000-4000-8000-000000000101", nil),
+		disk("unknown", 101, "", nil),
+		disk("replaced", 101, old, nil),
+		disk("vm-gone", 102, old, nil),
+		disk("moving", 102, old, map[string]any{"volumeMovingSince": "2026-10-10T10:00:00Z"}),
+		disk("csi", 102, old, map[string]any{DataK8sCluster: "k"}),
+	}
+	for _, held := range []bool{false, true} {
+		routes := maps.Clone(wholeClusterRoutes)
+		if held {
+			routes["GET /api2/json/cluster/nextid"] = func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"data":null,"errors":{"vmid":"VM %s already exists"}}`, r.URL.Query().Get("vmid"))
+			}
+		}
+		s, page := fakeVMInventoryService(t, []ClusterResource{{Type: "qemu", VMID: 101, Node: "n1", Pool: "pc-p1", Name: "a", Status: "running", Lock: "backup", Tags: TagManaged}},
+			map[int]VMConfig{101: {"lock": "backup"}}, routes)
+		p := s.SampledServerProvider("r", "p1", page, map[string]*cloud.CloudResource{})
+		if _, err := p.List(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		gone, err := p.GoneDisks(context.Background(), volumes)
+		if held {
+			if err == nil {
+				t.Fatalf("a hidden guest holds the number: %+v", gone)
+			}
+			continue
+		}
+		if err != nil || len(gone) != 2 || gone[0].ExternalID != "replaced" || gone[1].ExternalID != "vm-gone" {
+			t.Fatalf("%v %+v", err, gone)
+		}
 	}
 }

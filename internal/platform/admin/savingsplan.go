@@ -215,7 +215,7 @@ func (h *Handler) savingsPlanAvailable(w http.ResponseWriter, r *http.Request) {
 			out = append(out, billing.SavingsPlanToDto(&plans[i]))
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // isEligibleForBillingProfile checks eligibility: a PUBLIC (or null

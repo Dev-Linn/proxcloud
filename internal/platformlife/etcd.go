@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
@@ -48,6 +49,10 @@ const (
 	etcdGrowthGiB   = (etcdThree-1)*etcdVolumeGiB + etcdSnapshotGiB
 	// etcdMemberMiB is what each of three members requests. A choice: one with an almost empty store takes about 40 MiB.
 	etcdMemberMiB = 256
+	// etcdMemberCPU is what each member requests beside control planes that request CPU: as much as one of those
+	// (kamaji.ControlPlaneCPUChartVersion), so a busy machine shares its time between them as it did when none requested any.
+	etcdMemberCPU = "50m"
+	etcdCPU       = "etcd.cpu" // the plan row of the move that brings it
 
 	etcdCertsSecret = kamajiEtcd + "-certs"             // CA with its key, server and peer certificate (the chart's Job)
 	etcdRootSecret  = kamajiEtcd + "-root-client-certs" // the client certificate of etcd's user root
@@ -119,11 +124,18 @@ func etcdValues(e RenderEtcd) (map[string]any, error) {
 	if e.Existing {
 		v["extraArgs"] = []any{etcdStateFlag} // after the chart's own flag: the last one counts
 	}
+	requests := map[string]any{}
+	if e.CPU {
+		requests["cpu"] = etcdMemberCPU
+	}
 	if e.Members > 1 {
 		// Soft: a platform with one machine in the group holds all three.
 		v["topologySpreadConstraints"] = []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway",
 			"labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": kamajiEtcd, "app.kubernetes.io/instance": kamajiEtcd}}}}
-		v["resources"] = map[string]any{"requests": map[string]any{"memory": fmt.Sprintf("%dMi", etcdMemberMiB)}}
+		requests["memory"] = fmt.Sprintf("%dMi", etcdMemberMiB)
+	}
+	if len(requests) > 0 {
+		v["resources"] = map[string]any{"requests": requests}
 	}
 	return v, nil
 }
@@ -1587,7 +1599,15 @@ func ReadEtcd(ctx context.Context, in *Installation, b *BOM, s RollSite) EtcdRea
 		r.Members = int(n)
 	}
 	containers, _ := dig(sts, "spec", "template", "spec", "containers").([]any)
-	moves := !slices.ContainsFunc(containers, func(o any) bool { v, _ := dig(o, "image").(string); return strings.HasSuffix(v, etcdTag(c)) })
+	cpu := "" // what b's render requests for a member (componentPart)
+	if kamaji.ChartHasControlPlaneCPU(b.TenantCharts.Kubernetes.Version) {
+		cpu = etcdMemberCPU
+	}
+	moves := !slices.ContainsFunc(containers, func(o any) bool {
+		image, _ := dig(o, "image").(string)
+		has, _ := dig(o, "resources", "requests", "cpu").(string)
+		return strings.HasSuffix(image, etcdTag(c)) && has == cpu
+	})
 	block := func(format string, a ...any) { r.Blocking = append(r.Blocking, fmt.Sprintf(format, a...)) }
 	_, why, err := etcdCertificates(ctx, s.Workload, c.Namespace, time.Now())
 	if err != nil {

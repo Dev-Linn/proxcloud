@@ -53,3 +53,30 @@ test("the tax tab says when no tax or not the pinned rule is charged", async ({ 
   await page.getByText("Disable automatic tax calculation").click()
   await expect(page.getByText("This customer is charged no tax.")).toHaveCount(0)
 })
+
+test("a figure of the profile that could not be read is a dash, not zero", async ({ page }) => {
+  await open(page, "/clients/billing-profiles/bp-0002", {
+    "GET /admin/billing-profile/bp-0002": { id: "bp-0002", status: "ACTIVE", currency: "USD", accountCredit: 0, promotionalCredit: 5 },
+  })
+  const stat = (label: string) =>
+    page.locator('[data-slot="card"]').filter({ has: page.getByText(label, { exact: true }) })
+  await expect(stat("Balance")).toHaveText("Balance—Could not be read")
+  await expect(stat("This month usage")).toHaveText("This month usage—Could not be read")
+  await expect(stat("Account credit")).toHaveText("Account credit$0.00")
+  await expect(stat("Promotional credit")).toHaveText("Promotional credit$5.00")
+})
+
+test("a bill that shows 0 left is closed by a payment without an amount", async ({ page }) => {
+  await open(page, "/clients/billing-profiles/bp-0002?tab=bills", {
+    "GET /admin/bill/bp-0002/billing-profile": [{ id: "bill-yen", status: "SENT", currency: "JPY", totalAmount: 100.05, totalInvoiceAmount: 100, unpaidAmount: 0 }],
+    "POST /admin/bill/bill-yen/record-payment": { id: "bill-yen", status: "PAID" },
+  })
+  await page.getByRole("button", { name: "Record payment" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByText(/Leave 0 and record the payment to close the bill/)).toBeVisible()
+  await dialog.getByRole("button", { name: "Record payment" }).click()
+  await expect(page.getByText("Payment recorded — bill is paid")).toBeVisible()
+  const sent = await calls(page, "POST", "/admin/bill/bill-yen/record-payment")
+  expect(sent).toHaveLength(1)
+  expect(sent[0].body).toEqual({ method: "BANK_TRANSFER", reference: "", paidAt: expect.any(String) })
+})

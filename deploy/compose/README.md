@@ -33,8 +33,9 @@ you pass `--version`.
   or, for Kubernetes and databases, a platform the operator console builds on your Proxmox VE
   cluster once you install with `--managed-services` (v0.8.0 or later,
   [Optional features](#optional-features), [managed-services.md](../../docs/managed-services.md)).
-- **No mail.** Customers register without email verification until you add an SMTP integration
-  (operator console, System, Integrations) and a mail server in Keycloak.
+- **No mail server.** Add yours as an SMTP integration (operator console, System, Integrations). The portal's
+  mails and Keycloak's password reset mail go through it. Until then nothing is sent and the customers' sign-in
+  page has no "Forgot password?". Customers register without email verification, with or without a mail server.
 - **No high availability and no off-host backup.** One host, one database. `backup` writes to this
   host: copy the files elsewhere.
 - **No object storage, no monitoring.**
@@ -328,7 +329,7 @@ What the scheduler needs on this one host, and what it adds:
   sync, collect, savings expiry, reminder and transaction scan jobs on demand. The other jobs,
   among them the bills, dunning and project deletion, have no admin endpoint and run only on the
   scheduler's timer here, and `send-test-mail` is not available on this stack.
-- **Mail.** Bills and reminders are sent through the SMTP integration; this stack has none until
+- **Mail.** Bills, reminders and password resets are sent through the SMTP integration; this stack has none until
   you add it ([What is not included](#what-is-not-included)).
 - **Keep the host clock synchronised** (NTP): job times and lock expiry use it.
 

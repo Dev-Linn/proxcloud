@@ -53,7 +53,7 @@ spec:
             - name: PROXCLOUD_CSI_GATEWAY_TLS_KEY
               value: /etc/proxcloud/csi-gateway/tls.key
             - name: PROXCLOUD_CSI_GATEWAY_URL
-              value: {{ .Values.api.csiGateway.url | quote }}
+              value: {{ include "proxcloud.csiGatewayUrl" . | quote }}
             - name: PROXCLOUD_CSI_GATEWAY_CA_FILE
               value: /etc/proxcloud/csi-gateway/ca.crt
             # The managed clusters' load balancer controllers run this API's own image (cmd/lb-controller).
@@ -73,6 +73,11 @@ spec:
                 secretKeyRef:
                   name: {{ include "proxcloud.apiSecretName" . }}
                   key: sso-client-secret
+            {{- if .Values.keycloakx.enabled }}
+            # The bundled Keycloak: the API gives the customer realm the portal's mail server.
+            - name: PROXCLOUD_SSO_KC_MANAGE_MAIL
+              value: "true"
+            {{- end }}
             {{- with .Values.auth.sso.reservedDomains }}
             - name: PROXCLOUD_SSO_RESERVED_DOMAINS
               value: {{ join "," . | quote }}

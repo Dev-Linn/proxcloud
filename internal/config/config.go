@@ -111,6 +111,7 @@ type Config struct {
 		ClientSecret    string
 		ReservedDomains []string // never claimable by an organization
 		AllowInternal   bool     // development only: IdPs on http and on private addresses
+		ManageMail      bool     // the customer realm is in the Keycloak ProxCloud installs: give it the portal's mail server
 	}
 	// DefaultRegion is the region assumed when a provider doc names none
 	// (PROXCLOUD_DEFAULT_REGION / proxcloud.default-region, default "default").
@@ -290,6 +291,7 @@ func Load() (*Config, error) {
 	c.SSO.ClientSecret = os.Getenv("PROXCLOUD_SSO_KC_CLIENT_SECRET")
 	c.SSO.ReservedDomains = strings.Split(os.Getenv("PROXCLOUD_SSO_RESERVED_DOMAINS"), ",")
 	c.SSO.AllowInternal = os.Getenv("PROXCLOUD_SSO_ALLOW_INTERNAL_IDP") == "true"
+	c.SSO.ManageMail = os.Getenv("PROXCLOUD_SSO_KC_MANAGE_MAIL") == "true"
 
 	// Self URLs.
 	c.Self.BaseURL = envOr("PROXCLOUD_SELF_BASE_URL", k.String("proxcloud.self.base-url"))

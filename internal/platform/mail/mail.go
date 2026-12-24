@@ -47,17 +47,21 @@ func (NoopMailer) Send(context.Context, Message) error { return nil }
 // covers the pre-config bootstrap (and deploys that prefer config-as-code). Returns a NoopMailer
 // when unconfigured.
 func FromEnv() Mailer {
-	cfg := Config{
+	cfg := envConfig()
+	if !cfg.Enabled() {
+		return NoopMailer{}
+	}
+	return NewSMTPMailer(cfg)
+}
+
+func envConfig() Config {
+	return Config{
 		Host:     os.Getenv("PROXCLOUD_MAIL_SMTP_HOST"),
 		Port:     envOr("PROXCLOUD_MAIL_SMTP_PORT", "587"),
 		Username: os.Getenv("PROXCLOUD_MAIL_SMTP_USERNAME"),
 		Password: os.Getenv("PROXCLOUD_MAIL_SMTP_PASSWORD"),
 		From:     os.Getenv("PROXCLOUD_MAIL_FROM"),
 	}
-	if !cfg.Enabled() {
-		return NoopMailer{}
-	}
-	return NewSMTPMailer(cfg)
 }
 
 func envOr(key, def string) string {

@@ -238,6 +238,9 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
 	tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+	if herr != nil && ap != nil { // the provider's setting names this image, not the tenant
+		herr = lbImageErr(ctx, ps, es)
+	}
 	if herr != nil {
 		return nil, nil, nil, herr
 	}
@@ -310,6 +313,11 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		inv, ierr := ps.GPUInventoryFor(ctx, alias, mappings)
 		if ierr != nil {
 			return nil, nil, nil, upstreamErr(computeBackend, ierr)
+		}
+		if len(inv.All) == 0 { // not "no capacity": waiting or another size does not help
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
+				"GPU model %q is not set up correctly on this site, so no server can use it. Ask your operator to check it, or choose a flavor without this GPU.", fl.GPUModel)).
+				WithCause(errors.New(pve.PCIMappingsHidden(mappings)))
 		}
 		gpuInv, gpuFree = inv, inv.FreeCountByNode()
 	}

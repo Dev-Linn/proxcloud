@@ -308,8 +308,9 @@ Traefik's own ([Certificates](#certificates-on-a-network-that-answers-dns-itself
 The customer console (`https://app.cloud.example.org`):
 
 1. **Sign up** (self-registration), an organization and a project, then the billing details (fictional on our site).
-   Sign-up to the project dashboard took 47 s. The operator activates the billing profile (operator console, the
-   billing profile, **Activate**), or turns on auto-activation; the project is then enabled.
+   Sign-up to the project dashboard took 47 s. With the default settings the billing details activate the billing
+   profile. With an activation constraint set, the operator activates it (operator console, the billing profile,
+   **Activate**). The project is then enabled.
 2. **Network and server.** Create a network (6.6 s on our site, one SDN apply on the node; the dialog stayed open
    although the network was made: Cancel and Refresh show it). Then a server from the Ubuntu 26.04 template, 1 vCPU,
    1 GiB, 10 GiB: the request took 15.2 s and the server was Active at once; its serial console shows the login

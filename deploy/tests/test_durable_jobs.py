@@ -133,6 +133,56 @@ class ChartTests(unittest.TestCase):
                 self.assertEqual(env["PROXCLOUD_UPDATE_CHECK"]["value"], want)
                 self.assertEqual(env["PROXCLOUD_INSTALL_METHOD"]["value"], "helm")
 
+    def test_csi_gateway_is_off_and_takes_its_url_from_the_address(self):
+        gateway = lambda docs: [d["kind"] for d in docs if "csi-gateway" in d["metadata"]["name"]]
+        docs = render()
+        self.assertEqual(gateway(docs), [])
+        self.assertNotIn("PROXCLOUD_CSI_GATEWAY_ADDR", api_env(docs))
+        # An address or sources alone open nothing: a site that has them and not `enabled` is not exposed by an upgrade.
+        self.assertEqual(gateway(render({"api": {"csiGateway": {"url": "https://192.0.2.50:8443", "allowedCIDRs": ["192.0.2.16/28"],
+                                                                "service": {"loadBalancerIP": "192.0.2.50"}}}})), [])
+        for values, url, sources in (
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "allowedCIDRs": ["192.0.2.16/28"]}, "https://192.0.2.50:8443", ["192.0.2.16/28"]),
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "port": 9443}, "https://192.0.2.50:9443", None),
+                ({"service": {"loadBalancerIP": "192.0.2.50"}, "url": "https://gw.example.test:8443"}, "https://gw.example.test:8443", None)):
+            with self.subTest(values=values):
+                docs = render({"api": {"csiGateway": {"enabled": True, **values}}})
+                self.assertEqual(api_env(docs)["PROXCLOUD_CSI_GATEWAY_URL"]["value"], url)
+                leaf = next(d for d in docs if d["kind"] == "Certificate" and d["metadata"]["name"].endswith("-csi-gateway"))["spec"]
+                host = url.split("/")[2].split(":")[0]
+                self.assertEqual(leaf.get("ipAddresses") or leaf.get("dnsNames"), [host])
+                policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-csi-gateway"))
+                rules = [r for r in policy["spec"]["ingress"] if "from" in r]
+                self.assertEqual([s["ipBlock"]["cidr"] for r in rules for s in r["from"]] or None, sources)
+                port = values.get("port", 8443)  # without sources nobody is let in
+                self.assertFalse(any(p["port"] == port for r in policy["spec"]["ingress"] if "from" not in r for p in r["ports"]))
+        for service in ({}, {"type": "NodePort", "loadBalancerIP": "192.0.2.50"}):
+            render({"api": {"csiGateway": {"enabled": True, "service": service}}}, error="set api.csiGateway.service.loadBalancerIP")
+
+    def test_notes_ask_for_what_the_csi_gateway_needs(self):
+        def notes(**gateway):
+            # `helm template` leaves NOTES.txt out and `helm install --dry-run` asks a cluster: render it as an object.
+            with tempfile.TemporaryDirectory(prefix="pc-notes-chart-") as directory:
+                chart = Path(shutil.copytree(CHART, Path(directory) / "proxcloud"))
+                text = (chart / "templates/NOTES.txt").read_text()
+                (chart / "templates/notes.yaml").write_text(
+                    '{{- define "notes" -}}' + text + '{{- end -}}\nkind: Notes\ntext: {{ include "notes" . | toJson }}\n')
+                path = Path(directory) / "values.yaml"
+                path.write_text(yaml.safe_dump({"api": {"encryptionKey": "validation-only", "csiGateway": gateway},
+                                                "postgresql": {"auth": {"password": "validation-only"}}}))
+                result = run(["helm", "template", "regression", str(chart), "-n", "pc-test", "-s", "templates/notes.yaml", "-f", str(path)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return yaml.safe_load(result.stdout)["text"]
+        off = notes()
+        for value in ("enabled: true", "loadBalancerIP:", "allowedCIDRs:", "cert-manager"):
+            self.assertIn(value, off)
+        on = {"enabled": True, "service": {"loadBalancerIP": "192.0.2.50"}}
+        self.assertIn("allowedCIDRs is empty", notes(**on))
+        text = notes(**on, allowedCIDRs=["192.0.2.16/28"])
+        self.assertIn("https://192.0.2.50:8443", text)
+        self.assertNotIn("allowedCIDRs is empty", text)
+        self.assertNotIn("no block volumes yet", text)
+
     def test_legacy_retained_cr_annotations_and_exact_spec(self):
         spec = {"replicas": 3, "image": "rabbitmq:3-management", "persistence": {"storage": "20Gi"},
                 "rabbitmq": {"additionalConfig": "cluster_partition_handling = pause_minority"}}

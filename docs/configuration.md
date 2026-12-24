@@ -180,6 +180,7 @@ machine only. The root `docker-compose.yml` sets it; nothing else does.
 |---------|-----|------|---------|---------|
 | Keycloak client | `PROXCLOUD_SSO_KC_CLIENT_ID` | — | `proxcloud-idp-admin` | Service-account client the API uses to manage organizations' identity providers. |
 | Client secret | `PROXCLOUD_SSO_KC_CLIENT_SECRET` | `auth.sso.clientSecret` (or `sso-client-secret` in `api.existingSecret`) | — | Its secret. The chart sets the SSO env only with `auth.sso.enabled`. |
+| Realm mail | `PROXCLOUD_SSO_KC_MANAGE_MAIL` | set with `keycloakx.enabled` and `auth.sso.enabled` | `false` | `true` for the Keycloak ProxCloud installs: the API sets the portal's mail server and "Forgot password" in the customer realm ([auth.md](auth.md#per-organization-sso-guard)). Needs `manage-realm`. |
 | Reserved domains | `PROXCLOUD_SSO_RESERVED_DOMAINS` | `auth.sso.reservedDomains` | — | Email domains no organization may claim (comma list); the self URL domains are always reserved. |
 | Internal IdPs | `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` | `auth.sso.allowInternalIdp` | `false` | Development only: allows a customer IdP on http or a private address. |
 
@@ -201,7 +202,7 @@ read from env:
 | CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). When both files exist and the certificate does not cover the host of the URL (the address changed), the same key signs a new one for the earlier hosts and this one, and the file becomes that certificate followed by the first, which the clusters go on trusting (from v0.17.0; before, the old one stayed). A pair the API did not make is left as it is, with a warning in the log. A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
 
 In Helm the gateway rows come from `api.csiGateway.*`: `enabled` sets the address from
-`port` (default `8443`), `url` the URL, and the certificate, key and CA are a cert-manager
+`port` (default `8443`), `url` the URL (empty: made from `service.loadBalancerIP` and `port`), and the certificate, key and CA are a cert-manager
 certificate the chart mounts; `service.*` and `allowedCIDRs` expose the port to the
 services cluster's nodes only.
 
@@ -315,6 +316,9 @@ console (Admin → Integrations, stored in the database) wins; otherwise the
 `PROXCLOUD_MAIL_*` **environment variables** below (`internal/platform/mail/mail.go`)
 are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
 unset) the service uses a no-op mailer and email side-effects silently do nothing.
+In the Keycloak ProxCloud installs, the customer realm gets the same mail server
+(password reset mails); with the chart this needs `keycloakx.enabled` and
+`auth.sso.enabled`.
 
 | Concern | env | Default | Meaning |
 |---------|-----|---------|---------|

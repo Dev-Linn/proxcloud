@@ -45,6 +45,13 @@ services:
       default:
         ipv4_address: 172.29.199.53
 
+  fake-smtp:
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    command: ["python3", "-I", "/drill/fake_smtp.py"]
+    volumes:
+      - ${DRILL_SRC}/fake_smtp.py:/drill/fake_smtp.py:ro
+      - ${DRILL_DIR}/mail:/drill/mail
+
   keycloak:
     environment:
       KC_HOSTNAME: http://localhost:18082

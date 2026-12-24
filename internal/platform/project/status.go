@@ -30,12 +30,15 @@ var allowedFrom = map[StatusAction][]string{
 	ActionChangeBilling: {StatusEnabled, StatusDisabled},
 }
 
-// CheckTransition refuses an action the current status does not allow, with a 400 saying why.
+// CheckTransition refuses an action the current status does not allow, with a 400 saying why. A change of who pays is a write
+// like a rename, not a status change: a project on its way out refuses it with the 409 of ErrProjectDeleting.
 func CheckTransition(a StatusAction, current string) error {
 	if slices.Contains(allowedFrom[a], current) {
 		return nil
 	}
 	switch {
+	case a == ActionChangeBilling && (&Project{Status: current}).Deleting():
+		return ErrProjectDeleting
 	case a == ActionSchedule && current == StatusScheduledForDeletion:
 		return httpx.BadRequest("Project is already scheduled for deletion")
 	case a == ActionCancel && (current == StatusEnabled || current == StatusDisabled):

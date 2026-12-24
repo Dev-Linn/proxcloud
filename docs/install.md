@@ -14,10 +14,10 @@ The stages are designed for convergent re-runs, but `make install` is **not** a 
 
 **Back up `inventory/mysite/generated/`.** It holds the encryption key, database passwords and Proxmox token secrets. The encryption key cannot be recovered, and without it the stored provider secrets are lost. The directory is gitignored.
 
-The BOM pins the broker-free chart/API at the stable release **v0.16.1** (after the
+The BOM pins the broker-free chart/API at the stable release **v0.17.0** (after the
 first stable `v0.4.0`); its tag publishes the images and app chart. Use
 `images.build: true` (default) from a checkout containing the new core, or set
-`images.build: false` once you have verified the `v0.16.1` chart and images are
+`images.build: false` once you have verified the `v0.17.0` chart and images are
 pullable from your site.
 `images.build: false` with an older Rabbit-dependent release is refused before
 stage 40 writes secrets; the pin itself is not proof that images/packages exist.
@@ -104,7 +104,10 @@ changed and the pre-flight check to make first. **No drill covers this path.**
 - **Kamaji** (`kamaji_image`) moves at the next `make install`, with more CPU and memory for the controller and no reports to
   the vendor ([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)).
 - **A new services cluster gets an etcd of three members** (`kamaji_etcd_chart`, `kamaji_etcd_image_tag`): 8 GiB of
-  storage and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
+  storage, 50 thousandths of a core and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
+- **An etcd of three members that is there keeps the CPU request it has**, also none, and stage 50 says so when it has none. A
+  new request replaces all three members, and nothing in the installer checks one before the next goes. Give it one
+  [by hand](#a-cpu-request-for-an-etcd-that-runs) before a cluster takes cluster chart 0.2.2.
 - **An etcd with one member stays as it is**, at the chart and the image it has, and stage 50 says so. Its
   restart would stop the API of every tenant cluster, some for minutes, and the installer does not grow it. Tenant
   clusters with three control planes go on as before. What such a site misses:
@@ -127,6 +130,35 @@ so neither the portal's own database nor a tenant's restarts
 each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a restart), so that a later restart takes about half a
 minute and not over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
 `WARNING`. **No drill covers this path.**
+
+### A CPU request for an etcd that runs
+
+From cluster chart 0.2.2 the control planes of tenant clusters request CPU
+([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). An etcd beside them that requests none is served last on a busy machine, and
+every API server waits for it. The installer's own sandbox cluster takes the chart of the checkout at the next `make install`, so do
+this **before** that one. A later `make install` keeps the request. On the first management host, for three members:
+
+```bash
+export KUBECONFIG=/root/services.kubeconfig
+healthy() {   # every member answers and sees a majority
+  for member in 0 1 2; do
+    kubectl get --raw "/api/v1/namespaces/kamaji-system/pods/kamaji-etcd-$member:2381/proxy/health" | grep -q '"health":"true"' || return 1
+  done
+}
+hold() { kubectl -n kamaji-system patch statefulset kamaji-etcd -p '{"spec":{"updateStrategy":{"type":"RollingUpdate","rollingUpdate":{"partition":'"$1"'}}}}'; }
+
+hold 3 &&     # no member is replaced yet
+kubectl -n kamaji-system set resources statefulset kamaji-etcd -c etcd --requests=cpu=50m &&
+for n in 2 1 0; do
+  until healthy; do sleep 5; done
+  hold "$n" && kubectl -n kamaji-system rollout status statefulset kamaji-etcd --timeout=10m || break
+done
+until healthy; do sleep 5; done
+```
+
+When it waits for longer than some minutes, a member does not come back: stop it, and repair that member before you go on. For an etcd with
+one member the line with `set resources` is enough. It restarts the member, and the API of every tenant cluster is away for that,
+of some for minutes. **No drill covers these commands.**
 
 ## Options
 
@@ -403,7 +435,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
 The registry sync invokes `sandbox-proxy registry-users`, so its image must contain that subcommand; an
 older incompatible image stops with "unknown subcommand". The Docker workflow now builds five images, including
 `proxcloud-sandbox-proxy` and `proxcloud-sandbox-runtime`, and development tags are public. **Stage 35 still builds
-only API/web/admin**, and the BOM selects the stable release `v0.16.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
+only API/web/admin**, and the BOM selects the stable release `v0.17.0`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
 explicitly pin `sandbox.proxy.image` and `sandbox.runtime_image` to compatible, pullable development tags or digests;
 do not assume `<images.registry>/…:<release>` exists. A complete split/sandbox installation from coordinated public
 release artifacts has not been accepted yet.

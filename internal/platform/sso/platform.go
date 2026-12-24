@@ -257,7 +257,7 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 	for _, rep := range reps {
 		alias, kind := str(rep["alias"]), kindOf(rep)
 		if !forEverybody(rep) {
-			if f := str(rep["firstBrokerLoginFlowAlias"]); f == "" || f == stockFirstLogin {
+			if onStockFlow(rep) {
 				stockOrg = true
 			}
 			continue
@@ -310,6 +310,9 @@ func (s *Service) PlatformList(ctx context.Context) (*PlatformView, error) {
 	}
 	if realm["registrationAllowed"] == true && !mail && anyOn {
 		v.Warnings = append(v.Warnings, "Password registration is on and the realm has no mail server: an account registered with a password can never prove its address.")
+	}
+	if w := s.mailWarning(ctx, realm); w != "" {
+		v.Warnings = append(v.Warnings, w)
 	}
 	if mail && stockOrg {
 		v.Warnings = append(v.Warnings, "The realm has a mail server while organization providers use Keycloak's stock first-login flow, which then links an existing account by a mail link.")

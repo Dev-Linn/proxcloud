@@ -10,8 +10,9 @@ type Effect struct {
 	What       string `json:"what"`
 }
 
-// effects says what customers notice of a move with these rows. The clusters and the databases are always named; object
-// storage and sandboxes when the move touches what this installation runs of them. None for a move that replaces machines.
+// effects says what customers notice of a move with these rows. The clusters, the databases, load balancers and servers are
+// always named; object storage and sandboxes when the move touches what this installation runs of them. None for a move
+// that replaces machines.
 // Its sentences are for the moves the releases make now: TestEffectsKnowEveryMove fails when a release moves another
 // component, so that somebody reads them again.
 func (in *Installation) effects(changes []PlanChange) []Effect {
@@ -26,7 +27,7 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	clusters := Effect{Service: "Kubernetes clusters", What: "No interruption expected: no API server is replaced. Nodes and workloads are not touched."}
 	oneMember := false // etcd restarts and nothing takes over
 	switch etcd := moves("kamaji-etcd") || moves("etcd.members"); {
-	case etcd && in.Spec.etcdMembers() == 1:
+	case (etcd || moves(etcdCPU)) && in.Spec.etcdMembers() == 1:
 		oneMember = true
 		clusters.Interrupts = true
 		clusters.What = "The API of every cluster stops for about 10 to 16 seconds while etcd restarts, and that of some for minutes: this platform keeps one member of etcd. " +
@@ -46,14 +47,14 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		databases.Interrupts = true
 		databases.What = "Every PostgreSQL and FerretDB database with backups restarts. With one instance it is away until its pod is back; with several it takes no writes for some seconds."
 	}
-	out := []Effect{clusters, databases}
+	out := []Effect{clusters, databases, {Service: "Load balancers and servers", What: "Not touched, those of customer clusters included."}}
 	if slices.ContainsFunc(changes, func(c PlanChange) bool { return c.Name == "announcers" }) { // the settings change machines in the same run
 		out = append(out, Effect{Service: "Addresses of clusters and databases", Interrupts: true, What: "A platform machine that joins during this run, because the settings change or a group autoscales, can answer for " +
 			"these addresses: all of them can then fail for some seconds, and an open connection can be cut, with several replicas too."})
 	}
 	if moves(servicesGateway) {
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: "The stores keep running. The two pods of the gateway are replaced one after the other: an upload or a " +
-			"download that is still open 30 seconds later is cut and must be repeated, and a new connection can be refused for a moment."})
+			"download that is still open 30 seconds later is cut and must be repeated, and new requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites."})
 	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}

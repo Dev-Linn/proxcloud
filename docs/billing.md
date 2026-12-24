@@ -180,7 +180,8 @@ keeps them. A bill issued before they were stored gets the automatic selection a
 Rates that cannot be read are an error: nothing is issued or charged.
 
 The **base (product) currency** is `billingConfiguration.baseCurrency`
-(`Repo.BaseCurrency`). A profile's own `currency` is its invoice currency. Bills
+(`Repo.BaseCurrency`). On a site with several billing configurations it is the first one's by id, while every other
+setting is the default configuration's (section 15). A profile's own `currency` is its invoice currency. Bills
 are accrued in base currency and converted to the profile currency for display
 and collection (`pricing.Exchanger`). Live FX is an optional integration; when no
 rate client is wired, same-currency conversions short-circuit to rate `1` and a
@@ -433,7 +434,7 @@ and at no other time. In particular none of these is billed, then or later:
   billed: they hold storage and addresses whatever the VM does. A **stopped** server is billed in
   full, like a running one: it holds its node's resources). `BUILD` is the one state billed back,
   from the server's creation, once it is up;
-- the time a provider's metering was stale (see *Metering staleness*).
+- the time a provider's metering, or one project's on it, was stale (see *Metering staleness*).
 
 A watermark moves only when a pass moves it, so "not billed later" needs a pass to move it while
 nothing accrues. That is what the charge does (`billingjob/stopped.go`):
@@ -633,7 +634,7 @@ at the time-unit limit and the item's cap for that time unit.
 `forecastApproximate` is true, with `forecastApproximateReasons`, when part of it is held at its
 current cost instead of projected: `unrated` (the rules fail on a resource; its types are in
 `forecastUnratedTypes`), `usage` (a usage total such as traffic, an `OVERWRITE_TOTAL` rule, stays at
-its month-to-date value), `stale` (a provider's metering is stale; its resources are not billed
+its month-to-date value), `stale` (the metering of a provider, or of a project on it, is stale; its resources are not billed
 meanwhile and stay at their current cost), `unavailable` (no projection could be made: the
 forecast is the current cost), `external_billing` (`PROXCLOUD_BILLING_PROVIDER=external`: the
 projection uses this repository's price plans, which the external service may not follow). The
@@ -652,13 +653,63 @@ Only the resolution is cached: bills are read fresh and the projection uses the 
 
 ### Metering staleness
 
-The state sampler stamps `meterState.lastOkAt` per Proxmox provider. While the cluster does
-not answer the cache keeps its last-known state and billing goes on from it. Past 30 minutes
+The state sampler stamps `meterState.lastOkAt` per Proxmox provider: the last pass in which the
+cluster answered and at least one project's VMs were proved (or no project is attached). While there
+is none the cache keeps its last-known state and billing goes on from it. Past 30 minutes
 (`cloud.MeterStaleAfter`) every resource of that provider is rated `NotEligibleForBilling` +
 `SkipInterval`: nothing accrues and the watermark moves, so the blind interval is written off
 instead of being back-billed on recovery. The same moment raises the alert: an `ERROR` log
 line with `alert=pve_metering_stale` and a `METERING_STALE` audit event, once per outage,
-closed by `METERING_RECOVERED`.
+closed by `METERING_RECOVERED`. When the 30 minutes pass between the last failed sample and a good one,
+the good one writes both: a charge in between has written its unit off. So does the first sample after the
+API, or its scheduler, was down for longer than that. If the hourly charge runs before that first sample, it writes
+off every hour since the item's watermark, also one that closed within the 30 minutes.
+
+A provider that is `DISABLED` is not sampled. Its resources stay as last known and go on being billed, so the
+sampler keeps its heartbeat going: that time is not written off, raises no alert, and no project waits in it.
+
+**One project that cannot be proved waits alone.** The cluster answers, but one of the project's VMs
+is locked, sits on an offline node or cannot be read ([vm-inventory-safety.md](vm-inventory-safety.md)).
+The other projects of the provider are metered and billed as always. The waiting project is kept in
+`meterState.unproved` with the last pass that proved it (`lastOkAt`) and the cause, and the rule above
+holds for it by itself:
+
+- **For 30 minutes after `lastOkAt`** its rows stay as last known and are billed. When it is proved again
+  within that time nothing is lost.
+- **After that** every resource of the project on that provider is written off: a minute or hour pass that
+  finds the project stale charges nothing for the unit it closes and moves the watermark over it. That time is
+  never billed later, and never twice. An hourly rule loses each whole hour whose closing pass (at the
+  full hour) finds the project stale; an hour in which it was only stale in between is billed in full. A pass
+  goes by the state at its own full hour or minute, also when it runs late and the project is proved by then.
+  Traffic is rated on the month's total, not on time, so it is counted at the first charge after.
+- **The first pass that proves it** updates its rows, and the next charge counts from the watermark.
+
+**Stale time that no pass moved the watermark over** is not billed later either. No charge runs while the API is down,
+a failed charge can be repeated after a newer one, and a snapshot or a server's protection found only afterwards says
+itself since when it exists. The sampler keeps each stale time that is over, of a project or of the whole provider, for
+two months in `meterState.unobserved` (stale from, proved again at), and the charge hands it to the engine as
+`unobserved` on the billing resource: every charge leaves out each minute or hour after the watermark that ended in such
+a time, and counts those before and after it. A separate rating service (`PROXCLOUD_BILLING_PROVIDER=external`) that
+does not know the field bills that time.
+
+**The disks of a server that is gone** stop being billed with it. The sampler retires a VOLUME row when it has proved
+that the disk's VM is gone, or that another VM has its number; the full sync does it too, but reads no project that has
+a locked VM. A disk that was removed from a server that is still there waits for the full sync, so for the lock to go.
+
+What was written off can be read back: `METERING_STALE` and `METERING_RECOVERED` are audited once each for the
+project, on the provider, with `projectId`, `project` and `lastOkAt` in the metadata; the `ERROR` line with
+`alert=pve_metering_stale` names the project; and the provider's page in the operator console, from
+`meteringWaits` of `GET /api/v1/admin/service/{id}`, lists every project that waits, since when and why. When a
+pass proves no project at all the provider itself is taken as not answering, with its one alert, which also covers
+every project that the last good sample still proved. A project that waited already at that sample goes stale before
+the provider does and is announced by itself, also when it is proved again, or was disabled, in the meantime.
+
+A VM that only a backup or a snapshot has locked (`backup`, `snapshot`, `snapshot-delete`) does not make its
+project wait: it runs on, the sampler proves it by the same identity, and it is billed.
+
+**A project that stops** (disabled, suspended, scheduled for deletion) is not sampled any more, so nothing proves it
+later. Its last unit is judged at the moment it stopped, whenever the pass that closes it runs: billed when the
+project had been proved within 30 minutes before the stop, else written off, also when the provider answers again by then.
 
 A sandbox provider's heartbeat is the function sync's (`functionDeploySync` stamps `lastOkAt` after
 each good list of the provider's function Deployments). Past the same 30 minutes its `function`
@@ -878,8 +929,16 @@ and flips the bill `PAID` when nothing is left unpaid.
 When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
 to a cent more or less than the invoice total.
 
-An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
-the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).
+An operator's recorded payment (`RecordManualPayment`) settles the bill at the unpaid amount
+that the bill page shows and the bill mail asks for (`unpaidGross`), the one a card is charged.
+In a currency without cents that is a whole amount: a JPY bill of net 100.05 with 9% tax asks
+for 109, and recording 109, or no amount, closes it. A received amount is taken at the currency's
+own decimals (109.05 JPY is recorded as 109). A rest of less than half a unit shows as 0: a
+payment without an amount closes the bill, is recorded as 0 received and gives no credit. A
+payment above that amount pays the bill and the rest becomes spendable account credit, net of tax
+(`metadata.overpaymentCredited` on the transaction). The rest is counted from what the bill owes before it is
+rounded to whole units: 1000 JPY for a bill of net 1.49 without tax, which shows 1, gives 998.51. A third decimal
+received above the shown amount (KWD) is not credited.
 
 Client pay-by-credit is `billing.PayService.PayBillWithCredits`: the bill must be
 `SENT`, the credit balance must cover the **full** unpaid amount (no partial), then
@@ -1311,6 +1370,20 @@ redeems a code into a **promotional credit**:
    amount; expiry from `creditValidityDuration`, ISO-8601 duration parsed, else a
    far-future sentinel), and record the redemption.
 
+### What activates a profile
+
+`billingConfiguration.autoActivationFlow` holds the constraints (`billing/activation.go`), each `REQUIRED`,
+`ALTERNATIVE` or `DISABLED`. With none set, the first save of the billing details activates a `NEW` profile. An operator
+and the Admin API activate whatever the constraints say.
+
+| Constraint | Met when |
+|---|---|
+| `paymentMethod` | a card is saved that expires after this month, or a deposit is made. `paymentMethodCard` and `paymentMethodDeposit` say which by the same rule; they have no effect while `paymentMethod` is `DISABLED`. A deposit counts from `minimumDepositAmount` on (base currency, without tax): the credits made from payments, summed, refunded ones left out. Never met while `autoActivationEnabled` is off |
+| `billingProfileValidation` | an operator approved a `billingProfileValidation` of the profile. A save of the details that leaves the profile `NEW` queues one, unless one is `PENDING` or `APPROVED` (`Repo.requestValidation`) |
+
+They are checked at the first save of the billing details, when a card is saved or a deposit settles
+(`Repo.ActivateOnPayment`), and when a validation is approved. A change of the constraints activates nobody by itself.
+
 ### Sign-up & provisioning promotional credits
 
 On activation (`billing/activationservice.go`). The `NEW → ACTIVE` write is conditional, so of
@@ -1542,7 +1615,8 @@ consume. Permissions are noted per area.
 
 - **Price plan** (`priceplan.go`, perms `admin:price_plan:*`) — CRUD + clone for
   plans and rules; `GET .../resource-types` serves the billing-resource catalog;
-  rule validation rejects tiers where `to < from`; delete guards against a plan in
+  rule validation rejects tiers where `to < from`, and a time unit or a resource type the charge does not know. A
+  clone refuses such a stored rule with `400` too, before it writes anything; delete guards against a plan in
   use by external services or projects (cascade-deletes its rules).
 - **Price adjustment rule** (`priceadjustmentrule.go`) — CRUD; `pricePlanId` is
   immutable on update; `.../usage` sums `OPEN`-bill adjustment amounts for the
@@ -1564,7 +1638,10 @@ consume. Permissions are noted per area.
   configurable integration). A create refuses an amount of zero or below with
   `400 Invalid amount`, as the Admin API's `POST /account_credits` does; an
   update refuses an `amount` below zero with the same answer and accepts `0`,
-  what is left of a used-up credit.
+  what is left of a used-up credit. A credit has at most 2 decimals: the create, the
+  update, the Admin API's create and the edit of a deposit record refuse more with
+  `400 Invalid amount: a credit can have at most 2 decimals.`, and a credit made from a
+  payment has 2 as well. Credits stored with more before this rule stay as they are.
 - **Promotional credit** (`promotionalcredit.go`) and **promotion code**
   (`promotioncode.go`, perm `admin:promotional_credit:manage`) — manual
   create/update/delete; code push to organizations.
@@ -1618,6 +1695,10 @@ runs each tick.
 - **`PROXCLOUD_JOBS_RABBIT_FANOUT`** (`proxcloud.jobs.rabbit-fanout`, default false)
   is retired; true fails startup with migration guidance. It must not be used to
   enable or switch native/external dispatch.
+- **`billingConfiguration`** — a site normally has one. With several, the jobs and the API read the default one
+  (`defaultConfiguration: true`, the one the operator console edits; the first by id when none is the default):
+  `Repo.currentConfig`. The base currency is the exception: it stays the first configuration's, because stored prices,
+  credits and bills are in it and nothing converts them.
 - **`billingConfiguration.baseCurrency`** — the product/base currency all bills
   accrue in.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the

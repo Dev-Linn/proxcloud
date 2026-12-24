@@ -15,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { apiFetch } from "@/lib/api"
 import { fmtMoney, fmtMoneyTight } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
-import type { CreditCard, Gateway } from "@/lib/types"
+import type { BillingSummary, CreditCard, Gateway } from "@/lib/types"
 import {
   BankTransferPanel, PendingBankTransfers, transferFromDeposit, type DepositResponse,
 } from "./BankTransferPanel"
@@ -32,10 +32,13 @@ export default function FundsPage() {
   const { data: summary, isLoading } = useBillingSummary(pid)
   const bp = summary?.id
   const currency = summary?.currency ?? "USD"
-  // A NEW profile has no billing details yet — filling them activates it. An operator can also
-  // activate a profile with none: deposits then work, and the address is only asked for.
-  const needsDetails = summary?.status === "NEW"
-  const missingDetails = !needsDetails && summary?.hasBillingDetails === false
+  // A NEW profile needs its billing details first. Filling them activates it, unless the operator also asks for a
+  // deposit, a card or a check of the details: it then stays NEW, takes a deposit, and the details can be corrected.
+  // An operator can also activate a profile with none: deposits then work, and the address is only asked for.
+  const isNew = summary?.status === "NEW"
+  const needsDetails = isNew && !summary?.hasBillingDetails
+  const waiting = isNew && !needsDetails
+  const missingDetails = !isNew && summary?.hasBillingDetails === false
 
   return (
     // Balance, account credit and promotional credit are in the summary strip above the tabs.
@@ -56,10 +59,11 @@ export default function FundsPage() {
             />
           )}
           <PromoCard pid={pid} bp={bp} />
-          {missingDetails ? (
+          {missingDetails || waiting ? (
             <BillingDetailsCard
               bp={bp}
-              activated
+              stage={waiting ? "waiting" : "active"}
+              saved={waiting ? summary : undefined}
               onSaved={() => void qc.invalidateQueries({ queryKey: ["billing-summary", pid] })}
             />
           ) : null}
@@ -340,20 +344,35 @@ function PromoCard({ pid, bp }: { pid: string; bp: string }) {
   )
 }
 
-// First-time billing details (PUT /billing-profile/{bp}) — saving valid details activates a NEW profile.
-function BillingDetailsCard({ bp, activated = false, onSaved }: { bp: string; activated?: boolean; onSaved: () => void }) {
+const DETAILS_HINT = {
+  first: "Fill in your billing address to activate this billing profile and unlock deposits.",
+  waiting:
+    "Your billing details are saved, but your billing profile is not active yet. Your operator may ask for a deposit or a saved card, or check your details first. To correct your details, change them here and save again.",
+  active: "Your billing profile is active. Add a billing address for your invoices.",
+}
+
+// Billing details (PUT /billing-profile/{bp}) — saving valid details activates a NEW profile, unless the operator set
+// further activation constraints; the answer says which.
+function BillingDetailsCard({ bp, stage = "first", saved, onSaved }: {
+  bp: string; stage?: keyof typeof DETAILS_HINT; saved?: BillingSummary; onSaved: () => void
+}) {
   const [form, setForm] = useState({
-    firstName: "", lastName: "", phone: "", address: "", city: "", zipCode: "", country: "",
+    firstName: saved?.firstName ?? "", lastName: saved?.lastName ?? "", phone: saved?.phone ?? "", address: saved?.address ?? "",
+    city: saved?.city ?? "", zipCode: saved?.zipCode ?? "", country: saved?.country ?? "",
   })
+  // A save replaces all the details: what the form does not show goes back as it is.
+  const unshown = { company: saved?.company ?? false, companyName: saved?.companyName, vatCode: saved?.vatCode, county: saved?.county }
   const { data: countries } = useQuery({
     queryKey: ["countries"],
     queryFn: () => apiFetch<Country[]>("/billing-profile/countries"),
   })
   const save = useMutation({
     mutationFn: () =>
-      apiFetch(`/billing-profile/${bp}`, { method: "PUT", body: { ...form, company: false } }),
-    onSuccess: () => {
-      toast.success(activated ? "Billing details saved" : "Billing details saved — profile activated")
+      apiFetch<{ status?: string }>(`/billing-profile/${bp}`, { method: "PUT", body: { ...unshown, ...form } }),
+    onSuccess: (saved) => {
+      toast.success(
+        stage !== "active" && saved?.status === "ACTIVE" ? "Billing details saved — profile activated" : "Billing details saved",
+      )
       onSaved()
     },
     onError: (e: Error) => toast.error(e.message),
@@ -367,9 +386,7 @@ function BillingDetailsCard({ bp, activated = false, onSaved }: { bp: string; ac
       <CardHeader className="border-b [.border-b]:pb-4">
         <CardTitle className="text-base">Billing details</CardTitle>
         <CardDescription>
-          {activated
-            ? "Your billing profile is active. Add a billing address for your invoices."
-            : "Fill in your billing address to activate this billing profile and unlock deposits."}
+          {DETAILS_HINT[stage]}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

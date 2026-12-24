@@ -2,7 +2,8 @@
 # GitHub asks these maintainers for a review when a pull request touches one of them, with two limits: a draft
 # gets no request until it is marked ready, and GitHub reads this file from the base branch, so a pull request to
 # a branch that does not hold it gets none. No review request does not mean .github/ is untouched.
-# This file requests the review; it is a rule only where a branch ruleset requires a code owner's review.
+# This file requests the review; it is a rule only where a branch ruleset or a branch protection rule
+# requires a code owner's review.
 # docs/ci-release.md, "Pull requests from outside the organisation".
 
 # Workflows, the scripts they run, their tests, Dependabot's configuration.

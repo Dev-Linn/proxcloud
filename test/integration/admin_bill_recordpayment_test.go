@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,4 +203,132 @@ func TestAdminRecordBillPayment(t *testing.T) {
 			t.Fatalf("PUT valid status: status=%d body=%s, want 200", w.Code, w.Body)
 		}
 	})
+}
+
+// In a currency without cents the bill page, the mail and the recorded payment name the same whole amount, and it closes
+// the bill: net 100.05 with 9% tax is 109, not 109.05 (#1164).
+func TestAdminRecordBillPaymentInACurrencyWithoutCents(t *testing.T) {
+	ctx := context.Background()
+	for _, currency := range []string{"JPY", "VND"} {
+		for _, tc := range []struct {
+			name, status string
+			code         int
+			payments     []string // the amounts recorded one after the other, "" = none given
+			gross        []string // the amounts stored
+		}{
+			{"the amount the bill shows", "PAID", 200, []string{"109"}, []string{"109"}},
+			{"no amount", "PAID", 200, []string{""}, []string{"109"}},
+			{"the amount older mails asked for", "PAID", 200, []string{"109.05"}, []string{"109"}},
+			{"two parts", "PAID", 200, []string{"50", "59"}, []string{"50", "59"}},
+			{"a part, then the rest", "PAID", 200, []string{"1", ""}, []string{"1", "108"}},
+			{"nothing in this currency", "SENT", 400, []string{"0.4"}, nil},
+		} {
+			t.Run(currency+" "+tc.name, func(t *testing.T) {
+				db := freshPG(t)
+				mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": currency})
+				mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-1", "currency": currency, "status": "ACTIVE"})
+				mustInsert(t, db, "taxRate", pgdoc.M{"name": "Tax", "level": "ALL", "rateLevels": []any{pgdoc.M{"level": 1, "percentage": 9}}})
+				id := mustInsertID(t, db, "bill", pgdoc.M{
+					"billingProfileId": "bp-1", "status": "SENT", "invoiceCurrency": currency,
+					"items": []any{pgdoc.M{"resourceType": "instance", "currency": currency, "netAmount": decimalOf(t, "100.05")}},
+				})
+				h := newAdminRouter(db, "test-iss", "test-cid", nil)
+				rc := &httpx.RequestContext{Sub: "op-1", Issuer: "test-iss", Azp: "test-cid"}
+
+				if shown := dataOf(t, doAdmin(h, rc, http.MethodGet, "/admin/bill/"+id, ""))["unpaidAmount"]; shown != 109.0 {
+					t.Errorf("the bill shows %v unpaid, want 109", shown)
+				}
+				for _, amount := range tc.payments {
+					body := `{"method":"BANK_TRANSFER"}`
+					if amount != "" {
+						body = `{"method":"BANK_TRANSFER","amount":"` + amount + `"}`
+					}
+					if w := doAdmin(h, rc, http.MethodPost, "/admin/bill/"+id+"/record-payment", body); w.Code != tc.code {
+						t.Fatalf("payment of %q: %d %s, want %d", amount, w.Code, w.Body, tc.code)
+					}
+				}
+				bill, err := billing.NewRepo(db).BillByID(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unpaid := pricing.GetUnpaidAmountBillProductCurrency(bill)
+				if string(bill.Status) != tc.status || unpaid.IsZero() != (tc.status == "PAID") {
+					t.Errorf("the bill is %s with %s net unpaid, want %s", bill.Status, unpaid, tc.status)
+				}
+				var gross []string
+				for _, c := range bill.CollectedAmounts {
+					gross = append(gross, c.GrossAmount.String())
+				}
+				if !slices.Equal(gross, tc.gross) {
+					t.Errorf("recorded %v, want %v", gross, tc.gross)
+				}
+				if credits, err := billing.NewRepo(db).AccountCreditsByProfile(ctx, "bp-1"); err != nil || len(credits) != 0 {
+					t.Errorf("the payment minted credit: %+v (%v)", credits, err)
+				}
+			})
+		}
+	}
+}
+
+// A bill can show 0 with less than half a unit left, as a payment of the shown 109 left it before #1164. A payment without
+// an amount closes it and mints nothing. Of a payment above the shown amount, what the bill does not owe becomes credit,
+// net of tax, and the whole yen the bill shows does not distort it.
+func TestAdminRecordBillPaymentRestAndOverpaymentWithoutCents(t *testing.T) {
+	for _, tc := range []struct {
+		name, net, collected  string
+		tax                   int
+		shown                 float64
+		amount, gross, credit string
+	}{
+		{"a rest, no amount", "100.05", "100", 0, 0, "", "0", ""},
+		{"a whole bill, no amount", "0.30", "0", 0, 0, "", "0", ""},
+		{"a whole bill with tax, no amount", "0.30", "0", 9, 0, "", "0", ""},
+		{"a rest, one unit", "100.05", "100", 0, 0, "1", "1", "0.95"},
+		{"a whole bill with tax, more than it owes", "0.30", "0", 9, 0, "1000", "1000", "908.79"}, // 1000 x 0.30 / 0.33 - 0.30
+		{"more than a bill that shows less than it owes", "1.49", "0", 0, 1, "1000", "1000", "998.51"},
+		{"more than a bill that shows more than it owes", "0.50", "0", 0, 1, "1000", "1000", "999.5"},
+		{"more than a bill with tax", "10.49", "0", 9, 11, "1000", "1000", "907.27"}, // 1000 x 10.49 / 11.43 - 10.49
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := freshPG(t)
+			mustInsert(t, db, "billingConfiguration", pgdoc.M{"baseCurrency": "JPY"})
+			mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-1", "currency": "JPY", "status": "ACTIVE"})
+			mustInsert(t, db, "taxRate", pgdoc.M{"name": "Tax", "level": "ALL", "rateLevels": []any{pgdoc.M{"level": 1, "percentage": tc.tax}}})
+			id := mustInsertID(t, db, "bill", pgdoc.M{
+				"billingProfileId": "bp-1", "status": "SENT", "invoiceCurrency": "JPY",
+				"items":            []any{pgdoc.M{"resourceType": "instance", "currency": "JPY", "netAmount": decimalOf(t, tc.net)}},
+				"collectedAmounts": []any{pgdoc.M{"amount": decimalOf(t, tc.collected), "currency": "JPY"}},
+			})
+			h := newAdminRouter(db, "test-iss", "test-cid", nil)
+			rc := &httpx.RequestContext{Sub: "op-1", Issuer: "test-iss", Azp: "test-cid"}
+			if shown := dataOf(t, doAdmin(h, rc, http.MethodGet, "/admin/bill/"+id, ""))["unpaidAmount"]; shown != tc.shown {
+				t.Errorf("the bill shows %v unpaid, want %v", shown, tc.shown)
+			}
+			body := `{"method":"OTHER"}`
+			if tc.amount != "" {
+				body = `{"method":"OTHER","amount":"` + tc.amount + `"}`
+			}
+			if w := doAdmin(h, rc, http.MethodPost, "/admin/bill/"+id+"/record-payment", body); w.Code != 200 || dataOf(t, w)["status"] != "PAID" {
+				t.Fatalf("payment of %q: %d %s, want PAID", tc.amount, w.Code, w.Body)
+			}
+			bill, err := billing.NewRepo(db).BillByID(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bill.CollectedAmounts[len(bill.CollectedAmounts)-1].GrossAmount; got == nil || got.String() != tc.gross {
+				t.Errorf("recorded %v received, want %s", got, tc.gross)
+			}
+			credits, err := billing.NewRepo(db).AccountCreditsByProfile(context.Background(), "bp-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			credit := ""
+			if len(credits) > 0 {
+				credit = credits[0].Amount.String()
+			}
+			if len(credits) > 1 || credit != tc.credit {
+				t.Errorf("%d credits, the first of %q, want %q", len(credits), credit, tc.credit)
+			}
+		})
+	}
 }

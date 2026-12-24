@@ -113,7 +113,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Flavors allowlist | `config.cluster.flavors` | Flavor ids offered for node groups. Empty = no restriction. |
 | Node startup timeout | `config.cluster.nodeStartupTimeoutSeconds` | API only (the form keeps the key). Seconds a worker may run without a Node before Cluster API replaces it; absent = 1800, `0` = never. `0` or a whole number from 900 to 86400: the save answers 400 to anything else ([Values the save refuses](#values-the-save-refuses)). Read by cluster chart 0.1.14 and later. See [A worker that does not join](#a-worker-that-does-not-join). |
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
-| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
+| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica, and from cluster chart 0.2.2 5m for the konnectivity server), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
 
 ### Values the save refuses
@@ -424,7 +424,7 @@ group leaves the row at once as well. From v0.14.1 the portal deletes its Machin
 ([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
 workers stayed. While a group moves to other Proxmox nodes (an upgrade or an edit that puts it on an image those
 nodes hold), its old workers stay until the new ones are ready, and the group's `replicas` and `ready_replicas`
-count both: they can read up to twice the `count`, and `replicas` equals `count` again once the old workers are
+count both: they can read as much as the old count plus the new one, and `replicas` equals `count` again once the old workers are
 gone.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
@@ -654,6 +654,35 @@ recommends the change while the cluster has one replica.
 In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
 `enable_kubernetes_ha`. The action ran on a test site, from one replica to three.
 
+### CPU of a hosted control plane
+
+From cluster chart 0.2.2 every container of a hosted control plane requests some CPU: the API server 30m, the controller manager
+10m, the scheduler and the konnectivity server 5m each, 50m for one replica. Before, only control planes on machines that
+[autoscale](managed-services.md#node-autoscaling) requested any (135m, and still more than the chart's default).
+
+- **Why.** Without a request a pod gets what the others leave when a machine is busy. On test sites with two cores of 2.0 GHz for each
+  `kamaji` machine, a cluster with one API server was away for up to 79 seconds while the platform's network agent was replaced beside it.
+  How much of that the request takes away is not measured. It gives no more CPU than the machine has:
+  [look at its use before an upgrade](managed-services.md#how-to-upgrade).
+- **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
+  0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
+  Kamaji and three members of etcd:
+
+  | Machine | CPU left for control planes | Control planes by CPU | By memory | Clusters with one replica |
+  |---|---|---|---|---|
+  | 2 cores, 4 GiB (Homelab) | 1750m | 35 | 3 | 2 |
+  | 4 cores, 8 GiB (Standard) | 3750m | 75 | 9 | 8 |
+  | 2 cores, 16 GiB | 1750m | 35 | 21 | 20 |
+  | 2 cores, 32 GiB | 1750m | 35 | 44 | 34 |
+
+  By memory is as the portal counts it: nine tenths of the machine, 640 MiB for each control plane, and etcd as two of them. For the
+  clusters count each replica, and those of the largest cluster twice: an update starts the new pods beside the old ones. Where they do
+  not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
+- **An existing cluster gets it with its platform update** (*Apply platform update*, or the operator's **Bump**) and not before: the
+  update replaces the pods of its control plane once ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the
+  platform alone changes no control plane for it. It gives the etcd that the clusters share
+  [a request of its own](managed-services.md#three-members-of-etcd) first.
+
 ### Autoscaling a node group
 
 From cluster chart 0.2.0 a node group can have a minimum and a maximum instead of a count
@@ -839,7 +868,7 @@ What follows from keeping the old workers:
   only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
   new workers exist beside the old ones. The portal does not give up for the tenant.
 - **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
-  exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
+  exists: a group holds as much as its old count plus the new one until the old ones are drained. The project's usage
   counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
   answer 409 meanwhile, and the project can stand over a limit until the old workers are gone.
 - **A MachineDeployment that a v0.14.0 upgrade or edit left on a node its group no longer uses** is deleted by the
@@ -1274,12 +1303,31 @@ listener is `--cluster-gateway`, which `install` asks for when it turns managed 
 **Turning block volumes on.** Two things, in this order (from v0.17.0):
 
 1. **The listener**, at an address of the portal that the platform's nodes reach: Compose
-   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm
-   `api.csiGateway.enabled`, `.url` and `.allowedCIDRs` (needs cert-manager).
+   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm the values
+   below.
 2. **The Proxmox token.** The first install of managed services makes it by itself. On a platform that runs already,
    press **Turn on block volumes** on the Proxmox provider's page (`POST /api/v1/admin/service/{id}/block-volumes`).
    Nothing has to run as root: the portal token makes it with the rights the managed-services script gave it. The
    installer (split mode) writes its own token, which is used as it is.
+
+**With Helm** the chart cannot know which address is free and which nodes may call, so the listener is off until you
+give both. It needs cert-manager in the portal's cluster:
+
+```yaml
+api:
+  csiGateway:
+    enabled: true
+    service:
+      loadBalancerIP: 192.0.2.50      # a free address of that cluster's load balancer, reached by the platform's nodes
+    allowedCIDRs: [192.0.2.16/28]     # the platform's nodes: the row block-volumes of the Check lists them
+```
+
+- The gateway's URL is made from that address and `port` (8443). Set `url` (`https://<host>:<port>`) instead for a DNS
+  name, a `NodePort`, or an address that an annotation gives.
+- Without an address the chart refuses to render. Without `allowedCIDRs` the listener refuses every call, and the notes of
+  `helm upgrade` say so. The rule is a NetworkPolicy: the network of the portal's cluster must enforce those.
+- The Check lists the addresses once the settings of managed services are saved: read the row, set the values, then
+  install. On a routed platform network the calls arrive from the Proxmox node's address: allow that one.
 
 New clusters have a default StorageClass from then on. **Nothing turns on by itself**: a portal upgraded from v0.16.x
 without a listener, or with one and no token, makes clusters as it did, and says so in the Check (row `block-volumes`),
@@ -1484,6 +1532,9 @@ call for its own cluster, and minting it again rotates it.
   work as on any pair, and project teardown deletes it. When the cluster is released (`kamaji.OnClusterGone`, with or
   without a controller), the credential is revoked first, then the appliances, the addresses with their `FLOATING_IP`
   rows, the row and the state go.
+- Each appliance the platform builds this way is an audit event of the project: `CLOUD_RESOURCE_CREATE` on the load
+  balancer, by the actor `System`, with the cluster (`clusterId`) and the VM (`serverId`). A build that fails is one
+  with outcome `FAILURE`, once for a reason and not at every retry; the backend's own words are for the operator alone.
 - What the tenant pays: the two appliances are `SERVER` rows of the project with their `VOLUME` rows, billed from the
   first Service until the cluster is deleted, and each address is a billed `FLOATING_IP`. The pass that allocates an
   address writes that row, billed from the allocation on, and the pass that gives the address back archives it: a
@@ -1656,7 +1707,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   `AnnotationNotSupported`, `InvalidAnnotation`, `LoadBalancerLbMethodUnknown`, `LoadBalancerIPIgnored`,
   `KeepAddressLimit`, each once while it stands.
   `LoadBalancerNotReady` (Warning) says why a Service is still building when the cluster's balancer reads `ERROR`: an
-  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) and that
+  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) or ask
+  for it (the image of `config.lbImage` is missing) and that
   the portal tries again every five minutes, or appliances that did not become ready or refused the config, in the
   words of the balancer's `statusMessage`. The API log has the whole reason: `load balancer: an appliance could
   not be built`, with `err` and `cause`. A build that goes well is the two lines `building an appliance` and

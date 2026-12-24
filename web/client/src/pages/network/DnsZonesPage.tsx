@@ -163,6 +163,7 @@ export default function DnsZonesPage() {
       {
         id: "actions",
         header: "",
+        meta: { width: "w-44" },
         cell: ({ row }) => (
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="sm" onClick={() => setOpen(row.original)}>

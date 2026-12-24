@@ -197,15 +197,35 @@ func (h *Handler) lbSiteWarnings(ctx context.Context, proj *Project, es *externa
 	if err != nil {
 		return out
 	}
-	found, err := ps.C.Templates(ctx)
-	if err != nil {
-		return out
-	}
-	image := es.PVELoadBalancerImage()
-	if !slices.ContainsFunc(es.PVEImageCatalog(found), func(t externalservice.PVETemplate) bool { return t.Slug == image }) {
-		out = append(out, "The image a load balancer runs on, "+image+", is not in this site's image catalog. Ask your operator to add it, or to name another Debian family image in the provider setting lbImage.")
+	if missing, err := lbImageMissing(ctx, ps, es); err == nil && missing != "" {
+		out = append(out, missing)
 	}
 	return out
+}
+
+// lbImageMissing names the image load balancers run on and what to do when the site's catalog does not have it, "" when
+// it does.
+func lbImageMissing(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) (string, error) {
+	found, err := ps.C.Templates(ctx)
+	if err != nil {
+		return "", err
+	}
+	image := es.PVELoadBalancerImage()
+	if slices.ContainsFunc(es.PVEImageCatalog(found), func(t externalservice.PVETemplate) bool { return t.Slug == image }) {
+		return "", nil
+	}
+	return "The image a load balancer runs on, " + image + ", is not in this site's image catalog. Ask your operator to add it, or to name another Debian family image in the provider setting lbImage.", nil
+}
+
+// lbImageErr is the answer to a build of an appliance whose image was not found: a plain sentence for the tenant, also
+// in the Events of a cluster's Services (lbBuildFault), with the image's name and what to do as its cause. The catalog
+// is read again, because one that could not be read looks like one without the image.
+func lbImageErr(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) *httpx.HTTPError {
+	missing, err := lbImageMissing(ctx, ps, es)
+	if err != nil || missing == "" {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The image load balancers run on could not be read. Try again in a moment.").WithCause(err)
+	}
+	return httpx.BadRequest("The image that load balancers run on is missing on this site, and only your operator can add it").WithCause(errors.New(missing))
 }
 
 func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) {

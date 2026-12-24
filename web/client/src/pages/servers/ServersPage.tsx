@@ -166,7 +166,7 @@ export function ServersPage() {
           const { name, spec } = serverFlavorParts(row.original)
           if (!name) return <span className="text-sm text-muted-foreground">—</span>
           return (
-            <div className="grid gap-0.5 whitespace-nowrap text-sm">
+            <div className="grid gap-0.5 text-sm">
               <span>{name}</span>
               {spec ? <span className="text-xs text-muted-foreground">{spec}</span> : null}
             </div>
@@ -184,7 +184,7 @@ export function ServersPage() {
           return (
             <div className="grid gap-1 font-mono text-[0.8125rem]">
               {addrs.map((a) => (
-                <span key={`${a.network}-${a.addr}`} className="flex items-center gap-2 whitespace-nowrap">
+                <span key={`${a.network}-${a.addr}`} className="flex flex-wrap items-center gap-x-2">
                   {a.addr}
                   {a.public ? <Badge variant="outline">Public</Badge> : null}
                 </span>

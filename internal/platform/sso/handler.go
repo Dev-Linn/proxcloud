@@ -274,7 +274,7 @@ func (h *Handler) adminList(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // adminPlatform is the read-only list of the providers for everybody, with the redirect URI to register at each.

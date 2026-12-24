@@ -39,7 +39,7 @@ func NewRepo(db *pgdoc.DB) *Repo {
 // list reads (populated DTO shaping deferred; a populated collection fails loud).
 func (r *Repo) ListRaw(ctx context.Context, collection string) ([]pgdoc.M, error) {
 	out := []pgdoc.M{}
-	if err := r.c(collection).Find(ctx, nil, &out); err != nil {
+	if err := r.c(collection).Find(ctx, nil, &out, pgdoc.Sort(pgdoc.Asc("_id"))); err != nil { // a stable order: httpx.List pages it
 		return nil, err
 	}
 	return out, nil
@@ -322,7 +322,7 @@ func (r *Repo) DefaultPlatformBranding(ctx context.Context) (id, name, logo, fav
 // typed DTO deferred, fails loud, billing-list precedent).
 func (r *Repo) ListRawFiltered(ctx context.Context, collection string, filter pgdoc.M) ([]pgdoc.M, error) {
 	out := []pgdoc.M{}
-	if err := r.c(collection).Find(ctx, normFilter(filter), &out); err != nil {
+	if err := r.c(collection).Find(ctx, normFilter(filter), &out, pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
 		return nil, err
 	}
 	return out, nil

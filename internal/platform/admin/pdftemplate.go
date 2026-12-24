@@ -102,15 +102,14 @@ func (req pdfTemplateReq) doc() pgdoc.M {
 }
 
 // parsePDFTemplateType parses the template type (upper-cased): only INVOICE/STATEMENT are
-// valid. An unknown value → 500, carrying the message the default handler would surface.
+// valid. An unknown value is the caller's mistake → 400.
 func parsePDFTemplateType(raw string) (string, *httpx.HTTPError) {
 	t := strings.ToUpper(raw)
 	switch t {
 	case "INVOICE", "STATEMENT":
 		return t, nil
 	default:
-		return "", httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError,
-			fmt.Sprintf("Invalid PDF template type %s", t))
+		return "", httpx.BadRequest(fmt.Sprintf("Invalid PDF template type %s: use INVOICE or STATEMENT", t))
 	}
 }
 
@@ -224,7 +223,7 @@ func (h *Handler) pdfTemplatesByType(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // pdfTemplatePlaceholders parses the type and returns its static placeholder map. Requires read
@@ -242,8 +241,8 @@ func (h *Handler) pdfTemplatePlaceholders(w http.ResponseWriter, r *http.Request
 }
 
 // pdfTemplateRevert loads the template (404 if absent), loads the bundled default HTML for the
-// template's TYPE, resets name/description, saves, and returns it. An unknown/absent type yields
-// 500 "Failed to revert template…". Requires manage permission.
+// template's TYPE, resets name/description, saves, and returns it. A template with an unknown or
+// no type has no default → 400. Requires manage permission.
 func (h *Handler) pdfTemplateRevert(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pdfTemplateManagePerm) {
 		return
@@ -262,10 +261,7 @@ func (h *Handler) pdfTemplateRevert(w http.ResponseWriter, r *http.Request) {
 	case "STATEMENT":
 		asset, name, desc = "templates/statement-template.html", "Statement Template", "Default template for statements"
 	default:
-		// A null/unknown type falls through to 500 (the message keeps the raw "{}"
-		// placeholder, unformatted).
-		httpx.WriteError(w, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError,
-			"Failed to revert template id {} to default"))
+		httpx.WriteError(w, httpx.BadRequest("There is no default for this template: set its type to INVOICE or STATEMENT first"))
 		return
 	}
 	content, err := defaultPDFTemplates.ReadFile(asset)

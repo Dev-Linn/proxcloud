@@ -946,6 +946,10 @@ func TestSyncProviderSaysWhyADatabaseIsNotScheduled(t *testing.T) {
 		strings.Contains(got, "preemption") {
 		t.Fatalf("status_message = %q", got)
 	}
+	// Whether a node is on its way, or none can come, is not known here: the text promises neither.
+	if !strings.Contains(got, "If this location adds nodes by itself, one may be on its way") || !strings.Contains(got, "if that does not help, ask your operator") || strings.Contains(got, "frees it") {
+		t.Fatalf("what comes next: %q", got)
+	}
 	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced"}}
 	if got := message(); got != nil {
 		t.Fatalf("a ready database: %v", got)

@@ -72,17 +72,18 @@ type Repo struct {
 	providers *pgdoc.Store
 	domains   *pgdoc.Store
 	retired   *pgdoc.Store
+	mail      *pgdoc.Store // one document, realmMail
 }
 
 // NewRepo binds the collections. pgdoc uses the primary-only pool for reads and writes.
 func NewRepo(db *pgdoc.DB) *Repo {
-	return &Repo{providers: db.C("org_identity_provider"), domains: db.C("org_sso_domain"), retired: db.C("org_sso_retired_alias")}
+	return &Repo{providers: db.C("org_identity_provider"), domains: db.C("org_sso_domain"), retired: db.C("org_sso_retired_alias"), mail: db.C("sso_realm_mail")}
 }
 
 // EnsureIndexes creates the tables and the unique indexes the invariants rest on.
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
 	// Retired aliases use the alias itself as the table's unique primary key.
-	for _, s := range []*pgdoc.Store{r.providers, r.domains, r.retired} {
+	for _, s := range []*pgdoc.Store{r.providers, r.domains, r.retired, r.mail} {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}

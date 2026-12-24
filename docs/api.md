@@ -76,6 +76,15 @@ Two amounts say what is owed:
 `dueAmount` and every other amount except `payableAmount` are in `currency`, the
 base currency.
 
+### Billing profile summary
+
+`GET /api/v1/project/{id}/billing` (MCP `get_project_billing`), the billing profile reads
+(`GET /api/v1/billing-profile` and `/billing-profile/{billingProfileId}`) and the operator's
+`GET /api/v1/admin/billing-profile/{id}` answer the profile with four figures: `balance`,
+`accountCredit`, `promotionalCredit` and `currentMonthUsage`. Each is left out when it could not
+be read (`balance` needs the credits and the bills). A missing figure is unknown, not zero; an
+amount that was read and is zero is `0`.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to
@@ -169,7 +178,10 @@ of machines, and for a GPU, the answer is the `409`.
 
 Two paging shapes coexist under the `paging` field:
 
-- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`).
+- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`). `?limit=` and `?offset=` choose the page
+  and `total` counts every row. Without `limit`, or with `0`, a `List` route answers every row from `offset` on; its
+  `paging.limit` is then 50, or the number of rows when there are more. A value that is not a number, or a negative
+  `offset`, is a `400`.
 - **Cursor list** — `paging: { limit, offset, total, nextMarker?, prevMarker? }`
   (`CursorList`); pass the returned `nextMarker` back to page forward.
 
@@ -812,6 +824,7 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `store-reach` | Stored provider: tenant networks cannot reach the network stores | `warn` |
 | `boot-iso` | Stored provider: the Kubernetes bootstrap ISO store is usable | `warn` |
 | `csi-vmid` | No guest has VM id 9999, the id proxmox-csi names its volumes after (`vm-9999-pvc-<uuid>`). In use: the message says never to destroy that VM with "Destroy unreferenced disks owned by guest", and it is in `warnings` too. An id that could not be read is a `warn` row only | `warn` |
+| `gpu-mappings` | Stored provider with `config.gpus`: the token sees at least one of the PCI mappings named there. Seeing none, it is in `warnings` too: every create of a GPU server is refused. The message names the mappings and the right to grant | `warn` |
 | `version` | Proxmox VE 9.2 or later | `fail` |
 | `template-pool` | The pool `pc-templates` exists. When it does not, the first template import creates it (`Pool.Allocate` on `/pool`); `pveum pool add pc-templates` is only for a token without that privilege | `warn` |
 | `import-store` | Some storage takes `import` content. Stored provider with `importStorage`: that storage exists, takes it, and the token can delete files there | `warn` |
@@ -1111,8 +1124,8 @@ field is left out. Without a provider default a group without it answers `400`, 
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
 the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
 fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
-later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
-ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+once the group has its `count` of ready workers on its other nodes: with the answer when it has them already, else
+at a later services sync or read of the cluster, with no further request. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
 that neither the cluster's row nor the request names count as the project's while the group's object stands, and
@@ -1410,6 +1423,20 @@ When an advance has already published a node and then cannot start its next job,
 `actions`, and `"error": {"code", "message"}` (`rate_limited`, a lifecycle code, or `next_step_failed`), so what it
 did is shown and audited; `next` is then `advance`. The states and the rules:
 [template-updates.md](template-updates.md#publish-on-all-nodes).
+
+### Projects whose metering waits — `GET /api/v1/admin/service/{id}`
+
+A Proxmox provider's answer has `meteringWaits` while the per-minute sampler cannot prove the VMs of one or more
+projects. It is read at each request, and absent when no project waits:
+
+```json
+"meteringWaits": [{"projectId": "p1", "project": "Shop", "lastOkAt": "2026-12-22T10:40:00Z", "billingStopped": true,
+  "reason": "VM 101 is locked (migrate)"}]
+```
+
+`lastOkAt` is the last sample that proved the project. `billingStopped` is true once that is more than 30 minutes ago:
+its resources on this provider are not billed until it is proved again, and that time is not billed later
+([billing.md](billing.md#metering-staleness)). `reason` names VMs and nodes, for the operator.
 
 ### Provider region — `/api/v1/admin/service`
 
@@ -1832,7 +1859,7 @@ are several, `errors.details.problems`.
   `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `block-volumes` (always there, `ok` or `warn`: whether tenant
@@ -1891,6 +1918,9 @@ are several, `errors.details.problems`.
   (`status.clusters[].controlPlaneReplicas`, absent means one) and their node has no room for them. The message
   names the node, the memory the settings place there, what can be reserved, and both counts.
   `control-plane-memory` is a `warn` and is present only while the settings give a control plane machine less than 6144 MiB.
+  `kamaji-cpu` never fails: `warn` when a running machine of the group `kamaji` used more than half of its cores in the last hour, by
+  the record Proxmox keeps of the VM (`rrddata`, with `capmox@pve!capi`), and when that cannot be read; `ok` with the numbers otherwise.
+  It is absent until such a machine has 30 minutes of that hour on record.
   `bridge` fails when a node the settings use has no bridge or vnet of that name, or (mode `routed`) when a vnet of
   that name exists and is not the installation's; on an installed platform the same finding is `warn`.
   `tenant-path` never fails either and is absent in the same case. It reads the layout (the default zone's kind,
@@ -1971,7 +2001,8 @@ are several, `errors.details.problems`.
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
   says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
-  `upgrade.changes` it has a line for the addresses of clusters and databases. `target` is
+  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an
@@ -1989,7 +2020,9 @@ are several, `errors.details.problems`.
   image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
+  members for a CPU request alone. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds
@@ -2403,7 +2436,8 @@ can hold back as it can an event stream; only `subscriptions/listen` answers
 `text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
 `application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
 compressed); the event stream is never compressed, because a compressor would hold
-its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of the MCP handler
+(not the `204` to an `OPTIONS` request, nor the `413` to a body over the limit)
 carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
 the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then

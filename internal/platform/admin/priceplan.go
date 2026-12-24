@@ -234,7 +234,7 @@ func (h *Handler) pricePlanResourceTypesAll(w http.ResponseWriter, r *http.Reque
 	if !h.require(w, r, pricePlanReadPerm) {
 		return
 	}
-	httpx.List(w, billingResourceTypeCatalog())
+	httpx.List(w, r, billingResourceTypeCatalog())
 }
 
 // pricePlanResourceTypes returns the same catalog for a specific plan (scoped by the plan's external
@@ -252,7 +252,7 @@ func (h *Handler) pricePlanResourceTypes(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, pricePlanNotFound(id))
 		return
 	}
-	httpx.List(w, billingResourceTypeCatalog())
+	httpx.List(w, r, billingResourceTypeCatalog())
 }
 
 // doc builds the stored JSON for a PricePlan mutation (name + enabled always; serviceProviders only
@@ -278,8 +278,9 @@ func (h *Handler) pricePlanClone(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	results := []clonedPricePlanResult{}
-	for _, item := range req.PricePlans {
+	// Every source is read and checked before the first write, so a refused clone leaves nothing behind.
+	sources, sourceRules := make([]pgdoc.M, len(req.PricePlans)), make([][]pgdoc.M, len(req.PricePlans))
+	for i, item := range req.PricePlans {
 		src, err := h.repo.PricePlanByID(r.Context(), item.PricePlanID)
 		if httpx.WriteError(w, err) {
 			return
@@ -288,6 +289,23 @@ func (h *Handler) pricePlanClone(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, pricePlanNotFound(item.PricePlanID))
 			return
 		}
+		sources[i] = src
+		if !item.includeRules() {
+			continue
+		}
+		if sourceRules[i], err = h.repo.PricePlanRulesByPlanID(r.Context(), item.PricePlanID); httpx.WriteError(w, err) {
+			return
+		}
+		for _, rule := range sourceRules[i] {
+			if herr := checkCloneSource(rule); herr != nil {
+				httpx.WriteError(w, herr)
+				return
+			}
+		}
+	}
+	results := []clonedPricePlanResult{}
+	for i, item := range req.PricePlans {
+		src := sources[i]
 		srcName, _ := src["name"].(string)
 		newName := strings.TrimSpace(item.NewName)
 		if newName == "" {
@@ -310,20 +328,14 @@ func (h *Handler) pricePlanClone(w http.ResponseWriter, r *http.Request) {
 		// TODO(audit): write an admin audit event when the cloned plan is created.
 		newID, _ := pricePlanDocID(saved)
 		rulesCloned := 0
-		if item.includeRules() {
-			sourceRules, err := h.repo.PricePlanRulesByPlanID(r.Context(), item.PricePlanID)
-			if httpx.WriteError(w, err) {
+		for _, rule := range sourceRules[i] {
+			n, err := h.cloneSingleRule(r, rule, newID, "", false)
+			if err != nil {
+				httpx.WriteError(w, err)
 				return
 			}
-			for _, rule := range sourceRules {
-				n, err := h.cloneSingleRule(r, rule, newID, "", false)
-				if err != nil {
-					httpx.WriteError(w, err)
-					return
-				}
-				if n != "" {
-					rulesCloned++
-				}
+			if n != "" {
+				rulesCloned++
 			}
 		}
 		results = append(results, clonedPricePlanResult{
@@ -360,28 +372,11 @@ func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 	if req.Name == "" {
 		return httpx.BadRequest("Name must not be null")
 	}
-	if req.TimeUnit == "" {
-		return httpx.BadRequest("Time unit must not be null")
+	resourceType, err := checkRuleUnitAndType(req.TimeUnit, req.ResourceType)
+	if err != nil {
+		return err
 	}
-	switch req.TimeUnit {
-	case pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth:
-	default:
-		return httpx.BadRequest(fmt.Sprintf("Time unit must be one of %s, %s, %s", pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth))
-	}
-	if req.ResourceType == "" {
-		return httpx.BadRequest("Resource type must not be null")
-	}
-	known, types := false, []string{}
-	for _, t := range billingresource.Catalog() {
-		// The charge matches types ignoring case (pricing's equalsIgnoreCase); store the catalog's spelling.
-		if strings.EqualFold(t.ResourceType, req.ResourceType) {
-			known, req.ResourceType = true, t.ResourceType
-		}
-		types = append(types, t.ResourceType)
-	}
-	if !known {
-		return httpx.BadRequest("Resource type must be one of " + strings.Join(types, ", "))
-	}
+	req.ResourceType = resourceType
 	if req.Prices != nil {
 		if err := validateTiers(*req.Prices); err != nil {
 			return err
@@ -390,6 +385,43 @@ func validatePricePlanRule(req *pricePlanRuleReq) *httpx.HTTPError {
 			return err
 		}
 	}
+	return nil
+}
+
+// checkRuleUnitAndType refuses a time unit or a resource type the charge never matches: such a rule never bills.
+// It returns the catalog's spelling of the type: the charge matches types ignoring case (pricing's equalsIgnoreCase).
+func checkRuleUnitAndType(timeUnit, resourceType string) (string, *httpx.HTTPError) {
+	switch timeUnit {
+	case pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth:
+	case "":
+		return "", httpx.BadRequest("Time unit must not be null")
+	default:
+		return "", httpx.BadRequest(fmt.Sprintf("Time unit must be one of %s, %s, %s", pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth))
+	}
+	if resourceType == "" {
+		return "", httpx.BadRequest("Resource type must not be null")
+	}
+	types := []string{}
+	for _, t := range billingresource.Catalog() {
+		if strings.EqualFold(t.ResourceType, resourceType) {
+			return t.ResourceType, nil
+		}
+		types = append(types, t.ResourceType)
+	}
+	return "", httpx.BadRequest("Resource type must be one of " + strings.Join(types, ", "))
+}
+
+// checkCloneSource runs checkRuleUnitAndType on a stored rule that is about to be cloned (rules stored before the
+// check can hold anything), and puts the catalog's spelling of the resource type into it.
+func checkCloneSource(rule pgdoc.M) *httpx.HTTPError {
+	name, _ := rule["name"].(string)
+	timeUnit, _ := rule["timeUnit"].(string)
+	resourceType, _ := rule["resourceType"].(string)
+	resourceType, err := checkRuleUnitAndType(timeUnit, resourceType)
+	if err != nil {
+		return httpx.BadRequest(fmt.Sprintf("Rule %q never bills and cannot be cloned: %s. Correct or delete the rule first", name, err.Msg))
+	}
+	rule["resourceType"] = resourceType
 	return nil
 }
 
@@ -523,7 +555,7 @@ func (h *Handler) pricePlanListRules(w http.ResponseWriter, r *http.Request) {
 		h.applyRuleDefault(r, rules[i])
 		shapeDoc(rules[i])
 	}
-	httpx.List(w, rules)
+	httpx.List(w, r, rules)
 }
 
 // pricePlanRuleUpdate validates, loads the rule (404 if absent), sets name/prices/filters/
@@ -639,8 +671,9 @@ func (h *Handler) pricePlanRuleClone(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, pricePlanNotFound(req.TargetPricePlanID))
 		return
 	}
-	results := []clonedRuleResult{}
-	for _, item := range req.Rules {
+	// Every source is read and checked before the first write: an overwrite deletes the target's rule.
+	sources := make([]pgdoc.M, len(req.Rules))
+	for i, item := range req.Rules {
 		src, err := h.repo.PricePlanRuleByID(r.Context(), item.RuleID)
 		if httpx.WriteError(w, err) {
 			return
@@ -649,7 +682,15 @@ func (h *Handler) pricePlanRuleClone(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, httpx.NotFound("PricePlanRule not found. "))
 			return
 		}
-		newID, overwritten, name, cerr := h.doCloneRule(r, src, req.TargetPricePlanID, item.NewName, item.Overwrite)
+		if herr := checkCloneSource(src); herr != nil {
+			httpx.WriteError(w, herr)
+			return
+		}
+		sources[i] = src
+	}
+	results := []clonedRuleResult{}
+	for i, item := range req.Rules {
+		newID, overwritten, name, cerr := h.doCloneRule(r, sources[i], req.TargetPricePlanID, item.NewName, item.Overwrite)
 		if cerr != nil {
 			httpx.WriteError(w, cerr)
 			return

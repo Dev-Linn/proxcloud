@@ -31,7 +31,7 @@ func (h *Handler) txnByGateway(collection string) http.HandlerFunc {
 				out = append(out, sd)
 			}
 		}
-		httpx.List(w, out)
+		httpx.List(w, r, out)
 	}
 }
 

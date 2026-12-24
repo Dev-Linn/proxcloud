@@ -125,9 +125,18 @@ const AutoscaleChartVersion = "0.2.0"
 // ChartHasAutoscale reports whether chart version v can scale a node group on its own.
 func ChartHasAutoscale(v string) bool { return chartAtLeast(v, AutoscaleChartVersion) }
 
-// ControlPlaneRequests is the chart's kamajiControlPlane.resources: what the containers of a hosted control plane
-// request. Without requests its pods fit every machine and a group that holds control planes never grows. The memory is
-// the measured use of an idle control plane (0.57 to 0.63 GiB). A new map each time: the caller may write it into values.
+// ControlPlaneCPUChartVersion is the first cluster chart whose hosted control planes request CPU without being asked
+// (its default kamajiControlPlane.resources). Where it is pinned the etcd beside them must request CPU too: etcd would
+// get almost nothing of a busy machine otherwise, and every API server waits for it.
+const ControlPlaneCPUChartVersion = "0.2.2"
+
+// ChartHasControlPlaneCPU reports whether the hosted control planes of chart version v request CPU by default.
+func ChartHasControlPlaneCPU(v string) bool { return chartAtLeast(v, ControlPlaneCPUChartVersion) }
+
+// ControlPlaneRequests is the chart's kamajiControlPlane.resources where the machines autoscale: what the containers of a
+// hosted control plane request. Without a memory request its pods fit every machine and a group that holds control planes
+// never grows. The memory is the measured use of an idle control plane (0.57 to 0.63 GiB). It is laid over the chart's
+// defaults, which give the konnectivity server its CPU. A new map each time: the caller may write it into values.
 func ControlPlaneRequests() map[string]any {
 	req := func(cpu, memory string) map[string]any {
 		return map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}

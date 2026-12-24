@@ -157,7 +157,7 @@ func (h *Handler) userManagementListCredentials(w http.ResponseWriter, r *http.R
 	for _, c := range creds {
 		dtos = append(dtos, userCredentialToDto(c))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // userManagementRemoveCredential deletes one credential (admin:user:manage_credentials):

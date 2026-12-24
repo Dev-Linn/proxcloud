@@ -131,7 +131,7 @@ func (h *Handler) promoCreditList(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // promoCreditUpdate updates a promotional credit: looks the credit

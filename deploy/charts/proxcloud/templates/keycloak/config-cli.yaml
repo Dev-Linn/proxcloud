@@ -48,10 +48,12 @@ on master, Keycloak's own default there.
       "registrationAllowed" true
       "registrationEmailAsUsername" true
       "loginWithEmailAllowed" true
-      "resetPasswordAllowed" true
       "bruteForceProtected" true
       "sslRequired" .Values.keycloakConfigCli.sslRequired
       "clients" (list $client)) }}
+{{- /* "Forgot password?" needs a mail server. In the bundled Keycloak the API turns it on and off with the one it
+     sets (PROXCLOUD_SSO_KC_MANAGE_MAIL); left out here, so an upgrade does not turn it back on. */}}
+{{- if not .Values.keycloakx.enabled }}{{- $_ := set (index $realms $name) "resetPasswordAllowed" true }}{{- end }}
 {{- /* The ready public client of MCP agents, on every install (files/keycloak-sso.json): PKCE required whatever
      requirePkce says (an agent is no browser), redirects only to the agent's own machine, no password grant. Its
      scopes are the SSO ones where the realm has them, Keycloak's defaults otherwise. */}}
@@ -67,6 +69,14 @@ on master, Keycloak's own default there.
 {{- $def := index $realms $name }}
 {{- range $key := list "defaultDefaultClientScopes" "clientScopes" "users" "roles" "attributes" "editUsernameAllowed" "requiredActions" "authenticationFlows" "userProfile" }}
 {{- $_ := set $def $key (index $sso $key) }}
+{{- end }}
+{{- /* The bundled Keycloak only: manage-realm lets the API set the realm's mail server, and a password reset by mail
+     asks for the account's one-time code (Keycloak's own flow lets the person set up a new one without it). */}}
+{{- if .Values.keycloakx.enabled }}
+{{- $_ := set $def "resetCredentialsFlow" "proxcloud reset password" }}
+{{- range (index $def "users") }}
+{{- $_ := set .clientRoles "realm-management" (append (index .clientRoles "realm-management") "manage-realm") }}
+{{- end }}
 {{- end }}
 {{- range $sso.clients }}
 {{- if eq .clientId "proxcloud-idp-admin" }}

@@ -55,7 +55,7 @@ func (h *Handler) builtInInvoiceList(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // builtInInvoiceDownload loads the invoice by id or 404s, then performs the external invoice

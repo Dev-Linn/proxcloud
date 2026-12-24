@@ -23,6 +23,7 @@ type Repo struct {
 	configs                *pgdoc.Store
 	bills                  *pgdoc.Store
 	validations            *pgdoc.Store
+	profileValidations     *pgdoc.Store         // billingProfileValidation (the operator's validation queue)
 	credits                *pgdoc.Store         // accountCreditTransaction (the txn log)
 	acctCredits            *pgdoc.Store         // accountCredit (the spendable balance docs)
 	promoCredit            *pgdoc.Store         // promotionalCredit
@@ -53,26 +54,27 @@ func (r *Repo) SetEncryptor(enc *textcrypt.Encryptor) { r.enc = enc }
 
 func NewRepo(db *pgdoc.DB) *Repo {
 	return &Repo{
-		profiles:    db.C("billingProfile"),
-		configs:     db.C("billingConfiguration"),
-		bills:       db.C("bill"),
-		validations: db.C("identityValidation"),
-		credits:     db.C("accountCreditTransaction"),
-		acctCredits: db.C("accountCredit"),
-		promoCredit: db.C("promotionalCredit"),
-		collects:    db.C("collectTransaction"),
-		savingPlans: db.C("savingsPlan"),
-		savingCtrs:  db.C("savingsContract"),
-		suspensions: db.C("suspension"),
-		gateways:    db.C("thirdPartyIntegration"),
-		cards:       db.C("creditCard"),
-		cardTxns:    db.C("creditCardTransaction"),
-		promoCodes:  db.C("promotionCode"),
-		promoRedeem: db.C("promotionCodeRedemption"),
-		priceAdjust: db.C("priceAdjustmentRule"),
-		reminders:   db.C("reminderNotification"),
-		bankXfers:   db.C("bankTransfer"),
-		counters:    db.C("counters"),
+		profiles:           db.C("billingProfile"),
+		configs:            db.C("billingConfiguration"),
+		bills:              db.C("bill"),
+		validations:        db.C("identityValidation"),
+		profileValidations: db.C("billingProfileValidation"),
+		credits:            db.C("accountCreditTransaction"),
+		acctCredits:        db.C("accountCredit"),
+		promoCredit:        db.C("promotionalCredit"),
+		collects:           db.C("collectTransaction"),
+		savingPlans:        db.C("savingsPlan"),
+		savingCtrs:         db.C("savingsContract"),
+		suspensions:        db.C("suspension"),
+		gateways:           db.C("thirdPartyIntegration"),
+		cards:              db.C("creditCard"),
+		cardTxns:           db.C("creditCardTransaction"),
+		promoCodes:         db.C("promotionCode"),
+		promoRedeem:        db.C("promotionCodeRedemption"),
+		priceAdjust:        db.C("priceAdjustmentRule"),
+		reminders:          db.C("reminderNotification"),
+		bankXfers:          db.C("bankTransfer"),
+		counters:           db.C("counters"),
 	}
 }
 
@@ -305,13 +307,24 @@ func (r *Repo) AvailablePromotionalTotal(ctx context.Context, bpID string, now t
 	return total, nil
 }
 
+// currentConfig loads the billing configuration in use into out: the default one, which the operator console edits,
+// else the first by id. found=false when none exists. Every setting is read from it but the base currency
+// (BaseCurrency).
+func (r *Repo) currentConfig(ctx context.Context, out any) (bool, error) {
+	found, err := r.configs.FindOne(ctx, pgdoc.M{"defaultConfiguration": true}, out)
+	if err != nil || found {
+		return found, err
+	}
+	return r.configs.FindOne(ctx, pgdoc.M{}, out)
+}
+
 // SuspensionConfiguration reads the global billingConfiguration.suspensionConfiguration;
 // nil when absent.
 func (r *Repo) SuspensionConfiguration(ctx context.Context) (*pricing.BillingAutomaticSuspensionConfig, error) {
 	var cfg struct {
 		SuspensionConfiguration *pricing.BillingAutomaticSuspensionConfig `json:"suspensionConfiguration"`
 	}
-	found, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -509,7 +522,7 @@ func (r *Repo) autoActivationFlow(ctx context.Context) (*AutoActivationFlow, err
 	var cfg struct {
 		AutoActivationFlow *AutoActivationFlow `json:"autoActivationFlow"`
 	}
-	found, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -530,7 +543,7 @@ func (r *Repo) ProvisioningPromotionals(ctx context.Context) ([]ProvisioningProm
 			Promotionals []ProvisioningPromotional `json:"promotionals"`
 		} `json:"provisioningSettings"`
 	}
-	found, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -574,16 +587,17 @@ func (r *Repo) FindByStatusOverridingSuspension(ctx context.Context, status stri
 	return bps, err
 }
 
-// fillCurrency backfills an ACTIVE profile with no currency: an operator could activate a profile
-// before it had billing details (activation now sets it), and every bill read of such a profile
-// failed on the blank currency. It bills in the base currency, as saving its details would have
-// set, filled in memory and written once where the stored currency is still blank. A failed write
-// only leaves the fill to the next read.
+// fillCurrency backfills a profile that needs a currency and has none. An operator could activate a profile
+// before it had billing details (activation now sets it), and every bill read of it failed on the blank
+// currency. A NEW profile that had to meet an activation constraint lost the currency its billing details
+// gave it (PopulateBillingData now keeps it), and could neither deposit nor save the card it waited for.
+// It gets the base currency, as saving its details would have set, filled in memory and written once
+// where the stored currency is still blank. A failed write only leaves the fill to the next read.
 func (r *Repo) fillCurrency(ctx context.Context, bps []BillingProfile) {
 	base := ""
 	for i := range bps {
 		bp := &bps[i]
-		if bp.Status != StatusActive || bp.Currency != "" {
+		if bp.Currency != "" || (bp.Status != StatusActive && (bp.Status != StatusNew || !validateBillingDetails(bp))) {
 			continue
 		}
 		if base == "" {
@@ -594,7 +608,7 @@ func (r *Repo) fillCurrency(ctx context.Context, bps []BillingProfile) {
 			base = b
 		}
 		bp.Currency = base
-		if _, err := r.profiles.SetFieldsOne(ctx, pgdoc.M{"_id": bp.ID, "status": StatusActive,
+		if _, err := r.profiles.SetFieldsOne(ctx, pgdoc.M{"_id": bp.ID, "status": bp.Status,
 			"$or": []pgdoc.M{{"currency": pgdoc.M{"$exists": false}}, {"currency": ""}}},
 			pgdoc.M{"currency": base}, nil); err != nil {
 			slog.Warn("billing profile currency backfill", "billingProfile", bp.ID, "err", err)
@@ -628,10 +642,16 @@ func (r *Repo) claimActivation(ctx context.Context, id string, now time.Time) (b
 }
 
 // BaseCurrency reads billingConfiguration.baseCurrency,
-// or "" when no config exists.
+// or "" when no config exists. It is the FIRST configuration's, unlike every other setting (currentConfig):
+// prices, credits and bills are stored in it without a conversion, so on a site whose default configuration names
+// another currency a change of the document would read every stored amount in the wrong one. The two reads that
+// create a credit (admin.AccountCreditBaseCurrency, adminapi) go by the same document.
 func (r *Repo) BaseCurrency(ctx context.Context) (string, error) {
-	bc, _, _, err := r.Configuration(ctx)
-	return bc, err
+	var cfg struct {
+		BaseCurrency string `json:"baseCurrency"`
+	}
+	_, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	return cfg.BaseCurrency, err
 }
 
 // TimeUnitLimits reads billingConfiguration.settings.timeUnitLimits —
@@ -644,7 +664,7 @@ func (r *Repo) TimeUnitLimits(ctx context.Context) (map[string]int, error) {
 			TimeUnitLimits map[string]int `json:"timeUnitLimits"`
 		} `json:"settings"`
 	}
-	found, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -703,9 +723,7 @@ func (d *BillingConfigurationAdminDto) UnmarshalJSON(b []byte) error {
 	if v, ok := all["defaultConfiguration"].(bool); ok {
 		d.DefaultConfiguration = v
 	}
-	if v, ok := all["promotionCodesEnabled"].(bool); ok {
-		d.PromotionCodesEnabled = v
-	}
+	d.PromotionCodesEnabled = all["promotionCodesEnabled"] != false // never saved is on, as the redeem reads it
 	delete(all, "baseCurrency")
 	delete(all, "defaultConfiguration")
 	delete(all, "promotionCodesEnabled")
@@ -722,15 +740,9 @@ func (r *Repo) AllBillingConfigurations(ctx context.Context) ([]BillingConfigura
 // default config (else the first), or (nil,nil) when none.
 func (r *Repo) CurrentBillingConfiguration(ctx context.Context) (*BillingConfigurationAdminDto, error) {
 	var cfg BillingConfigurationAdminDto
-	found, err := r.configs.FindOne(ctx, pgdoc.M{"defaultConfiguration": true}, &cfg)
-	if err != nil {
+	found, err := r.currentConfig(ctx, &cfg)
+	if err != nil || !found {
 		return nil, err
-	}
-	if !found {
-		found, err = r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
-		if err != nil || !found {
-			return nil, err
-		}
 	}
 	return &cfg, nil
 }
@@ -746,17 +758,18 @@ func (r *Repo) BillingConfigurationByID(ctx context.Context, id string) (*Billin
 	return &cfg, nil
 }
 
-// Configuration reads the single billingConfiguration doc.
-// found=false when none
+// Configuration reads the base currency (BaseCurrency) and the promotion codes switch.
+// found=false when no configuration
 // exists (the caller maps that to the 400 "billing not configured").
 func (r *Repo) Configuration(ctx context.Context) (baseCurrency string, promotionCodesEnabled *bool, found bool, err error) {
 	var cfg struct {
-		BaseCurrency          string `json:"baseCurrency"`
-		PromotionCodesEnabled *bool  `json:"promotionCodesEnabled"`
+		PromotionCodesEnabled *bool `json:"promotionCodesEnabled"`
 	}
-	found, err = r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
-	if err != nil || !found {
+	if found, err = r.currentConfig(ctx, &cfg); err != nil || !found {
 		return "", nil, false, err
 	}
-	return cfg.BaseCurrency, cfg.PromotionCodesEnabled, true, nil
+	if baseCurrency, err = r.BaseCurrency(ctx); err != nil {
+		return "", nil, false, err
+	}
+	return baseCurrency, cfg.PromotionCodesEnabled, true, nil
 }

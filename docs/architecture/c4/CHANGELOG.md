@@ -4,6 +4,946 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-23: one place picks a customer's tax rates, and a bill keeps them
+
+**What changed**
+- Billing component, behaviour change, no new element: `billing.TaxTable` picks the tax rates for every bill, document,
+  mail, charge, deposit, order and payment. It applies the billing profile's `taxConfiguration`.
+- The send stores the rates on the bill (`bill.taxRates`); an issued bill no longer reads the current ones.
+
+**Why**
+- Twelve callers selected rates by country alone, so the Tax tab did nothing (#891). An amount that follows a setting
+  has to stay on a bill that was issued before the setting changed.
+
+**Diagrams updated:** c4-code.md (rating table)
+
+## 2026-12-23: an upgrade reads the memory of the platform's control plane
+
+**What changed**
+- In component "Platform installations" the plan has the row `controlPlane.memory` (`internal/platformlife/cpmemory.go`). It
+  reads the Machines and ProxmoxMachines of the platform cluster on the seed and takes the smaller of what runs and what the settings
+  say. The start of a run asks the same function about the move it would make, with the settings it holds locked (`startApply`), before the record
+  names the target.
+- In component "Platform runs" an upgrade also compares each node group's MachineDeployments and their machine templates on the seed with
+  the settings (`unapplied`), where it looks for machines that it would take away: in the plan, stage 1, 7 and 9. In mode `bom` the import
+  receipts of Template updates and the template pool on Proxmox say which node template the run would use.
+- The Check has the warning `control-plane-memory`. The presets and the installer give the control plane 6 GiB.
+
+**Why:** the API server needs about half a GiB more while Cilium moves, and a machine of 4 GiB did not come back from that. Once an upgrade
+has started no apply gives a machine another size, so the refusal comes before the start and not in stage 1.
+
+**Diagrams updated:** none (no container or relation of the diagrams changed)
+
+## 2026-12-23: charts whose planned stops are shorter (no new element)
+
+**What changed**
+- `proxmox-kamaji-cluster` 0.2.0: every hosted API server runs with `--shutdown-delay-duration=10s`, in one
+  `apiServer.extraArgs` list with the sign-in arguments, because the control plane provider replaces the list on the
+  TenantControlPlane and Kamaji adds it to its own flags. Several replicas get a soft spread over the machines and a
+  PodDisruptionBudget (`maxUnavailable: 1`) on the pods Kamaji labels with the control plane's name.
+- `database-cluster` 0.6.2: `primaryUpdateMethod: switchover` for several CloudNativePG instances,
+  `scheduling.antiAffinity`, and a global grant for MariaDB's `app` without `READ ONLY ADMIN`. With several MariaDB
+  instances the proxies are synced after that grant, and a last sync wave (an empty ConfigMap) makes ArgoCD wait for them:
+  the portal reads from the successful sync that no connection keeps the old right.
+- `proxcloud-services-gateway` 0.3.3: a `preStop` sleep of 5 s and a grace period of 300 s for the HAProxy pods.
+- `proxcloud-sandbox` 0.2.7: a newer `sandbox-proxy` image. The publish job of that chart refuses an image without a digest.
+- The platform BOM pins the four versions by digest.
+
+**Why:** a platform upgrade replaces these pods, and each replacement refused requests, cut transfers or, on a replicated
+MariaDB, lost writes that a client had been told were stored (#1179).
+
+**Diagrams updated:** none; no container, call or credential changed.
+
+## 2026-12-23: placement and holds of database actions, high availability for existing clusters
+
+**What changed**
+- Component "DBaaS": `placement.go` decides where the instances of a database go (`config.database.scheduling`:
+  `zoneKey`, `antiAffinity`, `machines`), at create and in `SCALE_REPLICAS` (`Service.SetInstances`). `holds.go` decides
+  which actions a database does not take now (`PatchDatabaseAction`), from the Application the change is written over and
+  from what ArgoCD last applied (`status.history`), not from the pinned chart or the health of the database. The autoscale tick follows the MariaDB rule
+  in its own write. In component "Platform runs" stage 10 writes that block from the `dbaas` group (`ProviderBodies`), and
+  the offer of one instance and three on every site. `SetInstances` pins a PostgreSQL or FerretDB database on a chart before 0.6.2 to
+  the provider's chart when it adds instances, except on a store the operator configured. The sync writes `replicas_ready` in the row.
+- Component "Managed Kubernetes": the cluster action `SET_HA` (`cloud_kamaji_ha.go`, `kamaji.SetHA`). It reads
+  `status.etcd` of the managed-services installation that registered the provider
+  (`externalservice.Service.SharedEtcd`), a new read of the collection `platformInstallation` outside component
+  "Platform runs". Only a run writes it.
+- The cluster's row carries `cp_replicas_live`, the replicas that exist, at most those on the TenantControlPlane's spec, beside `cp_replicas`, the ones asked for. Billing
+  reads the first.
+- The price preview (`clientpricing.go`) answers an error when a read of the store or the rating fails (in a list, on the entry of the resource a rule cannot rate), instead of an empty
+  or partial price.
+- The project's service list carries `kubernetesHA`, `databasePlacementNote` and `databaseMaxNewReplicas`. New MCP tool `enable_kubernetes_ha`.
+- No new right on any cluster, no new environment variable, no migration.
+
+**Why**
+- A database that gets several instances after a platform upgrade was not touched by that run, and its old chart names no
+  switchover. The portal may only read `Cluster` objects, so the chart brings it.
+- The placement of a site can change after a database was made, and an older chart ignores the soft rule: the portal must
+  look at the chart the database has after the change.
+- CloudNativePG refuses an image and parameters in one change when it switches over, and ArgoCD would try that change for
+  ever.
+- A pinned chart can wait for minutes, or for ever if its sync fails: neither a MariaDB restart nor a bill may trust it.
+- Three API servers on an etcd of one member are paid for and protect from little. An unknown number is not refused:
+  sites made by the installer record none.
+
+**Diagrams updated:** none.
+
+**Files:** `internal/cloud/dbaas/{placement,holds,config,values,engines,service,autoscale}.go`, `internal/cloud/kamaji/{values,syncprovider}.go`,
+`internal/cloud/billingresource/kubernetescluster.go`,
+`internal/platform/externalservice/{dbaas,repo,service}.go`,
+`internal/platform/project/{cloud_dbaas,cloud_kamaji,cloud_kamaji_ha,cloud_sandbox,clientcloud,clientpricing}.go`, `internal/platform/pricing/repo.go`, `internal/platform/mcp/tools_client.go`,
+`web/client`, `docs/api.md`, `docs/managed-dbaas.md`, `docs/managed-k8s.md`.
+
+## 2026-12-23: the platform run grows the tenants' etcd to three members
+
+**What changed**
+- In component "Platform runs" stage 9 has a step before the Application of `kamaji-etcd` (`internal/platformlife/etcd.go`): it
+  reads the StatefulSet and etcd's member list, adds two members as learners, promotes them, and replaces members through
+  the partition of the StatefulSet. It asks etcd through a pod with etcd's own image (`kamaji-system/proxcloud-etcd-tools`,
+  `pods/exec`), which it deletes at the end.
+- `etcd_switch.go` replaces the API servers of a tenant cluster: it pauses the TenantControlPlane, holds the Deployment
+  (`minReadySeconds`, `progressDeadlineSeconds`, `paused`) with no time limit, and narrows the selector of the control plane's Service
+  by `pod-template-hash`: to the old pods while the new ones start, and to the new ones before the Deployment stops the old ones. In
+  between an EndpointSlice of its own (`<control plane>-proxcloud-agents`, owned by the Service) adds the new pods for the konnectivity
+  port alone, and it asks each konnectivity server through the pod proxy (port 8134) whether it has an agent. Only the server's own answer counts as "none"; a question that fails is asked again. Kamaji writes its own selector again when it
+  gets the cluster back. The annotation `proxcloud.io/etcd-endpoints` on the TenantControlPlane is the only state. The autoscaler's
+  change of the requests uses it too, with the same two arguments.
+- New objects on the platform cluster: the ValidatingAdmissionPolicy `proxcloud-kamaji-etcd-replicas` with its binding; on a site with
+  one member also `proxcloud-single-control-planes`, which refuses a new TenantControlPlane with several replicas; and the
+  volume `kamaji-system/proxcloud-etcd-snapshot`. New writes: the server, peer and root certificates of etcd in the two Secrets of the
+  chart, signed with the CA in the first one, and `apiServer.extraArgs` and `addons.konnectivity.agent.extraArgs` of a KamajiControlPlane that has none.
+- A replacement that was cut off is finished at the start of stage 9, before any wave. A control plane in deletion that a run had
+  paused is let go in stage 9, in an off of the separate sandbox cluster (stage 7) and at a Remove.
+- The run stops when etcd's ids are not the record's, or a member is missing that the record, the DataStore or the live Application
+  names. The annotation `proxcloud.io/etcd-identity` on the StatefulSet accepts
+  others by name.
+- The portal reads `status.etcd` (`members`, `machines`, `nodes`) for a create with several control planes and for `SET_HA`. A run records
+  `members` on every site before it changes the store, and `machines` and `nodes` at the end of the step, when three members are in service and
+  the policy against several control planes is gone.
+- The installer (`services-platform.sh`, stage 50) gives a new services cluster three members and leaves a store with one member at its
+  chart and image. The growth is code of the platform run alone.
+- New setting `spec.clusters[].etcdMembers`, new record `status.etcd`, new plan row `etcd.members`, new code `etcd_stopped`.
+  The plan and stage 1 also read etcd's metrics through the API server's pod proxy.
+- Renders of kamaji-etcd before chart 0.19.0 are unchanged.
+
+**Why:** one etcd member made every restart an outage of all tenant APIs, whatever the number of their control planes. The
+record alone cannot decide the member count: after a restore of the portal database it is behind, and an apply would take
+voters away. So the live store counts, and the policy holds for every other writer. Kamaji stops old API servers while
+the load balancers still send to them, and has no setting for that.
+
+**Diagrams updated:** none (no container or relation of the diagrams changed)
+
+## 2026-12-23: the plan of an upgrade says what customers notice
+
+**What changed**
+- In component "Platform runs" `effects.go` fills `Upgrade.Effects` from the rows of the plan, the members of etcd and what the
+  installation runs of object storage and sandboxes. A move that replaces machines has none: its rows `roll/...` say it.
+- The operator console reads the services with one replica from `GET /admin/cloud-resource` (`cp_replicas`, `replicas`), of the two
+  providers the installation registered. No new route, right or read of a cluster.
+
+**Why**
+- The page said that tenant clusters and databases keep running. On a site with one member of etcd that is not true, and an
+  operator could not see whom to tell.
+
+**Diagrams updated:** none.
+
+## 2026-12-23: PostgreSQL with three instances confirms a write on a replica (no new element)
+
+**What changed:** `database-cluster` 0.6.2 sets `spec.postgresql.synchronous` (`any`, 1, `preferred`) on a CloudNativePG
+`Cluster` of three or more instances (postgresql, and the backend of ferretdb). One and two instances are unchanged.
+
+**Why:** CloudNativePG confirms a write before a replica has it, so a failover lost confirmed writes (#1200). `preferred`
+and not `required`: writes go on when no replica is Ready, once the operator has taken the replicas off the list. Not
+with two instances: CloudNativePG also waits for a replica that is Ready and cannot follow, and with a single one that
+stops every write. `failoverQuorum` stays off: it can hold a failover back without end, and nothing in the portal shows
+or ends that.
+
+**Diagrams updated:** none; no container, call or credential changed.
+
+## 2026-12-23: a platform upgrade restarts no tenant database
+
+**What changed:** in component "Platform BOM and renderers" the Application of `cnpg` gets
+`ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES` from chart cloudnative-pg 0.29.2 on; an apply of an older BOM renders as before.
+The BOM keeps plugin-barman-cloud at 0.8.1, with no version to move from. In component "Platform runs"
+`shortDatabaseStops` also sets `primaryUpdateMethod: switchover` on the customers' `Cluster` objects with several
+instances, and asks again after the operator's wave when the operator was down before the upgrade. The installer's stages
+40 and 50 give the operator the same setting. The type `Effect` (on `Upgrade`) is declared and not filled.
+
+**Why:** a new operator created every database pod again, all at about the same time. Updated in place, PostgreSQL keeps
+running. The plugin is a sidecar that in-place updates do not cover, so its move waits for a way to keep writes.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-23: an apply with an old record writes no chart
+
+**What changed:** no container or relation. In component "Platform runs" stages 6, 7 and 9 first compare the chart versions
+of the installation's live Applications on the seed with the run's BOM (`olderThanLive`), and end with `record_outdated`
+when one that runs is newer. An upgrade run also compares the live
+MachineDeployments (those of a separate sandbox cluster too, on the platform cluster) and the control plane with the settings in stages 1, 7 and 9, and ends with `unexpected_rollout` before it takes a
+serving machine away (`takesAway`). In component "Platform installations" the plan route makes the same read (`Plan.NeedRecord`).
+
+**Why:** the portal database is the only record of the platform's release. Restored from before an upgrade it named the
+old BOM, and an ordinary apply put every chart back, the tenants' etcd included. What runs on the seed is the better
+witness, and the upgrade to the build's own BOM is the repair.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-23: the zone of a cluster's network decides on how many Proxmox nodes it runs (#1215, no new element)
+
+**What changed**
+- `kamajiApplyPlacement` (`internal/platform/project/cloud_kamaji_placement.go`), which places every create, node group
+  edit and upgrade, asks `kamajiOneNode` for the type of the zone when the request wants more room. In a `simple` zone new
+  workers go to one Proxmox node, and a cluster that is on several gets no more.
+
+**Why**
+- A vnet of a `simple` zone is a separate bridge on every node. The workers of one cluster were spread over nodes that do
+  not reach each other, and nothing said so.
+
+**Diagrams updated:** none (the API reads the same SDN endpoints of Proxmox already, with the same token).
+
+**Files:** `internal/platform/project/cloud_kamaji_placement.go`, `internal/platform/project/cloud_kamaji_create.go`,
+`docs/managed-k8s.md`, `docs/managed-services.md`, `docs/architecture/c4/c4-code.md`.
+
+## 2026-12-23: the machines that answer for the load balancer addresses
+
+**What changed**
+- The platform run names the node groups whose machines answer for the addresses of the platform cluster: the value
+  `platform.metallb.nodeSelectors` of the chart `proxcloud-platform` 0.1.5, rendered into the L2Advertisement `services`.
+  It is `system`, and with fewer than two machines there also `kamaji` and `dbaas` where they have a fixed size.
+- A new installation has it from the start. An installed platform keeps every machine answering, also through the upgrade,
+  until a run changes machines of a group that is not in the list.
+- Stage 7 of that run puts the list in place and waits for its sync before it writes the change of the machines. It renews
+  the seed ArgoCD's token for the platform cluster first, as stage 8 does, because that sync needs it.
+- Stage 7 reads the speaker pods of the platform cluster. It deletes the last `system` machines with a ready MetalLB
+  speaker only when a new one has it, and takes no group off while no `system` machine has one.
+- New record: `status.clusters[].announcers`. When a restored portal database lacks it, stage 9 renders and records
+  what the seed's Application names, and stage 7 waits for the sync of that before it changes machines. New plan row: `announcers`; the plan reads the Application `pc-platform` on the
+  seed for it.
+
+**Why**
+- A MetalLB speaker that starts answers for every address until it has found the others, so every machine that joined
+  `system`, `kamaji` or `dbaas` cut connections to all tenant cluster APIs and databases (#1202).
+- Naming the machines moves addresses once and cuts connections to them, so an upgrade does not do it.
+
+**Diagrams updated:** none: no container and no edge changes.
+
+## 2026-12-23: the platform's own server builds have no user, and their faults stay in their goroutine (no new element)
+
+**What changed**
+- `pvePlanServer` (`internal/platform/project/cloud_writes_pve.go`) takes no user for a server the platform builds by
+  itself, and names the system as the audit log does.
+- The goroutines that work on a load balancer recover a panic into one error line (`lbRecover`).
+- A quota reservation (`pveQuotaReservation`) names what the platform builds the server for (`holder`, the load
+  balancer's id). A holder has one reservation: the next attempt replaces it.
+- Whoever builds an appliance holds the lock `lb-build-<external id>` until the balancer's row names the VM
+  (`lbBuildLock`). `lock.ShedLock.HoldWork` gives the build a context that ends when the lock is lost. A held lock is
+  extended every quarter of its lease, so one failed write does not end the work, and a grant that took the lease's
+  length is refused. A balancer is destroyed under the same lock (`lbDestroyIdle`): a cluster's release that finds a
+  build at work is run again.
+- A builder first removes the VMs that carry the balancer's tag and that its row does not name (`lbRemoveLeft`),
+  before it looks for a place for the next one, and gives back the quota their builds held (`lbDropHold`); an apply
+  does it for a complete pair (`lbSweepLeft`). A pass takes up the addresses the balancer holds and its row does not
+  name (`lbClusterDesired`).
+- On a `simple` zone the first appliance of a cluster's pair goes to the node with most of the workers that run
+  (`lbWorkersNode`).
+- The quota counts a server's disk from the `SERVER` row until its `VOLUME` rows exist (`pveUsageOf`), and a restore's
+  demand counts it the same way. An appliance whose `SERVER` row cannot be written is removed (`pveBuildServer`).
+- A public address is checked against `floatingIps` and allocated under one lock per project (`pveTakePublicIP`).
+- The load balancer gateway's answer carries the Event `LoadBalancerNotReady` for a Service that is building while the
+  balancer reads `ERROR`. The protocol does not change: a controller says the Events it is given.
+
+**Why**
+- Building a cluster's first load balancer ended the API process in a loop, and the reservations of the attempts filled
+  the project's server quota (#1195).
+- A process that stopped between a step in Proxmox or the address table and the balancer's row left a server or an
+  address that was billed and served nothing.
+- An appliance on another node of a `simple` zone reached no worker, and the balancer read `ACTIVE`.
+
+**Diagrams updated:** none; no container, call or credential changed.
+
+## 2026-12-23: a stable release publishes its version to the update receiver
+
+**What changed:** the job `publish-update` of `docker.yml` starts `publish-update.yml` after the Release of a stable tag. It
+sends `PUT /v1/proxcloud/release` with the identity token GitHub signs for the job. The receiver checks the token with
+GitHub's public keys and takes a version only from this repository and this workflow file on `main`.
+
+**Why:** the receiver is shared with the project's other apps, and some of them have no public GitHub releases. A token that
+lives for minutes needs no stored key.
+
+**Diagrams updated:** none; the receiver's row in c1-context.md says it.
+
+## 2026-12-23: a restarting portal is no "not found" for sandbox-proxy, and is back sooner on Compose (no new element)
+
+**What changed**
+- `sandbox-proxy` (`internal/sandboxproxy/wake.go`) reads a 404 of the two wake routes as the portal's answer only when it
+  carries the portal's whole error envelope. Any other 404 is answered `503` with `Retry-After` and is not remembered.
+- The API image (`deploy/Dockerfile`) has a `HEALTHCHECK` that asks for its readiness every second during the first minute.
+  The Compose stack takes those start settings from the image, so its file stays readable for every Docker version it
+  supports; an Engine before 25.0 ignores them. Kubernetes ignores the instruction.
+- `proxcloud-up.sh upgrade` reads the number of running server create jobs from `durable_job` for a warning before it
+  takes the backup.
+
+**Why:** Traefik answers 404 while the API's container is replaced. A paused sandbox or a function without an instance was
+then "not found" for 10 seconds, and most of the time the API was away was the wait for the first health check (#1179).
+
+**Diagrams updated:** none; no container, call or credential changed.
+
+## 2026-12-23: short planned restarts of PostgreSQL databases
+
+**What changed:** the database chart 0.6.1 sets `smartShutdownTimeout: 5` on every CloudNativePG `Cluster` and puts
+`ScheduledBackup` and `Backup` in ArgoCD sync wave 1. In component "DBaaS" a change or a delete of a database, and the orphan sweep for one that
+is still being deleted, end the ArgoCD sync that still runs (`EndSync` of component "Kubernetes API client"), and turning backups on moves a postgresql or ferretdb
+database to the provider's chart. The sync reads each project's `Cluster` objects for the row's `shutdown_wait_seconds`. In component "Platform runs" an upgrade writes the same timeout on the customers'
+`Cluster` objects before stage 9's first wave (`shortDatabaseStops`), the run's one write on a tenant's database. The
+installer's stages 40 and 50 do so before they move CloudNativePG, and the app chart sets it on the portal's database.
+
+**Why:** the operator's default waits 180 seconds for open connections and refuses new ones, and pooled connections
+never end, so every restart took over three minutes. A direct patch and not a
+chart bump: a bump would break the rule that a database keeps its chart pin, and can restart other engines. The wave
+holds the first backup until the instances have the backup sidecar. ArgoCD reads no newer spec while a sync waits for a wave, and
+starts no delete, so without the end of that sync a database that cannot start could be neither repaired by a smaller size
+nor removed. The console states the live wait: until the platform upgrade it is 180 seconds, whatever the portal's release.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, rows "DBaaS" and "Kubernetes API client")
+
+## 2026-12-22: cluster autoscaler in the cluster chart
+
+**What changed**
+- New container "Cluster autoscaler", rendered by chart `proxmox-kamaji-cluster` 0.2.0 (`templates/autoscaler.yaml`)
+  for a cluster with a node group that autoscales: the upstream image of the cluster's Kubernetes minor, one
+  Deployment per cluster, next to that cluster's Cluster API objects. For a tenant cluster and the platform's separate sandbox cluster that is the platform cluster, for the platform cluster the seed. It reads the scaled cluster through its
+  admin kubeconfig and changes `spec.replicas` of the cluster's MachineDeployments through the scale subresource with a
+  ServiceAccount of its namespace; its Role has no `delete`. On the platform cluster a CiliumNetworkPolicy lets it reach DNS, the
+  control planes of its namespace and the API server only.
+- An autoscaled MachineDeployment is rendered without `spec.replicas`: the count belongs to the autoscaler and Cluster
+  API's webhook, no longer to the Application.
+- `proxcloud-capmox` `v0.9.2-pc.2` compares the VM's SMBIOS UUID (or its name) with the machine's before it deletes a VM,
+  again on the client's last read before the delete (`DeleteVM` takes the comparison as an argument), and sends no second
+  delete while a task runs on it.
+- `test/autoscaler` and `autoscaler.yml`: the rendered autoscaler against the real Cluster API core in kind, every night.
+
+**Why**
+- Node groups had a fixed size: pods that did not fit waited for a person, and idle machines were paid for. The
+  upstream autoscaler with Cluster API needs no code of ours to add and remove machines, and removing one takes the way
+  of an upgrade: drain, detach, delete.
+- Machines that come and go make a reused VM number likely, and the provider deleted by number alone.
+
+**Diagrams updated:** C2b (Proxmox cluster and storage tiers): the edge from the services cluster to itself for the autoscalers, and the
+table row "Cluster autoscaler".
+
+## 2026-12-22: the portal's side of node group autoscaling
+
+**What changed**
+- `internal/cloud/kamaji`: a node group may autoscale (`NodeGroup.Autoscale`, `Min`, `Max`). The values then hold each
+  Proxmox node's share of the minimum and of the maximum (`LowerMax`); the size is read from the MachineDeployments
+  (`LiveReplicas`, which also says what is not Ready, from the same list; `ReadLive`: one list over the whole management
+  cluster). The later pass of the cluster sync gets a
+  second step, `settleAutoscale`: it lowers the shares of the maximum as machines leave, brings the shares of the minimum
+  back after a move to other nodes, and starts an autoscaler again that a suspension paused.
+- `internal/platform/project`: placement of such a group starts from what runs; the quota counts it at its maximum, and
+  `kamajiReserve` holds the room up to the maximum against everything else of the project, read off the clusters' live
+  values, on every Kubernetes provider over the same Proxmox. A create and an edit hold what they add as a server create
+  does (`pveQuotaReservation`) until the row or the values are written. `CSIDiskQuota` checks under the same database lock
+  and counts those holds, and the other checks read the CSI gateway's registry (`csiVolume`).
+- `PlaceLock` (was `kamajiPlaceLock` alone): one lock per Proxmox provider for every decision that gives a node's room
+  away: a cluster create and edit, a server create, the second node of a protected server and what a platform run holds.
+  Whoever takes it reads the provider again. A server's node is on its reservation (`pveQuotaReservation.node`) before the
+  lock is released, and `pveQueuedServers` counts it from there on.
+- `ReadLive` and `LiveReplicas` read what the autoscaler may still do by the limits on the MachineDeployments, not only
+  what runs: room is given back when ArgoCD has applied the values, and a node that a group leaves counts at its share of
+  the maximum for the worker addresses.
+- The maximum is held on the Proxmox nodes too: `kamajiPendingWorkers` counts it for every cluster placement and, new,
+  for a server create (`pvePlanServer`), over the Kubernetes providers of the Proxmox provider (`kamajiClustersOn`). So a
+  server create reads a management cluster: a new use of an edge that exists. Only of a provider where a group was ever set
+  to autoscale, which a create and an edit record before they write one (new collection `kamajiAutoscale`,
+  `kamajiMarkScaled`); `kamajiReserve` goes by it too. A recorded provider that cannot be read refuses the placement,
+  whatever the clusters' rows say.
+- What is decided and not built is read before the VMs (`pveQueuedServers` and `PendingVMs` answer a function over the list
+  that is read after them), and reservations before rows (`pveHeldAndRows`): what is finished in between is in one of the
+  two. Under the place lock the quota check and the placement of a request share one read of a management cluster
+  (`kamajiReadOnce`), so the server create of a project whose clusters may grow takes its quota there and not before it. The
+  rows that stand for unbuilt servers are not marked running, so `pve.CommittedMem` adds them to what the node uses.
+- The limits on the MachineDeployments count for the quota as for the placement until ArgoCD has applied less
+  (`kamajiClusterDemand`; `kamajiUnapplied` for the cluster's own next edit, in number and in size), also those of a group that left the values (`kamaji.ClusterValues.Groups`). The
+  later pass of the sync deletes such a group's objects when an autoscaler still sizes them.
+- A move to other nodes is checked against the worker addresses with every group at its maximum (`kamajiAddresses`).
+- `pve.Service.PendingVMs`, set by `cmd/api`, gives the same workers, and the servers being made, to two more readers (`HeldMem`): the choice of the node
+  a protected server fails over to, and the platform's Check row `capacity`.
+- `internal/cloud/pve`: `ReserveMem` adds `config.reservedPlatformMemory`, what the platform's own groups may still grow
+  into, to the memory kept for failovers.
+- `cmd/api`: a suspension calls `kamaji.Service.PauseAutoscalers` before it pauses the project's VMs; an operator's
+  disable (`internal/platform/admin`) walks a second time after the status is written.
+- `internal/cloud/sandbox`: `CheckCapacity` lets a create through that one machine more would take, up to
+  `config.sandbox.maxMachines` of the Proxmox provider.
+- `internal/platform/admin`: an operator's save of a provider takes the keys a platform run writes for its autoscaled groups
+  from the locked row (`writeProvider`), not from the request.
+- No new right on any cluster, no new environment variable, no migration.
+
+**Why**
+- The size of an autoscaled group belongs to the autoscaler. Every decision of the portal that took the stored count for
+  the size (placement, the delete of a replaced MachineDeployment, the status, the quota) would have drained nodes,
+  reported a settled group as unsettled, or let two requests take the same room.
+- Cluster API's Proxmox provider checks a node's memory only against the VMs its token sees, which for a tenant are the
+  tenant's own. Without room held by the portal a cluster would grow into the memory of other customers.
+- An autoscaler that runs while a project's VMs are paused adds billed machines for their pods.
+- The autoscaler acts on pods that wait: a sandbox refused at once would never make it add a machine.
+
+**Diagrams updated:** none (the autoscaler itself and its edge came with the cluster chart's entry).
+
+**Files:** `internal/cloud/kamaji/{config,values,service,syncprovider,progress}.go`,
+`internal/platform/project/{cloud_kamaji,cloud_kamaji_create,cloud_kamaji_placement,cloud_quota_pve,cloud_quota_reserve_pve,cloud_writes_pve,cloud_server_job_pve,cloud_protect_pve,cloud_sandbox}.go`,
+`internal/cloud/sandbox/{capacity,spec,startup,netguard}.go`, `internal/cloud/syncjob/sandboxgate.go`,
+`internal/platform/externalservice/{kamaji,proxmox}.go`, `internal/platform/admin/{externalservicemut,platform_site,platform_sandbox}.go`, `internal/platform/mcp/tools_client.go`, `cmd/api/main.go`,
+`docs/managed-k8s.md`, `docs/managed-sandbox.md`, `docs/managed-functions.md`, `docs/data-model.md`.
+
+## 2026-12-22: the platform run and the autoscaler
+
+**What changed**
+- The platform run (`internal/platformlife`, `autoscale.go`) writes a minimum and a maximum per machine group into the
+  values of the Applications `pc-platform` and `pc-sandbox`, and no count for a group that autoscales. It reads the live
+  size from the MachineDeployments where it compared the machines with the settings.
+- New calls of the run: a merge patch of `autoscaler.paused` on `pc-platform` around a replacement of the machines, read
+  back through the autoscaler's Deployment and pods on the seed; and, once for a `kamaji` group that autoscales, a merge
+  patch of `kamajiControlPlane.resources` on each customer cluster's Application on the platform cluster. The same pause
+  stands around an apply that lowers a maximum or gives a group other nodes.
+- New provider settings a run writes: `config.cluster.controlPlaneRequests` (Kubernetes provider), and
+  `config.sandbox.maxMachines` and `config.reservedPlatformMemory` (Proxmox provider). The last is the memory per node
+  between the minimum and the maximum of the groups; the portal's placement keeps it free. The run's hook for the sandbox
+  settings of that provider writes it.
+- The Check row `capacity` reads the VMs with the portal's token as well, and what customers' clusters hold for nodes that
+  do not run yet, for the maximum alone. It compares memory, not machines (`status.*.autoscale.*.memoryMiB`), and refuses a
+  new maximum when a read fails, and when the portal's connection to Proxmox cannot be opened. Without a group that
+  autoscales it makes none of these reads. What is held is the maximum less the machines of the minimum that run on the node
+  then, so `holdMemory` reads the VMs; a group the settings dropped keeps its part until its record is gone.
+- Stage 7 begins with `holdMemory`: the capacity check once more (`Runner.Capacity`) and the write of
+  `config.reservedPlatformMemory`, under the portal's place lock of the Proxmox provider (`Runner.PlaceLock`). Stage 11
+  takes that lock before each look for control planes without requests, so that a cluster create which read the
+  provider before stage 10 is in the list.
+- A node that left a group of `pc-sandbox`: the run deletes its MachineDeployment on the platform cluster, once ArgoCD has
+  synced, and records nothing before the machines are gone.
+- New record: `status.clusters[].autoscale`, `status.clusters[].autoscaler`, the same two in `status.sandbox`, and
+  `status.tenantsBaselineAt`.
+
+**Why**
+- The count belongs to the autoscaler while the bounds, the order of an upgrade and the moment a group may shrink belong
+  to the run. A hosted control plane without requests takes no room for the scheduler: its group would never grow and
+  always shrink.
+- The autoscaler's machines are placed by the Proxmox provider of Cluster API, which sees the platform's VMs only. So the
+  room for them is held where every other placement is decided, in the portal.
+
+**Diagrams updated:** none here; the autoscaler container came with the cluster chart's entry.
+
+## 2026-12-22: the portal sets up the CSI gateway's Proxmox token, and existing clusters get block volumes (#1163)
+
+**What changed**
+- `csigw.Tokens` (`internal/cloud/csigw/token.go`) makes the gateway's Proxmox token `csi@pve!gateway-<8 hex>` with the
+  portal token, writes its ACL rows (`pve.Client.GrantCSIGateway`) and saves the pair on the provider row. Every mint of
+  a cluster's credential (create, enable, migrate) goes through it and grants the project's pool first; all of it runs
+  under one advisory lock per provider, a session lock outside the portal's main connection pool. A save whose outcome
+  is not known deletes neither token.
+- `csigw.Handler` reads a task's status with the portal token when Proxmox refuses it to the gateway's: a task started
+  before the token was replaced is the old token's.
+- `project.MigrateClusterCSI` revokes the old controller's token only after the new controller's first call.
+- `csigw.State` (`state.go`) is the one answer to "do clusters get block volumes, and why not": the Check's row
+  `block-volumes`, `GET /admin/service/{id}/block-volumes`, the run's item of stage 10 and the enable action use it.
+- `platformlife.Runner.BlockVolumes`: stage 10 of a first install makes the token, a later run reports.
+- `project.EnableClusterBlockVolumes`: StorageClasses for an existing cluster, as an operator's route and as the
+  customer's cluster action `ENABLE_BLOCK_VOLUMES`. It reads the tenant cluster's API as the CSI migration does.
+- `kamaji.Service.PatchClusterApp`, the one way every change of a cluster goes, refuses an Application that is being
+  deleted and sends the uid it read, so an apply never makes one. It reads the Application again after the apply: one
+  whose delete started meanwhile is `ErrNoCluster` too, and one that cannot be read is an error, not a success. The enable
+  reads it once more after the tenant cluster's API, and the move at its end, whatever those said. After a cluster deleted
+  meanwhile the enable and the move finish it with the sweep's own checks (`FinalizeCluster`) before they release the
+  credential they made.
+- `kamaji.validateAddonChartTransition` answers a typed `409`, so a chart that cannot serve a cluster's controllers is no
+  longer reported as a failed backend.
+- The gateway records `csiGatewayCredential.lastSeenAt`. `EnsureSelfSigned` signs a new certificate with the same key when
+  the URL's host changes.
+- A save of a provider row keeps the token pair the row holds at that moment (`admin.Handler.saveService`).
+
+**Why**
+- Only the installer made the token, so a platform set up from the console had no block volumes, silently, also with the
+  listener on; and a cluster made without them could not get them.
+
+**Diagrams updated:** `c2-containers.md` (the token's relation). No new container or component.
+
+**Files:** `internal/cloud/csigw/`, `internal/cloud/pve/access.go`, `internal/cloud/kamaji/csimigrate.go`,
+`internal/cloud/kamaji/addons.go`,
+`internal/cloud/kamaji/service.go`,
+`internal/platform/admin/blockvolumes.go`, `internal/platform/admin/externalservicemut.go`,
+`internal/platform/project/cloud_kamaji_blockvolumes.go`, `internal/platform/project/cloud_kamaji_create.go`,
+`internal/platformlife/cluster.go`, `cmd/api/main.go`, `deploy/compose/proxcloud-up.sh`.
+
+**Not verified:** on a lab. The token, its rows, a rotation during a create and during a provider save, and the enable
+action run against a fake Proxmox, a fake management cluster and a real PostgreSQL (`TestBlockVolumes*`).
+
+## 2026-12-22: The node leg command (#1167)
+
+**What changed**
+- `GET /admin/setup/proxmox-script?installation=<id>&leg=<address or empty>` (`internal/platform/admin/pveadmin.go`)
+  answers the root command that gives a Proxmox node an address of its own on the platform bridge and keeps it over
+  network reloads. `platformlife.Installation.LegScript` (`nodeleg.go`) reads the SDN zones and vnets with the portal
+  token and refuses a layout or an address the command is not for; `pve.LegScript` (`legscript.go`) writes the script.
+- The script stops before any change where `arp_ignore` would leave a `/32` unanswered, and where a leg file that it
+  would replace holds a line that is no part of the leg, where another file holds a part of a leg, and where another
+  policy rule uses table 140. Every network reload puts the leg's SNAT rule first in `POSTROUTING` again. The undo stops on a read that fails and on a file that is not as the command wrote it.
+- Step 3 of the Managed services page shows it (**Node leg command**).
+- No new container, credential or connection: the operator runs the command, the portal holds no root access.
+
+**Why**
+- The leg was a set of commands in the docs that every SDN apply undid, so a customer's new network cut every tenant
+  cluster and database off the platform.
+
+**Diagrams updated:** none.
+
+## 2026-12-22: No SDN apply while it would remove a node's hand-made leg (#1167)
+
+**What changed**
+- `pve.Service.BeforeApply` (`internal/cloud/pve/applyguard.go`), called by `ApplyAndWait` and by its callers before
+  they stage: refuses (`ApplyRefused`) while a node reports `error <bridge>`, or an SDN configuration that is too old,
+  for the platform vnet (`GET /nodes/{n}/sdn/zones/{zone}/content`), has an unapplied network edit (`changes` of
+  `GET /nodes/{n}/network`) or cannot be read, and while a zone or vnet has a staged edit that is not ProxCloud's
+  (`GET /cluster/sdn/zones` and `/vnets` with `pending=1`). New reads with the portal token and the rights it has; no
+  new container or credential. Proxmox reports one stanza of a bridge only, so a leg on a bridge with any other `iface` stanza
+  on the node is not seen.
+- The installer asks before its own SDN applies: `installer/playbooks/tasks/sdn-apply-check.yml` in stage 55
+  and in `70-add-node.yml`, decided by the filter `pc_sdn_apply_problem`. It looks for a leg on `services.network.bridge`
+  only.
+- `Service.LegBridges` and `Service.ApplyGuardOff` are set where `cmd/api` builds the service, from the managed-services
+  installations of all providers (`platformlife.Store.LegBridges`: two providers can be the same cluster) and the
+  provider's `config.network.applyGuard`. A services cluster that the installer built has no installation record, so no
+  leg is looked for there. `Installation.legZone` is the one condition of the guard and of the node leg
+  command: a vnet of a VLAN zone, and tenant traffic that a node translates.
+- The sync job stores the answer as `config.networkChanges` (`checkNetworkChanges`, under the `sdn-apply` lock, so a
+  change in progress is not read as a stale node): alert, audit rows, a red row on the
+  provider's page, an item in the setup status.
+- The `sdn-apply` lock is held with `ShedLock.Hold` (extended while the holder works), and an apply is waited for 10
+  minutes at most. `Client.HasPendingSDN` had no caller and is gone.
+
+**Why**
+- An apply reloads the network of every node. That removes an address added by hand, so one customer's new network cut
+  every tenant cluster and database of a one-node site off the platform.
+
+**Diagrams updated:** `docs/architecture/c4/c4-code.md`, sequence (b) create network, and the tables of C4.1;
+`docs/architecture/c4/c3-components.md` (Networks and isolation, Sync job).
+
+## 2026-12-22: the portal asks for the newest version once a day
+
+**What changed:** a new external system, the update receiver (a service of the project; its code is private and not in
+this repository), and one call to it from the API (`internal/updatecheck`, started by `cmd/api/main.go`). The
+table `updateCheck` holds one row: the installation's random id, the switch and the time of the next request. Every replica
+looks every 10 minutes; the scheduler's lock and one `UPDATE … WHERE next_at <= clock_timestamp()` let one of them ask. `GET` and
+`PUT /api/v1/admin/update-check` serve the operator console. Each release has its own signing
+key, HMAC of a master key and the version: `update_check_key.py` derives it on a release tag, it enters `deploy/Dockerfile`
+as a build secret, and `internal/updatecheck/maskkey` writes it masked into the source before the compile. The receiver
+derives the same key. It counts an id from its second day on and keeps jumps of new ids apart. It keeps one row per
+installation and day for 90 days, and sends those of counted installations to PostHog (US cloud) under the hash of the id.
+The receiver is shared with the project's other apps: the app is in the path (`/v1/proxcloud/check`), each app has a master
+key of its own, and every row carries its app.
+
+**Why:** operators did not learn that a newer version exists, and the project did not know how many installations run. The
+request carries nothing about the site, waits 24 hours after the first start and can be turned off
+([docs/update-check.md](../../update-check.md)). It does not use the scheduler's cron, which is off by default.
+
+## 2026-12-22: PR #1126 ended server snapshots and protection reach the charge
+
+**What changed**
+- Billing rating path, behaviour change, no new element: a write of a server's row that ends a snapshot or its
+  protection also writes a `SERVER_ADDON` row to `cloudResourceHistory` in the same transaction
+  (`internal/cloud/server_addons.go`), and `GetArchivedBillingResources` gives it to the server provider for that one
+  line. Writers of a server row (sync, refresh, rename) merge these add-ons under the row lock.
+
+**Why**
+- They live in the server's data, so removing one between two charges erased what it still owed (#1109).
+
+**Diagrams updated:** c4-code.md (C4.4 table, the server create and bill sequence)
+
+## 2026-12-22: the platform BOM moves cert-manager, Cilium and proxmox-csi
+
+**What changed:** no component, container or relation. The platform BOM pins cert-manager v1.21.4 (seed and platform
+cluster), Cilium 1.19.12 and proxmox-csi-plugin 0.5.17 from the chart mirror, each with the version of the 0.16.0 BOM in
+`upgradeFrom`, and the installer's `versions.yml` follows. In component "Platform installations" the plan's row of a Cilium or
+proxmox-csi move says what restarts (`thirdPartyRestarts`), and a chart whose installed version is not in `upgradeFrom`
+names the versions it moves from. `TestThirdPartyMoveRenders` also refuses a changed immutable field.
+
+**Why:** proxmox-csi 0.5.17 stops formatting a disk that is not ready; Cilium 1.18 to 1.19 is the one minor step
+upstream allows on the way to a version that lists Kubernetes 1.36; cert-manager v1.21.4 is a security patch. The BOM keeps
+the Kubernetes pins of 0.16.0 because a third-party chart moves only in an upgrade that replaces no machine. Cilium needs no
+values delta: `upgradeCompatibility` changes nothing in the render.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-22: the platform BOM moves Kamaji, etcd and the database operator
+
+**What changed:** the platform BOM pins Kamaji and its CRDs 26.12.4-edge, kamaji-etcd 0.19.0 with etcd v3.6.18 and
+cloudnative-pg 0.29.2, each with the version of the 0.16.0 BOM in `upgradeFrom`. The first
+two rows of `thirdPartyDeltas` give the Kamaji controller its own resources and no telemetry, and give kamaji-etcd the
+etcd image and a defragmentation schedule. In component "Platform BOM and renderers" the renderer places the
+defragmentation pods on the `kamaji` group. In component "Platform installations" the plan's row of `kamaji-etcd` says
+what stops. `bom_verify.py` reads an image in Helm values. The installer's stage 50 sets
+the same values. In component "Platform runs" (`internal/platformlife/cluster.go`) a wave applies the components after a
+`*-crds` one only when that one is in, and an Application that is Synced while its last sync was of another source counts
+only after a comparison the run asks for (`compareAgain`, kept in the stage's receipt). Stage 9 of an upgrade that moves Kamaji begins with
+`kamajiroom.go`: it applies the Application of the installed Kamaji version with the target's resources, marked with the annotation
+`proxcloud.io/room-for-release`, and waits for the controller before it notes the tenants. New at run time: a CronJob that Kamaji makes in `kamaji-system`; gone: Kamaji's calls to
+`telemetry.clastix.io`.
+
+**Why:** etcd's users and roles separate the tenants in the shared etcd, and two faults in that check are fixed only in
+3.6.18, which no chart ships yet. The Kamaji chart's default limits restart the controller in a loop (#1094),
+and the waves before Kamaji's own need the installed one.
+kamaji-etcd's DataStore has a field that only the new CRDs know: applied together with them, ArgoCD failed to compare it
+and then reported the new version Synced with the old etcd running.
+
+**Diagrams updated:** none (no container or relation of the diagrams changed)
+
+## 2026-12-22: a platform upgrade moves the Kamaji CRDs and the backup plugin
+
+**What changed:** no component, container or relation. Component "Platform installations": `thirdPartyMoves` gains
+`kamaji-crds` and `barman-cloud` (`plugin-barman-cloud`) on the platform cluster, and `thirdPartyImpact` says per chart
+what a move of `cnpg`, `barman-cloud`, `kamaji-crds` and `kamaji` restarts. Component "Platform BOM and renderers":
+`BOM.Validate` holds `kamaji` and `kamaji-crds` to one version with the CRDs in the earlier wave, and `Applications`
+renders `pc-platform-kamaji-crds` with ArgoCD prune off.
+
+**Why:** Kamaji and its CRDs must move together and in that order, and a pruned `TenantControlPlane` CRD would delete
+the control plane of every tenant cluster. The operator must read before confirming what a move restarts.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-22: PostgreSQL images on Debian 13 for new databases
+
+**What changed**
+- `deploy/charts/database-cluster` 0.6.0: `postgresql.osBase` selects the image map. `trixie` holds 15.20, 16.16, 17.12
+  and 18.7 (`standard`, by digest). Without the key the map is frozen at the Debian 11 images of 0.5.1 to 0.5.3.
+- `internal/cloud/dbaas`: a new database gets `osBase`, only for a chart that reads it; a restore takes the base of its
+  source, read before the first write; a chart pin that would take a database back to Debian 11 is refused. A retired
+  version (PostgreSQL 14) is refused for a new database only. Rows and chart pins carry a `notice`.
+- `deploy/charts/proxcloud`: the portal's database runs `18.7-standard-trixie`.
+
+**Why**
+- Upstream no longer builds the plain tags, and the November fixes exist only on Debian 12 and 13. Another Debian
+  release has another glibc and ICU: an ICU index made on Debian 11 failed `amcheck` on Debian 13. So no existing database may
+  change its base without its owner.
+
+**Diagrams updated:** docs/architecture/c4/c3-components.md (DBaaS row). No container or sequence change.
+
+## 2026-12-22: Both consoles show the version of the portal
+
+**What changed**
+- `internal/version` holds the version of the running API build. The image build stamps it with the release tag or the
+  commit; a build without a stamp says `X.Y.Z-dev`.
+- `GET /admin/me` answers it to operators, and `GET /init/{projectId}` to customers unless
+  `platformConfiguration.branding.showVersion` is false. Both consoles show it at the foot of the sidebar.
+
+**Why**
+- Nobody could read from the portal which release runs: every image, a release's too, only knew `X.Y.Z-dev`.
+- The version is in answers that need a sign-in. The public platform configuration and the consoles' static files do
+  not carry it.
+
+**Diagrams updated:** c3-components.md (Platform config row).
+
+## 2026-12-22: Admin API delete of organizations and projects
+
+**What changed**
+- `adminapi` serves `DELETE /projects/{id}` (through `project.Service.DeleteNowIdempotent`, the deletion job's flag) and
+  `DELETE /organizations/{id}` (through `org.Repo.DeleteOrganization`, which the operator console and the customer API
+  now call too). The admin MCP toolset gains `delete_project` and `delete_organization`.
+- `org.Repo.InOrganization` is the one way to write a row that names an organization: the existing advisory lock
+  `org-members:<id>` plus an existence check in the write's transaction. Project creates and moves, member, invitation and
+  role writes and the SSO writers go through it.
+- `TeardownProject` gains the invitations leg (`projectinvite.Repo.DeleteForProject`, wired in `cmd/api`, a failure
+  retries the pass) and removes four more kinds of per-project rows. The deletion job finishes `DELETED` projects whose
+  document stayed, and keeps one that still has cloud resources on record.
+- A project's organization is written by a move alone (`project.Repo.MoveIfStatus`, the console's project update). The
+  customer's billing profile change (`project.Repo.ChangeBillingProfile`) and the console's update write only while the
+  project is still in the organization of their read.
+
+**Why**
+- The Admin API answered `405` for both deletes, and the consoles' organization delete left invitations, roles and
+  claimed domains behind. A check and a later write could also put a project or a domain into an organization deleted in
+  between.
+
+**Diagrams updated:** `c4-code.md`, sequence (c) (the invitations leg). Component rows in `c3-components.md` (Organization,
+Public admin API, Teardown) and the invitation cleanup in `project-invite-outbox.md`. No container, store or external system
+changes.
+
+## 2026-12-22: PR #1125 Installer gateway MAC announcements over optional SSH
+
+**What changed**
+- Stage 60 and `add-node` can use the installer inventory's SSH credentials and root privileges on Proxmox nodes to
+  persist and verify the gateway MAC workaround. Unverified nodes get manual instructions; the installer continues.
+
+**Why**
+- `simple` SDN bridges can change MAC when a guest port leaves. The gateway announcement needs a node-local setting
+  that the portal's Proxmox API credential cannot set.
+
+**Diagrams updated:** `c2-containers.md` (C2c and the component table).
+
+**Files:** `installer/playbooks/gateway-arp.yml`, `installer/playbooks/60-register.yml`,
+`installer/playbooks/70-add-node.yml`, `docs/architecture/c4/c2-containers.md`.
+
+## 2026-12-22: PR #1123 Project API exposes server backup create eligibility
+
+**What changed**
+- The project API and Setup status apply the backup create path's rule to the last storage detection: shared,
+  accepting backup content and active on at least one node.
+  The customer console uses a separate create capability and keeps existing archive actions available.
+- Files: `internal/cloud/pve/{backup,capability}.go`, `internal/platform/project/clientcloud.go`,
+  `internal/platform/admin/setupstatus.go`, `web/admin/src/pages/setup/NetworkStorage.tsx`,
+  `web/client/src/lib/hooks.ts`, `web/client/src/pages/servers/ServerDetailPage.tsx`.
+
+**Why**
+- A configured store can hold old archives even when the API refuses to create new ones there.
+
+**Diagrams updated:** `c3-components.md` (Server backups row).
+
+## 2026-12-22: VM catalog refusals are typed, and a refused rollback is stored
+
+**What changed**
+- `internal/templateupdates` (`catalog_*.go`): every catalog refusal is a `catalogCode`. The HTTP mapping, the audit and
+  `GET …/template-updates/catalog` read the code through `errors.As`; an error without one reads `catalog_check_failed`
+  and its cause goes to the API log.
+- The catalog state row (`templateCatalog`) gained `refusedCandidate`: the signed catalog that was refused as a downgrade (an
+  upload in `follow` mode) or as an equivocation (an upload or the target of a serial reset). The status reports it as `alert`.
+- The catalog mirror client follows a `WWW-Authenticate: Bearer` realm for its anonymous pull token, on the mirror's own
+  `https` host and port only. No new outbound address and no credential.
+
+**Why**
+- A wrapped refusal answered 503, a rollback handed to an operator left no mark on the page, and mirrors without a fixed
+  `/token` could not be read (#1003).
+
+**Diagrams updated:** none (no container, component or relation changed).
+
+## 2026-12-22: Functions: read followed tags from the public registries
+
+**What changed**
+- `internal/cloud/function/resolve.go`: `RegistryResolver`, the digest resolver of `TagSync`. It reads a tag's manifest
+  digest from Docker Hub, GHCR or Quay with an anonymous token. The API and token addresses are a table in the code.
+- `internal/platform/project/cloud_function_follow_scan.go`: `FunctionFollowScan`, run by the new scheduler job
+  `functionFollow` (`25,55 * * * * *`). It lists the functions that follow a tag, reads each image once per run, and
+  hands a changed digest to `startFollowDeployment`. Bounded per registry and run; pauses an unavailable registry.
+- `tagFollowTarget` refuses a function with registry credentials, in the scan and again in the claim's transaction.
+- New relation: the portal reads the public registries. Unused until a route lets a function follow a tag.
+
+**Why**
+- The repository and tag are a customer's words. Choosing a fixed address by them, instead of connecting to what they
+  or the registry's answer name, keeps the portal from being sent to another host. A `HEAD` request is asked first:
+  Docker Hub does not count it against the pull limit of the address the machines may share.
+- The end of the retries keeps an image that never starts from pushing the deployments to roll back to out of the
+  history. The wait between rollouts only slows down a tag that moves all the time.
+
+**Diagrams updated:** `c1-context.md` (the public image registries), `c3-components.md` (the row "Functions, portal
+side")
+
+## 2026-12-22: Platform-managed database backups for every backup-capable engine
+
+**What changed**
+- `internal/cloud/dbaas`: the platform-managed store no longer requires a PostgreSQL-only catalog. FerretDB, MariaDB and
+  MySQL databases get the same policy marker, retention range, project bucket and limited user. The marker is
+  `platform-db-v1`; `platform-postgresql-v1` on existing PostgreSQL Applications is read as the same policy.
+- `CheckRestoreSource` (was PostgreSQL only) reads the source Application before a restore of any engine: engine,
+  catalog version, store and sync state. For MySQL it also reads the named `PerconaServerMySQLBackup`.
+- A MariaDB restore no longer asks for binlog replay: the chart sets no `spec.pointInTimeRecoveryRef` on a source, so
+  there is no archive to replay and the operator would retry forever. It lands on the last physical backup.
+- `SET_BACKUP` with `enabled: true` wires an older database of any of these engines (no marker, no backup block), not
+  only PostgreSQL: namespace fence, project credentials, then marker and block in one patch.
+
+**Why**
+- The platform registers one Databases provider and always gives it the internal store, so a second engine made the
+  whole provider invalid. The other engines were restored after a check of the cached row alone, which let a source of
+  another version or location through.
+
+**Not wired yet** (from the operators' sources and the chart, not tried on a cluster)
+- MySQL backups: the Percona backup Job calls the database pod on 6450, which the default deny and the chart's
+  NetworkPolicy block because the Job's pod does not carry the database id.
+- MySQL restores: the Percona operator lists the backup in the store from its own namespace, which `StoreFencePolicy`
+  does not admit. mariadb-operator would need the same for a binlog replay.
+- Both rules must land before MySQL is offered on a platform.
+
+**Diagrams updated:** docs/architecture/c4/c3-components.md (DBaaS row). No new container, external call or network
+rule. The database pods and the operators' backup and restore Jobs run in the project's database namespace, which the
+egress fence and the store's ingress fence already let reach the store.
+
+## 2026-12-22: a database engine's operator as an optional platform component
+
+**What changed:** component "Platform installations" gains `databases.go` and the setting `spec.databases.engines`. The
+BOM has one new optional component on the platform cluster, `mariadb-operator` (feature `db-mariadb`, node group
+`dbaas`, namespace `mariadb-operator`, wave 4), rendered only for an installation that names `mariadb`. A run records
+the engine in `status.databaseEngines` before it applies the operator and refuses a namespace or CRD it did not make;
+`tenantGate` also waits for the operator once a run has finished installing it. The databases provider and its catalog are unchanged (PostgreSQL only).
+
+**Why:** the database chart already has templates for more engines, and their operators had to be installed by hand.
+As a BOM component an operator has the platform's pins, health gate and upgrade plan, and a site that does not ask for
+the engine does not run it. Each later engine is one row in `databaseEngines`, one BOM component, its values and its
+allow-list row.
+
+**Diagrams updated:** none (the operator is an optional component inside the platform cluster; no container or relation
+changed)
+
+## 2026-12-22: admin API delete design for organizations and projects (proposed)
+
+**What changed**
+- Docs only, no code: `docs/admin-api-delete-organization-project.md` proposes the
+  `DELETE /admin-api/v1/projects/{id}` and `/organizations/{id}` semantics (preconditions,
+  refusals, what billing and audit keep, MCP tools, UI, tests, lab drill). Status: Planned.
+
+**Why**
+- The Admin API answered `405` for both deletes while console and customer API each had
+  their own partial path; one designed behaviour, unknown ids `404`.
+
+**Diagrams updated:** none (index row added in `README.md`; routes are not yet in the C4
+component tables).
+
+## 2026-12-22: Sandbox create refuses a request that cannot fit with 409
+
+**What changed**
+- The Sandboxes component reads Nodes and Pods once before a create and refuses a sandbox whose GPU, CPU or memory
+  request cannot fit any eligible sandbox node with 409 (`sandbox.ErrNoCapacity`), beside the existing GPU pool
+  check (`internal/cloud/sandbox/capacity.go` `CheckCapacity`, called before a runtime pin is committed). The check is advisory: the scheduler stays the
+  authority and a read failure falls back to the old Pending path. No new container, call, credential or route.
+
+**Why**
+- A create that could not fit was accepted and waited Pending until the startup budget answered 503 (#1042).
+
+**Diagrams updated:** docs/architecture/c4/c3-components.md (Sandboxes row: CPU/memory fit check at create).
+
+## 2026-12-22: ADR 0009 A12: database engines as optional platform components
+
+**What changed**
+- ADR 0009 gains amendment A12: FerretDB, MariaDB, MySQL (Percona Server) and Valkey (beta) are offered as optional
+  platform components — the operators `mariadb-operator`, `ps-operator` and `valkey-operator` on the `dbaas` group as
+  feature-gated BOM components (`db-mariadb`, `db-mysql`, `db-valkey`), taken from third-party charts through the
+  chart mirror (`valkey-operator` from `valkey-io/valkey-helm`, BSD-3-Clause, once the mirror's licence rule admits
+  that licence), FerretDB as a catalog setting over CloudNativePG; platform-managed backups to the internal store with
+  per-project buckets under a generic `platform-db-v1` marker that also accepts the old `platform-postgresql-v1`;
+  refusal to switch off an engine with live databases at the save and again in the upgrade run, which removes the
+  operator's Application once none is left; the installer path unchanged (console-managed installs only for the new
+  engines); new operator charts follow the three-step mirror procedure, and the planner gains an allow-listed
+  upstream-to-mirror move for the pin PR.
+
+**Why**
+- The engines already had chart templates but only CloudNativePG was in the BOM; optional BOM components bring every
+  operator under the same selection, upgrade, health and backup rules as the rest of the platform, without running an
+  operator a site does not offer.
+
+**Diagrams updated:** none (documentation only; no component, relation or flow changed in this PR)
+
+## 2026-12-22: customer API OpenAPI document and liveness path
+
+**What changed**
+- The `/openapi.json` stub became the embedded OpenAPI 3.1 document of the customer API routes (`internal/server/openapi.go`, `openapi.json`), held to the router by `TestOpenAPIParity`. The API port's liveness target is a new public static `/livez` route, asked by the `:8081` liveness probe.
+
+**Why**
+- Clients can discover the customer routes from the API itself; a liveness probe no longer depends on the document endpoint.
+
+**Diagrams updated:** c2-containers.md (API surfaces), c3-components.md (Routers row).
+
+## 2026-12-22: Kubernetes worker quota counts sibling clusters' requested workers (#1043)
+
+**What changed**
+- `kamajiEnforceQuota` (`internal/platform/project/cloud_kamaji_create.go`) adds a gap from the live Application
+  values of the project's other clusters on the same Proxmox provider (`kamaji.Service.ListClusterValues`): per key,
+  max(0, what a sibling's node groups ask for less its worker rows).
+- A cluster create takes `kamajiPlaceLock` for its quota check; `SET_NODE_GROUPS` checks under the same lock and keeps
+  it to its values patch, so the next request reads what the first asked for. No new external call beyond the
+  existing `ListApplications` read on the management cluster.
+
+**Why**
+- A worker is a server row only once the sync sees its VM; workers another cluster had asked for were invisible to
+  the quota, so concurrent creates or edits could together exceed it.
+
+**Diagrams updated:** none (same relations and components; the Components table row and the quota table now say so).
+
+**Files:** `internal/platform/project/cloud_kamaji_create.go`, `internal/platform/project/cloud_kamaji.go`,
+`internal/platform/project/cloud_kamaji_placement.go`, `test/integration/kamaji_node_groups_test.go`,
+`test/integration/kamaji_quota_siblings_test.go`, `docs/managed-k8s.md`, `docs/api.md`,
+`docs/architecture/c4/c3-components.md`, `docs/architecture/c4/c4-code.md`.
+
+## 2026-12-21: Platform Remove deletes the platform tokens it minted
+
+**What changed**
+- `internal/platformlife` Remove (`platformtokens.go`, stages `remove-seed` of both paths) deletes the two platform
+  tokens `capmox@pve!capi` and `csi@pve!csi` when each carries this installation's comment mark
+  `proxcloud:<installation id>` that the root command of step 2 (pve.EnrollScript) puts on the tokens it makes, with
+  the ACL rows the portal token may modify (`pve.RevokePlatformTokens` on the portal token's `User.Modify` on
+  `/access/groups/proxcloud-kube`; the rows on `/`, `/pool/proxcloud-system` and `/pool/proxcloud-seed` are not listed
+  to it and stay as harmless `user.cfg` lines until its next write).
+  A token of that fixed id with another comment (or none) is left in place; a token already gone sends no delete; a
+  portal token that may not list them (no `User.Modify` on `/access/groups/proxcloud-kube`) notes them `not checked`
+  and does not fail the Remove; any other failure ends `remove-seed` with `platform_token_delete_failed`. Items
+  `token-capi` and `token-csi` on the `remove-seed` stage. No new component, route or credential; no new Proxmox right (the portal
+  token already holds that grant to mint tenant cluster tokens).
+
+**Why**
+- A Remove left the tokens behind, so a new install on the same Proxmox cluster could not enroll: its root command
+  stopped on both tokens, which carry the old installation's comment and whose secret the portal does not hold
+  (#1041). Deleting exactly the tokens carrying this installation's comment keeps a foreign token of that fixed id
+  untouched.
+
+**Diagrams updated:** none (no container, component or relation changed; c3-components.md "Platform runs" row text
+updated).
+
+## 2026-12-21: Server power actions answer at Proxmox task acceptance (#1044)
+
+**What changed**
+- New durable job kind `pve.server.power/v1` (`internal/durablejobs/store.go`, external, never replayed) and its
+  runner `project.ServerPowerRunner` (`internal/platform/project/cloud_server_power_job.go`), wired always on in
+  `cmd/api/main.go` (4 workers). `pve.Service.PowerAction` returns the task's UPID instead of waiting for it;
+  `pve.Service.FollowPowerTask` waits for the task (and for an HA-managed VM to reach the state, `waitHAPower`) and
+  maps a failed task to a tenant-facing fault (`powerTaskFault`). `pveAction` answers `200` at acceptance and queues the
+  job with key = the UPID. The job writes a failed task as `data.server.fault.message` on the server row
+  (`cloud.Repo.SetServerFault`, by id and only while the row still carries that task's digest, `powerTask`, recorded
+  by `cloud.Repo.SetPowerTask` when a power action goes through and replacing the last fault) and refreshes the row
+  when the task ends. `pve.FollowPowerTask` logs the provider's raw exit status; the row gets the sanitized fault. `pve.CarryServerFault` keeps the fault over a sync (`ServerSyncProvider.MergeCached`), a sample (`sampledData`)
+  and a refresh (`KeepRowIdentity`). `pve.Client.WaitTask` returns a typed `TaskFailedError` for a failed task.
+
+**Why**
+- A soft stop or reboot held the HTTP request for up to about 65 seconds until the Proxmox task ended (issue #663,
+  item 3 / #1044). Proxmox tells the tenant at acceptance (the UPID exists); the row shows the outcome through the
+  existing refresh and sync, and a failure now shows on the row instead of only in the request's answer.
+
+**Diagrams updated:** none; same components, routes and flows as the server create job (#591) — the new job kind is a
+behaviour detail of the Project cloud handlers row (`c3-components.md`).
+
+**Not verified:** on a lab. `TestPowerActionReturnsAtAcceptance`, `TestFollowPowerTask`, `TestFollowPowerTaskWaitsForHA`,
+`TestCarryServerFault`, `TestServerSyncCarriesPowerFault` and
+`TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure`, `TestServerPowerActionStaleFaultIsIgnored`,
+`TestServerPowerActionTaskWriteFailureFallsBackToTheRequest`,
+`TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown` run against a fake cluster and a real database.
+
+## 2026-12-21: allow-listed third-party chart moves in a platform BOM upgrade
+
+**What changed:** no component, container or relation. Component "Platform installations": `Classify`'s
+third-party rule is the table `thirdPartyMoves` (cluster, component and chart name): cert-manager on the seed and
+the platform cluster, and on the platform cluster `cilium`, `cnpg` (`cloudnative-pg`), `kamaji`, `kamaji-etcd` and
+`proxmox-csi` (`proxmox-csi-plugin`). Each moves as class `chart` in its wave under the rules of a chart of the
+product, with values changed only by one sanctioned per-pair delta (`thirdPartyDeltas`), in a pair with no `seed`
+or `machines` row; every other third-party chart is refused. A component marked `feature` of a chart on the
+allow-list is added as class `added` (the third-party operator charts' path). The read check is
+`TestThirdPartyMoveRenders` / `thirdPartyReads`.
+
+**Why:** the BOM-upgrade step 2 moves the platform's third-party charts (Kamaji, kamaji-etcd, CNPG, proxmox-csi,
+Cilium) in their own pin changes; before this change only cert-manager could move, and the plan refused any values
+change. Each pin change adds its own allow-list row, read entry and, where needed, delta row.
+
+**Diagrams updated:** none (no deployed component or relation changed)
+
+## 2026-12-12: Functions: plan image changes from a followed tag
+
+**What changed**
+- `internal/cloud/function/follow.go` keeps the opt-in tag and pause state outside the immutable deployment snapshot.
+  `TagSync` checks the registry and tag before calling an injected digest resolver. Its only proposed change is a
+  digest-pinned image. The resolver has a test double only; no scheduler, registry call or opt-in route is enabled.
+- The project handler reads the preference from the function record, not from deployment history. Adopting a
+  rollback pauses an existing preference in the same transaction as the serving snapshot and billing row.
+- The internal handoff to the deployment path checks the selection and serving records again under the function
+  lock after taking the quota lock. No registry lookup happens in this transaction. Only tests call the handoff.
+
+**Why**
+- A failed read cannot replace a serving image. Comparing the deployed pin before the runtime's platform digest
+  avoids repeated proposals for a multi-platform image. Pausing on rollback keeps the tag from undoing that choice.
+
+**Diagrams updated:** none (existing function records and deployment flow; no new component or external call).
+
 ## 2026-12-21: Per-project bucket for platform-managed database backups
 
 **What changed**

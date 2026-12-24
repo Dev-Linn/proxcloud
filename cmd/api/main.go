@@ -677,13 +677,26 @@ func run() error {
 		if err := ssoRepo.EnsureIndexes(ctx); err != nil {
 			return fmt.Errorf("sso indexes: %w", err)
 		}
+		ssoOpt := sso.Options{
+			MainIssuer:      cfg.Auth.Main.IssuerURI,
+			OperatorClients: []string{cfg.Auth.Admin.ClientID, cfg.Auth.AdminAPI.ClientID},
+			ReservedDomains: append(sso.ReservedFromURLs(cfg.Self.UIBaseURL, cfg.Self.AdminBaseURL, cfg.Self.APIBaseURL), cfg.SSO.ReservedDomains...),
+			AllowInternal:   cfg.SSO.AllowInternal,
+		}
+		if cfg.SSO.ManageMail { // the Keycloak ProxCloud installs: its customer realm gets the portal's mail server
+			ssoOpt.Mail = func(ctx context.Context) (mail.Config, string, bool, error) {
+				return mail.Gateway(ctx, integrationStore, enc)
+			}
+		}
 		ssoSvc = sso.NewService(ssoRepo, kc, textcrypt.New(cfg.Encryption.DefaultKey), orgRepo, orgPolicy, users, auditSvc,
-			pg.C("client_api_keys"), projectSvc, log, sso.Options{
-				MainIssuer:      cfg.Auth.Main.IssuerURI,
-				OperatorClients: []string{cfg.Auth.Admin.ClientID, cfg.Auth.AdminAPI.ClientID},
-				ReservedDomains: append(sso.ReservedFromURLs(cfg.Self.UIBaseURL, cfg.Self.AdminBaseURL, cfg.Self.APIBaseURL), cfg.SSO.ReservedDomains...),
-				AllowInternal:   cfg.SSO.AllowInternal,
-			})
+			pg.C("client_api_keys"), projectSvc, log, ssoOpt)
+		adminH.SetIntegrationsChanged(func() {
+			go func() {
+				if err := ssoSvc.SyncMail(ctx); err != nil {
+					log.Warn("sso: the mail server of the customer realm; tried again within 5 minutes", "err", err)
+				}
+			}()
+		})
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
@@ -1196,6 +1209,7 @@ func run() error {
 				SDNLock:           sdnLock,
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
+				ProjectName:       adminH.PlatformProjectName,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {

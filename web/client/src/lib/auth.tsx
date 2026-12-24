@@ -155,7 +155,7 @@ const SSO_REFUSALS: Record<string, string> = {
   sso_domain_not_allowed: "Your identity provider cannot sign in this email address. Ask your administrator to verify the domain.",
   sso_idp_mismatch: "This account belongs to a different identity provider. Sign in through your organization's provider.",
   sso_idp_disabled: "The identity provider you signed in with is turned off. Contact your administrator.",
-  sso_unavailable: "The sign-in rules could not be checked just now. Reload this page in a minute.",
+  sso_unavailable: "The sign-in rules could not be checked just now. Try again in a minute.",
   sso_operator_refused: "Single sign-on accounts cannot use this console.",
 }
 
@@ -196,9 +196,12 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
         <div className="flex max-w-md flex-col items-center gap-5 text-center" role="alert">
-          <h1 className="font-display text-2xl font-medium">Single sign-on required</h1>
+          <h1 className="font-display text-2xl font-medium">{refusal === "sso_unavailable" ? "Sign-in rules not available" : "Single sign-on required"}</h1>
           <p className="text-muted-foreground">{SSO_REFUSALS[refusal] ?? "Your session is not allowed by your organization's sign-in rules."}</p>
+          {/* A reload, so that the user init runs again as well: it may be what was refused. */}
+          {refusal === "sso_unavailable" ? <Button onClick={() => window.location.reload()}>Try again</Button> : null}
           <Button
+            variant={refusal === "sso_unavailable" ? "outline" : "default"}
             onClick={() => {
               sessionStorage.removeItem("proxcloud.userInit")
               void auth.signoutRedirect()

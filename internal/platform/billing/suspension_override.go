@@ -10,6 +10,15 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
+// SuspensionPolicy is the policy that applies to a profile: its own when it overrides the platform's, else the
+// platform's (global, nil when there is none). A malformed override is an error and no policy.
+func SuspensionPolicy(global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile) (*pricing.BillingAutomaticSuspensionConfig, error) {
+	if !profile.OverwriteSuspension {
+		return global, nil
+	}
+	return ParseSuspensionOverride(profile.SuspensionConfiguration)
+}
+
 // ParseSuspensionOverride is shared by the admin write and the job. Older consoles
 // saved blank cut-offs as zero, indistinguishable from an intentional zero. Require
 // a negative balance or positive days on profiles only. Zero is still a valid warning.

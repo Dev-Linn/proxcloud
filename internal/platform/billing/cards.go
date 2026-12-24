@@ -175,6 +175,17 @@ func (r *Repo) CurrentCreditCard(ctx context.Context, bpID, defaultCardID string
 	return &cards[0], nil
 }
 
+// SetDefaultCard stores the profile's default card and nothing else: the card itself may be activating the profile at
+// the same moment, and a full write would take the status back.
+func (r *Repo) SetDefaultCard(ctx context.Context, profile *BillingProfile, cardID string) (*BillingProfile, error) {
+	now := time.Now().UTC()
+	if _, err := r.profiles.SetByID(ctx, profile.ID, pgdoc.M{"defaultCardId": cardID, "updatedAt": now}, nil); err != nil {
+		return nil, err
+	}
+	profile.DefaultCardID, profile.UpdatedAt = cardID, &now
+	return profile, nil
+}
+
 // CreditCardsByBillingProfile lists a profile's stored cards.
 func (r *Repo) CreditCardsByBillingProfile(ctx context.Context, bpID string) ([]CreditCard, error) {
 	return findTyped[CreditCard](ctx, r.cards, pgdoc.M{"billingProfileId": bpID})

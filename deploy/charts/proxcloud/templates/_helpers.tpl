@@ -45,6 +45,18 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end }}
 
+{{/* The CSI gateway's URL: api.csiGateway.url, else the address asked for its Service. */}}
+{{- define "proxcloud.csiGatewayUrl" -}}
+{{- $g := .Values.api.csiGateway -}}
+{{- if $g.url -}}
+{{- $g.url -}}
+{{- else if and (eq $g.service.type "LoadBalancer") $g.service.loadBalancerIP -}}
+{{- printf "https://%v:%v" $g.service.loadBalancerIP $g.port -}}
+{{- else -}}
+{{- fail "api.csiGateway.enabled needs the address the platform's nodes reach the gateway at: set api.csiGateway.service.loadBalancerIP to a free address of this cluster's load balancer, or api.csiGateway.url to https://<host>:<port>" -}}
+{{- end -}}
+{{- end }}
+
 {{/* CloudNativePG cluster name (the app connects to <name>-rw). */}}
 {{- define "proxcloud.cnpgClusterName" -}}
 {{- .Values.cnpg.clusterName | default (printf "%s-pg" (include "proxcloud.fullname" .)) -}}

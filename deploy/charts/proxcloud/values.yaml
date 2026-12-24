@@ -140,7 +140,8 @@ api:
 
   # Mail gateway (PROXCLOUD_MAIL_*) — the bootstrap/fallback SMTP gateway. Operators can ALSO
   # configure SMTP under Admin → Integrations → Mail, which is stored in the database and takes
-  # precedence over this env gateway. Leave smtp.host empty to disable the env gateway (a NoopMailer
+  # precedence over this env gateway. With keycloakx.enabled and auth.sso.enabled the customer realm gets
+  # the same mail server, for "Forgot password?". Leave smtp.host empty to disable the env gateway (a NoopMailer
   # then drops email until a gateway is configured). from + smtp.host are both required to enable.
   mail:
     # Sender name in mail templates (PROXCLOUD_MAIL_BUSINESS_NAME). Empty: "ProxCloud".
@@ -189,7 +190,9 @@ api:
     port: 8080
 
   # CSI gateway: the listener tenant clusters' proxmox-csi controllers on the services cluster call instead of PVE
-  # (docs/managed-k8s.md). Off by default; needs cert-manager. Without it no Kubernetes cluster gets block volumes.
+  # (docs/managed-k8s.md). Without it no Kubernetes cluster gets block volumes. Off by default, because two things are
+  # known only to you: a free address for it (service.loadBalancerIP) and who may call it (allowedCIDRs). Needs
+  # cert-manager.
   # When on, new clusters get them with no PVE credential in the tenant once the Proxmox provider holds a gateway
   # token, which the portal makes: the install of managed services does, or "Turn on block volumes" on the provider's
   # page. It also serves the clusters' load balancer controllers: a new cluster gets one when the Kubernetes provider has
@@ -198,13 +201,15 @@ api:
     enabled: false
     port: 8443
     # The address the services cluster reaches the gateway at, https://<host>:<port>. Its host goes in the
-    # certificate, which a CA made here signs; the controllers get that CA, not the system roots.
+    # certificate, which a CA made here signs; the controllers get that CA, not the system roots. Empty: made from
+    # service.loadBalancerIP and port. Set it for a DNS name, a NodePort, or an address given by an annotation.
     url: ""
     service:
       # Its own Service, never the Ingress: the port is not for the Internet. Local keeps the caller's address,
       # which the NetworkPolicy below checks.
       type: LoadBalancer
       externalTrafficPolicy: Local
+      # A free address of this cluster's load balancer (MetalLB, for example) that the platform's nodes reach.
       loadBalancerIP: ""
       annotations: {}
     # Sources allowed on the gateway port: the services cluster's node addresses (its pods leave with them), which the

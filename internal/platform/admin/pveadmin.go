@@ -16,6 +16,7 @@ package admin
 // a storageProfiles save is validated against a fresh detection (validatePVEStorageProfiles).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -225,8 +227,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	if zoneErr == nil {
 		out.SDNZones = zs
 	}
-	if ms, err := cc.ListPCIMappings(ctx); err == nil {
+	ms, mappingErr := cc.ListPCIMappings(ctx)
+	if mappingErr == nil {
 		out.PCIMappings = ms
+	}
+	if es != nil && len(es.PVEGPUAliases()) > 0 {
+		out.Warnings = append(out.Warnings, warn("gpu-mappings", "The token sees PCI mappings of config.gpus.", gpuMappingWarnings(es, ms, mappingErr))...)
 	}
 	if !all {
 		return out, nil
@@ -602,6 +608,23 @@ func importStoreWarnings(ctx context.Context, cc *pve.Client, store string) []st
 	return out
 }
 
+// gpuMappingWarnings says when the token sees none of the PCI mappings the provider offers as GPUs: every create of a GPU
+// server is refused then.
+func gpuMappingWarnings(es *externalservice.ExternalService, seen []pve.PCIMapping, err error) []string {
+	if err != nil {
+		return []string{"Could not read the PCI mappings to check config.gpus: " + err.Error()}
+	}
+	if slices.ContainsFunc(seen, func(m pve.PCIMapping) bool { return es.PVEGPUAliasOf(m.ID) != "" }) {
+		return nil
+	}
+	var ids []string
+	for _, mappings := range es.PVEGPUAliases() {
+		ids = append(ids, mappings...)
+	}
+	slices.Sort(ids)
+	return []string{pve.PCIMappingsHidden(ids)}
+}
+
 // bootISOWarnings says when the provider's Kubernetes bootstrap ISO store is unfit. A create refuses it, but clusters made
 // earlier stay on it without a word: their move only ever goes to this store (docs/managed-k8s.md, "Bootstrap ISOs").
 func bootISOWarnings(ctx context.Context, cc *pve.Client, store string) []string {
@@ -954,4 +977,31 @@ func (h *Handler) validatePVEStorageProfiles(req *http.Request, cfg pgdoc.M, raw
 	}
 	cfg["capabilities"] = externalservice.PVECapabilities{DetectedAt: time.Now().UTC(), Storages: caps}
 	return nil
+}
+
+// meteringWait is one project of a Proxmox provider whose metering waits (cloud.UnprovedProject).
+type meteringWait struct {
+	ProjectID      string    `json:"projectId"`
+	Project        string    `json:"project"`
+	LastOKAt       time.Time `json:"lastOkAt"`
+	Reason         string    `json:"reason"`
+	BillingStopped bool      `json:"billingStopped"`
+}
+
+// meteringWaits lists the projects the last sample could not prove, by name. One the sampler no longer asks for (it
+// was disabled or deleted meanwhile) stays in the state and is not listed: its last failure is older than that sample.
+func meteringWaits(m *cloud.MeterState, now time.Time) []meteringWait {
+	var out []meteringWait
+	if m == nil {
+		return nil
+	}
+	for id, u := range m.Unproved {
+		if m.LastOKAt == nil || !u.At.Before(*m.LastOKAt) {
+			out = append(out, meteringWait{ProjectID: id, Project: u.Name, LastOKAt: u.LastOKAt, Reason: u.Reason, BillingStopped: m.ProjectStale(id, now)})
+		}
+	}
+	slices.SortFunc(out, func(a, b meteringWait) int {
+		return cmp.Or(strings.Compare(a.Project, b.Project), strings.Compare(a.ProjectID, b.ProjectID))
+	})
+	return out
 }

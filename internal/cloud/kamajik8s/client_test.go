@@ -602,6 +602,12 @@ func TestSetContainerImage(t *testing.T) {
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
 	}
+	if err := c.SetMemoryLimit(context.Background(), "capmox-system", "capmox-controller-manager", "manager", "512Mi"); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"spec":{"template":{"spec":{"containers":[{"name":"manager","resources":{"limits":{"memory":"512Mi"}}}]}}}}`; len(got) != 2 || !strings.HasSuffix(got[1], "strategic-merge-patch+json "+want) {
+		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
+	}
 	status = http.StatusNotFound
 	if err := c.SetContainerImage(context.Background(), "capmox-system", "gone", "manager", "example.org/capmox:v1"); !NotFound(err) {
 		t.Fatalf("a missing Deployment: %v", err)

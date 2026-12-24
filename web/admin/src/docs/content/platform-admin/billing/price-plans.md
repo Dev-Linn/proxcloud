@@ -16,7 +16,7 @@ Head to **System → Price plans** and create one.
 | Access mode | `PUBLIC` applies to every billing profile automatically; `SCOPED` applies only to the profiles you explicitly assign it to. |
 | Enabled | A disabled plan is kept but skipped during rating. |
 
-You can clone an existing plan, which duplicates all of its rules — the fastest way to spin up a customer-specific variant of your standard pricing.
+You can clone an existing plan, which duplicates all of its rules — the fastest way to spin up a customer-specific variant of your standard pricing. A rule saved by an old version with a time unit or a resource type that ProxCloud does not know never bills, and the clone is refused until you correct or delete it; the message names the rule.
 
 ### Which plan a customer gets
 

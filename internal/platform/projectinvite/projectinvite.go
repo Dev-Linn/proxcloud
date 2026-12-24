@@ -667,5 +667,5 @@ func (h *Handler) mine(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, item)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }

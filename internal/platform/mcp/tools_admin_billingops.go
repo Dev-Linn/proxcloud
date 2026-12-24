@@ -82,7 +82,7 @@ var adminBillingOpsTools = []toolDef{
 		params: []param{
 			{name: "id", typ: "string", desc: "Bill id (must be SENT).", required: true, in: "path"},
 			{name: "method", typ: "string", desc: "BANK_TRANSFER or OTHER.", required: true, in: "body"},
-			{name: "amount", typ: "string", desc: "Decimal gross amount received in the bill's invoice currency (default: the full unpaid amount).", in: "body"},
+			{name: "amount", typ: "string", desc: "Decimal gross amount received in the bill's invoice currency (default: the full unpaid amount). Rounded to the currency's own decimals, whole units in JPY or VND. Leave it out to close a bill that shows 0 unpaid.", in: "body"},
 			{name: "reference", typ: "string", desc: "Free-text reference (bank statement reference, receipt number).", in: "body"},
 			{name: "paidAt", typ: "string", desc: "RFC3339 payment date (default: now).", in: "body"},
 		},

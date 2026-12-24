@@ -3,6 +3,7 @@ package pve
 import (
 	"context"
 	"net/url"
+	"strings"
 )
 
 // PCIMapping is one cluster PCI resource mapping (GET /cluster/mapping/pci) — the
@@ -23,6 +24,15 @@ func (c *Client) ListPCIMappings(ctx context.Context) ([]PCIMapping, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// PCIMappingsHidden is what the operator reads when ListPCIMappings names none of the configured mappings ids. Proxmox
+// leaves a mapping the token has no right on out of the list, without an error, so a missing right and a wrong name look
+// the same.
+func PCIMappingsHidden(ids []string) string {
+	return "Proxmox shows the portal's token none of the PCI mappings in config.gpus (" + strings.Join(ids, ", ") + "), so no server can get these GPUs. " +
+		"Grant Mapping.Audit and Mapping.Use on /mapping/pci (role " + PlatformRole + ") to the token and to its user (see docs/proxmox-permissions.md). " +
+		"If both have them, no mapping has these names: correct config.gpus."
 }
 
 // MapEntryNode extracts the node= field of one PCIMapping.Map entry.

@@ -152,7 +152,8 @@ func ToBillDto(profile *BillingProfile, bill *pricing.Bill, rates []pricing.TaxR
 	}, nil
 }
 
-// unpaidGross is what is left to pay on an issued bill, tax included, as a card is charged for it (CollectService):
+// unpaidGross is what is left to pay on an issued bill, tax included, as a card is charged for it (CollectService),
+// the mail asks for it (amountDue) and a recorded payment settles it (RecordManualPayment):
 // the unpaid net in the profile's currency, taxed, rounded to what a charge in that currency can carry.
 func unpaidGross(bill *pricing.Bill, rates []pricing.TaxRate, rate decimal.Decimal, currency string) decimal.Decimal {
 	net := rate.Mul(pricing.GetUnpaidAmountBillProductCurrency(bill))

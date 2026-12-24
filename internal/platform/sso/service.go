@@ -18,6 +18,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/mail"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -59,6 +60,9 @@ type Options struct {
 	ReservedDomains []string                                                 // never claimable, subdomains and parents included
 	AllowInternal   bool                                                     // development: IdPs on http and private addresses
 	LookupTXT       func(ctx context.Context, name string) ([]string, error) // nil means DNS
+	// Mail returns the portal's own mail settings (mail.Gateway) for the customer realm. Set it only for the
+	// Keycloak ProxCloud installs: nil leaves the realm's mail server and "Forgot password" alone.
+	Mail func(ctx context.Context) (cfg mail.Config, fromName string, ok bool, err error)
 }
 
 // Service holds the SSO business rules.
@@ -956,8 +960,8 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 
 // Reconcile pins the safety fields of the providers for everybody, makes Keycloak match the database
 // (instances lost in a Keycloak restore come back from the stored secret, organization providers move to
-// the realm job's first-login flow once the realm has it) and removes the accounts
-// left behind that hold nothing.
+// the realm job's first-login flow once the realm has it), gives the realm the portal's mail server
+// and removes the accounts left behind that hold nothing.
 func (s *Service) Reconcile(ctx context.Context) error {
 	platform, firstErr := s.pinPlatform(ctx)
 	keep := func(err error) {
@@ -995,6 +999,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		}
 		keep(err)
 	}
+	keep(s.SyncMail(ctx)) // after the organization providers moved off the stock flow, which links by mail
 	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
 }

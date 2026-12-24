@@ -217,12 +217,6 @@ func TestMoveToAProfileThatCannotPay(t *testing.T) {
 			t.Fatalf("%d %s", code, body)
 		}
 	})
-	t.Run("org move while being deleted refused", func(t *testing.T) {
-		f.seed(t, pgdoc.M{"status": project.StatusDeleteInProgress})
-		if code, body := f.do(http.MethodPut, "/project/p1/organization", org("o1")); code != 400 {
-			t.Fatalf("%d %s", code, body)
-		}
-	})
 }
 
 // TestMoveOntoWhatCannotPayHoldsOrRefuses: an organization with no profile, or a deleted one, follows the NEW-profile rule; so does

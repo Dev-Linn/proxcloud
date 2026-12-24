@@ -762,10 +762,11 @@ func TestBlockVolumesCheckRow(t *testing.T) {
 			t.Fatalf("the row: %+v, want %s with %q", c, want, text)
 		}
 	}
+	row("warn", "api.csiGateway.service.loadBalancerIP to a free address of your load balancer and api.csiGateway.allowedCIDRs to the addresses of those nodes (needs cert-manager).")
 	row("warn", " The platform's nodes call it from 192.0.2.16/28. On a routed platform network the calls arrive from the Proxmox node's address.")
 	row("warn", " A new cluster also gets a load balancer controller when the Kubernetes provider has a load balancer network and flavor saved.")
 	b.tokens.Endpoint = csigw.Endpoint{URL: bvURL, CA: "CA"}
-	row("ok", "The gateway listener is on at "+bvURL+". The install makes its Proxmox token.")
+	row("ok", "The gateway listener is on at "+bvURL+". The install makes its Proxmox token. The platform's nodes call it from 192.0.2.16/28.")
 	in.Status.BOM = &platformlife.BOMRef{}
 	row("warn", "press Turn on block volumes on that provider's page.")
 	if _, err := b.admin.PlatformBlockVolumes(ctx, "pve", true); err != nil {
@@ -784,6 +785,7 @@ func TestBlockVolumesCheckRow(t *testing.T) {
 	row("ok", "Default: std.") // the API started a moment ago
 	b.tokens.Started = old
 	row("warn", "The controller of cluster pc-c-1 has not called the gateway for 15 minutes or more")
+	row("warn", " The platform's nodes call it from 192.0.2.16/28.")
 	if err := b.reg.Seen(ctx, "pc-c-1", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}

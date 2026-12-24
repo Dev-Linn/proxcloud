@@ -23,7 +23,7 @@ func (r *Repo) SavingsContractReminderDays(ctx context.Context) ([]int, error) {
 			ReminderDaysBeforeExpiry []int `json:"reminderDaysBeforeExpiry"`
 		} `json:"savingsContractNotificationConfig"`
 	}
-	found, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	found, err := r.currentConfig(ctx, &cfg)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (r *Repo) savingsExpiryNotificationsEnabled(ctx context.Context) (bool, err
 			Send any `json:"sendExpiryNotification"`
 		} `json:"savingsContractNotificationConfig"`
 	}
-	_, err := r.configs.FindOne(ctx, pgdoc.M{}, &cfg)
+	_, err := r.currentConfig(ctx, &cfg)
 	return cfg.Notif.Send != false, err
 }
 

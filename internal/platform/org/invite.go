@@ -269,7 +269,7 @@ func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
 			"invitedBy": inv.InvitedBy, "expiresAt": inv.ExpiresAt, "mailConfigured": mail, "inviteUrl": h.inviteURL(inv)})
 	}
 	w.Header().Set("Cache-Control", "no-store") // each inviteUrl is a bearer link
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // revokeInvite is DELETE /organizations/{id}/invites/{inviteId}: the invitation is deleted and its
@@ -332,7 +332,7 @@ func (h *Handler) myInvites(w http.ResponseWriter, r *http.Request) {
 	for i := range invs {
 		out = append(out, h.inviteeView(r.Context(), &invs[i]))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // getInvite is GET /organization-invites/{token}: the caller's invitation, {} when there is none.

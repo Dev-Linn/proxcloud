@@ -7,7 +7,7 @@ set -euo pipefail
 : "${CSI_TOKEN_ID:?}" "${CSI_TOKEN_SECRET:?}" "${REGION:?}" "${STORAGE:?}"
 : "${CILIUM_VERSION:?}" "${CERT_MANAGER_VERSION:?}" "${METALLB_VERSION:?}" "${CSI_VERSION:?}" "${ARGOCD_VERSION:?}" "${CNPG_VERSION:?}"
 : "${CAPI_VERSION:?}" "${CAPMOX_VERSION:?}" "${CAPMOX_IMAGE:?}" "${IPAM_VERSION:?}" "${KAMAJI_CP_VERSION:?}" "${CAAPH_VERSION:?}"
-: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${BARMAN_PLUGIN_VERSION:?}"
+: "${KAMAJI_IMAGE_TAG:?}" "${KAMAJI_ETCD_VERSION:?}" "${KAMAJI_ETCD_IMAGE_TAG:?}" "${ETCD_DEFRAG_IMAGE:?}" "${KAMAJI_ETCD_HOLD:?}" "${KAMAJI_ETCD_CPU?}" "${BARMAN_PLUGIN_VERSION:?}"
 BUNDLE="$(cd "$(dirname "$0")" && pwd)"
 : "${CHART_REPO:?}"
 
@@ -89,17 +89,25 @@ case "$CAPMOX_IMAGE" in
     kubectl -n capmox-system set image deploy/capmox-controller-manager "manager=$CAPMOX_IMAGE"
     kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s ;;
 esac
+# Upstream's 128Mi kills these two when the cluster holds many Secrets, which both keep in memory (#1094; the value is
+# providerMemory of internal/platformlife/capmox.go). Only upstream's own limit is replaced.
+room() { # NAMESPACE DEPLOYMENT CONTAINER
+  [ "$(kubectl -n "$1" get deploy "$2" -o jsonpath="{.spec.template.spec.containers[?(@.name=='$3')].resources.limits.memory}")" != 128Mi ] ||
+    kubectl -n "$1" set resources "deploy/$2" -c "$3" --limits=memory=512Mi
+}
+room capmox-system capmox-controller-manager manager
+room kamaji-system capi-kamaji-controller-manager controller
 
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace
 # kamaji-etcd and kamaji get the values of the platform BOM (deploy/platform/platform-bom.yaml says why; bom_test.go).
-# A new cluster gets three members, with the memory and the spread a platform run gives them (etcdValues of
+# A new cluster gets three members, with the CPU, the memory and the spread a platform run gives them (etcdValues of
 # internal/platformlife). A store with one member stays as it is (KAMAJI_ETCD_HOLD, stage 50): its restart stops the API of
-# every tenant cluster, and nothing here grows it. A later etcd image on three members needs a check of their health
-# between two of them, which helm does not make.
+# every tenant cluster, and nothing here grows it. A change of the pods of three members needs a check of their health
+# between two of them, which helm does not make: so they keep the CPU request they have, also none (KAMAJI_ETCD_CPU).
 [ "$KAMAJI_ETCD_HOLD" != no ] ||
 up kamaji-etcd kamaji-etcd --repo https://clastix.github.io/charts --version "$KAMAJI_ETCD_VERSION" \
-  -n kamaji-system --set replicas=3 --set resources.requests.memory=256Mi \
+  -n kamaji-system --set replicas=3 ${KAMAJI_ETCD_CPU:+--set "resources.requests.cpu=$KAMAJI_ETCD_CPU"} --set resources.requests.memory=256Mi \
   --set-json 'topologySpreadConstraints=[{"labelSelector":{"matchLabels":{"app.kubernetes.io/instance":"kamaji-etcd","app.kubernetes.io/name":"kamaji-etcd"}},"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway"}]' \
   --set datastore.enabled=true --set datastore.name=default \
   --set image.repository=quay.io/coreos/etcd --set image.tag="$KAMAJI_ETCD_IMAGE_TAG" \

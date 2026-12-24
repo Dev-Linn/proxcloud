@@ -837,15 +837,16 @@ inferred from read/write usage.
 | `builtInInvoice` | runtime | A generated built-in invoice record: `{invoiceGatewayId → thirdPartyIntegration, createdAt, …}`. |
 | `client_api_keys` | runtime | A customer's personal access token: `{_id: "pk…", secretHash (SHA-256 of the secret half), sub → users, description, scope (full/read), expiresAt}` (`pkg/auth/clientkey.go`). Separate from `hmac_keys`. |
 | `userCredential` | runtime | Local password credential of a user (bcrypt), from the admin reset-password path; logins themselves go through Keycloak. |
-| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects. |
+| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects: `{billingProfileId, status (PENDING/APPROVED/REJECTED)}`. Made when a customer saves the billing details while the validation constraint is set. |
 | `counters` | runtime | Per-year sequence docs; one atomic upsert mints the next invoice number. |
 | `pdfTemplate` | runtime | Admin-editable PDF (invoice, statement) templates. |
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |
 | `org_sso_domain` | yes | A verified email domain bound to an organization for SSO. |
+| `sso_realm_mail` | yes | One document (`_id` = `customer`): the mail server ProxCloud wrote last to the customer realm of the Keycloak it installs, `{server, before}`, the password encrypted. A server in the realm that differs from it was set by hand (`internal/platform/sso/realmmail.go`). |
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
 | `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |
-| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert (`internal/cloud/meter.go`). |
+| `meterState` | yes | One provider's metering heartbeat (`_id` = serviceId) for the staleness alert, and in `unproved` the projects whose VMs the last samples could not prove, each with its own last good sample and the cause, and in `unobserved` the stale times of the last two months that are over (`internal/cloud/meter.go`). |
 | `vmTaskEvent` | yes | One finished Proxmox task on a VM (`_id` = UPID): what `LIST_EVENTS` and the task-poll audit read. |
 | `nicCounter` | yes | One public NIC's byte counters between samples, so a QEMU restart loses little (`internal/cloud/metrics/pve.go`). |
 | `csiVolume` | yes | The CSI gateway's registry: which tenant cluster each disk belongs to (written before the disk) (`internal/cloud/csigw`). |

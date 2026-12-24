@@ -609,6 +609,101 @@ func TestSeparateSandboxWaitStartsAgainWhenItsMachinesRun(t *testing.T) {
 	}
 }
 
+// A change of the machine size of a group of a fixed size on the separate sandbox cluster is waited for as on the platform
+// cluster (#1198): for ArgoCD's sync of the settings, and for a machine of the new size in the place of each old one, each
+// of which starts the stage's time again. A replacement Proxmox refuses fails the run with its reason.
+func TestSeparateSandboxIsWaitedForAtANewSize(t *testing.T) {
+	const ns, md, machine = "/apis/cluster.x-k8s.io/v1beta2/namespaces/pc-sandbox/", "pc-sandbox-sandbox-pve1", "pc-sandbox-sandbox-pve1-x"
+	start := func(t *testing.T) (*platform, func(name, template, phase string, cond map[string]any)) {
+		sb := separateSandbox()
+		sb.System.Nodes = []string{"pve1"}
+		p := sandboxPlatform(t, RunApply, sb)
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { routed(in) })
+		put := func(name, template, phase string, cond map[string]any) {
+			m := meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": SandboxClusterName, nodeGroupLabel: SandboxGroup, "proxcloud.io/machine-deployment": strings.TrimSuffix(strings.TrimSuffix(name, "-x"), "-new")})
+			m["spec"], m["status"] = map[string]any{"infrastructureRef": map[string]any{"name": name + "-infra"}}, map[string]any{"phase": phase}
+			p.wl.put(ns+"machines/"+name, m)
+			pm := meta(name+"-infra", nil)
+			pm["metadata"].(map[string]any)["annotations"] = map[string]any{clonedFrom: template}
+			pm["status"] = map[string]any{"conditions": []any{cond}}
+			p.wl.put("/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-sandbox/proxmoxmachines/"+name+"-infra", pm)
+		}
+		up := map[string]any{"type": vmProvisioned, "status": "True"}
+		put(machine, "small", "Running", up)
+		put("pc-sandbox-sandbox-system-pve1-x", "small", "Running", up)
+		p.asksOn(md, SandboxGroup, "small")
+		p.asksOn("pc-sandbox-sandbox-system-pve1", SandboxSystemGroup, "small")
+		p.upTo(stageSeedPlatform)
+		if end := p.until(30); end != "complete" {
+			t.Fatalf("the build: %s: %+v", end, p.stage(stageWorkloadPlatform))
+		}
+		p.again(stageWorkloadPlatform)
+		p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.Spec.Sandbox.Cores += 2 })
+		return p, put
+	}
+	waits := func(t *testing.T, p *platform, want string) Stage {
+		t.Helper()
+		end := p.once()
+		s := p.stage(stageWorkloadPlatform)
+		if end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, want) {
+			t.Fatalf("want a wait with %q: %s: %q", want, end, s.Message)
+		}
+		return s
+	}
+
+	p, put := start(t)
+	p.seed.unsynced[SandboxClusterName] = true
+	waits(t, p, "Waiting for ArgoCD to sync pc-sandbox with its new settings")
+	delete(p.seed.unsynced, SandboxClusterName)
+	// ArgoCD syncs while the run looks, and Cluster API's counts still are those of the old machine.
+	p.seed.onApply = func(app map[string]any) {
+		if str(app, "metadata", "name") == SandboxClusterName {
+			p.asksOn(md, SandboxGroup, "large")
+		}
+	}
+	first := waits(t, p, "1 of 2 machines are of an earlier size")
+	if first.Receipt.SandboxMachinesAt == nil || first.Receipt.SandboxMachinesLeft != 1 || !first.Deadline.Equal(first.Receipt.SandboxMachinesAt.Add(sandboxMachinesStall)) {
+		t.Fatalf("the time for the replacement: %v, %+v", first.Deadline, first.Receipt)
+	}
+	if again := waits(t, p, "of an earlier size"); !again.Deadline.Equal(*first.Deadline) {
+		t.Fatalf("nothing was replaced, and the deadline moved from %v to %v", first.Deadline, again.Deadline)
+	}
+	// The old machine is gone and the new one is being cloned: one more replaced starts the time again.
+	p.wl.drop(ns + "machines/" + machine)
+	put(md+"-new", "large", "Provisioning", map[string]any{"type": vmProvisioned, "status": "False", "reason": "CloningFailed", "message": "the clone is tried again"})
+	if s := waits(t, p, "CloningFailed: the clone is tried again"); !s.Deadline.After(*first.Deadline) || s.Receipt.SandboxMachinesLeft != 0 {
+		t.Fatalf("one machine was replaced: %v, was %v, %+v", s.Deadline, first.Deadline, s.Receipt)
+	}
+	put(md+"-new", "large", "Running", map[string]any{"type": vmProvisioned, "status": "True"})
+	if end := p.until(10); end != "complete" {
+		t.Fatalf("every machine has the new size: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+
+	p, put = start(t)
+	p.asksOn(md, SandboxGroup, "large")
+	put(md+"-new", "large", "Provisioning", map[string]any{"type": vmProvisioned, "status": "False", "reason": "VMProvisionFailed", "message": "cannot reserve 4294967296B of memory on node pve1"})
+	if end, s := p.once(), p.stage(stageWorkloadPlatform); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve 4294967296B of memory on node pve1") ||
+		!strings.Contains(s.Message, "on the platform cluster, with the admin kubeconfig in Secret pc-platform/pc-platform-kubeconfig on the seed (kubectl -n pc-sandbox delete machine pc-sandbox-sandbox-pve1-new") {
+		t.Fatalf("a replacement without room: %s: %+v", end, s)
+	}
+
+	// The cluster has a token of its own: the advice of capmox_auth_failed, to paste the one of the settings, is wrong for it.
+	p, put = start(t)
+	p.asksOn(md, SandboxGroup, "large")
+	put(md+"-new", "large", "Provisioning", map[string]any{"type": vmProvisioned, "status": "False", "reason": "VMProvisionFailed", "message": "not authorized to access endpoint"})
+	if end, s := p.once(), p.stage(stageWorkloadPlatform); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "Proxmox refuses capmox@pve!pc-sandbox, this cluster's own token") {
+		t.Fatalf("a refused token: %s: %+v", end, s)
+	}
+}
+
+// asksOn writes a settled MachineDeployment of the separate sandbox cluster whose machines are to be made from template.
+func (p *platform) asksOn(name, group, template string) {
+	md := settledDeployment(name, group)
+	md["metadata"].(map[string]any)["labels"].(map[string]any)["cluster.x-k8s.io/cluster-name"] = SandboxClusterName
+	md["spec"].(map[string]any)["template"] = map[string]any{"spec": map[string]any{"infrastructureRef": map[string]any{"name": template}}}
+	p.wl.put("/apis/cluster.x-k8s.io/v1beta2/namespaces/pc-sandbox/machinedeployments/"+name, md)
+}
+
 // A site that tried placement separate with 0.12.0-rc.2, whose BOM names tenant cluster chart 0.1.19: the record holds
 // separate, and a run began the cluster and failed (drill E4-A). The Check's spec row names the one order that works:
 // off and apply, the upgrade, then separate. Both subtests walk it on the fakes, the off's run included (ArgoCD and

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
@@ -716,6 +717,74 @@ func TestResizedGroupIsWaitedFor(t *testing.T) {
 	p.seed.put("/apis/infrastructure.cluster.x-k8s.io/v1alpha2/namespaces/pc-platform/proxmoxmachines/new-infra", pm)
 	if end, s := p.once(), p.stage(stageCluster); end != "fail:"+CodeMachineFailed || !strings.Contains(s.Message, "cannot reserve") {
 		t.Fatalf("a replacement without room: %s: %+v", end, s)
+	}
+}
+
+// customerDatabase puts the Application of a customer's database on the platform cluster, as the portal writes it.
+func (p *platform) customerDatabase(id, shown, project string) {
+	app := meta(id, map[string]any{"app.kubernetes.io/managed-by": "proxcloud", dbaas.LabelProject: project})
+	app["metadata"].(map[string]any)["annotations"] = map[string]any{dbaas.AnnotationDisplayName: shown}
+	app["spec"] = map[string]any{"destination": map[string]any{"namespace": dbaas.NamespaceFor(project)}}
+	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}}
+	p.wl.put(appsPath+id, app)
+	p.r.ProjectName = func(_ context.Context, id string) string { return map[string]string{"p1": "Shop"}[id] }
+}
+
+// A machine that cannot be drained because of a database: the message has the name its owner gave it and the project.
+func TestWaitNamesTheDatabaseThatHoldsADrain(t *testing.T) {
+	const old = "pc-platform-dbaas-pve3-old"
+	p := newPlatform(t, RunApply)
+	p.only(stageCluster)
+	p.customerDatabase("pc-d-1a2b3c4d", "orders", "p1")
+	p.customerDatabase("pc-d-5e6f7a8b", "other", "p2")
+	p.madeFrom(old, "pc-platform-dbaas-pve3", "small", "Deleting")
+	m := p.seed.obj(capiNS + "machines/" + old)
+	m["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	drain := func(message string) {
+		m["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Deleting", "status": "True", "reason": "DrainingNode", "message": message}}
+	}
+	drain("Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget. " +
+		"The disruption budget pc-d-1a2b3c4d-primary needs 1 healthy pods and has 1 currently")
+	end, s := p.once(), p.stage(stageCluster)
+	if end != "defer:waiting_cluster" || !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project "Shop" (p1).`) || strings.Contains(s.Message, "other") ||
+		!strings.Contains(s.Message, "being removed: DrainingNode: Drain not completed yet") || !strings.Contains(item(s, old).Message, "Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict") {
+		t.Fatalf("%s: %q\n%+v", end, s.Message, s.Items)
+	}
+	// A pod that only takes its time to stop is no budget that holds the drain.
+	drain("Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p1/pc-d-1a2b3c4d-1: deletionTimestamp set, but still not removed from the Node")
+	p.once()
+	if s := p.stage(stageCluster); strings.Contains(s.Message, "orders") {
+		t.Fatalf("a drain that goes on: %q", s.Message)
+	}
+	// Such a pod beside one that a budget does hold, each in a line of its own: its database is not named. What has not
+	// settled is said after however many pods.
+	const stops = "Drain not completed yet (started at 2026-12-23T00:00:00Z):\n* Pod pc-db-p2/pc-d-5e6f7a8b-2: deletionTimestamp set, but still not removed from the Node\n"
+	drain(stops + "* Pod kamaji-system/etcd-0: cannot evict pod as it would violate the pod's disruption budget. The disruption budget etcd needs 2 healthy pods and has 2 currently")
+	p.once()
+	if s := p.stage(stageCluster); !strings.Contains(s.Message, "etcd-0: cannot evict") || strings.Contains(s.Message, "database") {
+		t.Fatalf("no database holds the drain: %q", s.Message)
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) { in.group("dbaas").Cores += 2 })
+	md := settledDeployment("pc-platform-dbaas-pve3", "dbaas")
+	md["status"].(map[string]any)["upToDateReplicas"] = 0
+	p.seed.put(capiNS+"machinedeployments/pc-platform-dbaas-pve3", md)
+	drain(stops + "* Pod pc-db-p1/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget. The disruption budget pc-d-1a2b3c4d-primary needs 1 healthy pods and has 1 currently\n" +
+		"After above Pods have been removed from the Node, the following Pods will be evicted: " + strings.Repeat("monitoring/agent, ", 20))
+	p.once()
+	if s := p.stage(stageCluster); !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project "Shop" (p1).`) || strings.Contains(s.Message, `"other"`) ||
+		!strings.Contains(s.Message, "Not settled: dbaas") {
+		t.Fatalf("one database holds the drain: %q", s.Message)
+	}
+	// The same in a run that replaces every machine.
+	r, _ := rolling(t)
+	r.customerDatabase("pc-d-1a2b3c4d", "orders", "p3") // a project whose name cannot be read
+	r.once()
+	m = r.seed.obj(capiNS + "machines/pc-platform-cp-x")
+	m["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-23T00:00:00Z"
+	drain("* Pod pc-db-p3/pc-d-1a2b3c4d-1: cannot evict pod as it would violate the pod's disruption budget.")
+	if end, s := r.once(), r.stage(stageCluster); end != "defer:waiting_cluster" || !strings.Contains(s.Message, `the disruption budget of database "orders" (pc-d-1a2b3c4d) of project p3.`) ||
+		!strings.Contains(s.Message, "old machine being removed: DrainingNode: * Pod pc-db-p3/pc-d-1a2b3c4d-1") {
+		t.Fatalf("a roll: %s: %q", end, s.Message)
 	}
 }
 

@@ -15,7 +15,7 @@
       "from": "0.13.0-rc.1",
       "to": "0.13.0",
       "class": "record only",
-      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release."
+      "impact": "Nothing is synced for it: the platform's record and the labels of its objects name the new release. The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under 512Mi: it raises it (providers that have it are not touched). For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts."
     },
     {
       "name": "images.clusterctl",
@@ -152,6 +152,11 @@
       "service": "Databases",
       "interrupts": false,
       "what": "No interruption expected, with one instance or several: no database restarts."
+    },
+    {
+      "service": "Load balancers and servers",
+      "interrupts": false,
+      "what": "Not touched, those of customer clusters included."
     },
     {
       "service": "Sandboxes and functions",

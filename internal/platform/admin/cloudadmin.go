@@ -185,7 +185,7 @@ func (h *Handler) imagesByService(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // imagesAll: templates across every provider. ADMIN_SERVICE_READ.
@@ -210,7 +210,7 @@ func (h *Handler) imagesAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // osFlavorsByService: the curated flavor catalog in live-flavor shape. ADMIN_SERVICE_READ.
@@ -231,7 +231,7 @@ func (h *Handler) osFlavorsByService(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // flavorsAll: the curated flavor catalog flattened (feeds the flavor-category form).
@@ -256,7 +256,7 @@ func (h *Handler) flavorsAll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // gpuInfo: per-model GPU capacity off the provider's PCI mappings vs tagged VMs.
@@ -285,7 +285,7 @@ func (h *Handler) gpuInfo(w http.ResponseWriter, r *http.Request) {
 			out = append(out, GPURegionCapacity{Region: es.PVERegion(), Gpus: models})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // volumeTypes: the provider's storage-profile slugs per region. ADMIN_SERVICE_READ.
@@ -305,7 +305,7 @@ func (h *Handler) volumeTypes(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, VolumeTypes{Region: es.PVERegion(), VolumeTypes: names})
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // serviceRegionsList: every provider's configured regions. ADMIN_SERVICE_READ.
@@ -327,7 +327,7 @@ func (h *Handler) serviceRegionsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // publicNetworks: the provider's admin-designated public networks (the per-project
@@ -346,5 +346,5 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"id": pn.ID, "name": pn.Name})
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }

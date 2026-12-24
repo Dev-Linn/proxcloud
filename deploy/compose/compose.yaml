@@ -238,6 +238,8 @@ services:
       PROXCLOUD_DB_URL: postgres://proxcloud:${PG_PASSWORD}@postgres:5432/proxcloud?sslmode=disable
       PROXCLOUD_ENCRYPTION_DEFAULT_KEY: ${ENCRYPTION_KEY:?run ./proxcloud-up.sh}
       PROXCLOUD_SSO_KC_CLIENT_SECRET: ${SSO_CLIENT_SECRET}
+      # The portal's mail server is also set in the customer realm of this stack's Keycloak ("Forgot password?").
+      PROXCLOUD_SSO_KC_MANAGE_MAIL: "true"
       PROXCLOUD_SELF_API_BASE_URL: https://${API_HOST:?run ./proxcloud-up.sh}${URL_PORT-}
       PROXCLOUD_SELF_UI_BASE_URL: https://${APP_HOST}${URL_PORT-}
       PROXCLOUD_SELF_ADMIN_BASE_URL: https://${ADMIN_HOST}${URL_PORT-}

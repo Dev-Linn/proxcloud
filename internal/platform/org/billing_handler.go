@@ -215,7 +215,7 @@ func (h *BillingHandler) billInvoiceGateways(w http.ResponseWriter, r *http.Requ
 		fail(w, err)
 		return
 	}
-	httpx.List(w, gws)
+	httpx.List(w, r, gws)
 }
 
 // billByID handles GET /api/v1/bill/{billingProfileId}/{billId}: one bill of
@@ -271,7 +271,7 @@ func (h *BillingHandler) collectTransactionsByBill(w http.ResponseWriter, r *htt
 			out = append(out, txs[i])
 		}
 	}
-	httpx.List(w, billing.CollectTransactionsToDtos(out))
+	httpx.List(w, r, billing.CollectTransactionsToDtos(out))
 }
 
 func (h *BillingHandler) bills(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +312,7 @@ func (h *BillingHandler) bills(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // billStatementDownload handles GET /bill/{bpId}/download/{billId}/
@@ -392,7 +392,7 @@ func (h *BillingHandler) promotionalCredits(w http.ResponseWriter, r *http.Reque
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.PromotionalCreditsToDtos(pcs))
+	httpx.List(w, r, billing.PromotionalCreditsToDtos(pcs))
 }
 
 // savingsContracts lists a profile's savings contracts (single envelope,
@@ -437,7 +437,7 @@ func (h *BillingHandler) savingsPlans(w http.ResponseWriter, r *http.Request) {
 	for i := range plans {
 		dtos = append(dtos, billing.SavingsPlanToDto(&plans[i]))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // accountCreditTransactions lists a profile's account-credit transactions
@@ -469,7 +469,7 @@ func (h *BillingHandler) accountCreditTransactions(w http.ResponseWriter, r *htt
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.AccountCreditTransactionsToDtos(items))
+	httpx.List(w, r, billing.AccountCreditTransactionsToDtos(items))
 }
 
 // accountCreditTransaction gets one transaction by id:
@@ -528,7 +528,7 @@ func (h *BillingHandler) collectTransactions(w http.ResponseWriter, r *http.Requ
 		fail(w, err)
 		return
 	}
-	httpx.List(w, billing.CollectTransactionsToDtos(txs))
+	httpx.List(w, r, billing.CollectTransactionsToDtos(txs))
 }
 
 // collectTransactionByID gets one collect transaction by id:
@@ -645,7 +645,7 @@ func (h *BillingHandler) paymentGateways(w http.ResponseWriter, r *http.Request)
 		fail(w, err)
 		return
 	}
-	httpx.List(w, gws)
+	httpx.List(w, r, gws)
 }
 
 // bankTransfers lists the profile's bank transfers, newest first, without the proof bytes.
@@ -668,7 +668,7 @@ func (h *BillingHandler) bankTransfers(w http.ResponseWriter, r *http.Request) {
 	for _, d := range docs {
 		out = append(out, billing.BankTransferPublic(d))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // bankTransferSubmit records the customer's "I have transferred" step (BILLING_PROFILE_ADD_FUNDS).
@@ -866,7 +866,7 @@ func (h *BillingHandler) listCards(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	httpx.List(w, cards)
+	httpx.List(w, r, cards)
 }
 
 // stripeCardConfirm is the whitelisted redirect
@@ -949,8 +949,7 @@ func (h *BillingHandler) setDefaultCard(w http.ResponseWriter, r *http.Request) 
 		fail(w, httpx.NotFound(fmt.Sprintf("Could not find the card with id %s . ", cardID)))
 		return
 	}
-	bp.DefaultCardID = card.ID
-	updated, err := h.billing.Update(r.Context(), bp)
+	updated, err := h.billing.SetDefaultCard(r.Context(), bp, card.ID)
 	if err != nil {
 		fail(w, err)
 		return
@@ -1371,7 +1370,7 @@ func (h *BillingHandler) refuseDelete(ctx context.Context, bp *billing.BillingPr
 // countries returns the static billing country list. Authed via the RS layer but takes
 // no User/permission.
 func (h *BillingHandler) countries(w http.ResponseWriter, r *http.Request) {
-	httpx.List(w, billing.Countries())
+	httpx.List(w, r, billing.Countries())
 }
 
 func (h *BillingHandler) principal(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
@@ -1561,5 +1560,5 @@ func (h *BillingHandler) list(w http.ResponseWriter, r *http.Request) {
 		seen[o.BillingProfileID] = true
 		summaries = append(summaries, billing.ToSummary(bp).WithFinancials(r.Context(), h.billing, time.Now().UTC()))
 	}
-	httpx.List(w, summaries)
+	httpx.List(w, r, summaries)
 }
