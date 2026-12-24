@@ -1,5 +1,6 @@
-# make remove-node NODE=pve3: refuses while guests remain on the node. Removes the member from the cluster;
-# the node itself must then stay off (Proxmox: a removed node must never come back with its old identity).
+# make remove-node NODE=pve3: takes a member out of the cluster, one that runs or one that is dead. It stops while the
+# node has anything that is not proven to be on another node too, and changes nothing before the node is off. The node
+# must then stay off (Proxmox: a removed node must never come back with its old identity). Its disks are not touched.
 - name: Remove a node
   hosts: localhost
   connection: local
@@ -9,34 +10,94 @@
   tasks:
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
+    - name: Check the name
+      ansible.builtin.assert:
+        that: pc_node in pc_reads.results[1].json.data | map(attribute='node')
+        fail_msg: "{{ pc_node }} is not a member of the cluster."
+    - name: Choose the member that does the work
+      ansible.builtin.set_fact:
+        pc_worker: "{{ groups['pve'] | default([]) | select('in', pc_nodes) | reject('eq', pc_node) | first | default('') }}"
+    - name: Check that another node can do the work
+      ansible.builtin.assert:
+        that: pc_worker | length > 0
+        fail_msg: "The inventory group `pve` needs root SSH to another member than {{ pc_node }}, one that is online, under its name in Proxmox: that member removes it."
     - name: Read the guests
+      check_mode: false
       ansible.builtin.uri: {url: "{{ pc_api }}/cluster/resources?type=vm"}
       register: pc_vms
-    - name: Refuse a node with guests
-      vars:
-        guests: "{{ pc_vms.json.data | selectattr('node', 'eq', pc_node) | rejectattr('template', 'eq', 1) | map(attribute='vmid') | list }}"
+
+- name: Delete the member
+  hosts: "{{ hostvars.localhost.pc_worker | default('localhost') }}"
+  gather_facts: false
+  vars:
+    pc_etc_pve: /etc/pve
+    lh: "{{ hostvars.localhost }}"
+    stock: "{{ pc_conf.stdout | pc_node_stock(pc_node, lh.pc_vms.json.data, lh.pc_storage_rows, lh.pc_nodes) }}"
+    # Off only when Proxmox says offline (it calls a node that runs but reports nothing `unknown`) and this member, which
+    # may see more of the cluster than the one behind the API, does not see it either.
+    is_off: >-
+      {{ lh.pc_reads.results[1].json.data | selectattr('node', 'eq', pc_node) | map(attribute='status') | first == 'offline'
+         and (pc_members.stdout | from_json).nodelist[pc_node].online | int == 0 }}
+  tasks:
+    - name: Read which members this one sees
+      check_mode: false
+      ansible.builtin.command: cat {{ pc_etc_pve }}/.members
+      changed_when: false
+      register: pc_members
+    # /etc/pve is the same on each member and has the guests of a dead node too.
+    - name: Read what the node has
+      check_mode: false
+      ansible.builtin.shell: |
+        set -e
+        test -d {{ pc_etc_pve }}/nodes/{{ pc_node }}
+        cd {{ pc_etc_pve }}/nodes
+        find . -regex '\./[^/]*/\(qemu-server\|lxc\)/[0-9]+\.conf' -print -exec grep -HE \
+          '^(\[|(name|hostname|tags|template|rootfs):|(ide|sata|scsi|virtio|efidisk|tpmstate|unused|mp)[0-9]+:)' {} \;
+      changed_when: false
+      register: pc_conf
+    - name: Refuse a node that has what no other node has
       ansible.builtin.assert:
-        that: guests | length == 0
-        fail_msg: "Node {{ pc_node }} still runs {{ guests }}. Migrate them first; a Protected VM needs a replica elsewhere."
-    - name: Destroy the node's template copies
-      ansible.builtin.uri:
-        url: "{{ pc_api }}/nodes/{{ pc_node }}/qemu/{{ item.vmid }}?purge=1"
-        method: DELETE
-      changed_when: true
-      loop: "{{ pc_vms.json.data | selectattr('node', 'eq', pc_node) | selectattr('template', 'eq', 1) | list }}"
-      loop_control: {label: "{{ item.vmid }}"}
+        that: stock.only | length == 0
+        fail_msg: |-
+          Nothing was changed. {{ pc_node }} has guests or templates that are not proven to be on another node too:
+          {% for line in stock.only %}
+          - {{ line }}
+          {% endfor %}
+          A template outside pool pc-templates may be a customer's private image.
+          {% if stock.only | select('search', '^template .*: pool none') | list %}
+          If this command failed at its last step before, a copy that it left has pool none. Put it back and it is checked again: pvesh set /pools/pc-templates --vms ID
+          {% endif %}
+          {% if not is_off %}
+          Move each one while {{ pc_node }} runs, there: qm migrate ID OTHER_NODE (a server that runs: add --online --with-local-disks), or pct migrate ID OTHER_NODE (a container that runs: add --restart). With a storage that the other node does not have, add --targetstorage STORAGE (pct: --target-storage). A Protected VM needs a replica elsewhere.
+          Delete one there (qm destroy ID --purge) only when nobody needs it, for example an OS or Kubernetes template that the other nodes have in a build of their own.
+          {% else %}
+          {{ pc_node }} does not answer. What HA protects moves by itself: wait for it. If the node can start again, start it and move the rest.
+          If it stays off for good, move each file on another member: mv /etc/pve/nodes/{{ pc_node }}/qemu-server/ID.conf /etc/pve/nodes/OTHER_NODE/qemu-server/ (a container: lxc in both places). Do it only when the node is really off. What has its disks on shared storage works again there. What had them only on {{ pc_node }} is lost with it: restore it from a backup, or delete it there (qm destroy ID --purge). Delete a template of pool pc-templates whose disks are lost right after its move: until then new servers may be made from it.
+          {% endif %}
+          Then run this command again.
     - name: Stop here unless told the node is powered off
       ansible.builtin.assert:
         that: pc_node_is_off | default(false) | bool
-        fail_msg: "Power {{ pc_node }} off, then run: make remove-node NODE={{ pc_node }} ARGS='-e pc_node_is_off=true'"
-
-- name: Delete the member
-  hosts: "{{ groups['pve'] | default([]) | difference([pc_node]) | first | default('localhost') }}"
-  gather_facts: false
-  tasks:
+        fail_msg: |-
+          Nothing was changed. {{ stock.copies | map(attribute='of') | join('; ') or pc_node ~ ' has no guest and no template' }}.
+          Power {{ pc_node }} off for good, then run: make remove-node NODE={{ pc_node }} ARGS='-e pc_node_is_off=true'
+    - name: Check that it is off
+      ansible.builtin.assert:
+        that: is_off
+        fail_msg: "Nothing was changed. The cluster still sees {{ pc_node }}, or cannot say that it is off. Power it off, wait a minute, and run this again."
+    # What Proxmox leaves of a deleted guest would pass to the next one with the same number: the pool and the firewall file.
+    - name: Forget the node's copies of templates that are on another node
+      ansible.builtin.shell: |
+        pvesh set /pools/pc-templates --vms {{ item.vmid }} --delete 1 &&
+        rm -f {{ pc_etc_pve }}/firewall/{{ item.vmid }}.fw {{ pc_etc_pve }}/nodes/{{ pc_node }}/qemu-server/{{ item.vmid }}.conf
+      changed_when: true
+      loop: "{{ stock.copies }}"
+      loop_control: {label: "{{ item.of }}"}
     - name: Delete the node from the cluster
       ansible.builtin.command: pvecm delnode {{ pc_node }}
       changed_when: true
     - name: Say what is left
       ansible.builtin.debug:
-        msg: A 3-to-2 shrink needs a QDevice for quorum (pvecm qdevice setup <host>). Then edit any HA or replication rule naming the node.
+        msg:
+          - "The disks of {{ pc_node }} were not erased."
+          - A 3-to-2 shrink needs a QDevice for quorum (pvecm qdevice setup <host>). Then edit any HA or replication rule naming the node.

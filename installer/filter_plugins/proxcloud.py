@@ -643,6 +643,56 @@ def sdn_apply_problem(bridge, zones, vnets, networks, content):
     return "; ".join(why)
 
 
+def node_stock(text, node, rows, storages, online):
+    """What /etc/pve holds of a node that is to be removed. text is the output of the play's search: each guest file of the
+    cluster, and its lines that count. It is read there and not from the node, which may be dead: Proxmox then knows neither
+    the name nor the template flag of its guests. rows are /cluster/resources, for the pools.
+    Returns only: a line for each guest and template to move or to give up first, and copies: the templates that are proven
+    to be on another online node too. The proof is what the portal goes by (lifecycle.go, copyOf): pool pc-templates on both
+    sides, the same name, and the tag pc-src- with the digest of the one artifact both were imported from. A template that
+    was built, not imported, has no digest, and a server's image carries the server's tags outside that pool."""
+    import re
+
+    guests = {}
+    for line in text.splitlines():
+        m = re.match(r"\./([^/]+)/(qemu-server|lxc)/(\d+)\.conf(?::(.*))?$", line)
+        if not m:
+            raise ValueError(f"cannot read this line of /etc/pve/nodes: {line}")
+        g = guests.setdefault((m[1], m[2], int(m[3])), {"end": False, "disks": {}})
+        if (m[4] or "").startswith("["):  # a snapshot, or a change that waits for a restart
+            g["end"] = True
+        elif m[4] and not g["end"]:
+            key, value = m[4].split(":", 1)
+            if re.search(r"\d$|^rootfs$", key):
+                if "media=cdrom" not in value:
+                    g["disks"][key] = value.strip().split(",")[0].removeprefix("file=").split(":")[0]
+            else:
+                g[key] = value.strip()
+    pools = {r["vmid"]: r.get("pool") or "" for r in rows}
+    local = {s["storage"] for s in storages if s.get("type") in ("dir", "btrfs", "zfspool", "lvm", "lvmthin") and not s.get("shared")}
+
+    def same(vmid, g):
+        tags = {t for t in re.split("[;, ]", g.get("tags", "")) if t}
+        return (pools.get(vmid) == "pc-templates" and g.get("template") == "1" and g.get("name")
+                and any(t.startswith("pc-src-") for t in tags) and (g["name"], tags, set(g["disks"])))
+
+    others = [(vmid, n, same(vmid, g)) for (n, kind, vmid), g in guests.items() if kind == "qemu-server" and n != node and n in online]
+    out = {"only": [], "copies": []}
+    for (n, kind, vmid), g in sorted(guests.items()):
+        if n != node:
+            continue
+        where = sorted(set(g["disks"].values()))
+        copy = kind == "qemu-server" and same(vmid, g) and [o for o in others if o[2] == same(vmid, g)]
+        if copy and where and set(where) <= local:
+            out["copies"].append({"vmid": vmid, "of": f"template {vmid} {g['name']} is also on {copy[0][1]} ({copy[0][0]})"})
+            continue
+        what = "template" if g.get("template") == "1" else "container" if kind == "lxc" else "server"
+        disks = ", ".join(f"{s} ({f'only on {node}' if s in local else 'shared, or not known'})" for s in where) or "none"
+        out["only"].append(f"{what} {vmid} {g.get('name') or g.get('hostname') or ''}".rstrip()
+                           + f": pool {pools.get(vmid) or 'none'}, disks on {disks}")
+    return out
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -660,6 +710,7 @@ class FilterModule:
             "pc_registered_pve_provider": registered_pve_provider,
             "pc_fio_class": fio_class,
             "pc_template_nodes": template_nodes,
+            "pc_node_stock": node_stock,
             "pc_acl_missing": pve_acl_missing,
             "pc_boot_iso_problem": boot_iso_problem,
             "pc_iso_stores": iso_stores,

@@ -302,7 +302,7 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 | `make templates` | Build new template versions now. Keeps two per OS and node. |
 | `make storage-rebench` | Re-run fio. Never changes the class of a live volume. |
 | `make add-node NODE=pve4` | Checks the node (version, empty, chrony, latency) and, before the join, that an SDN apply harms nobody: no edit that nobody applied, and no leg added by hand on `services.network.bridge` ([a leg on another bridge is not seen](managed-services.md#the-path-from-tenants-to-the-platform)), drops the QDevice when the member count turns odd, joins, FRR, SDN apply, its template copies, fio, re-detect. Safe to re-run on a member. |
-| `make remove-node NODE=pve3` | Refuses while guests remain, destroys the node's template copies; a second run with `ARGS='-e pc_node_is_off=true'` deletes the member. |
+| `make remove-node NODE=pve3` | [Takes a node out of the cluster](#remove-a-node), one that runs or a dead one. Stops while the node has a guest or a template that is not proven to be on another node too; changes nothing before the node is off. |
 | `make mgmt-scale` | After adding servers to the inventory or raising `mgmt.vm.servers`: joins them to etcd. |
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
@@ -310,6 +310,37 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
+
+### Remove a node
+
+It needs root SSH to another member that is online, in the inventory group `pve` under the name that it has in Proxmox.
+`pve.api_url` must not be the address of the node that goes.
+
+1. Run `make remove-node NODE=pve3`. It changes nothing. It stops with a list of every server, container and template that
+   it cannot prove to be on another node too, with the pool and the storage of each, and says how to move them. A template
+   outside pool `pc-templates` may be a customer's private image. Proxmox does not move a template that linked clones still
+   use: move the disks of those servers to another storage first, or delete them.
+2. Move what the list names, or delete what nobody needs, and run the command again. It counts a template as a copy only
+   when both were imported from the same artifact by [Template updates](template-updates.md) (same name and tags, `pc-src-`
+   among them), the other node is online, and the disks are on the node's own storage. A template that the installer or a
+   pipeline built has no such proof: delete it on the node yourself (`qm destroy ID --purge`) when the other nodes have
+   their own build of that image.
+3. When the list is empty, the command asks you to power the node off. Do it, then run
+   `make remove-node NODE=pve3 ARGS='-e pc_node_is_off=true'`. It refuses until Proxmox reports the node as offline and the
+   member that does the work does not see it either; a node with status `unknown` may still run. Then it takes the entries
+   of the proven copies out of Proxmox and removes the member. The disks of the node are not erased. Never start the node
+   again in that network with its old installation.
+
+The list has no ISO files, backups, snippets or disks without an owner on the node's own storage. Copy what you need before
+you power the node off. If the last step fails half way, a copy can be left with pool `none` and the next run stops at it: put
+it back with `pvesh set /pools/pc-templates --vms ID` on another member and run the command again.
+
+**A dead node** goes the same way: nothing is asked of it. What HA protects moves to another node by itself. For the rest the
+command says how to move a guest's configuration file to another member. The guest works again there if its disks are on
+shared storage. What had its disks only on the dead node must come from a backup. Delete a template of pool
+`pc-templates` that lost its disks right after you moved its file (`qm destroy ID --purge`): the portal offers it until
+then. In a cluster of two nodes without a QDevice the member that is left has no quorum and the command stops: run
+`pvecm expected 1` there first.
 
 ## Per-organization SSO: restrict Keycloak's egress
 

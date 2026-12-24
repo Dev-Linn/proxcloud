@@ -223,7 +223,7 @@ VM. Then follow [After any install](#5-after-any-install).
            mgmt1: {ansible_host: 192.0.2.10, ansible_user: debian}
        pve:
          hosts:
-           pve1: {ansible_host: 192.0.2.11, ansible_user: root}  # optional: fio storage benchmark, add-node
+           pve1: {ansible_host: 192.0.2.11, ansible_user: root}  # optional: fio storage benchmark, add-node, remove-node
    ```
 
 3. `vault.yml` as in B, then encrypt it: `.venv/bin/ansible-vault encrypt inventory/mysite/group_vars/all/vault.yml`
