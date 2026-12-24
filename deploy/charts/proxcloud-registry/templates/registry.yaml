@@ -1,0 +1,152 @@
+{{- if .Values.enabled }}
+{{- /* The namespace, the pod's label and port 8443 are what a network policy elsewhere may count on. */}}
+{{- if ne .Release.Namespace "registry" }}
+{{- fail (printf "the registry runs in the namespace registry, not in %s" .Release.Namespace) }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $portal := split ":" (trimPrefix "https://" .Values.portalURL) }}
+{{- $config := include "registry.zotConfig" . }}
+# Like the platform's class std, with a speed limit: the disks of the control planes are on the same storage.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: std-registry}
+provisioner: csi.proxmox.sinextra.dev
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  csi.storage.k8s.io/fstype: ext4
+  storage: {{ .Values.storage.proxmoxStorage | quote }}
+  diskMBps: {{ .Values.storage.diskMBps | int64 | quote }}
+  diskIOPS: {{ .Values.storage.diskIOPS | int64 | quote }}
+---
+# The images. Neither Helm nor Argo CD deletes the claim: with it goes the Proxmox volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-data
+  namespace: {{ $ns }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  storageClassName: std-registry
+  accessModes: [ReadWriteOncePod]  # A deleted pod's replacement waits until it is gone: two Zots know nothing of each other's locks.
+  resources: {requests: {storage: {{ .Values.storage.sizeGiB | int64 }}Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: registry, namespace: {{ $ns }}}
+data:
+  zot.json: |
+    {{- $config | nindent 4 }}
+  pass.pub: |
+    {{- .Values.passPublicKey | trim | nindent 4 }}
+  {{- with .Values.portalCA }}
+  portal-ca.crt: |
+    {{- . | trim | nindent 4 }}
+  {{- end }}
+---
+# One pod: Zot keeps its upload sessions and locks in the process.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: registry, namespace: {{ $ns }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: proxcloud-registry}}
+  template:
+    metadata:
+      labels: {app: proxcloud-registry}
+      annotations:
+        checksum/config: {{ printf "%s\n%s\n%s" $config .Values.passPublicKey .Values.portalCA | sha256sum }}
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false  # The Service is named registry: its links would be variables REGISTRY_*, as the front's.
+      nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch  # Else every start walks all images first.
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # A native sidecar: it starts before the front and stops after it, so what the front still holds can end.
+        - name: zot
+          image: {{ .Values.images.zot }}
+          restartPolicy: Always
+          args: [serve, /etc/registry/zot.json]
+          # No probe: it listens on 127.0.0.1, where a kubelet cannot reach it. The front's readiness covers it.
+          securityContext: &restricted {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 384Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/registry, readOnly: true}
+            - {name: data, mountPath: /var/lib/registry}
+      containers:
+        - name: front
+          image: {{ .Values.images.front }}
+          args: [registry-front]
+          env:
+            - {name: REGISTRY_HOST, value: {{ .Values.host | quote }}}
+            - {name: REGISTRY_PORTAL_URL, value: {{ .Values.portalURL | quote }}}
+            - {name: REGISTRY_UPSTREAM, value: "http://127.0.0.1:5000"}
+            - {name: REGISTRY_DATA_DIR, value: /var/lib/registry}
+            - {name: REGISTRY_PUBLIC_KEY_FILE, value: /etc/registry/pass.pub}
+            - {name: REGISTRY_TLS_DIR, value: /etc/registry-tls}
+            - {name: REGISTRY_UPLOADS_PER_PROJECT, value: {{ .Values.uploadsPerProject | int64 | quote }}}
+            {{- if .Values.portalCA }}
+            - {name: SSL_CERT_FILE, value: /etc/registry/portal-ca.crt}
+            {{- end }}
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: health, containerPort: 8081}
+          readinessProbe: {httpGet: {path: /readyz, port: health}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: health}, periodSeconds: 10}
+          securityContext: *restricted
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/registry, readOnly: true}
+            - {name: tls, mountPath: /etc/registry-tls, readOnly: true}
+            - {name: data, mountPath: /var/lib/registry, readOnly: true}  # Counts the bytes of a project.
+      volumes:
+        - {name: config, configMap: {name: registry}}
+        - {name: tls, secret: {secretName: {{ .Values.tls.secretName | quote }}, defaultMode: 0440}}
+        - {name: data, persistentVolumeClaim: {claimName: registry-data}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: {{ $ns }}
+  annotations: {metallb.io/loadBalancerIPs: {{ .Values.address | quote }}}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  selector: {app: proxcloud-registry}
+  ports: [{name: https, port: 443, targetPort: https}]
+---
+# In: the front's HTTPS port, for everybody. (Cilium always lets a machine's own kubelet probe its pods.)
+# Out: names, and the portal.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: registry, namespace: {{ $ns }}}
+spec:
+  endpointSelector: {matchLabels: {app: proxcloud-registry}}
+  ingress:
+    - fromEntities: [all]
+      toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+  egress:
+    - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules: {dns: [{matchPattern: "*"}]}  # toFQDNs below learns the portal's addresses from these answers.
+    {{- if regexMatch `^[0-9.]+$` $portal._0 }}
+    - toCIDR: [{{ $portal._0 }}/32]
+    {{- else }}
+    - toFQDNs: [{matchName: {{ $portal._0 | quote }}}]
+    {{- end }}
+      toPorts: [{ports: [{port: {{ $portal._1 | default "443" | quote }}, protocol: TCP}]}]
+{{- end }}

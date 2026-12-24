@@ -1,0 +1,18 @@
+# Synthetic values for lint and render checks: reserved names and addresses, a public key whose private half was thrown away.
+enabled: true
+host: registry.example.invalid
+address: 192.0.2.20
+portalURL: https://portal.example.invalid
+passPublicKey: |
+  -----BEGIN PUBLIC KEY-----
+  MCowBQYDK2VwAyEA7y5RihCSrOYi11+9ZH81NNmXgTXCteRj4wZb7dMqluI=
+  -----END PUBLIC KEY-----
+images:
+  front: registry.invalid/proxcloud-sandbox-proxy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+tls:
+  acmeEmail: ops@example.invalid
+storage:
+  proxmoxStorage: local-lvm
+  sizeGiB: 100
+  diskMBps: 100
+  diskIOPS: 1000

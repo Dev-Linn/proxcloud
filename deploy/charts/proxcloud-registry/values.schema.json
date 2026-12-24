@@ -1,0 +1,244 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "enabled",
+    "host",
+    "address",
+    "portalURL",
+    "passPublicKey",
+    "uploadsPerProject",
+    "images",
+    "tls",
+    "storage",
+    "cleanup"
+  ],
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "host": {
+      "type": "string",
+      "maxLength": 253
+    },
+    "address": {
+      "type": "string"
+    },
+    "portalURL": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "portalCA": {
+      "type": "string",
+      "maxLength": 65536,
+      "pattern": "^(-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----\\s*)*$"
+    },
+    "passPublicKey": {
+      "type": "string"
+    },
+    "uploadsPerProject": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "front",
+        "zot"
+      ],
+      "properties": {
+        "front": {
+          "type": "string"
+        },
+        "zot": {
+          "type": "string"
+        }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "secretName"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "acme-dns-cloudflare",
+            "upload"
+          ]
+        },
+        "secretName": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+        },
+        "acmeEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "acmeServer": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^https://[^\\s\"]+$"
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proxmoxStorage",
+        "sizeGiB",
+        "diskMBps",
+        "diskIOPS"
+      ],
+      "properties": {
+        "proxmoxStorage": {
+          "type": "string"
+        },
+        "sizeGiB": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "diskMBps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "diskIOPS": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intervalSeconds",
+        "uploadDelaySeconds",
+        "untaggedDelaySeconds"
+      ],
+      "properties": {
+        "intervalSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "uploadDelaySeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31536000
+        },
+        "untaggedDelaySeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 31536000
+        },
+        "testDelays": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "required": [
+          "testDelays"
+        ],
+        "properties": {
+          "testDelays": {
+            "const": true
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "uploadDelaySeconds": {
+            "minimum": 3600
+          },
+          "untaggedDelaySeconds": {
+            "minimum": 604800
+          }
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "enabled": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "host": {
+        "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*\\.[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"
+      },
+      "address": {
+        "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$",
+        "not": {
+          "const": "0.0.0.0"
+        }
+      },
+      "portalURL": {
+        "pattern": "^https://(((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*[a-z]([-a-z0-9]{0,61}[a-z0-9])?)(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+      },
+      "passPublicKey": {
+        "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$"
+      },
+      "images": {
+        "properties": {
+          "front": {
+            "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[a-f0-9]{64}$"
+          },
+          "zot": {
+            "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?@sha256:[a-f0-9]{64}$"
+          }
+        }
+      },
+      "tls": {
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "acme-dns-cloudflare"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "acmeEmail",
+            "acmeServer"
+          ],
+          "properties": {
+            "acmeEmail": {
+              "pattern": "^[^@\\s\"]+@[^@\\s\"]+\\.[^@\\s\"]+$"
+            }
+          }
+        }
+      },
+      "storage": {
+        "properties": {
+          "proxmoxStorage": {
+            "pattern": "^[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]$"
+          },
+          "sizeGiB": {
+            "minimum": 1
+          },
+          "diskMBps": {
+            "minimum": 1
+          },
+          "diskIOPS": {
+            "minimum": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,9 @@
 # deploy/charts — every Helm chart this repo ships
 
-Six charts live here, each published from its own tag. The sixth,
-[proxcloud-services-gateway](proxcloud-services-gateway/README.md), is an opt-in S3 gateway: off by default,
-and pinned by the platform BOM for the managed platform's object storage.
+Seven charts live here, each published from its own tag. Two are off by default:
+[proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway that the platform BOM pins for
+the managed platform's object storage, and [proxcloud-registry](proxcloud-registry/README.md), a container registry that
+no BOM pins yet.
 
 Published charts:
 
@@ -92,6 +93,9 @@ Published charts:
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
+- **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
+  on a volume of its own. Not published, not in a BOM, and nothing installs it yet. See
+  [its README](proxcloud-registry/README.md).
 - **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
@@ -351,7 +355,7 @@ Published charts:
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
 lifecycles are independent (a customer database pins a chart version; the app releases on its
-own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
+own cadence). All seven go to `oci://ghcr.io/mutex-solutions/charts`.
 
 | chart | release tag | version source |
 |---|---|---|
@@ -361,6 +365,7 @@ own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-platform` | `proxcloud-platform-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
+| `proxcloud-registry` | `proxcloud-registry-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails, and so does an image without a digest |
 
 The app chart/BOM selects the stable release `v0.17.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
@@ -371,7 +376,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.6.3`, Kubernetes `0.3.0`, platform
-`0.1.6`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
+`0.1.6`, sandbox `0.2.7`, services gateway `0.3.3` and registry `0.1.0`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses

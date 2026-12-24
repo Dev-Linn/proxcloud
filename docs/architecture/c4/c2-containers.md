@@ -395,11 +395,39 @@ flowchart LR
   gateway -.->|"HTTP 9000, original Host and request target"| store
 ```
 
+## C2e. Optional container registry (chart only)
+
+The [registry chart](../../../deploy/charts/proxcloud-registry/README.md) renders nothing by default. It is in no BOM and no
+platform run installs it. The images are on a volume of the registry's own, away from the object storage that holds the
+database backups.
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
+  classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
+
+  client["docker, CI, cluster nodes"]:::planned
+  cert["TLS Secret<br/>cert-manager over DNS-01, or uploaded"]:::impl
+  subgraph pod["One pod, namespace registry"]
+    front["Front, registry-front<br/>logins, project borders, quotas"]:::planned
+    zot["Zot<br/>127.0.0.1 only, checks each pass"]:::impl
+  end
+  volume["Volume registry-data<br/>class std-registry, speed limit"]:::impl
+  portal["Portal<br/>signs passes of 5 minutes"]:::planned
+  cert -->|"read-only"| front
+  client -.->|"HTTPS 443, distribution API"| front
+  front -.->|"HTTP, loopback"| zot
+  front -.->|"/token"| portal
+  zot -->|"images"| volume
+  front -.->|"counts bytes, read-only"| volume
+```
+
 ## Container table
 
 | Container | Technology | Runs where | Status |
 |---|---|---|---|
 | Helm chart `proxcloud-services-gateway` | HAProxy (image pinned by digest, `docker.io/library/haproxy` 3.2.29) on one HTTPS LoadBalancer, two replicas; `deploy/charts/proxcloud-services-gateway` 0.1.0, tag `proxcloud-services-gateway-v0.1.0` | Platform system nodes | Implemented (chart only, disabled, publishes on its own tag; image pin set; not in the BOM and no run wired yet) |
+| Helm chart `proxcloud-registry` | Zot 2.1.24 (minimal build, by digest) behind the front of the `proxcloud-sandbox-proxy` image, one pod on one HTTPS LoadBalancer address, a volume of its own; `deploy/charts/proxcloud-registry` 0.1.0, tag `proxcloud-registry-v*` | Platform system nodes, namespace `registry` | Implemented (chart only, disabled, not published; the front's image has no pin yet; not in the BOM and no run wired yet) |
 | `web/client` | React, Vite, TypeScript, OIDC PKCE; served by nginx (`web/Dockerfile`) | Management cluster | Implemented |
 | `web/admin` | React, Vite, TypeScript; served by nginx | Management cluster | Implemented |
 | `proxcloud-api` | Go, chi router, one binary (`cmd/api`) | Management cluster | Implemented |

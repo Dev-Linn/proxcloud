@@ -1,0 +1,5 @@
+apiVersion: v2
+name: proxcloud-registry
+description: Optional container registry of the managed platform (Zot behind ProxCloud's front)
+type: application
+version: 0.1.0

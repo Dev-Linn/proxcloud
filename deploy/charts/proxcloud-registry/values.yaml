@@ -1,0 +1,41 @@
+# Off renders nothing. What has no default here ("" or 0) is required when it is on.
+enabled: false
+host: ""             # registry.<site domain>: the name of the certificate, the token service and the passes' audience.
+address: ""          # One IPv4 address from the platform's MetalLB pool.
+portalURL: ""        # https://host[:port] of the portal's API as the front reaches it. The front adds the path.
+portalCA: ""         # PEM of the CA behind the portal's certificate. Empty = the image's own roots.
+passPublicKey: ""    # PEM (PKIX) of the Ed25519 key whose private half signs the portal's passes. Not a secret.
+uploadsPerProject: 8 # Uploads one project may run at the same time; more of them wait.
+
+images:
+  # The front: cmd/sandbox-proxy, subcommand registry-front. No published build has it yet. An enabled render and the
+  # publish job both refuse "pending".
+  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev@pending
+  zot: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
+
+tls:
+  # acme-dns-cloudflare: cert-manager gets and renews the certificate (DNS-01 at Cloudflare; the platform writes the
+  # token into Secret registry-acme-cloudflare, key api-token).
+  # upload: the platform writes the operator's own certificate into secretName; the chart renders no cert-manager object.
+  # There is no internal CA: every laptop, CI job and cluster node that pulls would need it.
+  mode: acme-dns-cloudflare
+  secretName: registry-tls
+  acmeEmail: ""      # Contact of the ACME account, required with acme-dns-cloudflare.
+  acmeServer: https://acme-v02.api.letsencrypt.org/directory
+
+storage:
+  proxmoxStorage: "" # The Proxmox storage of the volume (its ID).
+  sizeGiB: 0         # Can grow later, never shrink.
+  # Speed limit of the disk, so that pushes do not slow the control planes on the same storage. No default: a
+  # StorageClass is immutable, so another default in a later version would fail the sync of every built registry.
+  diskMBps: 0
+  diskIOPS: 0
+
+cleanup:
+  intervalSeconds: 900           # Start of a pass after the end of the last one.
+  # Age at which an unfinished upload, or a layer no image names, is removed. A push has to finish within this time
+  # after its first layer, so it is never below an hour.
+  uploadDelaySeconds: 3600
+  # Age, counted from its push, at which an image without a tag is removed. Never below 7 days.
+  untaggedDelaySeconds: 604800
+  testDelays: false              # For tests only: takes both lower bounds away.

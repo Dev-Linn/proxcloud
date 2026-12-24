@@ -1,8 +1,9 @@
 name: helm
 
-# Chart releases — six charts, six independent tag flows:
-#   - PR touching deploy/charts/** or the platform BOM: lint + template all charts, run the services
-#                                          gateway in front of the object store, publish nothing.
+# Chart releases — seven charts, seven independent tag flows:
+#   - PR touching deploy/charts/**, the platform BOM or this file: lint + template all charts, run the services
+#                                          gateway in front of the object store and the registry with
+#                                          the Docker client, publish nothing.
 #   - tag v*:                              the proxcloud APP chart, versioned by the tag
 #                                          (v0.1.2 -> 0.1.2, shared with the image tags),
 #                                          pushed to oci://ghcr.io/<owner>/charts.
@@ -16,6 +17,8 @@ name: helm
 #                                          Chart.yaml version, same repo.
 #   - tag proxcloud-services-gateway-v*:   the services gateway chart of the managed platform, at
 #                                          its own Chart.yaml version, same repo.
+#   - tag proxcloud-registry-v*:           the container registry chart of the managed platform, at its
+#                                          own Chart.yaml version, same repo.
 #
 # The DBaaS chart is deliberately NOT released off the app tag: a customer database pins a
 # chart version and keeps it until something explicitly moves it, so that chart's lifecycle
@@ -33,6 +36,7 @@ on:
       - "proxcloud-platform-v*"
       - "proxcloud-sandbox-v*"
       - "proxcloud-services-gateway-v*"
+      - "proxcloud-registry-v*"
   pull_request:
     branches:
       - main
@@ -40,6 +44,7 @@ on:
     paths:
       - 'deploy/charts/**'
       - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
+      - '.github/workflows/helm.yml'  # the registry chart's tests run its publish step
 
 # Two runs never publish the same tag side by side: a version is checked, then pushed.
 concurrency:
@@ -60,6 +65,8 @@ env:
   SANDBOX_CHART_NAME: proxcloud-sandbox
   GATEWAY_CHART_DIR: deploy/charts/proxcloud-services-gateway
   GATEWAY_CHART_NAME: proxcloud-services-gateway
+  REGISTRY_CHART_DIR: deploy/charts/proxcloud-registry
+  REGISTRY_CHART_NAME: proxcloud-registry
 
 jobs:
   # ---- PR: sanity only ------------------------------------------------------
@@ -148,6 +155,24 @@ jobs:
       # without a login: uploads with boto3 on its default settings, and raw sockets for request framing.
       - name: Test the services gateway in front of the object store
         run: /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_runtime.py" -v
+
+      - name: Lint, template and test the proxcloud-registry chart
+        run: |
+          set -euo pipefail
+          # Bare defaults render nothing (the registry is off); the example is the render check.
+          helm lint "$REGISTRY_CHART_DIR"
+          helm template review "$REGISTRY_CHART_DIR" >/dev/null
+          for f in "$REGISTRY_CHART_DIR"/examples/values-*.yaml; do
+            echo "==> $f"
+            helm lint --strict "$REGISTRY_CHART_DIR" -f "$f" -n registry
+            helm template test "$REGISTRY_CHART_DIR" -n registry -f "$f" >/dev/null
+          done
+          /tmp/gwv/bin/python -B "$REGISTRY_CHART_DIR/tests/test_render.py" -v
+
+      # The rendered Zot on its pinned image with the runner's Docker client and a stand-in for the portal's token
+      # service: who may do what with a pass, and what the clean-up removes. About four minutes, most of it waiting.
+      - name: Test the registry with the Docker client
+        run: /tmp/gwv/bin/python -B "$REGISTRY_CHART_DIR/tests/test_runtime.py" -v
 
   # ---- tag v*: the proxcloud app chart at the tag version ----------------------
   publish:
@@ -369,3 +394,39 @@ jobs:
           done
           helm package "$GATEWAY_CHART_DIR" -d /tmp/pkg
           bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$GATEWAY_CHART_NAME-$version.tgz"
+
+  # ---- tag proxcloud-registry-v*: the container registry chart of the managed platform --
+  publish-registry-chart:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'proxcloud-registry-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: ghcr login
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish at the Chart.yaml version (tag must match)
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#"$REGISTRY_CHART_NAME"-v}"
+          version="$(helm show chart "$REGISTRY_CHART_DIR" | awk '/^version:/ {print $2}')"
+          if [ "$tag_version" != "$version" ]; then
+            echo "tag says $tag_version but $REGISTRY_CHART_DIR/Chart.yaml says $version — bump Chart.yaml (or fix the tag) and re-tag." >&2
+            exit 1
+          fi
+          helm lint "$REGISTRY_CHART_DIR"
+          for f in "$REGISTRY_CHART_DIR"/examples/values-*.yaml; do
+            echo "==> $f"
+            helm lint --strict "$REGISTRY_CHART_DIR" -f "$f" -n registry
+            # A published version is never replaced, and the example names a front of its own. So once more with the
+            # images of values.yaml: the schema refuses one without a digest.
+            helm template test "$REGISTRY_CHART_DIR" -n registry -f "$f" \
+              -f <(awk '/^[^ #]/ {own = /^images:/} own' "$REGISTRY_CHART_DIR/values.yaml") >/dev/null
+          done
+          helm package "$REGISTRY_CHART_DIR" -d /tmp/pkg
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$REGISTRY_CHART_NAME-$version.tgz"
