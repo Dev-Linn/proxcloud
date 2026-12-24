@@ -153,7 +153,8 @@ type e2bCaller struct {
 func e2bFrom(r *http.Request) *e2bCaller { return r.Context().Value(e2bCtxKey{}).(*e2bCaller) }
 
 // e2bAuth resolves X-API-Key (or `Authorization: Bearer <key>`) to a caller. The key's creator must still hold
-// cloud-resource rights in the project, checked on every call: removing a member stops their keys.
+// cloud-resource rights in the project, checked on every call: removing a member stops their keys. When one of the reads
+// fails the answer is 503: a 401 or 403 would tell the client that its key is dead.
 func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("X-API-Key")
@@ -161,21 +162,30 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			key = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		}
 		k, err := h.lookupSandboxKey(r.Context(), key)
-		if err != nil {
-			slog.Error("e2b: key lookup", "err", err)
+		if e2bUnchecked(w, err) {
+			return
 		}
-		if err != nil || k == nil {
+		if k == nil {
 			e2bErr(w, http.StatusUnauthorized, "Invalid API key")
 			return
 		}
 		ctx := r.Context()
 		u, err := h.users.Require(ctx, k.Sub)
+		if e2bUnchecked(w, err) {
+			return
+		}
 		if err != nil {
 			e2bErr(w, http.StatusUnauthorized, "Invalid API key")
 			return
 		}
 		proj, err := h.svc.GetProject(ctx, u.Sub, k.ProjectID)
-		if err != nil || h.policy.RequireProjectPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage) != nil {
+		if err == nil {
+			err = h.policy.RequireProjectPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage)
+		}
+		if e2bUnchecked(w, err) {
+			return
+		}
+		if err != nil {
 			e2bErr(w, http.StatusForbidden, "the API key's owner can no longer manage sandboxes in this project")
 			return
 		}
@@ -187,6 +197,17 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 		touchLastUsed(h.sbKeys, k.ID, k.LastUsedAt)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, e2bCtxKey{}, c)))
 	})
+}
+
+// e2bUnchecked writes the 503 for an access that could not be read (httpx.AccessUnchecked) and reports whether err is one.
+func e2bUnchecked(w http.ResponseWriter, err error) bool {
+	var he *httpx.HTTPError
+	if !errors.As(httpx.AccessUnchecked(err), &he) || he.Status != http.StatusServiceUnavailable {
+		return false
+	}
+	httpx.LogCause(w, he)
+	e2bErr(w, he.Status, he.Msg)
+	return true
 }
 
 // e2bCallerFor resolves the project's E2B-capable sandbox provider (nil + status/message if none).

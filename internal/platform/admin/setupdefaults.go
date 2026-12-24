@@ -506,15 +506,7 @@ func (h *Handler) writeDefault(ctx context.Context, sd *seedDefaults, id string,
 
 // setupDefaultsGate checks every permission; false = the 403 went out.
 func (h *Handler) setupDefaultsGate(w http.ResponseWriter, r *http.Request, perms []string) bool {
-	_, granted, ok := h.adminContext(r)
-	if missing := missingPerm(granted, perms); !ok || missing != "" {
-		if missing == "" {
-			missing = perms[0]
-		}
-		httpx.WriteError(w, httpx.Forbidden("You do not have the required permission: "+missing))
-		return false
-	}
-	return true
+	return h.gate(w, r, "You do not have the required permission: ", perms...)
 }
 
 // setupDefaultsPreview handles GET /admin/setup/defaults?serviceId=: the state of each item and what an apply would
@@ -545,8 +537,10 @@ type setupDefaultsReq struct {
 // setupDefaultsApply handles POST /admin/setup/defaults.
 func (h *Handler) setupDefaultsApply(w http.ResponseWriter, r *http.Request) {
 	// An admin first, whatever the body says; the permissions of the chosen items after it is read.
-	if _, _, ok := h.adminContext(r); !ok {
-		httpx.WriteError(w, httpx.Forbidden("You do not have the required permission: "+externalServiceManagePerm))
+	if _, _, ok, err := h.adminContext(r); httpx.WriteError(w, err) {
+		return
+	} else if !ok {
+		httpx.WriteError(w, refused("You do not have the required permission: ", "", externalServiceManagePerm))
 		return
 	}
 	var req setupDefaultsReq

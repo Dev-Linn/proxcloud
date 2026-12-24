@@ -2669,17 +2669,45 @@ resource of one type" under [Route groups](#route-groups)).
 |--------|---------|
 | `400` | Bad request — malformed body, invalid query param, or a rejected argument. |
 | `401` | Not authenticated — missing/invalid token (empty body, `WWW-Authenticate: Bearer`). On `/mcp` a refused credential gets the reason in `errors.message`, and only a request without one gets the RFC 9728 challenge ([auth.md](auth.md#rfc-9728-discovery-mcp-oauth)). |
-| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. |
+| `403` | Authenticated but not authorized — e.g. wrong realm at the Admin API gate, or an MCP principal whose realm has no toolset. For a missing permission `errors.details` says which one ([below](#a-missing-permission)). |
 | `404` | Resource not found. Also the answer, with or without a credential, for a path no route serves under any method (`not_found`; `NOT_FOUND` under `/admin-api/v1`); a path a route serves answers `401` without a credential, whatever the method. |
 | `409` | Conflict — e.g. creating a resource that already exists, or a project `/init` cannot bring up. An operation on a server still being built answers `The server is still being created. Try again in a moment`. During control plane creation, `GET_KUBECONFIG` and `ROTATE_KUBECONFIG` answer `The control plane is still being created. Try again in a moment.` if the control plane or its Secret is missing. Both answers include `Retry-After: 10`: repeat the request after 10 seconds while that header is present. See [when to stop retrying a kubeconfig download or rotation](managed-k8s.md#downloading-the-kubeconfig). Missing or foreign projects, servers and clusters answer `404`. |
 | `413` | The request body is larger than the route accepts (1 MiB unless the route has its own bound, see [configuration.md](configuration.md#server)). |
 | `422` | An `Idempotency-Key` was sent again with a different request body. |
 | `429` | Too many mutating requests from this principal; `Retry-After` and the message say how many seconds to wait. The resource list (`POST /api/v1/project/{id}/resource`) and a call of `/mcp` itself are not counted; an MCP tool call is counted as the request it runs, and its `429` is the tool's error text ([configuration.md](configuration.md#server)). |
 | `501` | The endpoint exists but the capability is **not enabled / not configured in this deployment** — the code path drives a subsystem (cloud orchestration, an external provider) that this deployment has not wired up. It is a deliberate "not implemented here" response, not a runtime error. |
+| `503` | Something the answer depends on does not answer now. `Your access could not be checked right now. Try again in a moment.` means that the account, the membership, the role or the project could not be read: it is no refusal, what was asked for was not done, and the same request can be sent again. An attempt that a limit counts was made all the same: after a DNS verification or a DNS zone create that ended this way the next one waits for its cooldown (`429`), and the ownership proof stays usable. |
 
 The customer API error envelope is `{"errors": {"code", "message"}}`; an error a
 client can act on may also carry `errors.details` (an object, e.g. the project
 `/init` 409 above). Clients must ignore details they do not know.
+
+### A missing permission
+
+A `403` for a missing permission keeps its message and carries in `errors.details` (`rbac.Refusal`, the schema
+`PermissionRefusal` of `/openapi.json`):
+
+```json
+{"errors": {"code": 403,
+  "message": "You do not have permission to perform this action on this project: Delete projects",
+  "details": {"code": "permission_missing", "permission": "project:delete", "description": "Delete projects",
+    "project": {"id": "…", "name": "shop"}, "organization": {"id": "…", "name": "Example Ltd"},
+    "role": "MEMBER", "roleIn": "organization", "grantedBy": ["OWNER", "ADMIN"]}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller does not see the place, be it as a stranger or as a member of the organization who is not in the project. |
+| `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it), the first key the caller lacks. |
+| `project`, `organization` | Where it is missing. `project` is absent for an action on the organization itself. |
+| `role`, `roleIn` | The caller's own role, and where they have it: `organization`, `project` (a project `OWNER`) or `platform` (an operator, on `/api/v1/admin/**`). |
+| `grantedBy` | The built-in roles of the organization whose holders can give the caller a role with the permission. `ADMIN` is left out when it does not hold the permission, or does not hold all that the caller's role does: only an `OWNER` changes that role. |
+
+The details say which roles can help and never who holds them. The name of a project or an organization is the one its
+members read everywhere, whatever its owner called it. A caller who may not see the project gets the same `404` as for one that does not exist; on
+the few routes that answer such a caller `403`, only `code`, `permission` and `description` are there. MCP tools return
+the same body as their error text. An SSO refusal (`sso_*`), a refused operator job, the E2B API and a caller of
+`/api/v1/admin/**` who is no operator get no such details.
 
 Unmatched routes and disallowed methods on the customer API still return the
 `CustomHttpResponse` error envelope via `NotFoundHandler` / `MethodNotAllowedHandler`.

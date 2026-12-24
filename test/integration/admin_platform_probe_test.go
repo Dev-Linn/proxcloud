@@ -132,7 +132,7 @@ func TestPlatformTenantPathProbeRoutes(t *testing.T) {
 	}
 
 	// The roles: SUPPORT reads and does not start; nothing was tested yet.
-	call("support-sub", http.MethodPost, `{}`, http.StatusForbidden, "")
+	call("support-sub", http.MethodPost, `{}`, http.StatusForbidden, "permission_missing")
 	call("support-sub", http.MethodGet, "", http.StatusNotFound, "no_probe")
 	// The refusals, each before anything is written to Proxmox.
 	call("admin-sub", http.MethodPost, `{}`, http.StatusConflict, "not_installed")

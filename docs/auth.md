@@ -211,10 +211,34 @@ which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`,
 
 Tenant authorization is per organization: a member holds one role there, built-in
 (`OWNER`, `ADMIN`, `MEMBER`, `internal/platform/rbac/roles.go`) or custom (a named set of
-permission patterns, `roleDefinition`). `org.Policy` resolves it on every request. A
+permission patterns, `roleDefinition`). `org.Policy` reads it on every request. A
 project adds one thing: a project membership `{sub, role}` with role `OWNER` or `MEMBER`,
 where a project `OWNER` holds ADMIN-level permissions on that project whatever their
-organization role (`project.Policy`). These rules keep the two in step
+organization role (`project.Policy`).
+
+Whether a person sees one organization or project, and whether their role holds a permission
+there, is answered by one pure function, `rbac.Decide` (`internal/platform/rbac/decide.go`):
+`org.Policy`, `project.Policy` and `project.Service.CanAccess` read the facts (membership, role,
+what the role grants, the entry in the project) and ask it. Three rules stand outside it: the
+list of projects (`project.Service.ListForSub`) selects by the same rule of who sees a project in
+its query, nobody gives a role with more than their own (`rbac.Covers`), and `org.Service` lets
+only an `OWNER` or `ADMIN` edit an organization and only an `OWNER` delete it, whatever a custom
+role holds. Nothing is cached: a right that is taken away is gone at the next request. Two things
+follow:
+
+- **A refusal says what is missing.** The `403` carries the permission, the place and the caller's
+  own role in `errors.details` ([api.md](api.md#a-missing-permission)). It never says
+  who holds a role, and somebody who may not see a project learns nothing about it, not even that
+  it belongs to an organization of theirs.
+- **"Could not look" is not "no".** When the account, the membership, the role or the project
+  cannot be read, the answer is `503`, also for a sandbox API key, the event stream, the
+  acceptance of an invitation and an operator whose row of the operator list cannot be read, and
+  no list or menu is shown as if the person held nothing. The SSO rules answer
+  `sso_unavailable` for a break-glass owner whose membership cannot be read. A personal API token
+  is looked up one step earlier, when the caller is identified: one that cannot be read is still
+  a `401`.
+
+These rules keep the organization and the project role in step
 (`internal/platform/org/membership.go`, `policy.go`):
 
 - **A project role counts only inside the project's organization.** Reaching a project

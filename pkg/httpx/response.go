@@ -54,6 +54,25 @@ func Forbidden(msg string) *HTTPError {
 	return NewError(http.StatusForbidden, http.StatusForbidden, msg)
 }
 
+// AccessUnchecked is the answer when something that decides an access (the membership, the role, the project) could not
+// be read: 503 "try again", with err as its Cause. "I could not look" is neither the 403 nor the 404 of a refusal, and no
+// caller may take it for "this person holds nothing". An error that has its own answer keeps it.
+func AccessUnchecked(err error) error {
+	var he *HTTPError
+	if err == nil || errors.As(err, &he) {
+		return err
+	}
+	return NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+		"Your access could not be checked right now. Try again in a moment.").WithCause(err)
+}
+
+// IsAccessUnchecked reports whether err is, or would answer as, AccessUnchecked: an error without an answer of its own, or a
+// 503. A caller that turns a refusal into something else (an empty field, another sentence) must not do it with this one.
+func IsAccessUnchecked(err error) bool {
+	var he *HTTPError
+	return errors.As(AccessUnchecked(err), &he) && he.Status == http.StatusServiceUnavailable
+}
+
 // RequestIDHeader carries the request id on every response (set by the server's middleware), so
 // WriteError can log it and a user can quote it.
 const RequestIDHeader = "X-Request-Id"

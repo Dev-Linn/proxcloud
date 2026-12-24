@@ -58,12 +58,7 @@ func (h *Handler) routeProviderAttach(r chi.Router) {
 
 // bulkAttachGate checks every permission, then that the service is wired; false = the answer went out.
 func (h *Handler) bulkAttachGate(w http.ResponseWriter, r *http.Request, perms ...string) bool {
-	_, granted, ok := h.adminContext(r)
-	if missing := missingPerm(granted, perms); !ok || missing != "" {
-		if missing == "" {
-			missing = perms[0]
-		}
-		httpx.WriteError(w, httpx.Forbidden("You do not have the required permission: "+missing))
+	if !h.gate(w, r, "You do not have the required permission: ", perms...) {
 		return false
 	}
 	if h.providerAttach == nil {

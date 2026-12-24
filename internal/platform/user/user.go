@@ -262,7 +262,7 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 	}
 	u, err := r.FindBySub(ctx, sub)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if u != nil {
 		return u, nil

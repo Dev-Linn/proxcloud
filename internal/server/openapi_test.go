@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
 
@@ -256,6 +259,31 @@ func TestOpenAPIParity(t *testing.T) {
 		}
 		if cur == nil {
 			t.Errorf("unresolved $ref #/%s", ref[1])
+		}
+	}
+}
+
+// TestOpenAPIPermissionRefusal: the details of a 403 are documented field for field.
+func TestOpenAPIPermissionRefusal(t *testing.T) {
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct{ Properties map[string]any }
+		}
+	}
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	at := &rbac.Place{ID: "x", Name: "x"}
+	for schema, v := range map[string]any{
+		"PermissionRefusal": rbac.Refusal{Code: "x", Permission: "x", Description: "x", Project: at, Organization: at, Role: "x", RoleIn: "x", GrantedBy: []string{"x"}},
+		"Place":             at,
+	} {
+		b, _ := json.Marshal(v)
+		var sent map[string]any
+		_ = json.Unmarshal(b, &sent)
+		got, want := slices.Sorted(maps.Keys(doc.Components.Schemas[schema].Properties)), slices.Sorted(maps.Keys(sent))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: documented %v, sent %v", schema, got, want)
 		}
 	}
 }

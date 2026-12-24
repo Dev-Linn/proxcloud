@@ -604,9 +604,14 @@ func (h *Handler) functionCaller(w http.ResponseWriter, r *http.Request, perm st
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "functions are not configured")
 		return nil, false
 	}
-	c := &fnCaller{u: u, proj: proj}
-	c.manage = perm == rbac.ProjectCloudResourceManage ||
-		h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage) == nil
+	c := &fnCaller{u: u, proj: proj, manage: perm == rbac.ProjectCloudResourceManage}
+	if !c.manage {
+		var err error
+		if c.manage, err = h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage); err != nil {
+			h.fail(w, err)
+			return nil, false
+		}
+	}
 	for _, id := range proj.ServiceIDs() {
 		es, fs, err := h.functionSvc(r.Context(), id)
 		if err == nil && h.functionsOffered(es, fs) {

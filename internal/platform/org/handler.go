@@ -110,7 +110,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	dtos := make([]OrganizationDto, 0, len(orgs))
 	for i := range orgs {
-		dtos = append(dtos, h.toDto(r.Context(), &orgs[i], u.Sub))
+		dto, err := h.toDto(r.Context(), &orgs[i], u.Sub)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		dtos = append(dtos, dto)
 	}
 	httpx.List(w, r, dtos)
 }
@@ -139,7 +144,8 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	ev.OrganizationID = o.ID
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
+	httpx.OK(w, dto)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +158,12 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	dto, err := h.toDto(r.Context(), o, u.Sub)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	httpx.OK(w, dto)
 }
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +199,8 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	ev.OrganizationID = o.ID
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
+	httpx.OK(w, dto)
 }
 
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
@@ -322,7 +334,8 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 		md = map[string]any{"memberSub": sub}
 	}
 	h.memberAudit(u, o, id, audit.ActionRemoveMember, md)
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
+	httpx.OK(w, dto)
 }
 
 func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +360,7 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.repo.RequireKnownRole(r.Context(), id, req.Role); err != nil {
-		h.fail(w, err)
+		h.fail(w, httpx.AccessUnchecked(err))
 		return
 	}
 	sub := chi.URLParam(r, "sub")
@@ -376,7 +389,8 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		md = map[string]any{"memberSub": sub, "newRole": req.Role}
 	}
 	h.memberAudit(u, o, id, audit.ActionChangeRole, md)
-	httpx.OK(w, h.toDto(r.Context(), o, u.Sub))
+	dto, _ := h.toDto(r.Context(), o, u.Sub) // done: no error after a write
+	httpx.OK(w, dto)
 }
 
 func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {

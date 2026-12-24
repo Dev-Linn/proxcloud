@@ -194,9 +194,15 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 		if !covered(p, snap.domainOrg[domainOf(email)], alias) || rc.IdP == p.Alias {
 			continue
 		}
-		if slices.Contains(p.BreakGlassSubs, rc.Sub) && s.policy.IsOwner(ctx, p.OrganizationID, rc.Sub) {
-			s.auditOnce(rc, p.OrganizationID, actionBreakGlassUsed, audit.OutcomeSuccess, "")
-			continue
+		if slices.Contains(p.BreakGlassSubs, rc.Sub) {
+			owner, err := s.policy.IsOwner(ctx, p.OrganizationID, rc.Sub)
+			if err != nil {
+				return RefusedUnavailable
+			}
+			if owner {
+				s.auditOnce(rc, p.OrganizationID, actionBreakGlassUsed, audit.OutcomeSuccess, "")
+				continue
+			}
 		}
 		return s.refuse(rc, p.OrganizationID, RefusedRequired)
 	}

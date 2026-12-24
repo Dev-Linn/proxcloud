@@ -11,13 +11,21 @@ export type Envelope<T> = {
   redirectUrl?: string
 }
 
+// What the 403 for a missing operator permission adds to the API's sentence, from its errors.details (docs/api.md, "Error
+// model"): the caller's own role and who can change it. Every page shows the message of an error, so it is said here once.
+function refusalText(details?: Record<string, any>): string {
+  if (details?.code !== "permission_missing" || !details.role) return ""
+  return `${details.description ? ` (${details.description})` : ""}. Your operator role is ${details.role}, which does not hold it. An operator who may manage admin permissions can change your role.`
+}
+
 export class ApiError extends Error {
   status: number
   code: number
   // errors.details of the envelope: machine-readable context, e.g. {code: "platform_disabled", problems: [...]}.
   details?: Record<string, any>
   constructor(status: number, code: number, message: string, details?: Record<string, any>) {
-    super(message)
+    // Never empty: pages show it, and an answer without a body has no text of its own (HTTP/2 has no status text).
+    super((message || `HTTP ${status}`) + refusalText(details))
     this.status = status
     this.code = code
     this.details = details
@@ -86,7 +94,7 @@ export type ReqOpts = {
   form?: Record<string, string>
   cloud?: CloudScope
   headers?: Record<string, string>
-  // when true, return the raw Response (downloads)
+  // when true, return the raw Response of a success (downloads); a failure throws ApiError as for every other call
   raw?: boolean
 }
 
@@ -124,7 +132,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
 
   const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
 
-  if (opts.raw) return { data: resp as unknown as T }
+  if (opts.raw && resp.ok) return { data: resp as unknown as T }
 
   const text = await resp.text()
   let env: Envelope<T> = {}

@@ -1049,7 +1049,12 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if !h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectManageMembers) {
+	manages, err := h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectManageMembers)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if !manages {
 		if err := h.policy.RequireProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceRead); err != nil {
 			h.fail(w, err)
 			return

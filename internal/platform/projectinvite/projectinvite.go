@@ -226,10 +226,13 @@ func (h *Handler) mayInvite(ctx context.Context, sub string, proj *project.Proje
 	if err != nil || !outside {
 		return err
 	}
-	if org.NewPolicy(h.orgRepo).RequirePermission(ctx, sub, proj.OrganizationID, rbac.OrganizationManageMembers) != nil {
-		return httpx.Forbidden("This organization requires single sign-on: inviting an address outside its domains takes the right to manage its members")
+	err = org.NewPolicy(h.orgRepo).RequirePermission(ctx, sub, proj.OrganizationID, rbac.OrganizationManageMembers)
+	var he *httpx.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusForbidden {
+		return httpx.Forbidden("This organization requires single sign-on: inviting an address outside its domains takes the right to manage its members").
+			WithDetails(he.Details)
 	}
-	return nil
+	return err
 }
 
 func NewHandler(repo *Repo, users *user.Repo, projectSvc *project.Service, orgRepo *org.Repo, a *audit.Service, notifier Notifier, uiBaseURL string) *Handler {
@@ -293,7 +296,7 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 	// of any project could mint invites into an arbitrary project by id.
 	proj, err := h.projectSvc.GetProjectByID(r.Context(), req.ProjectID)
 	if err != nil {
-		httpx.WriteError(w, err)
+		httpx.WriteError(w, httpx.AccessUnchecked(err))
 		return
 	}
 	email := user.NormalEmail(req.Email)
@@ -341,12 +344,20 @@ func (h *Handler) inviteView(inv pgdoc.M, mailDelivers bool) map[string]any {
 // project. Anyone else gets the 404 of a project that does not exist.
 func (h *Handler) inviteAccess(ctx context.Context, sub, projectID string) (proj *project.Project, all bool, err error) {
 	if proj, err = h.projectSvc.GetProjectByID(ctx, projectID); err != nil {
-		return nil, false, err
+		return nil, false, httpx.AccessUnchecked(err)
 	}
-	if h.requireInvitePermission(ctx, sub, proj) == nil {
+	if err = h.requireInvitePermission(ctx, sub, proj); err == nil {
 		return proj, true, nil
 	}
-	if !proj.IsMember(sub) || !h.projectSvc.CanAccess(ctx, sub, proj) {
+	var he *httpx.HTTPError
+	if !errors.As(err, &he) || he.Status != http.StatusForbidden {
+		return nil, false, err
+	}
+	in, err := h.projectSvc.CanAccess(ctx, sub, proj)
+	if err != nil {
+		return nil, false, err
+	}
+	if !proj.IsMember(sub) || !in {
 		return nil, false, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", projectID))
 	}
 	return proj, false, nil
@@ -534,22 +545,15 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	projectID, _ := inv["projectId"].(string)
 	proj, err := h.projectSvc.GetProjectByID(ctx, projectID)
-	if err != nil || proj == nil {
-		// An untyped lookup error stays a 404 here, as before: only a typed error keeps its own answer.
-		var he *httpx.HTTPError
-		if errors.As(err, &he) {
-			httpx.WriteError(w, err)
-		} else {
-			httpx.Err(w, http.StatusNotFound, http.StatusNotFound, "Project invite not found")
-		}
+	if err != nil {
+		httpx.WriteError(w, httpx.AccessUnchecked(err)) // the invitation stays: it can be accepted later
 		return
 	}
 	email, _ := inv["email"].(string)
 	by, _ := inv["invitedBy"].(string)
 	if byOperator, _ := inv["invitedByOperator"].(bool); !byOperator {
 		if err := h.mayInvite(ctx, by, proj, email); err != nil {
-			var he *httpx.HTTPError
-			if errors.As(err, &he) {
+			if !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
 				err = httpx.Forbidden("Whoever sent this invitation can no longer invite to this project. Ask for a new invitation.")
 			}
 			httpx.WriteError(w, err)
@@ -562,7 +566,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		if proj.OrganizationID != "" {
 			m, err := h.orgRepo.FindMember(tc, proj.OrganizationID, u.Sub)
 			if err != nil {
-				return err
+				return httpx.AccessUnchecked(err)
 			}
 			if m == nil {
 				joined := &org.Joined{Invitation: "project", Method: method, InvitedBy: by, At: time.Now().UTC()}
@@ -573,7 +577,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		}
 		p, err := h.projectSvc.GetProjectByID(tc, projectID)
 		if err != nil || p.IsMember(u.Sub) {
-			return err
+			return httpx.AccessUnchecked(err)
 		}
 		_, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember)
 		return err

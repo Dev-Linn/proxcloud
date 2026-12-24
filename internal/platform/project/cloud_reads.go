@@ -178,9 +178,11 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Look up the extra permission at most once, and only for projects with an S3 location.
+	var unchecked error
 	canShowS3 := sync.OnceValue(func() bool {
-		return h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc) &&
-			!slices.Contains(h.svc.HiddenServices(r.Context()), "object-store")
+		var may bool
+		may, unchecked = h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc)
+		return may && !slices.Contains(h.svc.HiddenServices(r.Context()), "object-store")
 	})
 	out := []map[string]any{}
 	for _, svcID := range p.ServiceIDs() {
@@ -243,6 +245,10 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, location)
 		}
+	}
+	if unchecked != nil {
+		h.fail(w, unchecked)
+		return
 	}
 	httpx.List(w, r, out)
 }

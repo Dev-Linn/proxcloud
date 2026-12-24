@@ -53,7 +53,7 @@ func TestMemberRoleAssignmentRequiresRoleManagement(t *testing.T) {
 		}
 	}
 	policy := org.NewPolicy(repo)
-	if policy.HasPermission(ctx, "manager", o.ID, rbac.OrganizationManageRoles) {
+	if holds(t, policy, "manager", o.ID, rbac.OrganizationManageRoles) {
 		t.Fatal("fixture manager unexpectedly has role-management permission")
 	}
 	as := audit.NewService(audit.NewRepo(db), slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -123,7 +123,7 @@ func TestMemberRoleAssignmentRequiresRoleManagement(t *testing.T) {
 			if m == nil || m.Role() != tc.role {
 				t.Fatalf("successful assignment missing or wrong role: %#v", m)
 			}
-			if tc.role == "POWER" && !policy.HasPermission(ctx, sub, o.ID, rbac.OrganizationManageRoles) {
+			if tc.role == "POWER" && !holds(t, policy, sub, o.ID, rbac.OrganizationManageRoles) {
 				t.Fatal("authorized custom role no longer resolves its real permission")
 			}
 		})

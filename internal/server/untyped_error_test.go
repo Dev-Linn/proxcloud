@@ -36,7 +36,8 @@ import (
 // TestUntypedErrorAnswers500 runs one route of each handler package that answers through
 // httpx.WriteError against a database that refuses every connection. The untyped error must answer
 // 500 with the generic envelope (before, several answered 200 with an empty body) and the error text
-// must stay out of the response.
+// must stay out of the response. A route that reads the caller's account first answers 503 instead:
+// who is asking could not be checked (httpx.AccessUnchecked).
 func TestUntypedErrorAnswers500(t *testing.T) {
 	pool, err := pgxpool.New(context.Background(), "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1")
 	if err != nil {
@@ -70,9 +71,13 @@ func TestUntypedErrorAnswers500(t *testing.T) {
 		}).Routes, httpx.RequestContext{Sub: "u1"}},
 		{"sso", "GET", "/organizations/o1/sso", "", sso.NewHandler(nil, org.NewPolicy(orgRepo), users, "", nil).Routes, httpx.RequestContext{Sub: "u1"}},
 	}
-	const want = `{"errors":{"code":500,"message":"internal.error"}}`
+	noAccount := map[string]bool{"admin": true, "catalog": true, "promotion": true}
 	for _, c := range cases {
 		t.Run(c.pkg, func(t *testing.T) {
+			status, want := http.StatusServiceUnavailable, `{"errors":{"code":503,"message":"Your access could not be checked right now. Try again in a moment."}}`
+			if noAccount[c.pkg] {
+				status, want = http.StatusInternalServerError, `{"errors":{"code":500,"message":"internal.error"}}`
+			}
 			r := chi.NewRouter()
 			r.Use(middleware.RequestID, exposeRequestID)
 			rc := c.rc
@@ -85,8 +90,8 @@ func TestUntypedErrorAnswers500(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, strings.NewReader(c.body)))
 			body := strings.TrimSpace(rec.Body.String())
-			if rec.Code != http.StatusInternalServerError || body != want {
-				t.Fatalf("%s %s = %d %q, want 500 %s", c.method, c.path, rec.Code, body, want)
+			if rec.Code != status || body != want {
+				t.Fatalf("%s %s = %d %q, want %d %s", c.method, c.path, rec.Code, body, status, want)
 			}
 			if rec.Header().Get(httpx.RequestIDHeader) == "" {
 				t.Fatal("no request id header on the response")

@@ -154,7 +154,12 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	if cur, _ := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId")); cur != nil {
+	cur, err := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId"))
+	if httpx.IsAccessUnchecked(err) {
+		h.fail(w, httpx.AccessUnchecked(err))
+		return
+	}
+	if cur != nil {
 		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, cur.Permissions); err != nil {
 			h.fail(w, err)
 			return
@@ -176,7 +181,12 @@ func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
 	}
 	roleID := chi.URLParam(r, "roleId")
 	name := ""
-	if role, _ := h.roleSvc.GetByID(r.Context(), orgID, roleID); role != nil {
+	role, err := h.roleSvc.GetByID(r.Context(), orgID, roleID)
+	if httpx.IsAccessUnchecked(err) {
+		h.fail(w, httpx.AccessUnchecked(err))
+		return
+	}
+	if role != nil {
 		name = role.Name
 		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, role.Permissions); err != nil {
 			h.fail(w, err)

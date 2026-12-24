@@ -2,7 +2,6 @@ package org
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -150,7 +149,7 @@ func (h *Handler) mayGrant(ctx context.Context, sub, orgID, role string) error {
 		}
 	}
 	if err := h.repo.RequireKnownRole(ctx, orgID, role); err != nil {
-		return err
+		return httpx.AccessUnchecked(err)
 	}
 	// organization:manage_roles is not enough for every role: OWNER is granted by an OWNER only,
 	// and no role is granted that holds more than the caller's own (Policy.RequireRoleWithinOwn).
@@ -372,8 +371,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	orgID := inv.OrganizationID
 	// An invitation does not outlive its sender's right to give the role.
 	if err := h.mayGrant(ctx, inv.InvitedBy, orgID, inv.Role); err != nil {
-		var he *httpx.HTTPError
-		if errors.As(err, &he) {
+		if !httpx.IsAccessUnchecked(err) { // a right that could not be read is not a no
 			err = httpx.Forbidden("Whoever sent this invitation can no longer give this role. Ask for a new invitation.")
 		}
 		h.fail(w, err)
@@ -382,7 +380,7 @@ func (h *Handler) acceptInvite(w http.ResponseWriter, r *http.Request) {
 	method := user.SignInMethod(httpx.RC(ctx))
 	m, err := h.repo.FindMember(ctx, orgID, u.Sub)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, httpx.AccessUnchecked(err))
 		return
 	}
 	if m == nil {

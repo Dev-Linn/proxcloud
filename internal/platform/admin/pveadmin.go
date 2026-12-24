@@ -103,7 +103,10 @@ func (h *Handler) proxmoxAuth(w http.ResponseWriter, r *http.Request) {
 			es = got
 		}
 	}
-	_, granted, _ := h.adminContext(r)
+	_, granted, _, err := h.adminContext(r)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	manage := rbac.Matches(granted, externalServiceManagePerm)
 	cfg, ok := pveAuthConfig(req, es, manage)
 	if !ok {

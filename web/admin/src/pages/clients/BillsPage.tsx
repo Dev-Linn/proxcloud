@@ -58,7 +58,6 @@ export default function BillsPage() {
     setDownloading(billId)
     try {
       const resp = await apiFetch<Response>(`/admin/bill/download/${billId}`, { raw: true })
-      if (!resp.ok) throw new Error(`Download failed (${resp.status})`)
       const blob = await resp.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement("a")

@@ -14,73 +14,85 @@ type Policy struct{ repo *Repo }
 
 func NewPolicy(repo *Repo) *Policy { return &Policy{repo: repo} }
 
-func (p *Policy) role(ctx context.Context, orgID, sub string) (string, bool) {
+// role is the person's role in the organization, ok=false for somebody who is not a member. An error is the 503 of a read
+// that failed (httpx.AccessUnchecked).
+func (p *Policy) role(ctx context.Context, orgID, sub string) (role string, ok bool, err error) {
 	m, err := p.repo.FindMember(ctx, orgID, sub)
-	if err != nil || m == nil {
-		return "", false
+	if err != nil {
+		return "", false, httpx.AccessUnchecked(err)
 	}
-	return m.Role(), true
+	if m == nil {
+		return "", false, nil
+	}
+	return m.Role(), true, nil
+}
+
+// patterns is what a role of the organization grants. An error is the 503 of a read that failed.
+func (p *Policy) patterns(ctx context.Context, orgID, role string) ([]string, error) {
+	granted, err := p.repo.RolePatterns(ctx, orgID, role)
+	return granted, httpx.AccessUnchecked(err)
+}
+
+// Facts collects what rbac.Decide needs to know about the person in the organization: the membership, its role and
+// what the role grants (a built-in role from the table, a custom one from the roleDefinition collection). An error is
+// the 503 to answer with, never a "no".
+func (p *Policy) Facts(ctx context.Context, sub, orgID string) (rbac.Facts, error) {
+	role, ok, err := p.role(ctx, orgID, sub)
+	if err != nil || !ok {
+		return rbac.Facts{}, err
+	}
+	granted, err := p.patterns(ctx, orgID, role)
+	if err != nil {
+		return rbac.Facts{}, err
+	}
+	return rbac.Facts{OrgMember: true, Role: role, Patterns: granted}, nil
 }
 
 // HasPermission reports whether the user's role in the org grants the perm key.
-// Static roles resolve via the rbac kernel; custom roles via the roleDefinition
-// patterns.
-func (p *Policy) HasPermission(ctx context.Context, sub, orgID, permKey string) bool {
-	role, ok := p.role(ctx, orgID, sub)
-	if !ok {
-		return false
+func (p *Policy) HasPermission(ctx context.Context, sub, orgID, permKey string) (bool, error) {
+	f, err := p.Facts(ctx, sub, orgID)
+	return rbac.Decide(f, permKey).Allowed, err
+}
+
+// UserRole returns the user's role and the RAW permission patterns it grants (what the org DTO's currentUserRole and
+// currentUserPermissions expose): "" and none for somebody who is not a member.
+func (p *Policy) UserRole(ctx context.Context, sub, orgID string) (role string, patterns []string, err error) {
+	f, err := p.Facts(ctx, sub, orgID)
+	return f.Role, f.Patterns, err
+}
+
+func (p *Policy) IsOwner(ctx context.Context, orgID, sub string) (bool, error) {
+	role, ok, err := p.role(ctx, orgID, sub)
+	return ok && role == rbac.RoleOwner, err
+}
+
+// Place names the organization for a refusal. A name that cannot be read is left out: the refusal stands without it.
+func (p *Policy) Place(ctx context.Context, orgID string) *rbac.Place {
+	at := &rbac.Place{ID: orgID}
+	if o, err := p.repo.FindByID(ctx, orgID); err == nil && o != nil {
+		at.Name = o.Name
 	}
-	if rbac.IsStaticRole(role) {
-		return rbac.RoleHasPermission(role, permKey)
+	return at
+}
+
+// refuse is the 403 with text and, in its details, what is missing and what the person holds (rbac.Refusal).
+func (p *Policy) refuse(ctx context.Context, f rbac.Facts, orgID, permKey, text string) error {
+	d := rbac.Decide(f, permKey)
+	var at *rbac.Place
+	if d.Visible {
+		at = p.Place(ctx, orgID)
 	}
-	perms, _ := p.repo.RolePermissions(ctx, orgID, role)
-	return rbac.Matches(perms, permKey)
+	return httpx.Forbidden(text).WithDetails(d.Refusal(permKey, nil, at))
 }
 
-// UserPermissionKeys returns the RAW permission patterns for the user's role
-// (what the org DTO's currentUserPermissions exposes): static role patterns, or
-// the custom role's permission set. Empty if no role.
-func (p *Policy) UserPermissionKeys(ctx context.Context, sub, orgID string) []string {
-	role, ok := p.role(ctx, orgID, sub)
-	if !ok {
-		return []string{}
-	}
-	if rbac.IsStaticRole(role) {
-		return rbac.RolePermissions(role)
-	}
-	perms, _ := p.repo.RolePermissions(ctx, orgID, role)
-	if perms == nil {
-		perms = []string{}
-	}
-	return perms
-}
-
-func (p *Policy) IsMember(ctx context.Context, orgID, sub string) bool {
-	_, ok := p.role(ctx, orgID, sub)
-	return ok
-}
-
-func (p *Policy) IsOwner(ctx context.Context, orgID, sub string) bool {
-	role, ok := p.role(ctx, orgID, sub)
-	return ok && role == rbac.RoleOwner
-}
-
-func (p *Policy) IsAdmin(ctx context.Context, orgID, sub string) bool {
-	role, ok := p.role(ctx, orgID, sub)
-	return ok && (role == rbac.RoleAdmin || role == rbac.RoleOwner)
-}
-
-func (p *Policy) UserRole(ctx context.Context, orgID, sub string) string {
-	role, _ := p.role(ctx, orgID, sub)
-	return role
-}
-
-// RequirePermission returns a 403 *HTTPError if the user lacks the permission.
+// RequirePermission returns a 403 *HTTPError if the user lacks the permission (refuse), and a 503 when that could not be
+// read.
 func (p *Policy) RequirePermission(ctx context.Context, sub, orgID, permKey string) error {
-	if !p.HasPermission(ctx, sub, orgID, permKey) {
-		return httpx.Forbidden("You do not have permission to perform this action: " + rbac.Description(permKey))
+	f, err := p.Facts(ctx, sub, orgID)
+	if err != nil || rbac.Decide(f, permKey).Allowed {
+		return err
 	}
-	return nil
+	return p.refuse(ctx, f, orgID, permKey, "You do not have permission to perform this action: "+rbac.Description(permKey))
 }
 
 // RequireRoleWithinOwn is the rule for giving a role, and for changing or removing a member who
@@ -93,12 +105,12 @@ func (p *Policy) RequirePermission(ctx context.Context, sub, orgID, permKey stri
 //     baseline of belonging to the organization, not a delegation of the manager's own).
 //   - Any other role, built-in or custom, must grant nothing the actor's own role does not.
 func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role string) error {
-	actor, ok := p.role(ctx, orgID, actorSub)
-	if !ok {
-		return httpx.Forbidden("You are not a member of this organization")
+	actor, err := p.actor(ctx, actorSub, orgID)
+	if err != nil {
+		return err
 	}
 	if role == rbac.RoleOwner {
-		if actor != rbac.RoleOwner {
+		if actor.Role != rbac.RoleOwner {
 			return httpx.Forbidden("Only an owner of the organization can grant, change or remove the OWNER role")
 		}
 		return nil
@@ -106,16 +118,12 @@ func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role
 	if role == rbac.RoleMember {
 		return nil
 	}
-	own, err := p.repo.RolePatterns(ctx, orgID, actor)
+	wanted, err := p.patterns(ctx, orgID, role)
 	if err != nil {
 		return err
 	}
-	wanted, err := p.repo.RolePatterns(ctx, orgID, role)
-	if err != nil {
-		return err
-	}
-	if !rbac.Covers(own, wanted) {
-		return httpx.Forbidden("The role '" + role + "' holds permissions your own role does not, so you cannot grant, change or remove it")
+	if missing := rbac.Missing(actor.Patterns, wanted); missing != "" {
+		return p.refuse(ctx, actor, orgID, missing, "The role '"+role+"' holds permissions your own role does not, so you cannot grant, change or remove it")
 	}
 	return nil
 }
@@ -123,18 +131,23 @@ func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role
 // RequirePermissionsWithinOwn refuses a permission set that grants something the actor's own role
 // does not: the rule for writing a custom role, which every holder of the role gets at once.
 func (p *Policy) RequirePermissionsWithinOwn(ctx context.Context, actorSub, orgID string, permissions []string) error {
-	actor, ok := p.role(ctx, orgID, actorSub)
-	if !ok {
-		return httpx.Forbidden("You are not a member of this organization")
-	}
-	own, err := p.repo.RolePatterns(ctx, orgID, actor)
+	actor, err := p.actor(ctx, actorSub, orgID)
 	if err != nil {
 		return err
 	}
-	if !rbac.Covers(own, permissions) {
-		return httpx.Forbidden("A role cannot hold permissions your own role does not")
+	if missing := rbac.Missing(actor.Patterns, permissions); missing != "" {
+		return p.refuse(ctx, actor, orgID, missing, "A role cannot hold permissions your own role does not")
 	}
 	return nil
+}
+
+// actor is Facts of somebody who must be a member of the organization.
+func (p *Policy) actor(ctx context.Context, sub, orgID string) (rbac.Facts, error) {
+	f, err := p.Facts(ctx, sub, orgID)
+	if err == nil && !f.OrgMember {
+		err = httpx.Forbidden("You are not a member of this organization")
+	}
+	return f, err
 }
 
 // PromotionRedeemTarget resolves the organization and billing profile a promotion code is redeemed

@@ -438,14 +438,15 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
 
 export default function SsoPage() {
   const pid = useProjectId()
-  const { org, isLoading: orgLoading } = useOrg(pid)
-  const { data: cfg, isLoading, error } = useQuery({
+  const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
+  const { data: cfg, isLoading, error: cfgError } = useQuery({
     queryKey: ["org-sso", org?.id],
     queryFn: () => apiFetch<SsoConfig>(`/organizations/${org?.id}/sso`),
     enabled: !!org?.id,
     retry: false,
   })
-  const status = error instanceof ApiError ? error.status : 0
+  const error = (org ? null : orgError) ?? cfgError
+  const status = cfgError instanceof ApiError ? cfgError.status : 0
 
   return (
     <div className="flex flex-col gap-5">

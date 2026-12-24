@@ -681,42 +681,65 @@ func (h *Handler) refundTransaction(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminContext resolves the caller's admin role + granted permission patterns.
-// ok=false → not an admin (→ 403).
-func (h *Handler) adminContext(r *http.Request) (role string, granted []string, ok bool) {
+// ok=false → not an admin (→ 403). An error is the 503 of a permission row that could not be read: it is not a no.
+func (h *Handler) adminContext(r *http.Request) (role string, granted []string, ok bool, err error) {
 	rc := httpx.RC(r.Context())
 	// A verified Admin-API hmac key (SigV4) is an operator credential: it already holds the
 	// whole /admin-api/v1 surface and the operator job triggers. Granting SUPER_ADMIN here
 	// lets the MCP admin toolset (Bearer pk.sk) drive the full admin surface too.
 	if rc.SigV4KeyID != "" {
-		return "SUPER_ADMIN", []string{"admin:*"}, true
+		return "SUPER_ADMIN", []string{"admin:*"}, true, nil
 	}
 	if h.adminIssuer != "" {
 		// REMOTE_OIDC: admin issuer + admin client in azp → auto-provisioned SUPER_ADMIN.
 		if rc.Issuer != h.adminIssuer || (h.adminClientID != "" && rc.Azp != h.adminClientID) {
-			return "", nil, false
+			return "", nil, false, nil
 		}
-		return "SUPER_ADMIN", []string{"admin:*"}, true
+		return "SUPER_ADMIN", []string{"admin:*"}, true, nil
 	}
 	// LOCAL_IDP: adminPermission doc → role → patterns.
 	ap, err := h.repo.FindBySub(r.Context(), rc.Sub)
 	if err != nil || ap == nil {
-		return "", nil, false
+		return "", nil, false, httpx.AccessUnchecked(err)
 	}
 	role = ap.Role
 	if role == "" {
 		role = "SUPER_ADMIN"
 	}
-	return role, rolePermissions(role), true
+	return role, rolePermissions(role), true, nil
 }
 
 // require gates on an admin permission key; returns false (and writes a 403) if denied.
 func (h *Handler) require(w http.ResponseWriter, r *http.Request, key string) bool {
-	_, granted, ok := h.adminContext(r)
-	if !ok || !rbac.Matches(granted, key) {
-		httpx.WriteError(w, httpx.Forbidden("You do not have the required permission: "+key))
+	return h.gate(w, r, "You do not have the required permission: ", key)
+}
+
+// gate is require for several keys, all of them needed: the 403 is text with the first missing one after it.
+func (h *Handler) gate(w http.ResponseWriter, r *http.Request, text string, keys ...string) bool {
+	role, granted, ok, err := h.adminContext(r)
+	if httpx.WriteError(w, err) {
+		return false
+	}
+	if missing := missingPerm(granted, keys); !ok || missing != "" {
+		httpx.WriteError(w, refused(text, role, missing))
 		return false
 	}
 	return true
+}
+
+// refused is the 403 for a missing operator permission: text with the key after it, and the key and the caller's role in
+// its details. Somebody who is no operator (role "") gets the text alone: no role of theirs lacks anything.
+func refused(text, role, key string) error {
+	if role == "" {
+		return httpx.Forbidden(text + key)
+	}
+	r := rbac.Refusal{Code: rbac.CodePermissionMissing, Permission: key, Role: role, RoleIn: rbac.ViaPlatform}
+	for _, m := range AdminPermissionMeta {
+		if m.Key == key {
+			r.Description = m.Description
+		}
+	}
+	return httpx.Forbidden(text + key).WithDetails(r)
 }
 
 // Require is the permission gate for handlers mounted outside this package.
@@ -744,7 +767,10 @@ func (h *Handler) SetMaintenanceOff(off bool) { h.maintenanceOff = off }
 // me returns the caller's admin profile: sub/role + expanded permission keys + the portal's version
 // (+ the User's email/names when a User doc exists; omitted otherwise, e.g. the master admin).
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	role, granted, ok := h.adminContext(r)
+	role, granted, ok, err := h.adminContext(r)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	if !ok {
 		httpx.WriteError(w, httpx.Forbidden("User does not have admin access"))
 		return
@@ -1275,7 +1301,9 @@ type AdminInitializer struct {
 // the auth strategies. Gated to any admin (no specific permission; non-admin → 403, no-token → 401
 // from the RS filter). Greenfield is REMOTE_OIDC → localIdpEnabled false, localIdpAccountConsoleUrl nil.
 func (h *Handler) adminInit(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := h.adminContext(r); !ok {
+	if _, _, ok, err := h.adminContext(r); httpx.WriteError(w, err) {
+		return
+	} else if !ok {
 		httpx.WriteError(w, httpx.Forbidden("You do not have admin access"))
 		return
 	}

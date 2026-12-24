@@ -41,7 +41,13 @@
       "type": "integer"
      },
      "details": {
-      "description": "Machine-readable context for the caller; omitted when absent."
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PermissionRefusal"
+       },
+       {}
+      ],
+      "description": "Machine-readable context for the caller; omitted when absent. On a 403 for a missing permission it is a PermissionRefusal."
      },
      "message": {
       "type": "string"
@@ -103,6 +109,73 @@
       "type": "integer"
      }
     },
+    "type": "object"
+   },
+   "PermissionRefusal": {
+    "description": "What is missing on a 403 for a missing permission. It never says who holds a role. project, organization, role, roleIn and grantedBy are left out for a caller who may not see the place.",
+    "properties": {
+     "code": {
+      "description": "permission_missing: the caller's role does not hold the permission. not_a_member: the caller does not see the place.",
+      "enum": [
+       "not_a_member",
+       "permission_missing"
+      ],
+      "type": "string"
+     },
+     "description": {
+      "description": "The permission in words.",
+      "type": "string"
+     },
+     "grantedBy": {
+      "description": "The built-in roles of the organization whose holders can give the caller a role with the permission.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "organization": {
+      "$ref": "#/components/schemas/Place"
+     },
+     "permission": {
+      "description": "The missing permission, for example project:delete.",
+      "type": "string"
+     },
+     "project": {
+      "$ref": "#/components/schemas/Place"
+     },
+     "role": {
+      "description": "The caller's own role.",
+      "type": "string"
+     },
+     "roleIn": {
+      "description": "Where the caller has that role; platform is an operator's role.",
+      "enum": [
+       "organization",
+       "platform",
+       "project"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "permission"
+    ],
+    "type": "object"
+   },
+   "Place": {
+    "description": "A project or an organization.",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
     "type": "object"
    }
   },

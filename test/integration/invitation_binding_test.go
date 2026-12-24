@@ -228,6 +228,9 @@ func TestInvitationBindsToTheProvenAddress(t *testing.T) {
 		if code := send("alice", "x@gmail.example"); code != http.StatusForbidden {
 			t.Fatalf("a project owner invites an outside address: %d", code)
 		}
+		if _, body := f.do("alice", http.MethodPost, "/project-invites/invite", `{"email":"x@gmail.example","projectId":"`+p.ID+`"}`); !strings.Contains(body, "requires single sign-on") || !strings.Contains(body, `"permission":"organization:manage_members"`) {
+			t.Fatalf("the refusal does not say why and which permission is missing: %s", body)
+		}
 		if code := send("alice", "q@example.invalid"); code != http.StatusAccepted {
 			t.Fatalf("a project owner invites an address of the organization: %d", code)
 		}

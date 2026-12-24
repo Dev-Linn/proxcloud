@@ -125,7 +125,7 @@ function decisionsFor(e: CatalogEntry): ("approve" | "reject" | "reset")[] {
   }
 }
 
-const errText = (e: unknown) => (e instanceof ApiError ? `${e.message}${e.details?.code ? ` (${e.details.code})` : ""}` : e instanceof Error ? e.message : String(e))
+const errText = (e: unknown) => (e instanceof ApiError ? `${e.message}${e.details?.code && e.details.code !== "permission_missing" ? ` (${e.details.code})` : ""}` : e instanceof Error ? e.message : String(e))
 
 export function TemplateCatalogPanel({ data, loading, error, canManage }: { data?: CatalogStatus; loading: boolean; error: unknown; canManage?: boolean }) {
   const [decision, setDecision] = useState<{ entry: CatalogEntry; action: "approve" | "reject" | "reset" } | null>(null)

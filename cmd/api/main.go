@@ -545,7 +545,7 @@ func run() error {
 	// Gate stream subscription on real project membership: a user may only subscribe to a project's
 	// stream if they are a member of that project (memberships.sub == user) who still belongs to
 	// the project's organization (org members are propagated as project memberships on create).
-	sseH.SetMembership(func(userID, projectID string) bool {
+	sseH.SetMembership(func(userID, projectID string) (bool, error) {
 		return projectSvc.IsProjectMember(context.Background(), projectID, userID)
 	})
 

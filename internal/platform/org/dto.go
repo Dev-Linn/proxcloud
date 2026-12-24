@@ -1,9 +1,12 @@
 package org
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // OrganizationDto carries Organization plus a few extras.
@@ -32,19 +35,21 @@ type MemberDto struct {
 	Joined    *Joined `json:"joined,omitempty"`
 }
 
-// toDto builds the org DTO with the per-user computed fields.
-func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) OrganizationDto {
+// toDto builds the org DTO with the per-user computed fields. An error is the caller's role or a count that could not be read:
+// a page answers it, because a console told "no role" hides everything. The answer of a write that is done already leaves
+// them out instead, or the caller would do it twice.
+func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) (OrganizationDto, error) {
 	ci := o.CustomInfo
 	if ci == nil {
 		ci = map[string]any{}
 	}
-	perms := h.policy.UserPermissionKeys(ctx, userSub, o.ID)
+	role, perms, err := h.policy.UserRole(ctx, userSub, o.ID)
 	if perms == nil {
 		perms = []string{}
 	}
 	sort.Strings(perms)
-	members, _ := h.repo.Members(ctx, o.ID)
-	projectCount, _ := h.repo.CountProjects(ctx, o.ID)
+	members, merr := h.repo.Members(ctx, o.ID)
+	projectCount, perr := h.repo.CountProjects(ctx, o.ID)
 	return OrganizationDto{
 		ID:                     o.ID,
 		Name:                   o.Name,
@@ -53,9 +58,9 @@ func (h *Handler) toDto(ctx context.Context, o *Organization, userSub string) Or
 		CustomInfo:             ci,
 		CreatedAt:              o.CreatedAt,
 		UpdatedAt:              o.UpdatedAt,
-		CurrentUserRole:        h.policy.UserRole(ctx, o.ID, userSub),
+		CurrentUserRole:        role,
 		ProjectCount:           projectCount,
 		MemberCount:            int64(len(members)),
 		CurrentUserPermissions: perms,
-	}
+	}, httpx.AccessUnchecked(cmp.Or(err, merr, perr))
 }

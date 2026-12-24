@@ -410,12 +410,7 @@ func installationPerms(spec platformlife.Spec) []string {
 
 // installationGate checks installationPerms; false = the 403 went out.
 func (h *Handler) installationGate(w http.ResponseWriter, r *http.Request, spec platformlife.Spec) bool {
-	_, granted, _ := h.adminContext(r)
-	if missing := missingPerm(granted, installationPerms(spec)); missing != "" {
-		httpx.WriteError(w, httpx.Forbidden("Attaching the providers to all projects (spec.tenants.attach: all) needs the permission: "+missing))
-		return false
-	}
-	return true
+	return h.gate(w, r, "Attaching the providers to all projects (spec.tenants.attach: all) needs the permission: ", installationPerms(spec)...)
 }
 
 func (h *Handler) platformCreate(w http.ResponseWriter, r *http.Request) {

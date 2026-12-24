@@ -11,6 +11,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -180,9 +181,13 @@ func (s *Service) Save(ctx context.Context, p *Project) error { return s.repo.Sa
 func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, error) {
 	p, err := s.repo.FindByID(ctx, id)
 	if err != nil {
+		return nil, httpx.AccessUnchecked(err)
+	}
+	visible, err := s.CanAccess(ctx, sub, p)
+	if err != nil {
 		return nil, err
 	}
-	if p == nil || !s.CanAccess(ctx, sub, p) {
+	if !visible {
 		return nil, httpx.NotFound(fmt.Sprintf("The project with id %s was not found. ", id))
 	}
 	return p, nil
@@ -197,26 +202,36 @@ func (s *Service) GetProject(ctx context.Context, sub, id string) (*Project, err
 // organization is a leftover, and must not keep them in the project: that is how a removed member
 // kept full control of the organization's projects. A project with no organization is reached by
 // its members alone.
-func (s *Service) CanAccess(ctx context.Context, sub string, p *Project) bool {
+//
+// The rule is rbac.Decide's. An error is the 503 of a membership that could not be read, never a no.
+func (s *Service) CanAccess(ctx context.Context, sub string, p *Project) (bool, error) {
 	if p == nil || sub == "" {
-		return false
+		return false, nil
 	}
-	if p.OrganizationID == "" {
-		return p.IsMember(sub)
+	f := rbac.Facts{Project: projectFacts(p, sub)}
+	if p.OrganizationID != "" {
+		m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
+		if err != nil {
+			return false, httpx.AccessUnchecked(err)
+		}
+		if m != nil {
+			f.OrgMember, f.Role = true, m.Role()
+		}
 	}
-	m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
-	if err != nil || m == nil {
-		return false
-	}
-	r := m.Role()
-	return p.IsMember(sub) || r == "OWNER" || r == "ADMIN"
+	return rbac.Decide(f, "").Visible, nil
 }
 
 // IsProjectMember reports whether sub is an explicit member of the project and still belongs to
 // its organization (the gate of the project's event stream).
-func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) bool {
+func (s *Service) IsProjectMember(ctx context.Context, projectID, sub string) (bool, error) {
 	p, err := s.repo.FindByID(ctx, projectID)
-	return err == nil && p != nil && p.IsMember(sub) && s.CanAccess(ctx, sub, p)
+	if err != nil {
+		return false, httpx.AccessUnchecked(err)
+	}
+	if p == nil || !p.IsMember(sub) {
+		return false, nil
+	}
+	return s.CanAccess(ctx, sub, p)
 }
 
 // GetProjectByID loads a project by id regardless of membership, else 404.
@@ -246,7 +261,7 @@ func (s *Service) liveProject(ctx context.Context, id string) (*Project, error) 
 func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, error) {
 	ms, err := s.orgRepo.MembersForSub(ctx, sub)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	memberOf := map[string]bool{}
 	visOrgIDs := make([]string, 0, len(ms)) // org ids where sub has OWNER/ADMIN (project visibility)
@@ -258,7 +273,7 @@ func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, er
 	}
 	projects, err := s.repo.ListForMember(ctx, sub, visOrgIDs)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	views := make([]ProjectView, 0, len(projects))
 	for i := range projects {

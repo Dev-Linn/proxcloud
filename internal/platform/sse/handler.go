@@ -21,15 +21,15 @@ import (
 type Handler struct {
 	pool      *Pool
 	heartbeat time.Duration
-	// member reports whether userID may subscribe to projectID's stream. nil = allow (until the
-	// membership checker is wired) — SET it to enforce project-scoped subscription.
-	member func(userID, projectID string) bool
+	// member reports whether userID may subscribe to projectID's stream; an error is a membership that could not be
+	// read. nil = allow (until the membership checker is wired) — SET it to enforce project-scoped subscription.
+	member func(userID, projectID string) (bool, error)
 }
 
 func NewHandler(pool *Pool) *Handler { return &Handler{pool: pool, heartbeat: 15 * time.Second} }
 
 // SetMembership wires the project-membership check gating who may subscribe to a project's stream.
-func (h *Handler) SetMembership(fn func(userID, projectID string) bool) { h.member = fn }
+func (h *Handler) SetMembership(fn func(userID, projectID string) (bool, error)) { h.member = fn }
 
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/events/{projectId}", h.stream)
@@ -51,9 +51,16 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 	userID := rc.Sub
 	// Enforce project membership before subscribing: a user must not receive another project's
 	// events. (nil checker = allow, until the membership checker is wired.)
-	if h.member != nil && !h.member(userID, projectID) {
-		http.Error(w, "", http.StatusForbidden)
-		return
+	if h.member != nil {
+		in, err := h.member(userID, projectID)
+		if err != nil {
+			httpx.WriteError(w, httpx.AccessUnchecked(err))
+			return
+		}
+		if !in {
+			http.Error(w, "", http.StatusForbidden)
+			return
+		}
 	}
 
 	sub := h.pool.add(projectID, userID)

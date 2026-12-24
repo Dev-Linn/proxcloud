@@ -24,29 +24,45 @@ func (p *Policy) RequireOrgPermission(ctx context.Context, sub, orgID, permKey s
 
 // RequireProjectPermission: a project OWNER always has ADMIN-level permissions;
 // otherwise fall back to the user's org-level permission. Denies with the
-// project-scoped 403 message.
+// project-scoped 403 message and what is missing in its details (rbac.Refusal);
+// a 503 when that could not be read.
 func (p *Policy) RequireProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) error {
-	if p.hasProjectPermission(ctx, sub, proj, permKey) {
-		return nil
+	d, err := p.decide(ctx, sub, proj, permKey)
+	if err != nil || d.Allowed {
+		return err
 	}
-	return httpx.Forbidden("You do not have permission to perform this action on this project: " + rbac.Description(permKey))
+	var at, in *rbac.Place
+	if d.Visible {
+		at = &rbac.Place{ID: proj.ID, Name: proj.Name}
+		if proj.OrganizationID != "" {
+			in = p.org.Place(ctx, proj.OrganizationID)
+		}
+	}
+	return httpx.Forbidden("You do not have permission to perform this action on this project: " + rbac.Description(permKey)).
+		WithDetails(d.Refusal(permKey, at, in))
 }
 
-// HasProjectPermission is RequireProjectPermission as a yes or no.
-func (p *Policy) HasProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) bool {
-	return p.hasProjectPermission(ctx, sub, proj, permKey)
+// HasProjectPermission is RequireProjectPermission as a yes or no. An error is a read that failed: not a no.
+func (p *Policy) HasProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) (bool, error) {
+	d, err := p.decide(ctx, sub, proj, permKey)
+	return d.Allowed, err
 }
 
-func (p *Policy) hasProjectPermission(ctx context.Context, sub string, proj *Project, permKey string) bool {
-	if proj == nil || sub == "" || permKey == "" {
-		return false
+// decide collects the facts about sub in the project and its organization and asks rbac.Decide.
+func (p *Policy) decide(ctx context.Context, sub string, proj *Project, permKey string) (rbac.Decision, error) {
+	var f rbac.Facts
+	if proj != nil && sub != "" {
+		if proj.OrganizationID != "" {
+			var err error
+			if f, err = p.org.Facts(ctx, sub, proj.OrganizationID); err != nil {
+				return rbac.Decision{}, err
+			}
+		}
+		f.Project = projectFacts(proj, sub)
 	}
-	// A project role counts only while its holder is a member of the project's organization: the
-	// membership row is removed with the organization membership (org.Repo.RemoveMemberChecked), and
-	// this check is what holds when a row was left behind anyway. A project with no organization
-	// has no membership to lose.
-	if proj.IsUserOwner(sub) && (proj.OrganizationID == "" || p.org.IsMember(ctx, proj.OrganizationID, sub)) {
-		return rbac.RoleHasPermission(rbac.RoleAdmin, permKey)
-	}
-	return p.org.HasPermission(ctx, sub, proj.OrganizationID, permKey)
+	return rbac.Decide(f, permKey), nil
+}
+
+func projectFacts(p *Project, sub string) *rbac.ProjectFacts {
+	return &rbac.ProjectFacts{NoOrganization: p.OrganizationID == "", Member: p.IsMember(sub), Owner: p.IsUserOwner(sub)}
 }

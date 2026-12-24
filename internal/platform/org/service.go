@@ -117,7 +117,7 @@ func (s *Service) GetOrganizationForUser(ctx context.Context, id, userSub string
 	}
 	m, err := s.repo.FindMember(ctx, id, userSub)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if m == nil {
 		return nil, httpx.BadRequest("User is not a member of this organization")
@@ -134,21 +134,21 @@ func (s *Service) GetOrganizationForBillingProfile(ctx context.Context, bpID, us
 	notFound := httpx.NotFound("Billing Profile not found")
 	bp, err := s.billing.FindByIDReadOnly(ctx, bpID)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if bp == nil || bp.OrganizationID == "" {
 		return nil, notFound
 	}
 	o, err := s.repo.FindByID(ctx, bp.OrganizationID)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if o == nil {
 		return nil, notFound
 	}
 	m, err := s.repo.FindMember(ctx, o.ID, userSub)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if m == nil {
 		return nil, notFound
@@ -165,7 +165,7 @@ func (s *Service) Members(ctx context.Context, orgID string) ([]Member, error) {
 func (s *Service) GetOrganizationsForUser(ctx context.Context, userSub string) ([]Organization, error) {
 	ids, err := s.repo.OrgIDsForSub(ctx, userSub)
 	if err != nil {
-		return nil, err
+		return nil, httpx.AccessUnchecked(err)
 	}
 	if len(ids) == 0 {
 		return []Organization{}, nil
@@ -178,7 +178,10 @@ func (s *Service) UpdateOrganization(ctx context.Context, id, userSub, name, des
 	if err != nil {
 		return nil, err
 	}
-	m, _ := s.repo.FindMember(ctx, id, userSub)
+	m, err := s.repo.FindMember(ctx, id, userSub)
+	if err != nil {
+		return nil, httpx.AccessUnchecked(err)
+	}
 	if m == nil || !(m.Role() == rbac.RoleAdmin || m.Role() == rbac.RoleOwner) {
 		return nil, httpx.BadRequest("User must be an owner or admin to update organization")
 	}
@@ -199,7 +202,10 @@ func (s *Service) DeleteOrganization(ctx context.Context, id, userSub string) er
 	if err != nil {
 		return err
 	}
-	m, _ := s.repo.FindMember(ctx, id, userSub)
+	m, err := s.repo.FindMember(ctx, id, userSub)
+	if err != nil {
+		return httpx.AccessUnchecked(err)
+	}
 	if m == nil || m.Role() != rbac.RoleOwner {
 		return httpx.BadRequest("Only organization owner can delete the organization")
 	}

@@ -101,7 +101,6 @@ export default function TransactionsPage() {
   const download = useMutation({
     mutationFn: async (txnId: string) => {
       const resp = await apiFetch<Response>(`/admin/collect-transactions/download/${txnId}`, { raw: true })
-      if (!resp.ok) throw new Error((await resp.text()) || `Download failed (${resp.status})`)
       await downloadResponse(resp, `${txnId}.pdf`)
     },
     onError: (e: Error) => toast.error(e.message),

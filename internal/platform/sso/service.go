@@ -292,7 +292,9 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		return nil, httpx.BadRequest("At most two break-glass owners are allowed")
 	}
 	for _, sub := range req.BreakGlassSubs {
-		if !s.policy.IsOwner(ctx, orgID, sub) {
+		if owner, err := s.policy.IsOwner(ctx, orgID, sub); err != nil {
+			return nil, err
+		} else if !owner {
 			return nil, httpx.BadRequest("Break-glass accounts must be owners of this organization")
 		}
 	}

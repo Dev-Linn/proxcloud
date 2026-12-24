@@ -3,6 +3,7 @@ package sse
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +20,12 @@ import (
 func TestStreamAuthGate(t *testing.T) {
 	pool := NewPool()
 	h := NewHandler(pool)
-	h.SetMembership(func(userID, projectID string) bool { return userID == "member" && projectID == "projX" })
+	h.SetMembership(func(userID, projectID string) (bool, error) {
+		if userID == "unread" {
+			return false, errors.New("the store did not answer")
+		}
+		return userID == "member" && projectID == "projX", nil
+	})
 	r := chi.NewRouter()
 	h.Routes(r)
 
@@ -37,6 +43,9 @@ func TestStreamAuthGate(t *testing.T) {
 	}
 	if got := do(&httpx.RequestContext{Sub: "intruder"}); got != http.StatusForbidden {
 		t.Errorf("non-member: want 403, got %d", got)
+	}
+	if got := do(&httpx.RequestContext{Sub: "unread"}); got != http.StatusServiceUnavailable {
+		t.Errorf("membership that could not be read: want 503, got %d", got)
 	}
 	if pool.Count() != 0 {
 		t.Errorf("denied requests must not subscribe: pool count = %d", pool.Count())

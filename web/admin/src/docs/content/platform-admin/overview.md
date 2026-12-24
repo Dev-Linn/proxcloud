@@ -62,4 +62,4 @@ This is not a read-only start. Work that was already queued in the database, suc
 - **System → Instances** — the flavor tiers customers pick from.
 - **System → Custom menu** — extra entries in the customer navigation.
 - **System → Message templates** — the emails ProxCloud sends.
-- **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API.
+- **System → Admin permissions** and **System → API keys** — admin access control and the signed Admin API. An action your operator role does not allow is refused with the missing permission, your role and who can change it. Customers read the same about their projects and organizations. "Your access could not be checked right now" is no refusal: the operator list could not be read, and your role is as it was.

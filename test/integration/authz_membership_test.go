@@ -44,6 +44,7 @@ type authzFixture struct {
 	projSvc    *project.Service
 	projPolicy *project.Policy
 	billing    *billing.Repo
+	projH      *project.Handler
 	invites    *projectinvite.Handler
 	router     chi.Router
 }
@@ -67,7 +68,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	orgH := org.NewHandler(f.orgSvc, f.orgPolicy, f.orgs, users, as)
 	orgH.SetProjectMemberAdder(f.projSvc)
 	roleH := org.NewRoleHandler(org.NewRoleService(f.orgs), f.orgSvc, f.orgPolicy, users, as)
-	projH := project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
+	f.projH = project.NewHandler(f.projSvc, f.projPolicy, f.orgSvc, users, as, f.billing, cloud.NewRepo(db),
 		externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), pricing.NewRepo(db), nil, "r1")
 	inviteRepo := projectinvite.NewRepo(db)
 	if err := inviteRepo.EnsureIndexes(ctx); err != nil {
@@ -77,7 +78,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 	f.router = chi.NewRouter()
 	orgH.Routes(f.router)
 	roleH.Routes(f.router)
-	projH.Routes(f.router)
+	f.projH.Routes(f.router)
 	f.invites.Routes(f.router)
 	return f
 }
@@ -242,7 +243,7 @@ func TestRemovedOrDemotedMemberLosesTheProjects(t *testing.T) {
 			}
 		}
 		f.want("ghost", http.MethodDelete, "/project/"+stale.ID, "", 404)
-		if f.projSvc.IsProjectMember(ctx, stale.ID, "ghost") {
+		if in, err := f.projSvc.IsProjectMember(ctx, stale.ID, "ghost"); in || err != nil {
 			t.Fatal("a project OWNER outside the organization may follow the project's event stream")
 		}
 		if views, _ := f.projSvc.ListForSub(ctx, "ghost"); len(views) != 0 {

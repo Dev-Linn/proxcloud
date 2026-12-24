@@ -221,18 +221,7 @@ export function useInvalidateSetup() {
   }
 }
 
-// fetchText reads a text/plain answer (the setup script); an error answer carries the usual envelope.
+// fetchText reads a text/plain answer (the setup script).
 export async function fetchText(path: string): Promise<string> {
-  const r = await apiFetch<Response>(path, { raw: true })
-  const text = await r.text()
-  if (!r.ok) {
-    let msg = text
-    try {
-      msg = JSON.parse(text).errors?.message ?? text
-    } catch {
-      // not JSON: the text is the message
-    }
-    throw new Error(msg || r.statusText)
-  }
-  return text
+  return (await apiFetch<Response>(path, { raw: true })).text()
 }

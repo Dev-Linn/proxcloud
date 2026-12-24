@@ -68,15 +68,14 @@ func TestOrgPolicy_CustomRoleResolution(t *testing.T) {
 	_, _ = repo.AddMember(ctx, o.ID, "subC", "FINANCE")
 	_, _ = repo.InsertRole(ctx, &org.Role{OrganizationID: o.ID, Name: "FINANCE", Permissions: []string{"billing_profile:read"}})
 
-	if !policy.HasPermission(ctx, "subC", o.ID, "billing_profile:read") {
+	if !holds(t, policy, "subC", o.ID, "billing_profile:read") {
 		t.Error("custom role should grant billing_profile:read")
 	}
-	if policy.HasPermission(ctx, "subC", o.ID, "project:create") {
+	if holds(t, policy, "subC", o.ID, "project:create") {
 		t.Error("custom role should NOT grant project:create")
 	}
-	keys := policy.UserPermissionKeys(ctx, "subC", o.ID)
-	if len(keys) != 1 || keys[0] != "billing_profile:read" {
-		t.Errorf("UserPermissionKeys = %v, want [billing_profile:read]", keys)
+	if role, keys, err := policy.UserRole(ctx, "subC", o.ID); err != nil || role != "FINANCE" || len(keys) != 1 || keys[0] != "billing_profile:read" {
+		t.Errorf("UserRole = %q %v %v, want FINANCE [billing_profile:read]", role, keys, err)
 	}
 }
 

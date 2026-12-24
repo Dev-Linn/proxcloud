@@ -119,7 +119,7 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 		return row["config"].(map[string]any)["cluster"].(map[string]any)["versions"].(map[string]any)
 	}
 
-	call("support-sub", http.StatusForbidden, "")
+	call("support-sub", http.StatusForbidden, "permission_missing")
 	call("admin-sub", http.StatusConflict, "no_provider")
 	if _, _, err := store.Update(ctx, in.ID, in.Rev, false, func(old platformlife.Installation) (*platformlife.Installation, error) {
 		old.Status.BOM = &platformlife.BOMRef{Release: cur.Release, SHA256: cur.SHA256}

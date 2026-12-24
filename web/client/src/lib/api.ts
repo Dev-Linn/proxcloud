@@ -12,6 +12,32 @@ export type Envelope<T> = {
   redirectUrl?: string
 }
 
+// errors.details of a 403 for a missing permission (docs/api.md, "Error model"). The places and the role are left out for
+// somebody who may not see them.
+type Place = { id: string; name?: string }
+type Refusal = {
+  code: string
+  permission: string
+  project?: Place
+  organization?: Place
+  role?: string
+  roleIn?: string
+  grantedBy?: string[]
+}
+
+// What a refusal adds to the API's sentence: the permission, where, the caller's role and who can change it. Every page
+// shows the message of an error, so it is said here once.
+function refusalText(details: unknown): string {
+  const d = details as Refusal | undefined
+  if (d?.code !== "permission_missing" || !d.role) return ""
+  const at = (kind: string, p?: Place) => `the ${kind}${p?.name ? ` ${p.name}` : ""}`
+  const where = d.project ? at("project", d.project) : at("organization", d.organization)
+  const role = d.roleIn === "project" ? at("project", d.project) : at("organization", d.organization)
+  const givers = d.grantedBy?.map((r) => r.toLowerCase()).join(" or ")
+  return `. It needs ${d.permission} on ${where}. Your role in ${role} is ${d.role}, which does not hold it.` +
+    (givers ? ` An ${givers} of the organization can give you a role that does.` : "")
+}
+
 export class ApiError extends Error {
   status: number
   code: number
@@ -20,7 +46,7 @@ export class ApiError extends Error {
   headers?: Headers
   constructor(status: number, code: number, message: string, details?: unknown, headers?: Headers) {
     // Never empty: pages show it, and an answer without a body has no text of its own (HTTP/2 has no status text).
-    super(message || `HTTP ${status}`)
+    super((message || `HTTP ${status}`) + refusalText(details))
     this.status = status
     this.code = code
     this.details = details
@@ -97,7 +123,7 @@ export type ReqOpts = {
   form?: Record<string, string>
   cloud?: CloudScope
   headers?: Record<string, string>
-  // when true, return the raw Response (downloads)
+  // when true, return the raw Response of a success (downloads); a failure throws ApiError as for every other call
   raw?: boolean
 }
 
@@ -135,7 +161,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
 
   const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
 
-  if (opts.raw) return { data: resp as unknown as T }
+  if (opts.raw && resp.ok) return { data: resp as unknown as T }
 
   const text = await resp.text()
   let env: Envelope<T> = {}

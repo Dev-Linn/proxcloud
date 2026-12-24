@@ -258,13 +258,21 @@ func (h *Handler) projectCostInfo(w http.ResponseWriter, r *http.Request) {
 	} else if baseCcy != "" {
 		data["currency"] = baseCcy
 	}
-	if !h.policy.HasProjectPermission(ctx, u.Sub, p, rbac.BillingProfileRead) {
+	if may, err := h.policy.HasProjectPermission(ctx, u.Sub, p, rbac.BillingProfileRead); err != nil {
+		h.fail(w, err)
+		return
+	} else if !may {
 		httpx.OK(w, data)
 		return
 	}
 	bpID := p.BillingProfileID
 	if bpID == "" && p.OrganizationID != "" {
 		o, err := h.orgSvc.GetOrganizationForUser(ctx, p.OrganizationID, u.Sub)
+		// The membership could not be read: no answer. The organization's own row is one more figure that is left out.
+		if he := (*httpx.HTTPError)(nil); errors.As(err, &he) && he.Status == http.StatusServiceUnavailable {
+			h.fail(w, err)
+			return
+		}
 		if err != nil {
 			slog.Warn("project cost: read paying organization", "project", p.ID, "organization", p.OrganizationID, "err", err)
 			httpx.OK(w, data)
@@ -518,16 +526,26 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// ProjectSearchService: every project the user can see.
-		if views, err := h.svc.ListForSub(r.Context(), u.Sub); err == nil {
-			for _, v := range views {
-				items = append(items, map[string]any{
-					"type": "PROJECT",
-					"data": map[string]any{"id": v.ID, "name": v.Name},
-				})
-			}
+		views, err := h.svc.ListForSub(r.Context(), u.Sub)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		for _, v := range views {
+			items = append(items, map[string]any{
+				"type": "PROJECT",
+				"data": map[string]any{"id": v.ID, "name": v.Name},
+			})
 		}
 		// BillSearchProvider: the project's billing-profile bills (also feature-gated on "billing").
-		if feature.IsEnabled("billing") && h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileReadInvoices) {
+		bills := feature.IsEnabled("billing")
+		if bills {
+			if bills, err = h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.BillingProfileReadInvoices); err != nil {
+				h.fail(w, err)
+				return
+			}
+		}
+		if bills {
 			bpID := p.BillingProfileID
 			if bpID == "" {
 				if o, err := h.orgSvc.FindOrganization(r.Context(), p.OrganizationID); err == nil && o != nil {

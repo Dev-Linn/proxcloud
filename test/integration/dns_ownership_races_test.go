@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -58,6 +59,44 @@ func TestReviewerDNSCreateRevokeDuringPreflight(t *testing.T) {
 				t.Fatalf("revoked %s during pre-consumption HTTP yet create HTTP %d upstream POST=%d body=%s", kind, code, posts, body)
 			}
 		})
+	}
+}
+
+// The access is looked at again right before the proof is consumed. When that look fails the answer is the 503, no zone is
+// made and the proof stays; the attempt is spent all the same, so the next one waits for the cooldown.
+func TestDNSCreateAccessUnreadAtTheLastLook(t *testing.T) {
+	f := newDNSFixture(t)
+	d := f.challenge(t, "p1", "dns", "unread.example.org")
+	f.publish(d)
+	f.verify(t, "p1", "dns", d)
+	id := d["id"].(string)
+	fault := faultReads(t, f.db)
+	original := f.server.Config.Handler
+	var late atomic.Bool // the provider was asked, so what is read now is the last look
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && late.CompareAndSwap(false, true) {
+			fault.arm("organization_members", 1)
+		}
+		original.ServeHTTP(w, r)
+	})
+	code, body := f.create("p1", "dns", "unread.example.org", id)
+	if !fault.disarm() || code != http.StatusServiceUnavailable || !strings.Contains(body, "Your access could not be checked") {
+		t.Fatalf("the last look fails: %d %s", code, body)
+	}
+	if code, body = f.create("p1", "dns", "unread.example.org", id); code != http.StatusTooManyRequests || !strings.Contains(body, "Your proof remains usable") {
+		t.Fatalf("right after it: %d %s, want the cooldown", code, body)
+	}
+	f.mu.Lock()
+	posts := f.posts
+	f.mu.Unlock()
+	if posts != 0 {
+		t.Fatalf("%d zones created", posts)
+	}
+	if _, err := f.db.C("dns_ownership").SetFields(context.Background(), pgdoc.M{"_id": "create-budget:p1"}, pgdoc.M{"nextCreateAt": time.Now().Add(-time.Second)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body = f.create("p1", "dns", "unread.example.org", id); code != http.StatusOK {
+		t.Fatalf("after the cooldown: %d %s, want the zone with the same proof", code, body)
 	}
 }
 

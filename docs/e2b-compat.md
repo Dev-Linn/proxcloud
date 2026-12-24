@@ -252,7 +252,7 @@ E2B's shape: `{"code": <http status>, "message": "…"}`.
 | 404 | unknown sandbox or template, a sandbox of another project, an endpoint that is not served |
 | 409 | the project is DISABLED or being deleted; a create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now (the message names the shortfall; see [managed-sandbox.md](managed-sandbox.md#31-the-native-api)) |
 | 429 | the project's sandbox quota |
-| 503 | the provider is DISABLED, a release gate does not hold, the location does not run envd, the cluster is unreachable, or the sandbox did not start in time |
+| 503 | the key could not be checked (the database does not answer; the key is as good as before; the E2B SDKs send the request up to four times within a second and then raise their "service busy" error, not the one of a wrong key), the provider is DISABLED, a release gate does not hold, the location does not run envd, the cluster is unreachable, or the sandbox did not start in time |
 
 On sandbox URLs (`<port>-<id>.<domain>`), the proxy answers 502 for an unknown sandbox and 403 when the traffic access
 token is missing or wrong.

@@ -72,6 +72,37 @@ test("Connect shows that the status could not be read instead of loading forever
   await expect(step.getByRole("button", { name: "Save provider" })).toHaveCount(0)
 })
 
+test("a refused action says the operator's role and who can change it", async ({ page }) => {
+  await page.goto("/system/taxes")
+  await expect(page.getByRole("heading", { name: "Taxes", level: 1 })).toBeVisible()
+  // BILLING_ADMIN is the built-in role that does not read the providers (rolePermissions in internal/platform/admin/admin.go).
+  const message = "You do not have the required permission: admin:service:read"
+  const details = { code: "permission_missing", permission: "admin:service:read", description: "View external services", role: "BILLING_ADMIN", roleIn: "platform" }
+  await recordCalls(page, { "GET /admin/setup/status": { apiError: { status: 403, message, details } } })
+  await navigate(page, "/setup")
+  await expect(page.getByText(`${message} (View external services). Your operator role is BILLING_ADMIN, which does not hold it. An operator who may manage admin permissions can change your role.`).first()).toBeVisible()
+})
+
+test("a refused download says the same, and an allowed one is the file", async ({ page }) => {
+  await page.goto("/system/taxes")
+  await expect(page.getByRole("heading", { name: "Taxes", level: 1 })).toBeVisible()
+  const details = { code: "permission_missing", permission: "admin:bill:read", role: "HELPER", roleIn: "platform" }
+  await page.route(/\/admin\/bill\/download\//, (route) => {
+    const headers = { "access-control-allow-origin": "*" }
+    return route.request().url().endsWith("refused")
+      ? route.fulfill({ status: 403, headers, contentType: "application/json", body: JSON.stringify({ errors: { code: 403, message: "No", details } }) })
+      : route.fulfill({ status: 200, headers, contentType: "application/pdf", body: "%PDF-1.4" })
+  })
+  // The console's real request code: the mock answers inside the page.
+  const answers = await page.evaluate(async () => {
+    const { apiFetch, setMockHandler } = await import(/* @vite-ignore */ ("/src/lib/" + "api.ts"))
+    setMockHandler(undefined)
+    const get = (id: string) => apiFetch(`/admin/bill/download/${id}`, { raw: true }).then((r: Response) => r.text(), (e: Error) => e.message)
+    return [await get("refused"), await get("allowed")]
+  })
+  expect(answers).toEqual(["No. Your operator role is HELPER, which does not hold it. An operator who may manage admin permissions can change your role.", "%PDF-1.4"])
+})
+
 test("Prepare shows the script for the token, GPU and import store", async ({ page }) => {
   await page.goto("/setup")
   const script = page.getByLabel("setup script", { exact: true })

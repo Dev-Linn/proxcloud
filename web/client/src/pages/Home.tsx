@@ -118,32 +118,56 @@ function LoadingCard() {
 }
 
 export function HomePage() {
-  const { data: projects, isLoading } = useProjects()
-  const { data: orgs, isLoading: orgsLoading } = useQuery({
+  const projectsQ = useProjects()
+  const orgsQ = useQuery({
     queryKey: ["organizations"],
     queryFn: () => apiFetch<Organization[]>("/organizations"),
   })
-  const { data: invites, isLoading: invLoading } = useQuery({
+  const invitesQ = useQuery({
     queryKey: ["my-invites"],
     queryFn: () => apiFetch<Invite[]>("/project-invites/mine"),
   })
-  const { data: orgInvites, isLoading: orgInvLoading } = useQuery({
+  const orgInvitesQ = useQuery({
     queryKey: ["my-org-invites"],
     queryFn: () => apiFetch<OrgInvite[]>("/organization-invites/mine"),
   })
+  const projects = projectsQ.data, orgs = orgsQ.data, invites = invitesQ.data, orgInvites = orgInvitesQ.data
   const navigate = useNavigate()
 
   useEffect(() => {
     if (projects && projects.length > 0) navigate(`/p/${projects[0].id}/dashboard`, { replace: true })
   }, [projects, navigate])
 
-  if (isLoading || orgsLoading || invLoading || orgInvLoading) return <LoadingCard />
+  const queries = [projectsQ, orgsQ, invitesQ, orgInvitesQ]
+  if (queries.some((q) => q.isLoading)) return <LoadingCard />
   if (projects && projects.length > 0) return null
+  // What could not be read is not empty: a member must not be asked to create an organization because of it.
+  const failed = queries.filter((q) => q.isLoadingError)
+  if (failed.length) return <Unread error={failed[0].error as Error} retry={() => failed.forEach((q) => void q.refetch())} />
   // Pending invitations (logged in directly without the email link) → let them accept here.
   if (invites?.length || orgInvites?.length) return <PendingInvites invites={invites ?? []} orgInvites={orgInvites ?? []} />
   // Member of an organization but no project yet → NOT the create-org onboarding.
   if (orgs && orgs.length > 0) return <NoProjectYet orgs={orgs} />
   return <Onboarding />
+}
+
+function Unread({ error, retry }: { error: Error; retry: () => void }) {
+  return (
+    <BrandShell>
+      <Card>
+        <BrandCardHeader
+          eyebrow="Get started"
+          title="Your projects could not be loaded"
+          description={error.message}
+        />
+        <CardContent>
+          <Button variant="outline" className="w-full" onClick={retry}>
+            <RefreshCw className="size-4" /> Try again
+          </Button>
+        </CardContent>
+      </Card>
+    </BrandShell>
+  )
 }
 
 // Accept a pending project invitation here (no email link needed). Accepting adds the user to

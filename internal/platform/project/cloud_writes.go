@@ -247,31 +247,31 @@ func resourceOwnedBy(cr *cloud.CloudResource, projectID string) bool {
 	return cr != nil && cr.ProjectID == projectID
 }
 
-// ownedResource loads a cloudResource cache doc by id and confirms it belongs to proj. ok=false for
+// ownedResource loads a cloudResource cache doc by id and confirms it belongs to proj. nil for
 // a miss, a non-cache raw id, or another project's resource — the caller 404s instead of acting on
-// a raw externalId.
-func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Project) (*cloud.CloudResource, bool) {
-	cr, _ := h.cloud.FindByID(ctx, resourceID)
-	if !resourceOwnedBy(cr, proj.ID) {
-		return nil, false
+// a raw externalId. An error is the 503 of a row that could not be read: it is not a missing resource.
+func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Project) (*cloud.CloudResource, error) {
+	cr, err := h.cloud.FindByID(ctx, resourceID)
+	if err != nil || !resourceOwnedBy(cr, proj.ID) {
+		return nil, httpx.AccessUnchecked(err)
 	}
-	return cr, true
+	return cr, nil
 }
 
 // ownedKeypair resolves a USER-scoped KEYPAIR (blank projectId — see providers/write.go, where
 // create stamps userId instead) and authorizes it by the caller's user id, so a user can only act
 // on their OWN keypair. This is the identity-resource analogue of resourceOwnedBy: keypairs never
 // carry a projectId, so the project-scoped gate can never match them.
-func (h *Handler) ownedKeypair(ctx context.Context, resourceID string, u *user.User) (*cloud.CloudResource, bool) {
-	cr, _ := h.cloud.FindByID(ctx, resourceID)
+func (h *Handler) ownedKeypair(ctx context.Context, resourceID string, u *user.User) (*cloud.CloudResource, error) {
+	cr, err := h.cloud.FindByID(ctx, resourceID)
 	uid := u.ID
 	if uid == "" {
 		uid = u.Sub
 	}
-	if !keypairOwnedByUser(cr, uid) {
-		return nil, false
+	if err != nil || !keypairOwnedByUser(cr, uid) {
+		return nil, httpx.AccessUnchecked(err)
 	}
-	return cr, true
+	return cr, nil
 }
 
 // keypairOwnedByUser is the user-scoped ownership gate for KEYPAIR: a keypair carries no projectId
@@ -697,11 +697,15 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	// A project-owned cache row, OR a USER-scoped KEYPAIR (blank projectId — see providers/write.go),
 	// which resourceOwnedBy can't match; authorize the latter by the caller's user id so a user only
 	// ever deletes their own. Either way WriteService.Delete keys on {serviceId, externalId}.
-	cr, owned := h.ownedResource(r.Context(), resourceID, proj)
-	if !owned {
-		cr, owned = h.ownedKeypair(r.Context(), resourceID, u)
+	cr, err := h.ownedResource(r.Context(), resourceID, proj)
+	if err == nil && cr == nil {
+		cr, err = h.ownedKeypair(r.Context(), resourceID, u)
 	}
-	if owned {
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if cr != nil {
 		if wantType != "" && wantType != cr.Type {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This resource is a "+cr.Type+", not a "+wantType+". Nothing was deleted"))
 			return
@@ -943,8 +947,12 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 	// owned by another project must never become the action target — both READ and mutating actions
 	// would otherwise run against an id with no project binding.
 	resourceID := chi.URLParam(r, "resourceId")
-	cr, ok := h.ownedResource(r.Context(), resourceID, proj)
-	if !ok {
+	cr, err := h.ownedResource(r.Context(), resourceID, proj)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if cr == nil {
 		h.fail(w, httpx.NotFound("Resource not found"))
 		return
 	}

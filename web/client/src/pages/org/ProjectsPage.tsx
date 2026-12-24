@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable, sortableHeader } from "@/components/data-table"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -265,6 +266,19 @@ export default function ProjectsPage() {
           </Button>
         }
       />
+
+      {/* Without the organizations Create is off and Move is not offered: say why. */}
+      {orgsQ.isLoadingError ? (
+        <Alert className="mb-4">
+          <AlertTitle>Your organizations could not be loaded</AlertTitle>
+          <AlertDescription>
+            <p>{(orgsQ.error as Error).message} Until then you cannot create or move a project here.</p>
+            <Button size="sm" variant="outline" className="mt-2" onClick={() => void orgsQ.refetch()}>
+              Try again
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {!isLoading && !error && !projects?.length ? (
         <EmptyState

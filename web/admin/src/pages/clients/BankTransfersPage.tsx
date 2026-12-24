@@ -35,7 +35,6 @@ type PendingDecision = { id: string; action: "approve" | "reject" } | null
 // GET /admin/bank-transfer/{id}/proof → the customer's proof-of-payment file (streamed) → download.
 async function downloadProof(id: string, fileName: string) {
   const resp = await apiFetch<Response>(`/admin/bank-transfer/${id}/proof`, { raw: true })
-  if (!resp.ok) throw new Error(`Download failed (${resp.status})`)
   const url = URL.createObjectURL(await resp.blob())
   const a = document.createElement("a")
   a.href = url

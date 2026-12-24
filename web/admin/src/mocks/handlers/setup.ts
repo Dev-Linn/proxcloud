@@ -163,15 +163,15 @@ on("GET /admin/setup/proxmox-script", ({ query }) => {
     : store && !/^[A-Za-z][A-Za-z0-9._-]*$/.test(store) ? "importStorage must be a storage id: a letter, then letters, digits, dot, dash and underscore" : ""
   // installation=<id>: the root command of that installation (pve.EnrollScript), for its own stores.
   const enroll = mockPlatform.installations.find((i) => i.id === query.get("installation"))
-  if (query.get("installation") && !enroll) return { data: new Response(JSON.stringify({ errors: { code: 404, message: "installation not found" } }), { status: 404 }) }
+  if (query.get("installation") && !enroll) throw new ApiError(404, 404, "installation not found")
   // leg=<address or empty>: the node leg command of the installation (pve.LegScript), shortened.
   const leg = query.get("leg")
   if (leg !== null) {
-    const no = (message: string) => ({ data: new Response(JSON.stringify({ errors: { code: 400, message } }), { status: 400 }) })
-    if (!enroll) return no("leg needs installation, the id of a managed-services installation")
+    const no = (message: string) => new ApiError(400, 400, message)
+    if (!enroll) throw no("leg needs installation, the id of a managed-services installation")
     const n = enroll.spec.network
-    if (leg && !/^\d+\.\d+\.\d+\.\d+$/.test(leg)) return no(`leg "${leg}" is not a host address in ${n.prefix}.`)
-    if (leg === n.gateway) return no(`leg ${leg} is the gateway of the platform network. Choose an address of ${n.prefix} that nothing uses.`)
+    if (leg && !/^\d+\.\d+\.\d+\.\d+$/.test(leg)) throw no(`leg "${leg}" is not a host address in ${n.prefix}.`)
+    if (leg === n.gateway) throw no(`leg ${leg} is the gateway of the platform network. Choose an address of ${n.prefix} that nothing uses.`)
     return { data: new Response(["# ProxCloud: the leg of this node on the platform network, for the traffic of tenants.",
       "# Paste into a root shell on the node. Safe to run again.", `bash -c "$(cat <<'NODE_LEG'`, "set -eu",
       `PC_BR='${n.bridge}'; PC_NET='${n.prefix}'; PC_POOL='10.100.0.0/16'; PC_ASKED='${leg}'`,
@@ -181,7 +181,7 @@ on("GET /admin/setup/proxmox-script", ({ query }) => {
   const managed = !!enroll || ["true", "1"].includes(query.get("managedServices") ?? "")
   const boot = enroll?.spec.storage.boot ?? query.get("bootStorage") ?? "", iso = enroll?.spec.storage.iso ?? (query.get("isoStorage") || "local")
   const badManaged = managed && !/^[A-Za-z][A-Za-z0-9._-]*$/.test(boot) ? "bootStorage must be a storage id: a letter, then letters, digits, dot, dash and underscore" : ""
-  if (bad || badManaged) return { data: new Response(JSON.stringify({ errors: { code: 400, message: bad || badManaged } }), { status: 400 }) }
+  if (bad || badManaged) throw new ApiError(400, 400, bad || badManaged)
   const grants = ["'/' 'ProxCloudPlatform' 0", "'/nodes' 'PVEAuditor' 1", "'/pool' 'ProxCloudPlatform' 1", "'/pool/proxcloud-system' 'NoAccess' 1",
     "'/sdn' 'ProxCloudPlatform' 1", "'/storage' 'ProxCloudPlatform' 1"]
   if (query.get("gpu") === "true") grants.push("'/mapping/pci' 'ProxCloudPlatform' 1")

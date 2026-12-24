@@ -52,6 +52,12 @@ Every project member has a role, shown and editable through **Set role** on the 
 
 New invitees arrive as a regular member. That lets them create and manage cloud resources, but **not** rename or delete the project, invite anyone else, or remove members — those stay with owners and admins. If your operator has enabled custom roles, you'll find them under **Organization → Roles**. A role's name starts with a letter and holds letters, digits and underscores only; it is stored in upper case (`BILLING_VIEWER`).
 
+### When something is refused
+
+A message that you do not have permission says what is missing: the permission, the project or organization it is missing on, your own role there, and which roles can give you another one. For example: *It needs project:delete on the project shop. Your role in the organization Example Ltd is MEMBER, which does not hold it. An owner or admin of the organization can give you a role that does.* It does not say who those people are; look up the owners and admins on the Members page. A program reads the same from `errors.details` of the API's answer.
+
+"Your access could not be checked right now" is something else: nothing was refused and your role is as it was. Try again in a moment.
+
 ## Removing members
 
 Owners and admins can remove someone from the project whenever needed, via **Remove from project** on the Members page. Removal cuts off project access at once; it does not delete the person's account or touch their membership in other projects.

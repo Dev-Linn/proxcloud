@@ -166,7 +166,7 @@ func (h *BillingHandler) CanReadBillingProfile(ctx context.Context, sub, bpID st
 	if err != nil || o == nil {
 		return false, err
 	}
-	return h.policy.HasPermission(ctx, sub, o.ID, rbac.BillingProfileRead), nil
+	return h.policy.HasPermission(ctx, sub, o.ID, rbac.BillingProfileRead)
 }
 
 // orgCostInfo handles GET /bill/{billingProfileId}/cost-info: the org-wide billing overview for the
@@ -1305,7 +1305,7 @@ func (h *BillingHandler) validation(w http.ResponseWriter, r *http.Request) {
 func (h *BillingHandler) requireBillingProfilePermission(w http.ResponseWriter, r *http.Request, u *user.User, bpID, perm string) (*billing.BillingProfile, *Organization, bool) {
 	bp, err := h.billing.FindByID(r.Context(), bpID)
 	if err != nil {
-		fail(w, err)
+		fail(w, httpx.AccessUnchecked(err))
 		return nil, nil, false
 	}
 	if bp == nil {
@@ -1317,8 +1317,8 @@ func (h *BillingHandler) requireBillingProfilePermission(w http.ResponseWriter, 
 		fail(w, err)
 		return nil, nil, false
 	}
-	if !h.policy.HasPermission(r.Context(), u.Sub, o.ID, perm) {
-		fail(w, httpx.Forbidden("You do not have permission to perform this action: "+rbac.Description(perm)))
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, o.ID, perm); err != nil {
+		fail(w, err)
 		return nil, nil, false
 	}
 	return bp, o, true
@@ -1493,8 +1493,8 @@ func (h *BillingHandler) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if !h.policy.HasPermission(r.Context(), u.Sub, o.ID, rbac.BillingProfileCreate) {
-		fail(w, httpx.Forbidden("You do not have permission to perform this action: "+rbac.Description(rbac.BillingProfileCreate)))
+	if err := h.policy.RequirePermission(r.Context(), u.Sub, o.ID, rbac.BillingProfileCreate); err != nil {
+		fail(w, err)
 		return
 	}
 	// Create the profile for the org: build from the org OWNER member's user.
@@ -1557,8 +1557,18 @@ func (h *BillingHandler) list(w http.ResponseWriter, r *http.Request) {
 		if o.BillingProfileID == "" || seen[o.BillingProfileID] {
 			continue
 		}
-		bp, _ := h.billing.FindByID(r.Context(), o.BillingProfileID)
-		if bp == nil || !h.policy.HasPermission(r.Context(), u.Sub, bp.OrganizationID, rbac.BillingProfileRead) {
+		bp, err := h.billing.FindByID(r.Context(), o.BillingProfileID)
+		if err != nil {
+			fail(w, httpx.AccessUnchecked(err)) // the profile says whose it is
+			return
+		}
+		if bp == nil {
+			continue
+		}
+		if may, err := h.policy.HasPermission(r.Context(), u.Sub, bp.OrganizationID, rbac.BillingProfileRead); err != nil {
+			fail(w, err)
+			return
+		} else if !may {
 			continue
 		}
 		seen[o.BillingProfileID] = true
