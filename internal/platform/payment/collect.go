@@ -487,11 +487,14 @@ func (s *CollectService) processCollect(ctx context.Context, txn *pricing.Collec
 			return nil, err
 		}
 		// Post-success side-effects, best-effort: the bill_is_paid mail (with the invoice PDF) when
-		// the charge settled the bill, and the suspension re-review (a settled bill may auto-resume a
-		// suspended profile).
+		// the charge settled the bill, the activation of a profile that waited for a
+		// deposit, and the suspension re-review (a settled bill may auto-resume a suspended profile).
 		if profile, _ := s.billing.FindByID(ctx, txn.BillingProfileID); profile != nil {
 			if paidBill != nil && paidBill.Status == pricing.BillStatusPaid {
 				billing.NotifyBillPaid(ctx, s.notifier, s.billing, s.pricing, s.billLink, profile, paidBill)
+			}
+			if txn.BillID == "" {
+				s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 			}
 			if s.reviewer != nil {
 				_ = s.reviewer.ReviewBillingProfile(ctx, profile)
@@ -598,8 +601,8 @@ func isDecline(txn *pricing.CollectTransaction) bool {
 }
 
 // notifyNoCard sends the no-card warning email: fullName + current balance + currency
-// (the template's fields; suspendAt values are also added when suspension is enabled — the seeded
-// template body reads only fullName/balance/currency, so those are included when available).
+// (the template's fields; suspendAt values are also added when the policy that applies to the profile, its own
+// or the platform's, suspends — the seeded template body reads only fullName/balance/currency).
 func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.BillingProfile) {
 	to := billing.Recipients(profile)
 	if s.notifier == nil || len(to) == 0 {
@@ -612,7 +615,8 @@ func (s *CollectService) notifyNoCard(ctx context.Context, profile *billing.Bill
 	vars := map[string]any{
 		"fullName": fullName(profile), "balance": balance.StringFixed(2), "currency": profile.Currency,
 	}
-	if cfg, _ := s.billing.SuspensionConfiguration(ctx); cfg != nil && cfg.Enabled && cfg.SuspendedAt != nil {
+	global, _ := s.billing.SuspensionConfiguration(ctx)
+	if cfg, _ := billing.SuspensionPolicy(global, profile); cfg != nil && cfg.Enabled && cfg.SuspendedAt != nil {
 		if cfg.SuspendedAt.Balance != nil {
 			vars["suspendAtBalance"] = cfg.SuspendedAt.Balance.StringFixed(2)
 		}

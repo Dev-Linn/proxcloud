@@ -291,10 +291,10 @@ export function GoLiveStep({ status, serviceId }: { status?: SetupStatus; servic
       <div className="grid gap-1 border-t pt-4 text-sm">
         <p className="font-medium">Then the first tenant, on the customer console</p>
         <ol className="list-decimal pl-5 text-muted-foreground">
-          <li>Sign up, create an organization and a project, fill the billing details.</li>
+          <li>Sign up, create an organization and a project, fill the billing details. That activates the billing profile.</li>
           <li>
-            Activate the billing profile (<Link to="/clients/billing-profiles" className="underline underline-offset-4">Client area, Billing profiles</Link>),
-            or turn on auto-activation (<Link to="/system/billing-configuration" className="underline underline-offset-4">Billing configuration</Link>).
+            With an activation constraint set (<Link to="/system/billing-configuration" className="underline underline-offset-4">Billing configuration</Link>),
+            the profile waits until it is met, or until you activate it (<Link to="/clients/billing-profiles" className="underline underline-offset-4">Client area, Billing profiles</Link>).
           </li>
           <li>Create a network, then a server from a template.</li>
         </ol>

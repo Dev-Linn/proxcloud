@@ -57,13 +57,13 @@ func TestParsePDFTemplateType(t *testing.T) {
 			t.Errorf("parsePDFTemplateType(%q)=%q want %q", in, got, want)
 		}
 	}
-	// Unknown → 500 (default-mapped).
+	// Unknown → 400.
 	_, herr := parsePDFTemplateType("BOGUS")
 	if herr == nil {
 		t.Fatal("expected error for unknown type")
 	}
-	if herr.Status != http.StatusInternalServerError {
-		t.Errorf("unknown type status=%d want 500", herr.Status)
+	if herr.Status != http.StatusBadRequest {
+		t.Errorf("unknown type status=%d want 400", herr.Status)
 	}
 }
 

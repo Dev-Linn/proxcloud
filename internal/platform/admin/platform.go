@@ -283,7 +283,7 @@ func (h *Handler) platformList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 func (h *Handler) platformGet(w http.ResponseWriter, r *http.Request) {
@@ -1037,7 +1037,7 @@ func (h *Handler) platformRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	httpx.List(w, runs)
+	httpx.List(w, r, runs)
 }
 
 func (h *Handler) platformRun(w http.ResponseWriter, r *http.Request) {

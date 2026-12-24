@@ -45,7 +45,7 @@ func (h *Handler) pveFlavorList(w http.ResponseWriter, r *http.Request) {
 	for i := range fls {
 		out[i] = fls[i]
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 func (h *Handler) pveFlavorUpsert(w http.ResponseWriter, r *http.Request) {

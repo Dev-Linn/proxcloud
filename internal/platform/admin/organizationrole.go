@@ -149,7 +149,7 @@ func (h *Handler) organizationRoleList(w http.ResponseWriter, r *http.Request) {
 	for i := range docs {
 		dtos = append(dtos, organizationRoleDto(docs[i]))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 // organizationRoleGet returns one of an org's roles by id → 404 "Role not found".

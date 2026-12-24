@@ -44,7 +44,7 @@ func (h *Handler) unpricedFlavors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	httpx.List(w, h.unpricedFlavorsOf(r.Context(), es))
+	httpx.List(w, r, h.unpricedFlavorsOf(r.Context(), es))
 }
 
 // unpricedFlavorsOf lists the catalog flavors with a pricing gap on a provider (the setup status shows the same list).

@@ -837,7 +837,7 @@ inferred from read/write usage.
 | `builtInInvoice` | runtime | A generated built-in invoice record: `{invoiceGatewayId → thirdPartyIntegration, createdAt, …}`. |
 | `client_api_keys` | runtime | A customer's personal access token: `{_id: "pk…", secretHash (SHA-256 of the secret half), sub → users, description, scope (full/read), expiresAt}` (`pkg/auth/clientkey.go`). Separate from `hmac_keys`. |
 | `userCredential` | runtime | Local password credential of a user (bcrypt), from the admin reset-password path; logins themselves go through Keycloak. |
-| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects. |
+| `billingProfileValidation` | runtime | A billing profile's validation request that the admin Validations queue approves or rejects: `{billingProfileId, status (PENDING/APPROVED/REJECTED)}`. Made when a customer saves the billing details while the validation constraint is set. |
 | `counters` | runtime | Per-year sequence docs; one atomic upsert mints the next invoice number. |
 | `pdfTemplate` | runtime | Admin-editable PDF (invoice, statement) templates. |
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |

@@ -31,8 +31,6 @@ const (
 //   - processConstraints bill/credit gates — no bills/credit exist until the rating
 //     slice, so existsBill/existsAccountCredit are false (the impossibleChange guard
 //     is present but unreachable for now).
-//   - createValidationIfNeeded — only acts when billingConfiguration requires
-//     validation, which the seed does not (→ validationStatus stays omitted).
 //   - activation side-effects on OTHER aggregates (promo credit, project enable,
 //     affiliate bonus, project bootstrap) — none mutate this profile's response.
 func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingProfile) (*BillingProfile, error) {
@@ -74,39 +72,66 @@ func (r *Repo) PopulateBillingData(ctx context.Context, profile, input *BillingP
 	}
 
 	if validInput && validateBillingDetails(profile) {
-		// createValidationIfNeeded is a no-op under the seed (validation not required).
 		activated := false
 		if profile.Status == StatusNew && isFirstBillingFilling {
 			var err error
 			if activated, err = r.activateIfPossible(ctx, profile, SourceFillingBillingDetails); err != nil {
 				return nil, err
 			}
-			if !activated {
-				// Lost the NEW→ACTIVE claim to a concurrent activation: the in-memory status/
-				// activatedAt/constraints are stale NEW and a full Replace would revert the
-				// winner to NEW (making a later save claim and mint credits again). Reload the
-				// persisted activation state before writing the billing details.
-				fresh, err := r.FindByIDReadOnly(ctx, profile.ID)
-				if err != nil {
-					return nil, err
-				}
-				if fresh != nil {
-					profile.Status = fresh.Status
-					profile.ActivatedAt = fresh.ActivatedAt
-					profile.ActivationConstraints = fresh.ActivationConstraints
-					profile.Currency = fresh.Currency
-					profile.CustomInfo = fresh.CustomInfo
+		}
+		saved, err := r.saveDetails(ctx, profile, input.Contacts != nil, activated)
+		if err != nil {
+			return nil, err
+		}
+		if !activated {
+			if saved.Status == StatusNew {
+				if err := r.requestValidation(ctx, saved.ID); err != nil {
+					return nil, err // the customer sees it and saves again: without the entry nobody would look at the profile
 				}
 			}
+			return saved, nil
 		}
-		saved, err := r.Update(ctx, profile)
-		if err != nil || !activated {
-			return saved, err
-		}
-		r.afterActivation(ctx, profile)
+		r.afterActivation(ctx, saved)
 		return saved, nil
 	}
 	return nil, httpx.BadRequest(MsgFillToFieldBillingProfile)
+}
+
+// saveDetails writes the billing details of profile and returns the stored profile. Nothing else of the document is
+// written: a card, a deposit, an operator or the suspension job may change the status at the same moment, and a save
+// that put the status it read back would let the activation mint its credits again, or lift a suspension.
+func (r *Repo) saveDetails(ctx context.Context, profile *BillingProfile, contacts, activated bool) (*BillingProfile, error) {
+	set, unset := pgdoc.M{"company": profile.Company, "updatedAt": time.Now().UTC()}, []string{}
+	for field, v := range map[string]string{
+		"address": profile.Address, "city": profile.City, "county": profile.County, "country": profile.Country,
+		"zipCode": profile.ZipCode, "firstName": profile.FirstName, "lastName": profile.LastName, "phone": profile.Phone,
+		"companyName": profile.CompanyName, "vatCode": profile.VatCode,
+	} {
+		if v == "" {
+			unset = append(unset, field)
+		} else {
+			set[field] = v
+		}
+	}
+	if profile.Currency != "" {
+		set["currency"] = profile.Currency
+	}
+	if contacts && len(profile.Contacts) == 0 {
+		unset = append(unset, "contacts")
+	} else if contacts {
+		set["contacts"] = profile.Contacts
+	}
+	if activated {
+		set["activationConstraints"] = profile.ActivationConstraints
+	}
+	if _, err := r.profiles.SetByID(ctx, profile.ID, set, unset); err != nil {
+		return nil, err
+	}
+	saved, err := r.FindByIDReadOnly(ctx, profile.ID)
+	if err == nil && saved == nil {
+		err = httpx.NotFound("Billing profile not found")
+	}
+	return saved, err
 }
 
 // processBusinessBilling: for a company, copy the
@@ -175,12 +200,8 @@ func (r *Repo) UpdateContacts(ctx context.Context, profile *BillingProfile, cont
 // (the caller then mints the sign-up credits, as ActivationService.Activate does). The
 // NEW→ACTIVE write is conditional, so two that both read NEW only one activates.
 func (r *Repo) activateIfPossible(ctx context.Context, profile *BillingProfile, source string) (bool, error) {
-	flow, err := r.autoActivationFlow(ctx)
-	if err != nil {
+	if ok, err := r.mayActivate(ctx, profile, source); err != nil || !ok {
 		return false, err
-	}
-	if !canActivate(profile, source, flow) {
-		return false, nil
 	}
 	now := time.Now().UTC()
 	won, err := r.claimActivation(ctx, profile.ID, now)

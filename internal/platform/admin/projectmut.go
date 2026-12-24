@@ -328,7 +328,7 @@ func (h *Handler) projectMembers(w http.ResponseWriter, r *http.Request) {
 			members = append(members, shapeDoc(u))
 		}
 	}
-	httpx.List(w, members)
+	httpx.List(w, r, members)
 }
 
 // membershipSubs extracts the membership subs from a project doc (memberships:[{sub,role}]).

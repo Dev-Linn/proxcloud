@@ -41,7 +41,7 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // publicNetworkAllowed reports whether a public network id is enabled for the project:

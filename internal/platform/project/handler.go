@@ -795,7 +795,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, views)
+	httpx.List(w, r, views)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -1047,7 +1047,7 @@ func (h *Handler) getMembers(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	httpx.List(w, members)
+	httpx.List(w, r, members)
 }
 
 func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {

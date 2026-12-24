@@ -90,10 +90,7 @@ func (j *SuspensionJob) auditEvent(action, procID string, profile *BillingProfil
 // A malformed override authorizes neither suspension nor automatic resume. Never
 // silently substitute a possibly stricter platform policy for it.
 func (j *SuspensionJob) suspensionConfigFor(global *pricing.BillingAutomaticSuspensionConfig, profile *BillingProfile) *pricing.BillingAutomaticSuspensionConfig {
-	if !profile.OverwriteSuspension {
-		return global
-	}
-	cfg, err := ParseSuspensionOverride(profile.SuspensionConfiguration)
+	cfg, err := SuspensionPolicy(global, profile)
 	if err != nil {
 		j.log.Warn("invalid suspension override; correct or clear it on the billing profile", "id", profile.ID, "err", err)
 		return nil

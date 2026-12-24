@@ -102,8 +102,17 @@ func (s *RegisterCardService) RegisterCard(ctx context.Context, profile *billing
 
 // ProcessRegisterCard handles the card-confirm callback: retrieve the verification intent and, on
 // success, store the verified card as a CreditCard, release the hold and mark the transaction
-// SUCCESS (idempotent). FAILED/CANCELLED set the status; PENDING leaves it.
+// SUCCESS (idempotent). FAILED/CANCELLED set the status; PENDING leaves it. A saved card can be what the profile's
+// activation waited for.
 func (s *RegisterCardService) ProcessRegisterCard(ctx context.Context, txnID string) (*billing.CreditCardTransaction, error) {
+	txn, err := s.processRegisterCard(ctx, txnID)
+	if err == nil && txn.Status == "SUCCESS" {
+		s.billing.ActivateOnPayment(ctx, txn.BillingProfileID, billing.SourceCard)
+	}
+	return txn, err
+}
+
+func (s *RegisterCardService) processRegisterCard(ctx context.Context, txnID string) (*billing.CreditCardTransaction, error) {
 	txn, err := s.billing.CreditCardTransactionByID(ctx, txnID)
 	if err != nil {
 		return nil, err

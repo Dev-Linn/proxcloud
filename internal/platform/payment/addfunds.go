@@ -402,6 +402,7 @@ func (s *AddFundsService) ProcessAddFunds(ctx context.Context, txnID string) (*b
 // (ProcessAddFunds) and the manual bank-transfer resolution (ProcessBankTransfer).
 func (s *AddFundsService) settleSuccess(ctx context.Context, txn *billing.AccountCreditTransaction) (*billing.AccountCreditTransaction, error) {
 	if txn.Status == "SUCCESS" { // repeated callback for an already-processed txn: idempotent
+		s.billing.ActivateOnPayment(ctx, txn.BillingProfileID, billing.SourceDeposit) // the first one may have died before it
 		return txn, nil
 	}
 	// only a PENDING txn may be processed — re-driving a
@@ -484,9 +485,11 @@ func (s *AddFundsService) settleClaimed(ctx context.Context, txn *billing.Accoun
 	if err != nil {
 		return nil, err
 	}
-	// Post-success side-effects: re-review the suspension (a top-up may auto-resume) +
-	// settle the targeted bill with the fresh credit. Best-effort — the deposit already stands.
+	// Post-success side-effects: activate a profile that waited for this deposit, re-review the
+	// suspension (a top-up may auto-resume), settle the targeted bill with the fresh credit.
+	// Best-effort — the deposit already stands.
 	if profile != nil {
+		s.billing.ActivateOnPayment(ctx, profile.ID, billing.SourceDeposit)
 		if s.reviewer != nil {
 			_ = s.reviewer.ReviewBillingProfile(ctx, profile)
 		}

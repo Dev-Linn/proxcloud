@@ -178,7 +178,10 @@ of machines, and for a GPU, the answer is the `409`.
 
 Two paging shapes coexist under the `paging` field:
 
-- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`).
+- **Offset list** — `paging: { limit, offset, total }` (`List` / `Page`). `?limit=` and `?offset=` choose the page
+  and `total` counts every row. Without `limit`, or with `0`, a `List` route answers every row from `offset` on; its
+  `paging.limit` is then 50, or the number of rows when there are more. A value that is not a number, or a negative
+  `offset`, is a `400`.
 - **Cursor list** — `paging: { limit, offset, total, nextMarker?, prevMarker? }`
   (`CursorList`); pass the returned `nextMarker` back to page forward.
 

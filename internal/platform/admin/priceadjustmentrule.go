@@ -222,7 +222,7 @@ func (h *Handler) priceAdjustmentRulesByPricePlan(w http.ResponseWriter, r *http
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, rules)
+	httpx.List(w, r, rules)
 }
 
 // priceAdjustmentRuleUsage loads the rule (404 if absent), then sums adjustment amounts across every

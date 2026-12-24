@@ -20,11 +20,13 @@ Customers normally register on their own. **Client area → Users → Create use
 
 ## Letting ProxCloud activate automatically
 
-Open **System → Billing configuration** and switch to the **Activation** tab. Turn on **Auto-activation enabled** and choose the conditions a customer must satisfy for ProxCloud to activate them with no admin in the loop.
+Open **System → Billing configuration** and switch to the **Activation** tab. The settings here say what a customer must do, besides filling in the billing details, for ProxCloud to activate them with no admin in the loop. With every constraint `DISABLED`, which is the default, saving the billing details for the first time activates the profile.
 
 ![Current Activation tab with synthetic auto-activation constraints and promotional credit example](/docs-img/billing-configuration-activation.png)
 
 *Illustration captured from the current admin UI with synthetic local mock data; it is not evidence of live activation or provisioning.*
+
+Turn on **Auto-activation enabled** to let a card or a deposit activate a customer. With the switch off, a card or a deposit never meets the **Payment method** constraint. The switch changes nothing else: with every constraint `DISABLED`, the billing details still activate a customer while it is off. To activate every customer by hand, leave the switch off and set **Payment method** to `REQUIRED`.
 
 Each condition is a constraint set to one of three modes:
 
@@ -38,28 +40,31 @@ The constraints on offer:
 
 | Constraint | What the customer has to do |
 |---|---|
-| KYC | Pass identity verification (only meaningful if a KYC integration is installed). |
-| Payment method | Register any accepted payment method. |
-| Payment method — card | Save a card on file (needs a card-capable gateway such as Stripe). |
-| Payment method — deposit | Top up the account by at least the **Minimum deposit amount** set on the same tab. |
+| Payment method | Save a card or make a deposit. The next two rows say which one. With **Payment method** `DISABLED` they have no effect; with both of them `DISABLED`, a card or a deposit will do. |
+| Payment method — card | Save a card on file (needs a card-capable gateway such as Stripe). A card counts until the month before the one it expires in. |
+| Payment method — deposit | Pay in at least the **Minimum deposit amount** set on the same tab, in the base currency and without tax. Several deposits add up. Refunded deposits and credits granted by an admin do not count. Leave the minimum empty to accept any deposit. |
 | Billing profile validation | Have an admin approve the profile in the validation queue (below). |
 
-Filling in the billing address is always part of the flow — a profile with an empty billing form is never auto-activated.
+ProxCloud has no KYC integration, so there is no KYC constraint on the tab.
+
+Filling in the billing details is always part of the flow: ProxCloud never activates a profile on its own while its billing form is empty. The constraints are checked when the customer saves the billing details for the first time, saves a card or makes a deposit, and when an admin approves a validation. Changing them does not activate customers who already wait: activate those by hand.
+
+A profile that the customer's own details, card or deposit activated gets its sign-up credits at once. Its projects are set up on the provider when a member opens them.
 
 ## The validation queue
 
-If **Billing profile validation** is enabled, submitted profiles arrive in **Client area → Validations** as `PENDING` entries.
+If **Billing profile validation** is `REQUIRED` or `ALTERNATIVE`, a new customer who saves the billing details and is not activated by that arrives in **Client area → Validations** as a `PENDING` entry. An entry can stay in the queue after the customer is active: when you activated the profile by hand, or when both constraints are `ALTERNATIVE` and a card or a deposit was enough. Approving or rejecting it then changes nothing on the profile.
 
 ![Current validation queue with a synthetic pending customer and Approve and Reject controls](/docs-img/validations-queue.png)
 
 *Local mock illustration only; no customer decision was submitted.*
 
-For each entry, review the customer's submitted details and any KYC evidence, then:
+For each entry, review the customer's submitted details, then:
 
-- **Approve** — the validation flips to `APPROVED`, the billing profile is activated (kicking off the provisioning described above), and the customer is emailed.
-- **Reject** — the validation flips to `REJECTED`; the customer has to fix their details and resubmit.
+- **Approve** — the validation flips to `APPROVED`. The billing profile is activated (kicking off the provisioning described above) and the customer is emailed, unless the profile still waits for a payment method: **Payment method** is `REQUIRED`, or it is `ALTERNATIVE` while the validation is `REQUIRED`, and it is not met yet. The profile is then activated by the card or the deposit, or by hand, and the customer gets no email about it.
+- **Reject** — the validation flips to `REJECTED`. The customer gets no email: tell them what to correct. When they save their billing details again, a new entry arrives.
 
 ## Activating by hand
 
-With auto-activation off — or for one-off cases — you can activate a profile directly. Open it under **Client area → Billing profiles** and use the **Activate** action. Suspend and resume live in the same place.
+You can activate a `NEW` profile directly at any time, whatever the constraints say. Open it under **Client area → Billing profiles** and use the **Activate** action. Suspend and resume live in the same place.
 

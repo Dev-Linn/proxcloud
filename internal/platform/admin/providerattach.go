@@ -225,7 +225,7 @@ func (h *Handler) bulkAttachCandidates(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 type bulkAttachRequest struct {

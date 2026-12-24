@@ -380,7 +380,7 @@ func (h *Handler) billsByBillingProfile(w http.ResponseWriter, r *http.Request) 
 		}
 		out = append(out, fo)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billDownload renders the

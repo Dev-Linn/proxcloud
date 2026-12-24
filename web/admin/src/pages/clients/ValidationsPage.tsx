@@ -45,7 +45,7 @@ export default function ValidationsPage() {
     onSuccess: (_d, p) => {
       toast.success(
         p.status === "APPROVED"
-          ? "Validation approved — the billing profile has been activated"
+          ? "Validation approved. The billing profile is activated once its other activation conditions are met too"
           : "Validation rejected",
       )
       void qc.invalidateQueries({ queryKey: ["admin-list", LIST_PATH] })
@@ -147,7 +147,7 @@ export default function ValidationsPage() {
         <EmptyState
           icon={BadgeCheck}
           title="No pending validations"
-          hint="Validation requests appear here when clients submit identity documents and the validation flow is enabled."
+          hint="With the billing profile validation constraint set, a new client appears here after saving the billing details."
         />
       ) : (
         <DataTable
@@ -167,7 +167,7 @@ export default function ValidationsPage() {
             <DialogTitle>{pending?.status === "APPROVED" ? "Approve validation" : "Reject validation"}</DialogTitle>
             <DialogDescription>
               {pending?.status === "APPROVED"
-                ? `Approve the validation for ${pending?.who}? This activates the billing profile and notifies the client.`
+                ? `Approve the validation for ${pending?.who}? This activates the billing profile and notifies the client, unless the profile still waits for a payment method.`
                 : `Reject the validation for ${pending?.who}? The client will need to submit again.`}
             </DialogDescription>
           </DialogHeader>

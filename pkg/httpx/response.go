@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 )
 
 // HTTPError is a domain error carrying the HTTP status + envelope code/message.
@@ -143,14 +144,38 @@ func Page[T any](w http.ResponseWriter, v T, p Paging) {
 }
 
 // List writes the offset-list envelope: {data:[...], paging:{limit,offset,total}}
-// — CustomHttpResponse.list(ListResponse.build(list)).
-func List[T any](w http.ResponseWriter, items []T) {
+// — CustomHttpResponse.list(ListResponse.build(list)). items is the whole list: ?limit= and ?offset= cut the
+// answered page out of it, total stays its length. Without a limit (or with 0) every row from the offset on is
+// answered, however many there are. A value that is not a number, or a negative offset, is a 400, as in
+// paging.Parse.
+func List[T any](w http.ResponseWriter, r *http.Request, items []T) {
 	if items == nil {
 		items = []T{}
 	}
-	limit := 50
+	limit := max(50, len(items))
 	offset := int64(0)
 	total := int64(len(items))
+	q := r.URL.Query()
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			WriteError(w, BadRequest(`invalid "limit": `+s))
+			return
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	if s := q.Get("offset"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			WriteError(w, BadRequest(`invalid "offset": `+s))
+			return
+		}
+		offset = n
+	}
+	items = items[min(offset, total):]
+	items = items[:min(limit, len(items))]
 	write(w, http.StatusOK, Response[[]T]{Data: &items, Paging: &Paging{Limit: &limit, Offset: &offset, Total: &total}})
 }
 

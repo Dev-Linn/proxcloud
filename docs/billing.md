@@ -180,7 +180,8 @@ keeps them. A bill issued before they were stored gets the automatic selection a
 Rates that cannot be read are an error: nothing is issued or charged.
 
 The **base (product) currency** is `billingConfiguration.baseCurrency`
-(`Repo.BaseCurrency`). A profile's own `currency` is its invoice currency. Bills
+(`Repo.BaseCurrency`). On a site with several billing configurations it is the first one's by id, while every other
+setting is the default configuration's (section 15). A profile's own `currency` is its invoice currency. Bills
 are accrued in base currency and converted to the profile currency for display
 and collection (`pricing.Exchanger`). Live FX is an optional integration; when no
 rate client is wired, same-currency conversions short-circuit to rate `1` and a
@@ -1369,6 +1370,20 @@ redeems a code into a **promotional credit**:
    amount; expiry from `creditValidityDuration`, ISO-8601 duration parsed, else a
    far-future sentinel), and record the redemption.
 
+### What activates a profile
+
+`billingConfiguration.autoActivationFlow` holds the constraints (`billing/activation.go`), each `REQUIRED`,
+`ALTERNATIVE` or `DISABLED`. With none set, the first save of the billing details activates a `NEW` profile. An operator
+and the Admin API activate whatever the constraints say.
+
+| Constraint | Met when |
+|---|---|
+| `paymentMethod` | a card is saved that expires after this month, or a deposit is made. `paymentMethodCard` and `paymentMethodDeposit` say which by the same rule; they have no effect while `paymentMethod` is `DISABLED`. A deposit counts from `minimumDepositAmount` on (base currency, without tax): the credits made from payments, summed, refunded ones left out. Never met while `autoActivationEnabled` is off |
+| `billingProfileValidation` | an operator approved a `billingProfileValidation` of the profile. A save of the details that leaves the profile `NEW` queues one, unless one is `PENDING` or `APPROVED` (`Repo.requestValidation`) |
+
+They are checked at the first save of the billing details, when a card is saved or a deposit settles
+(`Repo.ActivateOnPayment`), and when a validation is approved. A change of the constraints activates nobody by itself.
+
 ### Sign-up & provisioning promotional credits
 
 On activation (`billing/activationservice.go`). The `NEW → ACTIVE` write is conditional, so of
@@ -1600,7 +1615,8 @@ consume. Permissions are noted per area.
 
 - **Price plan** (`priceplan.go`, perms `admin:price_plan:*`) — CRUD + clone for
   plans and rules; `GET .../resource-types` serves the billing-resource catalog;
-  rule validation rejects tiers where `to < from`; delete guards against a plan in
+  rule validation rejects tiers where `to < from`, and a time unit or a resource type the charge does not know. A
+  clone refuses such a stored rule with `400` too, before it writes anything; delete guards against a plan in
   use by external services or projects (cascade-deletes its rules).
 - **Price adjustment rule** (`priceadjustmentrule.go`) — CRUD; `pricePlanId` is
   immutable on update; `.../usage` sums `OPEN`-bill adjustment amounts for the
@@ -1679,6 +1695,10 @@ runs each tick.
 - **`PROXCLOUD_JOBS_RABBIT_FANOUT`** (`proxcloud.jobs.rabbit-fanout`, default false)
   is retired; true fails startup with migration guidance. It must not be used to
   enable or switch native/external dispatch.
+- **`billingConfiguration`** — a site normally has one. With several, the jobs and the API read the default one
+  (`defaultConfiguration: true`, the one the operator console edits; the first by id when none is the default):
+  `Repo.currentConfig`. The base currency is the exception: it stays the first configuration's, because stored prices,
+  credits and bills are in it and nothing converts them.
 - **`billingConfiguration.baseCurrency`** — the product/base currency all bills
   accrue in.
 - **`billingConfiguration.settings.timeUnitLimits`** — the units of each cadence in a month: the

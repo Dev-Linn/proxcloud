@@ -145,7 +145,7 @@ func (h *Handler) transactionsByBillingProfile(w http.ResponseWriter, r *http.Re
 	for i := range credits {
 		out = append(out, mapAccountCreditToTransaction(&credits[i]))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // allAccountCreditTransactions returns EVERY account-credit transaction platform-wide (the old
@@ -178,7 +178,7 @@ func (h *Handler) allAccountCreditTransactions(w http.ResponseWriter, r *http.Re
 	for i := range credits {
 		out = append(out, mapAccountCreditToTransaction(&credits[i]))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // allCollectTransactions returns EVERY collect transaction platform-wide (the old admin's global
@@ -211,7 +211,7 @@ func (h *Handler) allCollectTransactions(w http.ResponseWriter, r *http.Request)
 	for i := range collects {
 		out = append(out, mapCollectToTransaction(&collects[i]))
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // mapCollectToTransaction maps a CollectTransaction to the merged DTO: sets

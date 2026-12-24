@@ -91,14 +91,14 @@ func (h *RoleHandler) listRoles(w http.ResponseWriter, r *http.Request) {
 	for i := range custom {
 		dtos = append(dtos, roleDtoFromRole(&custom[i]))
 	}
-	httpx.List(w, dtos)
+	httpx.List(w, r, dtos)
 }
 
 func (h *RoleHandler) listPermissions(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := h.org(w, r, rbac.OrganizationRead); !ok {
 		return
 	}
-	httpx.List(w, rbac.AllPermissionMeta())
+	httpx.List(w, r, rbac.AllPermissionMeta())
 }
 
 func (h *RoleHandler) getRole(w http.ResponseWriter, r *http.Request) {

@@ -174,7 +174,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Status != "ENABLED" || h.esSvc == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	// Look up the extra permission at most once, and only for projects with an S3 location.
@@ -237,7 +237,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 			out = append(out, location)
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // Use the signing region of tryTenantClient and CephConfig. A location never

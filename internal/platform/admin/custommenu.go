@@ -76,7 +76,7 @@ func (h *Handler) menuList(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		shapeDoc(items[i])
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // menuCreate inserts a new custom menu item and returns it.

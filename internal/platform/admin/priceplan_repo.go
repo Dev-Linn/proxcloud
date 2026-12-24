@@ -131,7 +131,7 @@ func (r *Repo) PricePlanRuleUsage(ctx context.Context, ruleID string) (int, deci
 // (never nil).
 func (r *Repo) PricePlanRulesByPlanID(ctx context.Context, pricePlanID string) ([]pgdoc.M, error) {
 	out := []pgdoc.M{}
-	if err := r.c(pricePlanRuleCollection).Find(ctx, pgdoc.M{"pricePlanId": pricePlanID}, &out); err != nil {
+	if err := r.c(pricePlanRuleCollection).Find(ctx, pgdoc.M{"pricePlanId": pricePlanID}, &out, pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
 		return nil, err
 	}
 	return out, nil

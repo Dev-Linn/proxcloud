@@ -1983,7 +1983,7 @@ function ValidationTab({ bpId, bp }: { bpId: string; bp: Summary }) {
     mutationFn: (status: "APPROVED" | "REJECTED") =>
       apiFetch(`/admin/billing-profile/validations/${mine!.id ?? mine!._id}/status/${status}`, { method: "POST" }),
     onSuccess: (_d, status) => {
-      toast.success(status === "APPROVED" ? "Validation approved — profile activated" : "Validation rejected")
+      toast.success(status === "APPROVED" ? "Validation approved. The profile is activated once its other activation conditions are met too" : "Validation rejected")
       void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/billing-profile/validations"] })
       void qc.invalidateQueries({ queryKey: ["admin-bp", bpId] })
       void qc.invalidateQueries({ queryKey: ["admin-bp-raw", bpId] })
@@ -2000,7 +2000,7 @@ function ValidationTab({ bpId, bp }: { bpId: string; bp: Summary }) {
               <h3 className="font-medium">Identity validation</h3>
               <p className="mt-1 text-sm text-muted-foreground">
                 {mine
-                  ? "A validation request is pending review. Approving it activates the billing profile."
+                  ? "A validation request is pending review. Approving it activates the billing profile, unless it still waits for a payment method."
                   : bp.validationStatus
                     ? `Validation status: ${bp.validationStatus}`
                     : "No validation request on this profile."}
@@ -2062,8 +2062,8 @@ function ValidationTab({ bpId, bp }: { bpId: string; bp: Summary }) {
             <DialogTitle>{decide === "APPROVED" ? "Approve validation" : "Reject validation"}</DialogTitle>
             <DialogDescription>
               {decide === "APPROVED"
-                ? "Approving marks the validation constraint complete and activates the billing profile."
-                : "Rejecting keeps the profile unvalidated. The customer can submit a new request."}
+                ? "Approving marks the validation constraint complete and activates the billing profile, unless it still waits for a payment method."
+                : "Rejecting keeps the profile unvalidated. When the customer saves the billing details again, a new request appears."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -170,7 +170,7 @@ func (h *Handler) flavorCategories(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	httpx.List(w, items)
+	httpx.List(w, r, items)
 }
 
 // imageGroups serves GET /api/v1/groups/images?bareMetal= → single ImageGrouping envelope.

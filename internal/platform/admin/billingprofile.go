@@ -244,7 +244,7 @@ func (h *Handler) billingProfileValidations(w http.ResponseWriter, r *http.Reque
 		}
 		out = append(out, sd)
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billingProfileSearch filters billing profiles by the non-blank query params (exact match) → shaped
@@ -255,7 +255,7 @@ func (h *Handler) billingProfileSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := pgdoc.M{}
 	for k, vs := range r.URL.Query() {
-		if len(vs) > 0 && vs[0] != "" {
+		if len(vs) > 0 && vs[0] != "" && k != "limit" && k != "offset" { // httpx.List reads those two
 			filter[k] = vs[0]
 		}
 	}
@@ -269,7 +269,7 @@ func (h *Handler) billingProfileSearch(w http.ResponseWriter, r *http.Request) {
 			out = append(out, sd)
 		}
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // billingProfileIDNotFound builds the exact 404
@@ -843,7 +843,8 @@ func (h *Handler) billingProfileValidationStatus(w http.ResponseWriter, r *http.
 		if err := h.validationActivation.Activate(r.Context(), bp, billing.SourceValidation); httpx.WriteError(w, err) {
 			return
 		}
-		if !decision.suppressLegacy {
+		// The mail says the account is active: a profile that still waits for a payment method gets none.
+		if !decision.suppressLegacy && bp.Status != billing.StatusNew {
 			h.validationActivation.NotifyValidation(r.Context(), bp)
 		}
 	}

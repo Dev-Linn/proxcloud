@@ -433,7 +433,7 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.cephKeys == nil {
-		httpx.List(w, []any{})
+		httpx.List(w, r, []any{})
 		return
 	}
 	keys, err := h.cephKeys.List(r.Context(), proj.ID, svcID)
@@ -448,7 +448,7 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 			AccessKey: keys[i].AccessKey, SecretKey: keys[i].SecretKey, CreatedAt: keys[i].CreatedAt,
 		})
 	}
-	httpx.List(w, out)
+	httpx.List(w, r, out)
 }
 
 // s3KeyCreate handles POST /project/{id}/s3-keys {name} → provisions an extra RGW user and returns its
