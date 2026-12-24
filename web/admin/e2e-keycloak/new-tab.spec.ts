@@ -196,7 +196,7 @@ test("a session ended by Sign out in another tab is not shown as a failed sign-i
   await expect(first.getByRole("button", { name: "Sign in" })).toBeVisible()
 
   // The automatic renewal, shortly before the access token (5 minutes) expires: Keycloak refuses it.
-  await second.clock.fastForward("04:10")
+  await second.clock.fastForward("04:50")
   await expect(second.getByRole("button", { name: "Sign in" })).toBeVisible({ timeout: 10_000 })
   await expect(second.getByText(failedText)).toHaveCount(0)
 })
