@@ -42,7 +42,7 @@ async function expectCards(page: Page, amounts: Record<string, string>) {
   }
 }
 
-// The billing summary sends 0 for a figure it could not read, so the cards must not take their figures from it.
+// The cards take their figures from the cost overview: a zero in the billing summary must not stand in for one it leaves out.
 const zeroSummary = { id: "bp", currency: "USD", balance: 0, accountCredit: 0, promotionalCredit: 0 }
 
 test("costs the API leaves out are dashes, not zeros", async ({ page }) => {

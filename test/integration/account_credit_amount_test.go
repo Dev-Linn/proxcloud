@@ -37,7 +37,10 @@ var creditAmountCases = []creditAmountCase{
 	{"0", http.StatusBadRequest, "Invalid amount"},
 	{"-100", http.StatusBadRequest, "Invalid amount"},
 	{"-0", http.StatusBadRequest, "Invalid amount"},
-	{"0.0001", http.StatusOK, ""},
+	{"0.0001", http.StatusBadRequest, "Invalid amount: a credit can have at most 2 decimals."},
+	{"10.005", http.StatusBadRequest, "Invalid amount: a credit can have at most 2 decimals."},
+	{"0.01", http.StatusOK, ""},
+	{"10.500", http.StatusOK, ""},
 }
 
 func creditAmountProfile(t *testing.T) *pgdoc.DB {
@@ -133,6 +136,30 @@ func TestAdminConsoleAccountCreditAmountAboveZero(t *testing.T) {
 	}
 }
 
+// A profile stored without a currency takes a credit in the base currency on both operator surfaces, as its bills do.
+func TestAccountCreditForAProfileWithoutACurrency(t *testing.T) {
+	for name, grant := range map[string]func(*pgdoc.DB) (int, string){
+		"Admin API": func(db *pgdoc.DB) (int, string) {
+			return creditAdminAPICall(t, db, http.MethodPost, "/account_credits", `{"billing_profile_id":"bp-blank","amount":10}`)
+		},
+		"console": func(db *pgdoc.DB) (int, string) {
+			return creditConsoleCall(t, db, http.MethodPost, "/admin/account-credit/bp-blank", `{"amount":10}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := creditAmountProfile(t)
+			mustInsert(t, db, "billingProfile", pgdoc.M{"_id": "bp-blank", "status": billing.StatusNew})
+			if code, out := grant(db); code != http.StatusOK {
+				t.Fatalf("credit of 10: %d %s, want 200", code, out)
+			}
+			credits, err := billing.NewRepo(db).AccountCreditsByProfile(context.Background(), "bp-blank")
+			if err != nil || len(credits) != 1 || credits[0].Currency != "USD" || credits[0].InvoiceCurrency != "USD" {
+				t.Errorf("stored credits: %+v (%v), want one in USD invoiced in USD", credits, err)
+			}
+		})
+	}
+}
+
 // TestAdminConsoleAccountCreditUpdateAmountNotBelowZero: the console's update (PUT /admin/account-credit/{accountId})
 // refuses an amount below zero and leaves the stored credit as it was. 0 is what is left of a used-up credit and is
 // accepted; an update without an amount removes the stored amount, which the list shows as 0.
@@ -147,6 +174,8 @@ func TestAdminConsoleAccountCreditUpdateAmountNotBelowZero(t *testing.T) {
 		{"zero", `{` + fields + `,"amount":0}`, http.StatusOK, `"amount":"0"`, `"amount":0,`},
 		{"negative", `{` + fields + `,"amount":-100}`, http.StatusBadRequest, "Invalid amount", `"amount":50,`},
 		{"one cent below zero", `{` + fields + `,"amount":-0.01}`, http.StatusBadRequest, "Invalid amount", `"amount":50,`},
+		{"three decimals", `{` + fields + `,"amount":20.005}`, http.StatusBadRequest, "at most 2 decimals", `"amount":50,`},
+		{"initial amount of three decimals", `{"currency":"USD","invoiceCurrency":"USD","initialAmount":50.005,"amount":20}`, http.StatusBadRequest, "at most 2 decimals", `"amount":50,`},
 		{"positive", `{` + fields + `,"amount":20}`, http.StatusOK, `"amount":"20"`, `"amount":20,`},
 		{"no amount", `{` + fields + `}`, http.StatusOK, `"initialAmount":"50"`, `"amount":0,`},
 	} {

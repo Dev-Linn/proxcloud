@@ -38,6 +38,7 @@ export type BillingSummary = {
   id?: string
   status?: string
   currency?: string
+  // The four figures below are left out when they could not be read: unknown, not zero.
   balance?: number
   accountCredit?: number
   promotionalCredit?: number

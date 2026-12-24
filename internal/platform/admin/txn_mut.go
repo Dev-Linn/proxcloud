@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -77,9 +78,14 @@ func (h *Handler) txnUpdate(collection string, fields []string) http.HandlerFunc
 			}
 			if txnMoneyFields[f] {
 				if d, ok := toDecimalVal(v); ok {
-					if collection == "accountCreditTransaction" && f == "amount" && !d.IsPositive() {
-						httpx.WriteError(w, httpx.BadRequest("Amount is required and must be positive."))
-						return
+					if collection == "accountCreditTransaction" && f == "amount" { // the credit made at the approval takes it
+						if !d.IsPositive() {
+							httpx.WriteError(w, httpx.BadRequest("Amount is required and must be positive."))
+							return
+						}
+						if httpx.WriteError(w, billing.CheckCreditDecimals(d)) {
+							return
+						}
 					}
 					existing[f] = d
 				}

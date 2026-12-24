@@ -56,12 +56,15 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
   const [paidAt, setPaidAt] = useState(localNow)
   const shownAmount = amount ?? (unpaid !== undefined ? String(unpaid) : "")
   const amt = parseFloat(shownAmount)
+  // A bill can be unpaid by less than half a unit of a currency without cents: it shows 0, and only a payment without
+  // an amount settles exactly that rest.
+  const closesRest = amt === 0 && Number(unpaid) === 0
 
   const record = useMutation({
     mutationFn: () =>
       apiFetch<Record<string, any>>(`/admin/bill/${bill.id}/record-payment`, {
         method: "POST",
-        body: { amount: shownAmount, method, reference, paidAt: new Date(paidAt).toISOString() },
+        body: { amount: closesRest ? undefined : shownAmount, method, reference, paidAt: new Date(paidAt).toISOString() },
       }),
     onSuccess: (res) => {
       toast.success(res?.status === "PAID" ? "Payment recorded — bill is paid" : "Partial payment recorded")
@@ -102,6 +105,11 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
             placeholder={overview.isLoading ? "Loading…" : "0.00"}
             onChange={(e) => setAmount(e.target.value)}
           />
+          {closesRest ? (
+            <p className="text-xs text-muted-foreground">
+              What is left is too small to pay in this currency. Leave 0 and record the payment to close the bill.
+            </p>
+          ) : null}
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="grid gap-2">
@@ -135,7 +143,7 @@ function RecordPaymentForm({ bill, onClose }: { bill: RecordPaymentBill; onClose
           <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!(amt > 0) || !paidAt || record.isPending}>
+          <Button type="submit" disabled={!(amt > 0 || closesRest) || !paidAt || record.isPending}>
             {record.isPending ? "Recording…" : "Record payment"}
           </Button>
         </DialogFooter>

@@ -108,7 +108,8 @@ export function BillingSection({
 // running now still add until the month ends (UTC)", so the part still to come over the days still
 // to come is today's rate. Without a usable forecast (or in the month's last hours) it falls back to
 // the month-to-date average.
-function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number | undefined {
+function dailyBurn(cost: CostInfo | undefined, soFar: number | undefined, now: Date): number | undefined {
+  if (soFar === undefined) return undefined
   const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
   const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)
   const daysLeft = (monthEnd - now.getTime()) / DAY_MS
@@ -119,6 +120,9 @@ function dailyBurn(cost: CostInfo | undefined, soFar: number, now: Date): number
   if (daysGone >= 0.5) return soFar / daysGone
   return undefined
 }
+
+// The API leaves out a figure it could not read: unknown, not zero.
+const UNREAD = "Could not be read. Reload the page to try again."
 
 function SummaryStrip({ summary, isLoading, showRoundingNote }: {
   summary?: BillingSummary; isLoading: boolean; showRoundingNote: boolean
@@ -134,8 +138,9 @@ function SummaryStrip({ summary, isLoading, showRoundingNote }: {
   if (isLoading || !summary) return <Skeleton className="h-[5.5rem]" />
 
   const month = now.toLocaleString("en-US", { month: "long", timeZone: "UTC" })
-  const balance = Number(summary.balance ?? 0)
-  const soFar = Number(cost?.currentMonthCosts ?? summary.currentMonthUsage ?? 0)
+  const balance = summary.balance === undefined ? undefined : Number(summary.balance)
+  const usage = cost?.currentMonthCosts ?? summary.currentMonthUsage
+  const soFar = usage === undefined ? undefined : Number(usage)
   const hasForecast = cost?.forecastedMonthEndCosts !== undefined
     && !cost.forecastApproximateReasons?.includes("unavailable")
   const burn = dailyBurn(cost, soFar, now)
@@ -146,13 +151,16 @@ function SummaryStrip({ summary, isLoading, showRoundingNote }: {
         <Cell
           label="Balance"
           value={fmtMoney(summary.balance, currency)}
-          hint={`${fmtMoney(summary.accountCredit ?? 0, currency)} account credit · ${fmtMoney(summary.promotionalCredit ?? 0, currency)} promotional`}
-          tone={balance < 0 ? "warn" : undefined}
+          hint={balance === undefined
+            ? UNREAD
+            : `${fmtMoney(summary.accountCredit, currency)} account credit · ${fmtMoney(summary.promotionalCredit, currency)} promotional`}
+          tone={balance !== undefined && balance < 0 ? "warn" : undefined}
         />
         <Cell
           label={`${month} so far`}
+          loading={soFar === undefined && costLoading}
           value={fmtMoney(soFar, currency)}
-          hint={cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
+          hint={soFar === undefined ? UNREAD : cost?.lastMonthCosts !== undefined ? `Last month ${fmtMoney(cost.lastMonthCosts, currency)}` : "Open bill, all projects"}
         />
         <Cell
           label="Month-end estimate"
@@ -164,7 +172,7 @@ function SummaryStrip({ summary, isLoading, showRoundingNote }: {
         <Cell
           label="Days of credit left"
           loading={costLoading}
-          {...creditLeft(summary, balance, burn, currency)}
+          {...creditLeft(summary, balance, soFar, burn, currency)}
         />
       </dl>
       {showRoundingNote && <InvoiceRoundingNote />}
@@ -173,11 +181,13 @@ function SummaryStrip({ summary, isLoading, showRoundingNote }: {
 }
 
 function creditLeft(
-  summary: BillingSummary, balance: number, burn: number | undefined, currency: string,
+  summary: BillingSummary, balance: number | undefined, soFar: number | undefined, burn: number | undefined, currency: string,
 ): { value: string; hint: string; tone?: "warn" } {
   // A postpaid profile charges each bill to the card: the balance is not what keeps it running.
   if (summary.paymentMode === "POSTPAID") return { value: "—", hint: "Bills are charged to your card" }
+  if (balance === undefined) return { value: "—", hint: "The balance could not be read" }
   if (balance <= 0) return { value: "0", hint: "Add funds to keep resources running", tone: "warn" }
+  if (soFar === undefined) return { value: "—", hint: "This month's costs could not be read" }
   if (burn === undefined) return { value: "—", hint: "Not enough usage to estimate yet" }
   if (burn < 0.005) return { value: "—", hint: "Nothing is running up cost right now" }
   const days = Math.floor(balance / burn)

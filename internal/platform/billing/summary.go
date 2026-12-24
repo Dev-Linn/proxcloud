@@ -3,13 +3,17 @@ package billing
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // Summary is the BillingSummary (BillingProfile + computed financials).
 // The financials are JSON numbers (big-decimal → number, e.g. 0),
-// so we use json.Number, not money.Money (which serializes as a string).
+// so we use json.Number, not money.Money (which serializes as a string). An empty one could not be
+// read and is left out of the JSON.
 type Summary struct {
 	bp                *BillingProfile
 	balance           json.Number
@@ -34,26 +38,29 @@ func ToSummary(bp *BillingProfile) Summary {
 // WithFinancials computes + sets the BillingSummary financials from the credit collections:
 // accountCredit = available account-credit
 // total, promotionalCredit = available promo total, balance = credits − unpaid bills, currentMonthUsage
-// = the current-month bill's net (the current-month usage). Best-effort — a query
-// error leaves that field 0. Without it the summary's financials read 0 even when the profile holds a
-// balance (the add-funds bug).
+// = the current-month bill's net (the current-month usage). A figure whose read fails is left out, never
+// sent as 0, as in the project cost overview (cost-info). Without this call the summary's financials read 0
+// even when the profile holds a balance (the add-funds bug).
 func (s Summary) WithFinancials(ctx context.Context, repo *Repo, now time.Time) Summary {
 	if s.bp == nil || s.bp.ID == "" {
 		return s
 	}
-	if v, err := repo.AccountCreditTotal(ctx, s.bp.ID); err == nil {
-		s.accountCredit = json.Number(v.String())
+	figure := func(what string, v decimal.Decimal, err error) json.Number {
+		if err != nil {
+			slog.Warn("billing summary: read "+what, "billingProfile", s.bp.ID, "err", err)
+			return ""
+		}
+		return json.Number(v.String())
 	}
-	if v, err := repo.AvailablePromotionalTotal(ctx, s.bp.ID, now); err == nil {
-		s.promotionalCredit = json.Number(v.String())
-	}
-	if v, err := NewBalanceService(repo).CurrentBalance(ctx, s.bp.ID, now); err == nil {
-		s.balance = json.Number(v.String())
-	}
-	if bills, err := repo.BillsByBillingProfile(ctx, s.bp.ID); err == nil {
-		cur, _ := MonthlyBillCosts(bills, now)
-		s.currentMonthUsage = json.Number(cur.String())
-	}
+	credit, err := repo.AccountCreditTotal(ctx, s.bp.ID)
+	s.accountCredit = figure("account credit", credit, err)
+	promo, err := repo.AvailablePromotionalTotal(ctx, s.bp.ID, now)
+	s.promotionalCredit = figure("promotional credit", promo, err)
+	balance, err := NewBalanceService(repo).CurrentBalance(ctx, s.bp.ID, now)
+	s.balance = figure("balance", balance, err)
+	bills, err := repo.BillsByBillingProfile(ctx, s.bp.ID)
+	usage, _ := MonthlyBillCosts(bills, now)
+	s.currentMonthUsage = figure("bills", usage, err)
 	return s
 }
 
@@ -80,7 +87,7 @@ func billingLanguage(currency string) string {
 
 // MarshalJSON emits the BillingSummary shape under a null-omitting policy:
 // nullable fields omitted; primitives (company/taxPayer/overwriteSuspension/
-// hasBillingDetails) + the 4 financial numbers always present; customInfo/
+// hasBillingDetails) always present; a financial number is omitted only when it could not be read; customInfo/
 // verifications kept as non-null empty {}/[].
 func (s Summary) MarshalJSON() ([]byte, error) {
 	bp := s.bp
@@ -124,10 +131,10 @@ func (s Summary) MarshalJSON() ([]byte, error) {
 		CreatedAt             *time.Time                   `json:"createdAt,omitempty"`
 		UpdatedAt             *time.Time                   `json:"updatedAt,omitempty"`
 		ActivatedAt           *time.Time                   `json:"activatedAt,omitempty"`
-		Balance               json.Number                  `json:"balance"`
-		AccountCredit         json.Number                  `json:"accountCredit"`
-		CurrentMonthUsage     json.Number                  `json:"currentMonthUsage"`
-		PromotionalCredit     json.Number                  `json:"promotionalCredit"`
+		Balance               json.Number                  `json:"balance,omitempty"`
+		AccountCredit         json.Number                  `json:"accountCredit,omitempty"`
+		CurrentMonthUsage     json.Number                  `json:"currentMonthUsage,omitempty"`
+		PromotionalCredit     json.Number                  `json:"promotionalCredit,omitempty"`
 		HasBillingDetails     bool                         `json:"hasBillingDetails"`
 		ValidationStatus      *string                      `json:"validationStatus,omitempty"`
 	}{

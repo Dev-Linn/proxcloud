@@ -261,7 +261,6 @@ export function DashboardPage() {
           <StatCard
             label="Balance"
             value="—"
-            // Not from the billing summary, which sends 0 for a figure it could not read.
             numericValue={cost?.balance}
             format={{ style: "currency", currency }}
             hint={`Account credit ${fmtMoney(cost?.accountCredit, currency)} · Promo ${fmtMoney(cost?.promotionalCredits, currency)}`}

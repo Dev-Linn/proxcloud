@@ -216,7 +216,7 @@ func isValidBillStatus(s string) bool {
 }
 
 // billRecordPaymentReq is the record-payment body. amount is a decimal (string or number);
-// omitted → the bill's full unpaid amount. paidAt is RFC3339; omitted → now.
+// omitted → the bill's full unpaid amount, also one so small that it shows as 0. paidAt is RFC3339; omitted → now.
 type billRecordPaymentReq struct {
 	Amount    json.Number `json:"amount"`
 	Method    string      `json:"method"` // BANK_TRANSFER | OTHER

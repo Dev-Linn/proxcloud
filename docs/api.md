@@ -76,6 +76,15 @@ Two amounts say what is owed:
 `dueAmount` and every other amount except `payableAmount` are in `currency`, the
 base currency.
 
+### Billing profile summary
+
+`GET /api/v1/project/{id}/billing` (MCP `get_project_billing`), the billing profile reads
+(`GET /api/v1/billing-profile` and `/billing-profile/{billingProfileId}`) and the operator's
+`GET /api/v1/admin/billing-profile/{id}` answer the profile with four figures: `balance`,
+`accountCredit`, `promotionalCredit` and `currentMonthUsage`. Each is left out when it could not
+be read (`balance` needs the credits and the bills). A missing figure is unknown, not zero; an
+amount that was read and is zero is `0`.
+
 ### Creating a resource once: `Idempotency-Key`
 
 `POST /api/v1/project/{id}/cloud` (every resource type) takes an optional request header `Idempotency-Key`: 1 to

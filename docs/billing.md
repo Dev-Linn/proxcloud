@@ -928,8 +928,16 @@ and flips the bill `PAID` when nothing is left unpaid.
 When account credit and a card split a bill, each part's tax is rounded separately, so their gross amounts can add up
 to a cent more or less than the invoice total.
 
-An operator's recorded payment (`RecordManualPayment`) above what the bill owes pays the bill and
-the rest becomes spendable account credit (`metadata.overpaymentCredited` on the transaction).
+An operator's recorded payment (`RecordManualPayment`) settles the bill at the unpaid amount
+that the bill page shows and the bill mail asks for (`unpaidGross`), the one a card is charged.
+In a currency without cents that is a whole amount: a JPY bill of net 100.05 with 9% tax asks
+for 109, and recording 109, or no amount, closes it. A received amount is taken at the currency's
+own decimals (109.05 JPY is recorded as 109). A rest of less than half a unit shows as 0: a
+payment without an amount closes the bill, is recorded as 0 received and gives no credit. A
+payment above that amount pays the bill and the rest becomes spendable account credit, net of tax
+(`metadata.overpaymentCredited` on the transaction). The rest is counted from what the bill owes before it is
+rounded to whole units: 1000 JPY for a bill of net 1.49 without tax, which shows 1, gives 998.51. A third decimal
+received above the shown amount (KWD) is not credited.
 
 Client pay-by-credit is `billing.PayService.PayBillWithCredits`: the bill must be
 `SENT`, the credit balance must cover the **full** unpaid amount (no partial), then
@@ -1614,7 +1622,10 @@ consume. Permissions are noted per area.
   configurable integration). A create refuses an amount of zero or below with
   `400 Invalid amount`, as the Admin API's `POST /account_credits` does; an
   update refuses an `amount` below zero with the same answer and accepts `0`,
-  what is left of a used-up credit.
+  what is left of a used-up credit. A credit has at most 2 decimals: the create, the
+  update, the Admin API's create and the edit of a deposit record refuse more with
+  `400 Invalid amount: a credit can have at most 2 decimals.`, and a credit made from a
+  payment has 2 as well. Credits stored with more before this rule stay as they are.
 - **Promotional credit** (`promotionalcredit.go`) and **promotion code**
   (`promotioncode.go`, perm `admin:promotional_credit:manage`) — manual
   create/update/delete; code push to organizations.

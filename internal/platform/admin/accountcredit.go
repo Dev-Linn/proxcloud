@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -150,6 +151,10 @@ func (h *Handler) accountCreditCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid amount"))
 		return
 	}
+	if errors.Is(err, billing.ErrCreditDecimals) {
+		httpx.WriteError(w, err)
+		return
+	}
 	if err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
@@ -191,6 +196,10 @@ func (h *Handler) accountCreditUpdate(w http.ResponseWriter, r *http.Request) {
 	set, err := h.repo.AccountCreditUpdateFields(req)
 	if errors.Is(err, errAccountCreditAmount) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid amount"))
+		return
+	}
+	if errors.Is(err, billing.ErrCreditDecimals) {
+		httpx.WriteError(w, err)
 		return
 	}
 	if err != nil {

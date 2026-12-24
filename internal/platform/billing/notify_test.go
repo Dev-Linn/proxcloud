@@ -60,20 +60,27 @@ func TestAmountDue(t *testing.T) {
 	ten := d("10")
 	bill := &pricing.Bill{Items: []pricing.BillItem{{ResourceType: "instance", NetAmount: ten}}}
 	gst := []pricing.TaxRate{{Name: "GST", RateLevels: []pricing.TaxLevel{{Level: 1, Percentage: 9}}}}
-	if got := amountDue(bill, nil); got != "10.00" {
+	if got := amountDue(bill, nil, "USD"); got != "10.00" {
 		t.Errorf("no tax: %q", got)
 	}
-	if got := amountDue(bill, gst); got != "10.90" {
+	if got := amountDue(bill, gst, "USD"); got != "10.90" {
 		t.Errorf("gross: %q", got)
 	}
 	four := d("4")
 	bill.AppliedAccountCredits = []pricing.AppliedAccountCredit{{Amount: &four}}
-	if got := amountDue(bill, gst); got != "6.54" {
+	if got := amountDue(bill, gst, "USD"); got != "6.54" {
 		t.Errorf("partially covered: %q", got)
 	}
 	bill.AppliedPromotionalCredits = []pricing.AppliedPromotionalCredit{{Amount: &ten}}
-	if got := amountDue(bill, gst); got != "0.00" {
+	if got := amountDue(bill, gst, "USD"); got != "0.00" {
 		t.Errorf("covered: %q", got)
+	}
+	// A currency without cents asks for the whole amount that the bill prints.
+	yen := &pricing.Bill{Items: []pricing.BillItem{{ResourceType: "instance", NetAmount: d("100.05")}}}
+	for currency, want := range map[string]string{"JPY": "109.00", "VND": "109.00", "USD": "109.05"} {
+		if got := amountDue(yen, gst, currency); got != want {
+			t.Errorf("100.05 with 9%% tax in %s: %q, want %q", currency, got, want)
+		}
 	}
 }
 

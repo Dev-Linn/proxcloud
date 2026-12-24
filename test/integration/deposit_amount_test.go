@@ -117,7 +117,7 @@ func TestBankTransferApproveDepositAmountAboveZero(t *testing.T) {
 		{"zero", "0", true},
 		{"minus zero", "-0", true},
 		{"no amount", "", true},
-		{"small", "0.0001", false},
+		{"small", "0.01", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			db := depositAmountSeed(t, "PENDING")
@@ -142,8 +142,8 @@ func TestBankTransferApproveDepositAmountAboveZero(t *testing.T) {
 			code, out := depositAmountConsoleCall(t, db, http.MethodPost, "/admin/bank-transfer/bt-1/approve", "")
 			credits, bal, deposit, transfer := depositAmountState(t, db)
 			if !c.refused {
-				if code != http.StatusOK || !strings.Contains(credits, `"amount":0.0001,`) || bal != "0.0001" {
-					t.Errorf("approve: %d %s; credits %s, balance %s; want 200 and a credit of 0.0001", code, out, credits, bal)
+				if code != http.StatusOK || !strings.Contains(credits, `"amount":0.01,`) || bal != "0.01" {
+					t.Errorf("approve: %d %s; credits %s, balance %s; want 200 and a credit of 0.01", code, out, credits, bal)
 				}
 				return
 			}
@@ -170,6 +170,39 @@ func TestBankTransferApproveDepositAmountAboveZero(t *testing.T) {
 			if code != http.StatusConflict || !strings.Contains(out, "Bank transfer is already APPROVED") || bal != "10" ||
 				strings.Count(credits, `"id"`) != 1 {
 				t.Errorf("second approval: %d %s; credits %s, balance %s; want 409 and still one credit of 10", code, out, credits, bal)
+			}
+		})
+	}
+}
+
+// TestDepositCreditHasTwoDecimals: the edit of a pending deposit refuses more than 2 decimals and stores nothing; a
+// deposit that was stored with more before that makes a credit of 2, and none when that is zero.
+func TestDepositCreditHasTwoDecimals(t *testing.T) {
+	t.Run("edit", func(t *testing.T) {
+		db := depositAmountSeed(t, "PENDING")
+		code, out := creditConsoleCall(t, db, http.MethodPut, "/admin/account-credit-transactions/txn-1",
+			`{"status":"PENDING","currency":"USD","amount":10.005}`)
+		if code != http.StatusBadRequest || !strings.Contains(out, "at most 2 decimals") {
+			t.Errorf("edit to 10.005: %d %s, want 400", code, out)
+		}
+		if _, _, deposit, _ := depositAmountState(t, db); !strings.Contains(deposit, `"amount":10,`) {
+			t.Errorf("after the refused edit: deposit %s, want 10", deposit)
+		}
+	})
+	for _, c := range []struct {
+		stored, balance string
+		code            int
+	}{{"10.005", "10.01", http.StatusOK}, {"0.004", "0", http.StatusBadRequest}} {
+		t.Run("stored "+c.stored, func(t *testing.T) {
+			db := depositAmountSeed(t, "PENDING")
+			if _, err := db.C("accountCreditTransaction").SetFieldsOne(context.Background(), pgdoc.M{"_id": "txn-1"},
+				pgdoc.M{"amount": decimalOf(t, c.stored)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			code, out := depositAmountConsoleCall(t, db, http.MethodPost, "/admin/bank-transfer/bt-1/approve", "")
+			if _, balance, _, transfer := depositAmountState(t, db); code != c.code || balance != c.balance ||
+				strings.Contains(transfer, `"status":"PENDING"`) != (c.code != http.StatusOK) {
+				t.Errorf("approve: %d %s, balance %s, transfer %s; want %d and %s", code, out, balance, transfer, c.code, c.balance)
 			}
 		})
 	}

@@ -156,6 +156,46 @@ func TestProjectCostLeavesOutWhatWasNotRead(t *testing.T) {
 	}
 }
 
+// The billing profile summary leaves out a figure it could not read, as the project cost overview does (#1169).
+func TestBillingSummaryLeavesOutWhatWasNotRead(t *testing.T) {
+	f := newAuthzFixture(t)
+	orgID := f.org("Example", map[string]string{"owner": rbac.RoleOwner})
+	mustInsert(t, f.db, "billingConfiguration", pgdoc.M{"baseCurrency": "USD"})
+	for _, bp := range []string{"clear", "bad-bills", "bad-credit", "bad-promo"} {
+		mustInsert(t, f.db, "billingProfile", pgdoc.M{"_id": bp, "currency": "USD"})
+	}
+	mustInsert(t, f.db, "bill", pgdoc.M{"billingProfileId": "bad-bills", "status": "SENT", "items": "not a list"})
+	mustInsert(t, f.db, "accountCredit", pgdoc.M{"billingProfileId": "bad-credit", "amount": pgdoc.M{"not": "a number"}})
+	mustInsert(t, f.db, "promotionalCredit", pgdoc.M{"billingProfileId": "bad-promo", "expirationDate": time.Now().UTC().AddDate(1, 0, 0), "remainingAmount": pgdoc.M{"not": "a number"}})
+
+	figures := []string{"balance", "accountCredit", "promotionalCredit", "currentMonthUsage"}
+	for profile, missing := range map[string][]string{
+		"clear":      nil,
+		"bad-bills":  {"balance", "currentMonthUsage"},
+		"bad-credit": {"balance", "accountCredit"},
+		"bad-promo":  {"balance", "promotionalCredit"},
+	} {
+		t.Run(profile, func(t *testing.T) {
+			status, body := f.do("owner", http.MethodGet, "/project/"+f.payingProject(t, orgID, profile, "owner")+"/billing", "")
+			var reply struct {
+				Data map[string]json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(body), &reply); status != http.StatusOK || err != nil {
+				t.Fatalf("GET billing: %d %s (%v)", status, body, err)
+			}
+			for _, k := range figures {
+				want := "0" // read, and nothing there
+				if slices.Contains(missing, k) {
+					want = ""
+				}
+				if got := string(reply.Data[k]); got != want {
+					t.Errorf("%s = %q, want %q (empty means left out)", k, got, want)
+				}
+			}
+		})
+	}
+}
+
 // payableAmount is what is left to pay, with tax, on the issued bills of the paying profile: the sum of the unpaid
 // amounts the bill pages show for them, and what the card is charged for them (#1131). The net due amount keeps open
 // bills and leaves the tax out, so that balance = credits - due.

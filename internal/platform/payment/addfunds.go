@@ -622,15 +622,16 @@ func (s *AddFundsService) createAccountCredit(ctx context.Context, profile *bill
 	return nil
 }
 
-// ErrCreditAmount refuses a payment whose stored amount is not above zero (zero, below zero or missing): a credit of it
+// ErrCreditAmount refuses a payment whose stored amount is not above zero at 2 decimals (zero, below zero or missing): a credit of it
 // would lower the balance and raise the bill it settles. The words are the customer's own deposit and charge refusal.
 var ErrCreditAmount = httpx.BadRequest("Amount is required and must be positive.")
 
 // newAccountCredit builds a spendable AccountCredit from a (PENDING→SUCCESS) deposit amount,
-// converting the invoice-currency amount to the product (base) currency.
+// converting the invoice-currency amount to the product (base) currency. A credit has 2 decimals, as the
+// deposits and charges are stored with; an operator's edit of a record can have left more.
 // Shared by add-funds + collect-by-card.
 func newAccountCredit(ctx context.Context, b *billing.Repo, billingProfileID, currency string, amount *decimal.Decimal) (*pricing.AccountCredit, error) {
-	if amount == nil || !amount.IsPositive() {
+	if amount == nil || !amount.Round(2).IsPositive() {
 		return nil, ErrCreditAmount
 	}
 	now := time.Now().UTC()
@@ -650,6 +651,7 @@ func newAccountCredit(ctx context.Context, b *billing.Repo, billingProfileID, cu
 		}
 		rate = r
 	}
+	amt = amt.Round(2)
 	// invoiceExchangeRate must be stamped on every minted credit: the bill-settle leg
 	// (settleAccountCreditLeg) multiplies by it when the credit pays a bill.
 	return &pricing.AccountCredit{

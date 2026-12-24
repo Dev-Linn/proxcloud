@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/shopspring/decimal"
 )
 
@@ -67,7 +68,7 @@ func (r *Repo) AccountCreditBaseCurrency(ctx context.Context) (string, error) {
 //	createdAt, updatedAt   = now
 //
 // Money is stored as a decimal string in jsonb (never float). Returns errAccountCreditAmount for an amount of
-// zero or below, and errAccountCreditFXSeam when the FX rate would
+// zero or below, billing.ErrCreditDecimals for one of more than 2 decimals, and errAccountCreditFXSeam when the FX rate would
 // require the external ExchangeClient (baseCurrency != invoiceCurrency).
 func (r *Repo) BuildAccountCreditDoc(amount numberString, baseCurrency, profileCurrency string) (pgdoc.M, error) {
 	amt, err := decimalFromNumber(amount)
@@ -76,6 +77,12 @@ func (r *Repo) BuildAccountCreditDoc(amount numberString, baseCurrency, profileC
 	}
 	if !amt.IsPositive() {
 		return nil, errAccountCreditAmount
+	}
+	if err := billing.CheckCreditDecimals(amt); err != nil {
+		return nil, err
+	}
+	if profileCurrency == "" { // a profile stored without a currency bills in the base currency
+		profileCurrency = baseCurrency
 	}
 	now := time.Now().UTC()
 	doc := pgdoc.M{
@@ -98,7 +105,8 @@ func (r *Repo) BuildAccountCreditDoc(amount numberString, baseCurrency, profileC
 // AccountCreditUpdateFields builds the $set map for an update: the 4
 // fields (invoiceCurrency, initialAmount, amount, currency). Blank optional
 // strings are omitted so a re-serialization drops them (a null field); money is
-// stored as a decimal string. An amount below zero is errAccountCreditAmount.
+// stored as a decimal string. An amount below zero is errAccountCreditAmount; either amount with more than 2
+// decimals is billing.ErrCreditDecimals.
 func (r *Repo) AccountCreditUpdateFields(req updateAccountCreditReq) (pgdoc.M, error) {
 	set := pgdoc.M{}
 	if req.InvoiceCurrency != "" {
@@ -112,6 +120,9 @@ func (r *Repo) AccountCreditUpdateFields(req updateAccountCreditReq) (pgdoc.M, e
 		if err != nil {
 			return nil, err
 		}
+		if err := billing.CheckCreditDecimals(v); err != nil {
+			return nil, err
+		}
 		set["initialAmount"] = v
 	}
 	if string(req.Amount) != "" {
@@ -121,6 +132,9 @@ func (r *Repo) AccountCreditUpdateFields(req updateAccountCreditReq) (pgdoc.M, e
 		}
 		if v.IsNegative() { // 0 is what is left of a used-up credit
 			return nil, errAccountCreditAmount
+		}
+		if err := billing.CheckCreditDecimals(v); err != nil {
+			return nil, err
 		}
 		set["amount"] = v
 	}

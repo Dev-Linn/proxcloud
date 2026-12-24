@@ -78,20 +78,22 @@ function ErrorPanel({ error }: { error: unknown }) {
 }
 
 /** Money stat: muted when zero (nothing to act on), destructive when negative (debt). */
+// The API leaves out a figure it could not read: unknown, not zero.
 function Stat({ label, amount, currency }: { label: string; amount: unknown; currency?: string }) {
-  const n = Number(amount ?? 0)
+  const n = amount === undefined || amount === null ? undefined : Number(amount)
   return (
     <Card className="gap-1 py-5">
       <p className="px-5 text-sm font-medium text-muted-foreground">{label}</p>
       <p
         className={cn(
           "px-5 font-mono text-xl font-semibold tabular-nums",
-          n === 0 && "text-muted-foreground",
-          n < 0 && "text-destructive-text",
+          !n && "text-muted-foreground",
+          n !== undefined && n < 0 && "text-destructive-text",
         )}
       >
         {fmtMoney(n, currency)}
       </p>
+      {n === undefined ? <p className="px-5 text-xs text-muted-foreground">Could not be read</p> : null}
     </Card>
   )
 }

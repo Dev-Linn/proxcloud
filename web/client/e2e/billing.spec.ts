@@ -78,6 +78,24 @@ for (const paymentMode of ["PREPAID", "POSTPAID"] as const) {
   })
 }
 
+// The API leaves out a figure it could not read: the strip says so instead of showing $0.00.
+test("the summary strip shows a dash for figures that could not be read", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(globalThis, {
+      __mockBillingSummary: { balance: undefined, accountCredit: undefined, currentMonthUsage: undefined },
+      __mockFail: (call: string) => (/^GET \/bill\/[^/]+\/cost-info$/.test(call) ? 500 : undefined),
+    })
+  })
+  await page.goto(`${base}/funds`)
+  const cell = (label: RegExp) =>
+    page.locator("dl > div").filter({ has: page.locator("dt", { hasText: label }) }).locator("dd > div")
+  await expect(cell(/^Balance$/)).toHaveText(["—", "Could not be read. Reload the page to try again."])
+  await expect(cell(/ so far$/)).toHaveText(["—", "Could not be read. Reload the page to try again."], { timeout: 15_000 })
+  await expect(cell(/^Days of credit left$/)).toHaveText(["—", "The balance could not be read"])
+  // The form to add funds does not need the figures.
+  await expect(page.getByRole("button", { name: "Deposit", exact: true })).toBeVisible()
+})
+
 for (const [status, net, gross, tax, rounding] of [
   [undefined, 9.405, 10.25, "$0.85", "-$0.005"],
   ["OPEN", 9.405, 10.25, "$0.85", "-$0.005"],
