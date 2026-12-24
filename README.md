@@ -158,8 +158,8 @@ sign-in. The managed services run on Kubernetes clusters that the platform build
 
 The [C4 diagrams](docs/architecture/c4/README.md) mark the components that are planned but not built yet.
 Every release since v0.8.0 has notes in [docs/releases](docs/releases) with what changed, what ran on a lab and the known issues,
-and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for the next release as fragments in
-[docs/changelog.d](docs/changelog.d).
+and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for the next release as
+[change log fragments](docs/ci-release.md#change-log-fragments) in `docs/changelog.d`.
 
 ## Community
 
