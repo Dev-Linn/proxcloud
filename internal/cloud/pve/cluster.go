@@ -106,7 +106,7 @@ func (c *Client) Nodes(ctx context.Context) ([]Node, error) {
 }
 
 // NextID reserves nothing — it just returns the lowest free VMID. Racy by nature;
-// creation retries on "already exists" with a fresh id.
+// a server's create and a rebuild ask again when another create took the id (cloneRefused, vmidTaken).
 func (c *Client) NextID(ctx context.Context) (int, error) {
 	// PVE returns the id as a JSON string.
 	var s string

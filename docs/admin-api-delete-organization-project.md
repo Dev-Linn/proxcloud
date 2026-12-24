@@ -112,7 +112,7 @@ Project-scoped rows the teardown did **not** remove (the first five below are wh
 - `server_egress_policies` (`cloud_egress_pve.go`, `serverEgressCollection`): one
   document per server asked to filter its outbound traffic (`projectId`,
   `_id = <serviceId>/<vmid>`). Only an explicit server delete or a failed create
-  calls `forgetEgress`; no teardown leg does. `ReconcileServerEgress` runs only for
+  calls `forgetStaleEgress`; no teardown leg does. `ReconcileServerEgress` runs only for
   `ENABLED` projects (`syncjob` walks `AllEnabled`), so after the project doc is gone
   nothing reads or removes them.
 - `sandbox_safety` abuse rows (`abuse:<serviceId>:<projectId>:<sandboxId>`,

@@ -194,6 +194,55 @@ func TestRebuildWaitsForTheCloneLock(t *testing.T) {
 	}
 }
 
+// A rebuild's donor is cloned as a server is: a vmid another create took costs it a second clone, not the rebuild. Any
+// other failure of the clone ends the rebuild before the server is touched.
+func TestRebuildTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
+	shortCloneBackoff(t)
+	run := func(t *testing.T, exit string) (gone string, err error, asked, stopped []string, writes []url.Values) {
+		var clones askedVMIDs
+		routes := loseClones(rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped), 1, 199, exit, &clones)
+		_, c := fakePVE(t, routes)
+		gone, err = (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
+		return gone, err, clones.list(), stopped, writes
+	}
+	for name, exit := range takenVMID(199) {
+		t.Run(name, func(t *testing.T) {
+			gone, err, asked, stopped, _ := run(t, exit)
+			if err != nil || gone != "local-zfs:vm-101-disk-0" || !slices.Equal(asked, []string{"199", "200"}) {
+				t.Fatalf("destroyed %q, err %v after clones under %v; want the rebuild done with a donor under 200", gone, err, asked)
+			}
+			if slices.Contains(stopped, "199") {
+				t.Fatalf("stops %v: 199 is another create's", stopped)
+			}
+		})
+	}
+	t.Run("the image went away meanwhile", func(t *testing.T) {
+		gone := errors.New("the image is no longer available")
+		var clones askedVMIDs
+		var writes []url.Values
+		var stopped []string
+		_, c := fakePVE(t, loseClones(rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped), 1, 199, takenVMID(199)["its clone runs"], &clones))
+		req := rebuildReq
+		checks := 0
+		req.SourceOK = func(context.Context) error {
+			if checks++; checks == 2 {
+				return gone
+			}
+			return nil
+		}
+		_, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), req)
+		if !errors.Is(err, gone) || len(clones.list()) != 1 || len(stopped) != 0 || len(writes) != 0 {
+			t.Fatalf("err %v, clones under %v, stops %v, writes %v; want one clone and the server untouched", err, clones.list(), stopped, writes)
+		}
+	})
+	t.Run("clone failed", func(t *testing.T) {
+		_, err, asked, stopped, writes := run(t, "clone failed: storage full")
+		if err == nil || len(asked) != 1 || len(stopped) != 0 || len(writes) != 0 {
+			t.Fatalf("err %v, clones under %v, stops %v, writes %v; want one clone and the server untouched", err, asked, stopped, writes)
+		}
+	})
+}
+
 // A delete of the server, then a create that PVE gives the freed vmid, land while the donor is cloned (minutes for a
 // large image). The new VM may be another project's: the rebuild must not stop it, write its config or move a disk in.
 // Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.

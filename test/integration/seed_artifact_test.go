@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -244,11 +245,20 @@ func TestSeedLockConnectionLossKeepsDurableFence(t *testing.T) {
 }
 
 func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
-	for _, failAt := range []string{"success", "upload", "attach", "upload-null", "attach-null"} {
+	for _, failAt := range []string{"success", "upload", "attach", "upload-null", "attach-null", "other-vm", "disk-in-slot", "disk-in-each-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"} {
 		t.Run(failAt, func(t *testing.T) {
 			ctx := context.Background()
 			db := freshPG(t)
-			var cfg = pve.VMConfig{"name": "fresh", "digest": "d"}
+			var cfg = pve.VMConfig{"name": "fresh", "digest": "d", "smbios1": "uuid=ours"}
+			switch failAt {
+			case "only-the-cloud-init-slot": // Proxmox's own drive on scsi1, a disk on every slot a CD is offered
+				cfg["scsi1"] = "local:vm-7-cloudinit,media=cdrom"
+				for _, slot := range []string{"ide2", "ide0", "ide1", "ide3", "sata0", "scsi30"} {
+					cfg[slot] = "local:vm-7-disk-1,size=8G"
+				}
+			case "disk-in-freed-slot":
+				cfg["ide2"] = "local:vm-7-cloudinit,media=cdrom"
+			}
 			reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 			mux := http.NewServeMux()
 			mux.HandleFunc("/api2/json/cluster/status", func(w http.ResponseWriter, r *http.Request) {
@@ -275,12 +285,26 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 					reply(w, nil)
 					return
 				}
+				if failAt == "other-vm" { // the number is another server's by the time the file is there
+					cfg["smbios1"] = "uuid=theirs"
+				}
+				if failAt == "disk-in-slot" || failAt == "disk-in-each-slot" { // disks added in Proxmox meanwhile
+					cfg["ide2"] = "local:vm-7-disk-1,size=8G"
+				}
+				if failAt == "disk-in-each-slot" {
+					for _, slot := range []string{"ide0", "ide1", "ide3", "sata0", "scsi30"} {
+						cfg[slot] = "local:vm-7-disk-1,size=8G"
+					}
+				}
 				reply(w, "UPID:n1:0:0:0:imgcopy::t:")
 			})
 			mux.HandleFunc("/api2/json/nodes/n1/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					reply(w, cfg)
 					return
+				}
+				if failAt == "other-vm" || failAt == "disk-in-each-slot" {
+					t.Error("a write to another server, or over a disk")
 				}
 				var rows []pve.SeedArtifact
 				if err := db.C("pveSeedArtifact").Find(ctx, pgdoc.M{"seedId": "source"}, &rows); err != nil || len(rows) != 1 || !rows[0].MutationPending {
@@ -295,7 +319,17 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 					return
 				}
 				_ = r.ParseForm()
-				cfg["ide2"] = r.Form.Get("ide2")
+				if slot := r.Form.Get("delete"); slot != "" {
+					delete(cfg, slot)
+					if failAt == "disk-in-freed-slot" { // a disk added in Proxmox right after the drop
+						cfg[slot] = "local:vm-7-disk-1,size=8G"
+					}
+				}
+				for _, slot := range []string{"ide2", "ide0", "scsi1"} {
+					if cd := r.Form.Get(slot); cd != "" {
+						cfg[slot] = cd
+					}
+				}
 				reply(w, "UPID:n1:0:0:0:qmconfig:7:t:")
 			})
 			mux.HandleFunc("/api2/json/nodes/n1/tasks/", func(w http.ResponseWriter, r *http.Request) {
@@ -308,20 +342,28 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc.SeedArtifacts = pve.NewSeedArtifactRepo(db)
-			volume, err := svc.AttachSeedISO(ctx, "n1", 7, "iso", pve.Seed{MetaData: `{"instance-id":"iid-a"}`, UserData: "#cloud-config\n{}\n"}, pve.SeedArtifact{SeedID: "source", ProjectID: "p", InstanceID: "iid-a"})
-			if (err == nil) != (failAt == "success") {
+			volume, err := svc.AttachSeedISO(ctx, "n1", 7, "iso", pve.Seed{MetaData: `{"instance-id":"iid-a"}`, UserData: "#cloud-config\n{}\n"}, pve.SeedArtifact{SeedID: "source", ProjectID: "p", InstanceID: "iid-a", VMUUID: "ours"})
+			attached := slices.Contains([]string{"success", "disk-in-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"}, failAt)
+			var noSlot *pve.ConflictError
+			if (err == nil) != attached || errors.Is(err, pve.ErrOtherVM) != (failAt == "other-vm") || errors.As(err, &noSlot) != (failAt == "disk-in-each-slot") {
 				t.Fatalf("unexpected attach outcome: %v", err)
+			}
+			if failAt == "only-the-cloud-init-slot" && cfg.Str("scsi1") != volume+",media=cdrom" {
+				t.Fatalf("the CD did not take the slot of the cloud-init drive: %v", cfg)
+			}
+			if (failAt == "disk-in-slot" || failAt == "disk-in-freed-slot") && (cfg.Str("ide2") != "local:vm-7-disk-1,size=8G" || cfg.Str("ide0") != volume+",media=cdrom") {
+				t.Fatalf("the CD took a disk's slot: %v", cfg)
 			}
 			rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
 			if err != nil || len(rows) != 1 || rows[0].Volume != volume {
 				t.Fatal("artifact lost at crash boundary")
 			}
-			if failAt == "success" {
+			if attached {
 				if rows[0].State != "attached" || rows[0].MutationPending {
 					t.Fatal("successful task not committed")
 				}
-			} else if !rows[0].MutationPending {
-				t.Fatal("uncertain mutation must require reconciliation")
+			} else if rows[0].MutationPending != (failAt != "other-vm" && failAt != "disk-in-each-slot") {
+				t.Fatal("an uncertain mutation, and only that, must require reconciliation")
 			}
 		})
 	}

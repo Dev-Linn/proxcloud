@@ -599,14 +599,14 @@ Invariants:
 
 | Symbol | Location | Role |
 |---|---|---|
-| `Handler.pveCreateLoadBalancer`, `lbPlugPublic` | `internal/platform/project/cloud_lb_pve.go` | Row first, then a server build with no group and no seed; public NIC before first boot, and the address's `FLOATING_IP` row with its allocation (`lbOwnAddressRows`; `lbGiveBack` releases the address and archives the row; every pass writes a row that is missing) |
+| `Handler.pveCreateLoadBalancer`, `lbPlugPublic` | `internal/platform/project/cloud_lb_pve.go` | Row first, then a server build with no group and no seed; public NIC before first boot, and the address's `FLOATING_IP` row with its allocation (`lbOwnAddressRows`; a failed build releases the address (`releaseBuild`) and `lbDropAddressRows` archives the row of each address that is no longer allocated; every pass writes a row that is missing) |
 | `Handler.pveBuildServer` | `internal/platform/project/cloud_writes_pve.go` | The server create shared with `pveCreateServer`; `pveAppliance` is what only the platform can set |
 | `Handler.pveLBApply`, `lbApplyLocked` | `cloud_lb_pve.go` | One balancer in line with its row: members re-resolved, config hash compared, pushed when it differs |
 | `Handler.ReconcileLoadBalancers` | `cloud_lb_pve.go`, via `syncjob.WithLoadBalancers` | The pass on every sync; a stopped appliance is started here |
 | `Handler.lbMemberAddress` | `cloud_lb_pve.go` | The ownership check of a member: pool, stamp, allocation on the balancer's network and subnet |
 | `Handler.pveApplianceGuard`, `lbOwnerOf` | `cloud_lb_pve.go` | 409 on a tenant's direct action on the VM, its disk or its address; the VM's own tag decides, the balancer's record when it has no row yet |
 | `refuseAppliance` | `lb.go`, in `AddVolume`, `AttachVolume`, `AttachTargets`, `CreateImage` | A request cannot name the appliance as a target |
-| `Service.undoCreate`, `VMLeftError` | `internal/cloud/pve/write.go` | A failed create destroys its VM; its addresses go back only when PVE confirms it is gone. Every server create |
+| `Service.undoBuild`, `VMLeftError` | `internal/cloud/pve/write.go` | A failed create destroys its VM, only while it has the build's uuid (its build name before the uuid is known) and the job its lease; its addresses go back only when PVE confirms it is gone. Every server create |
 | `CheckLBCertificate`, `lbBindTLS`, `haproxyTLS`, `Service.pushCertificates`, `lbCertPrune`, `lbCertStateFn`, `lbCertFaults` | `internal/cloud/pve/lbtls.go` | TLS on an appliance: the checks of an upload (key belongs to the first certificate, chain order, no SHA-1, MD5, MD2 or RIPEMD-160 signature but a certificate's own, RSA 2048 to 8192 or ECDSA P-256 / P-384, no passphrase, 5 certificates, 16 KiB) and the file it makes; the `ssl crt ... [alpn]` of a bind line and the three policy lines of `global`; the delivery before the config (directory made 0700 and proven, the files the appliance does not hold already written inside it, 0600 proven, moved in place) and the removal of files no served config names; what the certificate directory and its files are on an appliance (`certstate`: modes, owners and each file's SHA-256) and which of a config's files are missing, other bytes or not root's alone |
 | `Handler.lbCertCreate`, `lbCertList`, `lbCertGet`, `lbCertDelete`, `lbCertStore`, `lbCertOpen`, `lbResolveCerts`, `lbApplyCerts` | `internal/platform/project/cloud_lb_certs.go` | A project's certificates (`lb_certificates`): the four routes, the blob sealed with `textcrypt.BlobKeys` and bound to project and id, the 409 while a listener names one, the listener's certificate ids resolved to file names at `UPDATE_CONFIG` and opened at an apply; a certificate that cannot be resolved stops the push and is named in the row |
 | `LBSpec.Validate`, `lbPoolProtocolOf`, `lbFamily`, `lbFrontendMode` | `internal/cloud/pve/lb.go` | The listener's protocol (`tcp`, `udp`, `tls`, `http`, `https`) and the pool protocol it needs; `tls` and `https` served by HAProxy with certificates (`lbtls.go`), `udp` served on a pair (`LBSpec.HasUDP`, `lblvs.go`) with its own checks (`udp-connect` with `payload` and `requireReply`, `tcp`, `http`, `none`); one listener per (transport, port); no HAProxy frontend for a protocol HAProxy does not serve; the ranges of the layer 4 options (connection limit, timeouts, persistence, PROXY version, health check type and figures) |
@@ -916,18 +916,25 @@ sequenceDiagram
   J->>R: claim the job (lease renewed every third of it, each renewal bounded by a third; the build is cancelled 2/3 of a lease after the last renewal that held, or at a lost lease)
   opt a run that stopped left something
     J->>PS: RemoveBuild: its clone still under the build name is destroyed (locked or node down: Defer 15 s), address, seed and egress record freed
-    J->>PS: ResumedServer: its vmid already holds the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
+    J->>PS: ResumedServer: its vmid holds the VM of the recorded uuid under the server's name: started if needed and StillWanted passes, read back, no new clone (node down: Defer 15 s)
   end
-  J->>PVE: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
   J->>R: Checkpoint: the run's build name
   J->>PS: CreateServer
-  PS->>PVE: NextID, full clone (target node, profile storage) into project pool under the build name, wait (lost polls retried); a vmid taken meanwhile or the template's clone lock: again after a jittered wait doubling to 15 s, until the create's 15 minutes end
-  PS->>J: Cloned: Checkpoint the vmid
-  alt clone failed or its wait was lost
+  loop until a clone is done, within the create's 15 minutes
+    PS->>PVE: NextID, one create of the provider at a time (takeVMID)
+    PS->>PVE: SourceOK: the image resolved again: same vmid and node, still a template (otherwise ERROR "Image … is no longer available")
+    PS->>PVE: full clone (target node, profile storage) into project pool under the build name (refused for a taken vmid or a lock: again)
+    PS->>J: Cloned: Checkpoint the vmid, no uuid yet
+    PS->>PVE: wait for the clone's task (lost polls retried, another create has the vmid: again)
+    Note over PS,PVE: again = NextID and the clone once more, after a jittered wait doubling to 15 s
+  end
+  alt clone failed for another reason or its wait was lost
     PS->>PVE: stop the task, wait for it, destroy the VM only if it has this build name
     PS-->>J: error (VMLeftError while the task is not known to have stopped)
   end
   PS->>PVE: read config
+  PS->>J: Cloned: Checkpoint the vmid with the VM's SMBIOS uuid
+  Note over PS,PVE: from here a step that fails destroys the VM only if it still has this uuid, asked before its stop and again before the destroy (undoBuild), a lost lease leaves it to the next run
   PS->>PVE: set config: cores, memory, tags, net0 on vnet with firewall=1, drop extra NICs
   PS->>PVE: grow boot disk when it is smaller than asked
   PS->>PVE: add security group rules
@@ -939,7 +946,7 @@ sequenceDiagram
   PS->>J: StillWanted: the project's gate read again (deleting, suspended, gone)
   alt refused
     PS->>PVE: destroy VM
-    PS-->>J: the gate's error: J releases address, seed and egress record (also after a lost lease), the row shows ERROR
+    PS-->>J: the gate's error: J releases the address, seed and egress record made before the destroy (a younger one is another create's, which took the freed vmid), the row shows ERROR
   end
   PS->>PVE: set config: name (the build is whole)
   PS->>PVE: start VM (a failed start keeps the server, createWarning on the row)

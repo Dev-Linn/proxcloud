@@ -155,21 +155,15 @@ func (h *Handler) egressCreateStep(es *externalservice.ExternalService, proj *Pr
 	}
 }
 
-// forgetEgress drops a server's record with the server (a failed create, a delete). A failure is logged: a record
-// left behind names a vmid, and the uuid check keeps it off any VM that reuses it.
-func (h *Handler) forgetEgress(ctx context.Context, serviceID, serverID string) {
-	if _, err := egressStore(h.cloud.DB()).DeleteByID(ctx, egressID(serviceID, serverID)); err != nil {
-		slog.Error("pve: drop the outbound policy record", "service", serviceID, "server", serverID, "err", err)
-	}
-}
-
-// forgetStaleEgress drops a record still sitting on a vmid PVE just handed out to a new server. The vmid was free when
-// the create started, so a record written before that is an earlier VM's (a create that died after writing it, or
-// whose VM was left) and the new server's row would read deny from it. The create's own record is younger and stays.
+// forgetStaleEgress drops the record of a vmid written before started. For a new server that is one still sitting on
+// the vmid PVE just handed out: the vmid was free when the create started, so an older record is an earlier VM's (a
+// create that died after writing it, or whose VM was left) and the new server's row would read deny from it. For a
+// server that goes (a failed create, a delete) it is its own: a younger one is the next server's under that vmid. A
+// failure is logged: the uuid check keeps a record left behind off any VM that reuses the vmid.
 func (h *Handler) forgetStaleEgress(ctx context.Context, serviceID, serverID string, started time.Time) {
 	filter := pgdoc.M{"_id": egressID(serviceID, serverID), "at": pgdoc.M{"$lt": started}}
 	if _, err := egressStore(h.cloud.DB()).DeleteMany(ctx, filter); err != nil {
-		slog.Error("pve create: drop the outbound policy record of an earlier VM", "service", serviceID, "server", serverID, "err", err)
+		slog.Error("pve: drop the outbound policy record of an earlier VM", "service", serviceID, "server", serverID, "err", err)
 	}
 }
 

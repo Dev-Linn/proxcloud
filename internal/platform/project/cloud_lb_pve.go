@@ -310,8 +310,10 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if lb.ServerID != "" {
-			if err := h.lbGiveBack(ctx, es, proj, lb.ServerID); err != nil { // lbPlugPublic took it and wrote its row
-				slog.Error("load balancer: release address after a failed build", "project", proj.ID, "err", err)
+			// The failed build released the address lbPlugPublic took. The row it wrote goes here. The address itself is not
+			// released by vmid once more: that number may be another create's by now, whose address and row stay.
+			if err := h.lbDropAddressRows(ctx, es, proj, lb.ServerID); err != nil {
+				slog.Error("load balancer: drop the address row after a failed build", "project", proj.ID, "err", err)
 			}
 		}
 		if err := h.cloud.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
@@ -952,6 +954,7 @@ func (h *Handler) lbDestroyIdle(ctx context.Context, ps *pve.Service, es *extern
 // lbDestroy destroys every VM carrying the balancer's tag in the project's pool, then gives its addresses back and
 // drops their rows. The caller holds lbBuildLock: lbDestroyIdle, or the create that failed.
 func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, lb *loadBalancer) error {
+	began := time.Now().UTC()
 	vms, err := lbVMs(ctx, ps)
 	if err != nil {
 		return err
@@ -983,19 +986,10 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 		return h.lbGiveBack(ctx, es, proj, LBAddressOwner(lb.ID))
 	}
 	// A VM someone else destroyed left its address behind, and the public address's row bills until the
-	// next sample unless it goes now. A vmid another VM has since taken is that VM's.
+	// next sample unless it goes now. A vmid another VM has since taken is that VM's, with what was allocated under it.
 	if vm, listed := vms[lb.ServerID]; lb.ServerID != "" && (!listed || pve.LBOfTags(vm.Tags) == lb.ID) {
-		held, err := h.publicIPs.ForServer(ctx, es.ID, lb.ServerID)
-		if err != nil {
+		if err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, proj.ID, lb.ServerID, began); err != nil {
 			return err
-		}
-		for _, row := range held {
-			if row.ProjectID == proj.ID {
-				if err := h.publicIPs.ReleaseServer(ctx, es.ID, lb.ServerID); err != nil {
-					return err
-				}
-				break
-			}
 		}
 		return h.lbDropAddressRows(ctx, es, proj, lb.ServerID)
 	}
@@ -1029,15 +1023,24 @@ func (h *Handler) lbGiveBack(ctx context.Context, es *externalservice.ExternalSe
 	return h.lbDropAddressRows(ctx, es, proj, owner)
 }
 
-// lbDropAddressRows archives the FLOATING_IP rows of the addresses owner held, which would bill until the next
-// sample otherwise.
+// lbDropAddressRows archives the FLOATING_IP rows of the addresses owner held and holds no more, which would bill until
+// the next sample otherwise. The row of an address that is still allocated stays: owner can be a vmid that another
+// create has taken since, with an address of its own.
 func (h *Handler) lbDropAddressRows(ctx context.Context, es *externalservice.ExternalService, proj *Project, owner string) error {
 	fips, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeFloatingIP)
 	if err != nil {
 		return err
 	}
+	held, err := h.publicIPs.ForServer(ctx, es.ID, owner) // after the rows: an allocation is there before its row
+	if err != nil {
+		return err
+	}
+	live := map[string]bool{}
+	for _, a := range held {
+		live[FloatingIPRow(a, "").ExternalID] = true
+	}
 	for i := range fips {
-		if fip, _ := fips[i].Data["floatingIp"].(map[string]any); strAny(fip["server_id"]) == owner {
+		if fip, _ := fips[i].Data["floatingIp"].(map[string]any); strAny(fip["server_id"]) == owner && !live[fips[i].ExternalID] {
 			if err := h.cloud.DeleteAndArchive(ctx, &fips[i], time.Now().UTC()); err != nil {
 				return err
 			}

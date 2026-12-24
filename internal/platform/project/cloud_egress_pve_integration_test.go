@@ -62,7 +62,7 @@ func TestServerEgressRecordAndStamp(t *testing.T) {
 		t.Error("a group's row was stamped")
 	}
 
-	h.forgetEgress(ctx, "pve", "101")
+	h.forgetStaleEgress(ctx, "pve", "101", time.Now().Add(time.Second))
 	if found, _ := egressStore(db).Get(ctx, "pve/101", &rec); found {
 		t.Fatal("the record outlived its server")
 	}

@@ -531,24 +531,33 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 }
 
 // pveRunPlan builds the planned server: the clone and all that follows, minutes. What it allocated for a server that
-// is not made (its address, its seed, its egress record) is given back, even once ctx ended (a job's lost lease): the
-// next run allocates again. A VM that may still be there keeps them (VMLeftError).
+// is not made (its address, its seed, its egress record) is given back, even once ctx ended (a stop of its process): the
+// next run allocates again. A VM that may still be there keeps them (VMLeftError), and so does one whose job lost its
+// lease: the next run gives them back. They are found by vmid, and the VM is gone by then: only what is from before its
+// destroy is this create's (releaseBuild).
 func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, plan *pveServerPlan, ap *pveAppliance) (*cloud.CloudResource, error) {
 	req := plan.Req
 	req.StillWanted = h.stillWanted(proj.ID)
-	allocatedVMID, seededVMID, egressVMID := "", 0, 0
+	if req.SourceOK == nil {
+		req.SourceOK = h.cloneSourceOK(ps, es, proj, plan.Req)
+	}
+	holder, last := 0, time.Time{} // the vmid something was allocated under, and when the last of it was
+	// The database compares times by the microsecond: a millisecond on top puts what was just made before last.
+	held := func() { last = time.Now().UTC().Add(time.Millisecond) }
 	if req.EgressDeny {
 		record := h.egressCreateStep(es, proj, &user.User{Sub: plan.By})
 		req.RecordEgress = func(ctx context.Context, vmid int, uuid string) error {
-			egressVMID = vmid
+			holder = vmid
+			defer held()
 			return record(ctx, vmid, uuid)
 		}
 	}
 	if plan.Pool != nil {
 		pool := *plan.Pool
 		req.AssignIP = func(ctx context.Context, vmid int) (string, int, string, error) {
-			allocatedVMID = strconv.Itoa(vmid)
-			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, allocatedVMID, "net0", pool)
+			holder = vmid
+			defer held()
+			a, err := h.publicIPs.Allocate(ctx, es.ID, proj.ID, strconv.Itoa(vmid), "net0", pool)
 			if err != nil {
 				return "", 0, "", err
 			}
@@ -556,19 +565,26 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		}
 	}
 	if plan.Seed != nil {
-		write := h.pveSeedStep(ps, es, proj, *plan.Seed, plan.StaticSeed)
-		req.Seed = func(ctx context.Context, node string, vmid int) error {
-			seededVMID = vmid
+		write := h.pveSeedStep(ps, es, proj, *plan.Seed, plan.StaticSeed, held)
+		req.Seed = func(ctx context.Context, node string, vmid int, uuid string) error {
+			holder = vmid
 			if ap != nil {
-				if err := ap.beforeBoot(ctx, ps, node, vmid); err != nil {
+				err := ap.beforeBoot(ctx, ps, node, vmid)
+				held()
+				if err != nil {
 					return err
 				}
 			}
-			// Not cut half way by a job's stop: the write holds the provider's seed claim, which it removes as it ends.
-			return write(context.WithoutCancel(ctx), node, vmid)
+			if ctx.Err() != nil { // write waits past the end of ctx, to start nothing then
+				return context.Cause(ctx)
+			}
+			return write(ctx, node, vmid, uuid)
 		}
 	} else if ap != nil {
-		req.Seed = func(ctx context.Context, node string, vmid int) error { return ap.beforeBoot(ctx, ps, node, vmid) }
+		req.Seed = func(ctx context.Context, node string, vmid int, _ string) error {
+			defer held()
+			return ap.beforeBoot(ctx, ps, node, vmid)
+		}
 	}
 	cr, cerr := ps.CreateServer(ctx, req)
 	if cerr != nil {
@@ -578,19 +594,8 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 			if ap != nil {
 				ap.left = left
 			}
-		} else {
-			rctx := context.WithoutCancel(ctx)
-			if allocatedVMID != "" {
-				if err := h.publicIPs.ReleaseNIC(rctx, es.ID, allocatedVMID, "net0"); err != nil {
-					slog.Error("pve create: release the address of a server that was not made", "project", proj.ID, "vmid", allocatedVMID, "err", err)
-				}
-			}
-			if seededVMID != 0 {
-				h.pveReleaseSeed(rctx, ps, es.ID, strconv.Itoa(seededVMID))
-			}
-			if egressVMID != 0 {
-				h.forgetEgress(rctx, es.ID, strconv.Itoa(egressVMID))
-			}
+		} else if holder != 0 {
+			h.releaseBuild(context.WithoutCancel(ctx), ps, es, proj.ID, plan, holder, last)
 		}
 		var he *httpx.HTTPError
 		if errors.As(cerr, &he) { // the pool ran out
@@ -647,10 +652,15 @@ func (h *Handler) pveArchiveStaleRow(ctx context.Context, cr *cloud.CloudResourc
 // pveResolveTemplate maps imageId → a clone source: an admin catalog slug, or a
 // project-owned template (numeric vmid whose cached IMAGE row proves ownership).
 func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.ExternalService, proj *Project, imageID string) (*externalservice.PVETemplate, *httpx.HTTPError) {
+	return h.pveResolveTemplateIn(ctx, es, proj, imageID, h.pveImageCatalog(ctx, es))
+}
+
+// pveResolveTemplateIn is pveResolveTemplate over a catalog the caller read.
+func (h *Handler) pveResolveTemplateIn(ctx context.Context, es *externalservice.ExternalService, proj *Project, imageID string, catalog []externalservice.PVETemplate) (*externalservice.PVETemplate, *httpx.HTTPError) {
 	if imageID == "" {
 		return nil, httpx.BadRequest("imageId is required")
 	}
-	for _, t := range h.pveImageCatalog(ctx, es) {
+	for _, t := range catalog {
 		if t.Slug == imageID {
 			tpl := t
 			if tpl.Copies == nil {
@@ -911,7 +921,10 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		marked := map[string]*keptMark{}
 		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
 		var kept []pve.KeptVolume
+		// The number is free once the VM is gone, and what is made under it from began on can be the next server's.
+		var began time.Time
 		retire := func(ctx context.Context) error {
+			began = time.Now().UTC()
 			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
 			if !deleteVolumes {
 				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
@@ -920,10 +933,10 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
 				return err
 			}
-			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
-			h.forgetEgress(ctx, es.ID, cr.ExternalID)
+			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
+			h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
 			if h.pveReservations != nil {
-				// What a failed restore held.
+				// What a failed restore held. A server that has the number by now is not built yet, so it restores nothing.
 				if _, err := h.pveReservations.col.DeleteMany(context.WithoutCancel(ctx), gpuHolds(es.ID, cr.ExternalID)); err != nil {
 					slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
 				}
@@ -944,7 +957,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		// failure only leaks the address (teardown frees it), so it never fails the
 		// delete of a VM that is already destroyed.
 		if h.publicIPs != nil {
-			if err := h.publicIPs.ReleaseServer(ctx, es.ID, cr.ExternalID); err != nil {
+			if err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, proj.ID, cr.ExternalID, began); err != nil {
 				slog.Error("pve delete: release public IPs", "project", proj.ID, "server", cr.ExternalID, "err", err)
 			}
 		}
@@ -1401,6 +1414,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			srcNode, srcID = vm.Node, id
 		}
 		req := pve.RebuildReq{ProjectID: proj.ID, ServerID: cr.ExternalID, TemplateVMID: srcID, TemplateNode: srcNode, ImageSlug: tpl.Slug}
+		req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{ImageSlug: tpl.Slug, TemplateVMID: srcID, TemplateNode: srcNode, TargetNode: vm.Node})
 		// Delivered again with a new instance-id: the new disk's cloud-init runs everything once.
 		if h.seeds != nil {
 			if seed, err := h.seeds.ForServer(ctx, es.ID, proj.ID, cr.ExternalID); err == nil && seed != nil {
@@ -1429,7 +1443,11 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			}
 		}
 		if err != nil {
-			h.fail(w, pveVolumeErr(err))
+			var he *httpx.HTTPError
+			if !errors.As(err, &he) { // the image went away while its clone waited
+				he = pveVolumeErr(err)
+			}
+			h.fail(w, he)
 			return true
 		}
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)

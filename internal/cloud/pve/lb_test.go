@@ -211,7 +211,7 @@ func lbCreateCluster(t *testing.T, del, resources, nextid func(http.ResponseWrit
 		"GET /api2/json/cluster/nextid":                                    nextid,
 		"POST /api2/json/nodes/pve1/qemu/9000/clone":                       task,
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qm:500:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
-		"GET " + lbCreatePath + "/config":                                  say(`{"data":{"scsi0":"local-zfs:vm-500-disk-0,size=10G"}}`),
+		"GET " + lbCreatePath + "/config":                                  say(`{"data":{"scsi0":"local-zfs:vm-500-disk-0,size=10G","smbios1":"uuid=ours"}}`),
 		"POST " + lbCreatePath + "/config":                                 task,
 		"PUT " + lbCreatePath + "/config":                                  task,
 		"PUT " + lbCreatePath + "/resize":                                  task,

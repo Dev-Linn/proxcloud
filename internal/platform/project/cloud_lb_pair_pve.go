@@ -232,11 +232,23 @@ func (h *Handler) lbBuildAppliance(ctx context.Context, u *user.User, proj *Proj
 		"spreadGroup": "lb-" + lb.ID,
 	}, ap); err != nil {
 		if ap.left != nil { // a VM the failed build could not remove: no pair has a use for it
-			if derr := h.lbDestroyVM(context.WithoutCancel(ctx), es, proj, strconv.Itoa(ap.left.VMID)); derr != nil {
-				slog.Error("load balancer: remove an appliance whose build failed", "lb", lb.ID, "vm", ap.left.VMID, "err", derr)
-				lb.Left = strconv.Itoa(ap.left.VMID)
-				if _, serr := h.lbEdit(context.WithoutCancel(ctx), es, "lb-"+lb.ID, func(row *loadBalancer) { row.Left = lb.Left }); serr != nil {
-					slog.Error("load balancer: record an appliance that could not be removed", "lb", lb.ID, "vm", ap.left.VMID, "err", serr)
+			id, wctx := strconv.Itoa(ap.left.VMID), context.WithoutCancel(ctx)
+			vms, derr := lbAwaitListed(wctx, ps, id)
+			vm, listed := vms[id]
+			if listed && pve.LBOfTags(vm.Tags) != lb.ID {
+				// The number alone does not say that the VM is this build's: another create can have it. A clone of this
+				// build has a build name until it has its tag, and the sync removes it.
+				slog.Warn("load balancer: the VM under a failed build's number is not known to be its own and is left", "lb", lb.ID, "vm", id)
+				return nil, err
+			}
+			if derr == nil {
+				derr = h.lbDestroyVM(wctx, es, proj, id)
+			}
+			if derr != nil {
+				slog.Error("load balancer: remove an appliance whose build failed", "lb", lb.ID, "vm", id, "err", derr)
+				lb.Left = id
+				if _, serr := h.lbEdit(wctx, es, "lb-"+lb.ID, func(row *loadBalancer) { row.Left = lb.Left }); serr != nil {
+					slog.Error("load balancer: record an appliance that could not be removed", "lb", lb.ID, "vm", id, "err", serr)
 				}
 			} else if ap.releaseLeft != nil {
 				ap.releaseLeft()
@@ -1589,20 +1601,20 @@ func lbPairLegacyFields(lb *loadBalancer) {
 // lbListWait is how long a delete waits for Proxmox to list an appliance that was just made. A test shortens it.
 var lbListWait = 30 * time.Second
 
-// lbAwaitListed returns once Proxmox lists the VM or no guest holds its id any more. A delete goes by the list, which
+// lbAwaitListed answers the VMs once Proxmox lists the VM or no guest holds its id any more. A delete goes by the list, which
 // can lag a clone by some seconds: a VM it does not show yet would count as gone, its address and its quota would go
 // back, and it would run on. A VM that is still neither is an error: what it holds stays held.
-func lbAwaitListed(ctx context.Context, ps *pve.Service, vmid string) error {
+func lbAwaitListed(ctx context.Context, ps *pve.Service, vmid string) (map[string]pve.ClusterResource, error) {
 	for end := time.Now().Add(lbListWait); ; time.Sleep(time.Second) {
 		vms, err := lbVMs(ctx, ps)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, listed := vms[vmid]; listed || !lbVMUnseen(ctx, ps, vmid) {
-			return nil
+			return vms, nil
 		}
 		if time.Now().After(end) {
-			return fmt.Errorf("proxmox does not list vm %s and does not say that its id is free: it may still be there", vmid)
+			return nil, fmt.Errorf("proxmox does not list vm %s and does not say that its id is free: it may still be there", vmid)
 		}
 	}
 }
@@ -1613,7 +1625,7 @@ func (h *Handler) lbDestroyVM(ctx context.Context, es *externalservice.ExternalS
 	if err != nil {
 		return err
 	}
-	if err := lbAwaitListed(ctx, ps, vmid); err != nil {
+	if _, err := lbAwaitListed(ctx, ps, vmid); err != nil {
 		return err
 	}
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, vmid)

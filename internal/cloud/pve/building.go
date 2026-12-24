@@ -73,6 +73,10 @@ func newBuildName(now time.Time) string {
 // process that started it) or its node is down. It can be removed once that is over.
 var ErrBuildBusy = errors.New("pve: the unfinished server is locked or its node is down")
 
+// ErrBuildUnproven: the vmid holds a server of the create's name, and nothing on record says whether it is the
+// create's or another one's.
+var ErrBuildUnproven = errors.New("pve: the vmid holds a server of this name that is not proven to be this create's")
+
 // RemoveBuild destroys the clone a create left under buildName in the project's pool, when the create stopped before
 // it named the server, and answers its vmid (0: there is none). The name is what proves the clone is this create's:
 // vmid, the clone's number if the create recorded it, only finds a VM that /cluster/resources lists without a name yet.
@@ -99,7 +103,7 @@ func (s *Service) RemoveBuild(ctx context.Context, projectID, buildName string, 
 		if cfg.Str("lock") != "" {
 			return r.VMID, ErrBuildBusy
 		}
-		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); err != nil {
+		if err := s.undoBuild(ctx, r.Node, r.VMID, buildName, vmConfigUUID(cfg), nil); err != nil {
 			return r.VMID, err
 		}
 		slog.Warn("pve: removed the clone of a create that stopped", "vmid", r.VMID, "name", buildName, "node", r.Node, "pool", pool)
@@ -163,12 +167,14 @@ func skipVM(r ClusterResource, known map[string]bool) string {
 	return ""
 }
 
-// undoClone is undoCreate for a clone whose task failed or was lost track of. The clone may still run: a destroy
+// undoClone is undoBuild for a clone whose task failed or was lost track of. The clone may still run: a destroy
 // under it would be refused (the VM is locked) or would race the copy, so the task is stopped and waited for first,
 // and while it is not known to have stopped the VM is left (VMLeftError; its name makes it RemoveStaleBuilds's). The
 // vmid proves nothing by itself: a clone refused because another create took the number names that create's VM. Only
-// a VM that carries this create's own build name is destroyed.
+// a VM that carries this create's own build name is destroyed. A task that ended because the vmid was taken made nothing,
+// also when the create's clock ended before the create read that.
 func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName string, cause error) error {
+	create := ctx
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()
 	if !s.C.TaskStopped(ctx, up, 3*time.Second) {
@@ -179,6 +185,11 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 			return &VMLeftError{VMID: vmid, Err: cause}
 		}
 	}
+	if st, err := s.C.TaskStatus(ctx, up); err == nil {
+		if ended := (&TaskFailedError{UPID: up, ExitStatus: st.ExitStatus}); vmidTaken(ended, vmid) {
+			return fmt.Errorf("%w; %w", cause, ended)
+		}
+	}
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return &VMLeftError{VMID: vmid, Err: cause}
@@ -187,21 +198,10 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 		if r.Type != "qemu" || r.VMID != vmid {
 			continue
 		}
-		name := r.Name
-		if name == "" { // the list lags a create by seconds: the config knows
-			cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
-			if err != nil {
-				if IsNotFound(err) {
-					return cause
-				}
-				return &VMLeftError{VMID: vmid, Err: cause}
-			}
-			name = cfg.Str("name")
-		}
-		if name != buildName {
+		if r.Name != "" && r.Name != buildName {
 			return cause // another create's VM holds the number: nothing of this create is left
 		}
-		return s.undoCreate(ctx, r.Node, vmid, cause)
+		return s.undoBuild(create, r.Node, vmid, buildName, "", cause) // the list lags a create by seconds: the config knows
 	}
 	return cause // a failed clone removes what it made
 }
@@ -244,7 +244,7 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		}
 		var left *VMLeftError
 		began := time.Now()
-		if err := s.undoCreate(ctx, r.Node, r.VMID, nil); errors.As(err, &left) {
+		if err := s.undoBuild(ctx, r.Node, r.VMID, r.Name, vmConfigUUID(cfg), nil); errors.As(err, &left) {
 			problems = append(problems, fmt.Errorf("pve: remove unfinished build %d: not confirmed destroyed", r.VMID))
 			continue
 		}

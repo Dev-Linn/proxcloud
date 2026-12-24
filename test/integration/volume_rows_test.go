@@ -50,6 +50,9 @@ type rowsPVE struct {
 	taskFails bool   // a task that ran is reported as failed: what a wait that ran out looks like to the caller
 	afterMove func() // runs once a reassign is done, before its answer
 	keepVMs   bool   // a VM's delete is refused
+	// lockedClones is how many clones of 9000 are refused for its lock. With imageGone set, 9000 is no template after them.
+	lockedClones int
+	imageGone    bool
 	// listName is the name /cluster/resources still shows for a VM while it lags the node's (PVE refreshes it with its
 	// status broadcast, about every 10 s); unset: srv<vmid>. With lagReads set, that many more reads of the VM list
 	// show it, and the list has caught up from the read after them.
@@ -145,6 +148,15 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]any{})
 		case path == "/cluster/nextid":
 			data("200")
+		case r.Method == http.MethodGet && path == "/nodes/pve1/qemu/9000/config":
+			template := 1
+			if f.imageGone && f.lockedClones == 0 {
+				template = 0
+			}
+			data(map[string]any{"name": "debian-12", "template": template})
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "clone" && f.lockedClones > 0:
+			f.lockedClones--
+			http.Error(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`, http.StatusInternalServerError)
 		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "clone":
 			f.vms[200] = map[string]string{"scsi0": "local-zfs:vm-200-disk-0,size=20G"}
 			data(upid)
@@ -900,6 +912,21 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		got := volumes(t, repo)
 		if _, stays := got[boot]; stays || len(got) != 3 || got[vol] != ids[vol] || got["local-zfs:vm-101-disk-2"] == "" {
 			t.Fatalf("rows %v: want the new boot disk, the data disk and server 102's, and no row for %s", got, boot)
+		}
+	})
+	// The clone waits for the template's lock and is asked for again: only while 9000 is still the image's template.
+	t.Run("REBUILD whose clone is asked for again", func(t *testing.T) {
+		rebuild(t, &rowsPVE{lockedClones: 1})
+	})
+	t.Run("REBUILD whose clone is asked for again, the image gone", func(t *testing.T) {
+		f := &rowsPVE{lockedClones: 1, imageGone: true}
+		repo, ids, act, _ := setup(t, f, map[int]map[string]string{101: {"scsi0": boot + ",size=20G"}})
+		w := act(ids["101"], `{"action":"REBUILD","data":{"imageId":"debian-12"}}`)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "is no longer available") {
+			t.Fatalf("rebuild from a VM that is no template: %d %s", w.Code, w.Body.String())
+		}
+		if got := volumes(t, repo); len(got) != 1 || got[boot] != ids[boot] || len(f.vms) != 1 {
+			t.Fatalf("rows %v, VMs %v: want the server as it was", got, f.vms)
 		}
 	})
 	// Another server of the project is under a backup: the project's disks cannot be listed, so the reconcile does

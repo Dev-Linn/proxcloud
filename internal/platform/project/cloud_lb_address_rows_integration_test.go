@@ -143,7 +143,7 @@ func TestLBTenantAddressRows(t *testing.T) {
 
 	// 2. A single VM's balancer: lbPlugPublic takes the address before the VM's first boot and writes its row then.
 	// It stops after that here (this Proxmox has no VM 401), which is what a build that fails there does; the
-	// create then gives the address back (lbGiveBack) and the row goes with it.
+	// build then gives the address back (releaseBuild) and the create archives the row.
 	single := &loadBalancer{ID: "s1", Name: "one", PublicNetworkID: "vmbr1"}
 	if err := h.lbPlugPublic(ctx, ps, es, proj, pn, single, "n1", 401); err == nil {
 		t.Fatal("a public NIC was plugged into a VM that does not exist")
@@ -151,10 +151,26 @@ func TestLBTenantAddressRows(t *testing.T) {
 	if a, rows := held("401"), live(); len(a) != 1 || len(rows) != 1 || !same(rows[0], a[0]) {
 		t.Fatalf("the single VM's address %+v has rows %+v, want the one the sync makes of it", a, rows)
 	}
+	// Another balancer's build has the freed vmid by then, with an address of its own: that one and its row stay.
+	last := time.Now().UTC()
+	second, err := h.publicIPs.AllocateBeforeRow(ctx, "svc", "p1", "401", publicNIC, *pn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.lbAddressRows(ctx, es, proj, "401"); err != nil || len(live()) != 2 {
+		t.Fatalf("both builds' addresses have %d rows, %v", len(live()), err)
+	}
+	h.releaseBuild(ctx, ps, es, proj.ID, &pveServerPlan{Pool: pn}, 401, last)
+	if err := h.lbDropAddressRows(ctx, es, proj, "401"); err != nil {
+		t.Fatal(err)
+	}
+	if a, rows := held("401"), live(); len(a) != 1 || a[0].IP != second.IP || len(rows) != 1 || !same(rows[0], a[0]) || len(archived()) != 2 {
+		t.Fatalf("after the first build's give-back: addresses %+v, rows %+v, %d archived; want the second build's %s with its row", a, rows, len(archived()), second.IP)
+	}
 	if err := h.lbGiveBack(ctx, es, proj, "401"); err != nil {
 		t.Fatal(err)
 	}
-	if len(live()) != 0 || len(archived()) != 2 || len(held("401")) != 0 {
+	if len(live()) != 0 || len(archived()) != 3 || len(held("401")) != 0 {
 		t.Fatalf("after the give-back: %d live rows, %d archived, %d addresses", len(live()), len(archived()), len(held("401")))
 	}
 
@@ -200,7 +216,7 @@ func TestLBTenantAddressRows(t *testing.T) {
 	if err := h.lbGiveBack(ctx, es, proj, owner); err != nil {
 		t.Fatal(err)
 	}
-	if len(live()) != 0 || len(archived()) != 3 {
+	if len(live()) != 0 || len(archived()) != 4 {
 		t.Fatalf("after the pair's release: %d live rows, %d archived", len(live()), len(archived()))
 	}
 }

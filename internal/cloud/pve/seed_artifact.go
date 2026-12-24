@@ -39,6 +39,8 @@ type SeedArtifact struct {
 	// Unknown mutation outcomes cannot be reclaimed automatically: a delayed
 	// PVE worker might still attach/upload after an absence scan.
 	MutationPending bool `json:"mutationPending,omitempty"`
+	// VMUUID is the SMBIOS uuid of the VM the CD is for ("" = not checked): the attach refuses any other one.
+	VMUUID string `json:"-"`
 }
 
 // SeedArtifactRepo is services-side only. DB ownership plus an exact 128-bit

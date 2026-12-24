@@ -12,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // The row a server create answers with takes nothing until its server exists: not the quota (the reservation holds
@@ -76,6 +77,9 @@ func TestWithLease(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				ran = time.Since(began)
+				if !errors.Is(context.Cause(ctx), durablejobs.ErrLeaseLost) || !durablejobs.LeaseLost(ctx) {
+					t.Errorf("the build was stopped with the cause %v, lost %v; want the lost lease", context.Cause(ctx), durablejobs.LeaseLost(ctx))
+				}
 				return ctx.Err()
 			case <-time.After(10 * lease):
 				return errors.New("the build outlived its lease")
@@ -113,10 +117,48 @@ func TestWithLease(t *testing.T) {
 	err = withLease(ctx, lease, func(context.Context) error { renewed.Add(1); return nil }, func(ctx context.Context) error {
 		stop()
 		<-ctx.Done()
+		if durablejobs.LeaseLost(ctx) {
+			t.Error("a process that stops still has its lease, and undoes its build")
+		}
 		time.Sleep(lease) // undoing the build
 		return ctx.Err()
 	})
 	if !errors.Is(err, context.Canceled) || renewed.Load() == 0 {
 		t.Fatalf("%v, %d renewals while the stopped build undid itself", err, renewed.Load())
+	}
+
+	// The lease that goes after the stop is still heard, by the build and by what it calls with a clock of its own.
+	ctx, stop = context.WithCancel(context.Background())
+	_ = withLease(ctx, lease, func(context.Context) error { return durablejobs.ErrLeaseLost }, func(ctx context.Context) error {
+		inner, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		stop()
+		<-inner.Done()
+		time.Sleep(lease) // undoing the build
+		if !durablejobs.LeaseLost(inner) {
+			t.Error("a stopped build does not hear that its lease is lost")
+		}
+		return nil
+	})
+}
+
+// The image check runs within the create's clock. When that clock ends during the check, the create has run out of time:
+// that is no cluster that does not answer, for which the job would start again with a new clock.
+func TestCloneSourceCheckCutShort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no answer", http.StatusBadGateway) }))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := (&Handler{}).cloneSourceOK(ps, nil, nil, pve.CreateServerReq{ImageSlug: "debian", TemplateVMID: 9000, TemplateNode: "pve1"})
+	var he *httpx.HTTPError
+	if err := check(context.Background()); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+		t.Fatalf("a cluster that does not answer: %v, want a 503", err)
+	}
+	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := check(ended); !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &he) {
+		t.Fatalf("a check past the create's clock: %v, want the end of the clock", err)
 	}
 }

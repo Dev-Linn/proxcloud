@@ -53,11 +53,14 @@ type lbBuildWire struct {
 	listsImage bool
 	// cloning, while set, runs as a clone is asked for, before the VM is there.
 	cloning func()
-	workers []string // the node of each worker of cluster c1
-	asleep  int      // how many of workers, from the first on, are stopped
-	down    string   // a node that is offline
-	keep    int      // how many deletes of a VM are refused from now on
-	gpus    []any    // the PCI mappings the token sees
+	// destroyed, while set, runs once a VM is gone, before its delete is answered.
+	destroyed func()
+	workers   []string // the node of each worker of cluster c1
+	asleep    int      // how many of workers, from the first on, are stopped
+	down      string   // a node that is offline
+	keep      int      // how many deletes of a VM are refused from now on
+	taken     bool     // while set, a VM whose delete is refused is a tenant's server afterwards: the number changed hands
+	gpus      []any    // the PCI mappings the token sees
 }
 
 type lbBuiltVM struct {
@@ -261,6 +264,15 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say(upid("qmstop"))
 	case r.Method == http.MethodDelete && rest == "" && f.keep > 0:
 		f.keep--
+		if f.taken {
+			vm.cfg["name"], vm.cfg["tags"] = "web-1", "proxcloud"
+			f.lags = true // the list shows the new server some seconds later
+			time.AfterFunc(3*time.Second, func() {
+				f.vm.Lock()
+				defer f.vm.Unlock()
+				f.lags = false
+			})
+		}
 		fail("the storage is busy")
 	case r.Method == http.MethodDelete && rest == "":
 		delete(f.vms, id)
@@ -268,6 +280,11 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(f.guests, id)
 		delete(f.rules, id)
 		f.mu.Unlock()
+		if destroyed := f.destroyed; destroyed != nil {
+			f.vm.Unlock()
+			destroyed()
+			f.vm.Lock()
+		}
 		say(upid("qmdestroy"))
 	case rest == "firewall/options":
 		say(map[string]any{})
@@ -1296,6 +1313,96 @@ func TestLBClusterLeftApplianceGoesWithoutAPlace(t *testing.T) {
 	servers, err := s.h.cloud.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeServer)
 	if vms := s.f.built(); err != nil || len(vms) != 0 || len(servers) != 0 {
 		t.Fatalf("what the stopped build left: VMs %+v, %d rows, %v", vms, len(servers), err)
+	}
+}
+
+// A failed build tells the number of a VM it could not remove. By the time the pair's build removes it, the number can be
+// a server of the same project, which Proxmox does not list yet: that one stays.
+func TestLBClusterFailedBuildLeavesTheServerWithItsNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 1, "net-1")
+	s.f.refuseClones("not yet")
+	s.until("the row", []string{"web"}, func([]lbgw.ServiceStatus) bool { lb := s.row(); return lb != nil && lb.Status == lbStatusError })
+	s.quiet()
+	s.f.refuseClones("")
+	defer s.onInsert("cloudResource", `NEW.doc->>'type' = 'SERVER'`, `RAISE EXCEPTION 'no room for the row'`)()
+	s.f.vm.Lock()
+	s.f.keep, s.f.taken = 1, true
+	s.f.vm.Unlock()
+	es, proj := s.site()
+	if _, err := s.h.lbBuildAppliance(ctx, nil, proj, es, s.ps, s.row()); err == nil {
+		t.Fatal("the build did not fail")
+	}
+	s.f.vm.Lock()
+	keep := s.f.keep
+	s.f.vm.Unlock()
+	if vms := s.f.built(); keep != 0 || len(vms) != 1 || vms["301"].cfg["name"] != "web-1" {
+		t.Fatalf("%d refusals left, VMs %+v: want the server that took number 301 left alone", keep, vms)
+	}
+}
+
+// The number of a destroyed VM is free before the portal hears of the destroy. Another create can have it by then, with an
+// address and an egress record of its own: they stay, whether a build without a row, a balancer or a server goes.
+func TestLBDeletedVMLeavesTheNextServerOfItsNumber(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 5, "net-1")
+	s.f.refuseClones("not yet")
+	s.until("the row", []string{"web"}, func([]lbgw.ServiceStatus) bool { lb := s.row(); return lb != nil && lb.Status == lbStatusError })
+	s.quiet()
+	s.f.refuseClones("")
+	es, proj := s.site()
+	vnet := externalservice.PVEPublicNetwork{ID: "v1", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1", Ranges: []string{"10.0.0.2-10.0.0.254"}}
+	next := func(id string) string {
+		a, err := s.h.publicIPs.Allocate(ctx, "svc", "p1", id, "net0", vnet)
+		if err != nil {
+			t.Error(err)
+			return ""
+		}
+		vmid, _ := strconv.Atoi(id)
+		if err := s.h.egressCreateStep(es, proj, &user.User{Sub: "bob"})(ctx, vmid, "theirs"); err != nil {
+			t.Error(err)
+		}
+		return a.IP
+	}
+	for name, remove := range map[string]func() error{
+		"a build without a row": func() error {
+			defer s.onInsert("cloudResource", `NEW.doc->>'type' = 'SERVER'`, `RAISE EXCEPTION 'no room for the row'`)()
+			if _, err := s.h.lbBuildAppliance(ctx, nil, proj, es, s.ps, s.row()); err == nil {
+				return errors.New("the build did not fail")
+			}
+			return nil
+		},
+		"a balancer": func() error {
+			s.f.vm.Lock()
+			s.f.vms["301"] = &lbBuiltVM{node: "n1", pool: "pc-p1", cfg: map[string]string{"name": "lb", "tags": "proxcloud;pc-lb-one"}, sets: map[string][]string{}}
+			s.f.vm.Unlock()
+			s.f.mu.Lock()
+			s.f.guests["301"] = &lbGuest{}
+			s.f.mu.Unlock()
+			next("301")
+			return s.h.lbDestroy(ctx, s.ps, es, proj, &loadBalancer{ID: "one", ServerID: "301"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			theirs := ""
+			s.f.vm.Lock()
+			s.f.destroyed = func() { theirs = next("301") }
+			s.f.vm.Unlock()
+			if err := remove(); err != nil {
+				t.Fatal(err)
+			}
+			held, err := s.h.publicIPs.ForServer(ctx, "svc", "301")
+			if err != nil || len(s.f.built()) != 0 || theirs == "" || len(held) != 1 || held[0].IP != theirs {
+				t.Fatalf("number 301 holds %+v (%v), VMs %+v; want only the next server's %q", held, err, s.f.built(), theirs)
+			}
+			var rec serverEgress
+			if found, err := egressStore(s.db).Get(ctx, egressID("svc", "301"), &rec); err != nil || !found || rec.VMUUID != "theirs" {
+				t.Fatalf("egress record %+v (%v), want the next server's", rec, err)
+			}
+			if err := s.h.publicIPs.ReleaseServer(ctx, "svc", "301"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

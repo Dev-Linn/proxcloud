@@ -14,9 +14,11 @@ package pve
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime/multipart"
@@ -375,16 +377,26 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return err
 	}
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
-	if err != nil {
-		return err
-	}
-	old, slot := seedVolOf(cfg), cloudInitSlot(cfg)
-	hadDrive := slot != ""
-	if !hadDrive {
-		if slot = freeSeedSlot(cfg); slot == "" {
-			return errNoSeedSlot
+	// The VM's config, and the slot for the CD: that of its cloud-init drive, else a free one. Both are asked again once the
+	// CD is uploaded: another server can have taken the number by then, or a disk the slot. No write to that VM was asked
+	// for, so the outcome is known: the artifact does not keep a later seed of the number waiting for an operator.
+	// freed is the slot a dropped cloud-init drive left, which can be one freeSeedSlot does not offer (scsi1).
+	current := func(freed string) (cfg VMConfig, slot string, err error) {
+		if cfg, err = s.VMConfigOf(ctx, node, vmid, artifact.VMUUID); err == nil {
+			if slot = freed; slot == "" || cfg.Str(slot) != "" {
+				slot = cmp.Or(cloudInitSlot(cfg), freeSeedSlot(cfg))
+			}
+			if slot == "" {
+				err = errNoSeedSlot
+			}
 		}
+		if errors.Is(err, ErrOtherVM) || errors.Is(err, errNoSeedSlot) {
+			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+		}
+		return cfg, slot, err
+	}
+	if _, _, err := current(""); err != nil {
+		return err
 	}
 	_, name, _, _, _ := ownedSeedVolume(artifact.Volume)
 	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil {
@@ -400,7 +412,12 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err := s.SeedArtifacts.status(ctx, artifact, "uploaded", "", nil); err != nil {
 		return err
 	}
-	if hadDrive && old == "" {
+	cfg, slot, err := current("")
+	if err != nil {
+		return err
+	}
+	old := seedVolOf(cfg)
+	if cloudInitSlot(cfg) != "" && old == "" {
 		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, slot)
 		if err == nil {
 			err = seedTaskID(up, node)
@@ -411,7 +428,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		if err != nil {
 			return fmt.Errorf("pve seed: drop cloud-init drive: %w", err)
 		}
-		cfg, err = s.C.GetVMConfig(ctx, node, vmid)
+		cfg, slot, err = current(slot)
 		if err != nil {
 			return err
 		}
@@ -449,13 +466,26 @@ func (s *Service) dropUnattachedSeed(ctx context.Context, node, volid string) {
 	}
 }
 
-// SetSeedURL points the VM's smbios1 serial at a URL seed and drops PVE's drive, whose user-data the
-// URL seed replaces anyway.
-func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, seedURL string) error {
+// ErrOtherVM: the vmid holds another VM than the one asked for.
+var ErrOtherVM = errors.New("pve: the vmid holds another VM now")
+
+// VMConfigOf is the config of vmid while it holds the VM of the SMBIOS uuid ("" = whichever it holds), and ErrOtherVM
+// once it holds another one. A write that sends the config's digest with it changes no other VM.
+func (s *Service) VMConfigOf(ctx context.Context, node string, vmid int, uuid string) (VMConfig, error) {
+	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	if err == nil && uuid != "" && vmConfigUUID(cfg) != uuid {
+		return nil, ErrOtherVM
+	}
+	return cfg, err
+}
+
+// SetSeedURL points the smbios1 serial of the VM of uuid ("" = not checked) at a URL seed and drops PVE's drive, whose
+// user-data the URL seed replaces anyway.
+func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, seedURL string) error {
 	if u, err := url.Parse(seedURL); err != nil || u.Host == "" {
 		return fmt.Errorf("pve seed: invalid url %q", seedURL)
 	}
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
+	cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
 	if err != nil {
 		return err
 	}
@@ -465,6 +495,7 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, seedURL
 	}
 	up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{
 		"smbios1": smbiosWithSerial(cfg.Str("smbios1"), SeedSerial(seedURL)),
+		"digest":  cfg.Str("digest"),
 	}, del...)
 	if err != nil {
 		return err

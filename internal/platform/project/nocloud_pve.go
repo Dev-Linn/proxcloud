@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -65,6 +66,9 @@ type ServerSeed struct {
 	// The revision read by this request; not persisted. Rebuild changes iid, so
 	// a NIC reseed holding an older source cannot overwrite the new generation.
 	readInstanceID string
+	// The SMBIOS uuid of the VM the seed is for, on a create ("" = not checked); not persisted. The number can be another
+	// server's once the write has its turn.
+	vmUUID string
 }
 
 // SeedRepo persists the seeds.
@@ -213,9 +217,10 @@ func pveNeedsSeed(es *externalservice.ExternalService, in pveSeedInput) bool {
 }
 
 // pveSeedStep returns the CreateServer hook writing the server's seed before its first boot. static
-// says the vnet has no DHCP, so only a CD can bring the guest's address (pve/seed.go).
-func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalService, proj *Project, in pveSeedInput, static bool) func(ctx context.Context, node string, vmid int) error {
-	return func(ctx context.Context, node string, vmid int) error {
+// says the vnet has no DHCP, so only a CD can bring the guest's address (pve/seed.go). held is called once the seed has
+// its time, before the wait for its turn: what is made under the vmid after it can be another create's.
+func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalService, proj *Project, in pveSeedInput, static bool, held func()) func(ctx context.Context, node string, vmid int, uuid string) error {
+	return func(ctx context.Context, node string, vmid int, uuid string) error {
 		iid, err := randomHex(8)
 		if err != nil {
 			return err
@@ -224,8 +229,9 @@ func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalServi
 		s := &ServerSeed{
 			ServiceID: es.ID, ProjectID: proj.ID, ServerID: strconv.Itoa(vmid), Node: node,
 			InstanceID: "iid-" + iid, Hostname: seedHostname(in.Name), UserData: in.UserData, LoginUser: in.LoginUser,
-			PasswordHash: in.PasswordHash, SSHKeys: in.SSHKeys, Metadata: in.Metadata, CreatedAt: &now,
+			PasswordHash: in.PasswordHash, SSHKeys: in.SSHKeys, Metadata: in.Metadata, CreatedAt: &now, vmUUID: uuid,
 		}
+		held()
 		settings := es.PVEMetadataSettings()
 		base := settings.URL
 		if base == "" {
@@ -235,7 +241,20 @@ func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalServi
 		if !static && base != "" && !settings.ForceISO {
 			s.Mode = seedModeURL
 		}
-		return h.pveWriteSeed(ctx, ps, es, s, strings.TrimRight(base, "/"))
+		// Not cut half way by a job's stop: the write holds the provider's seed claim, which it removes as it ends. The wait
+		// for that claim can be long, so a build that is over by the end of it starts no write.
+		build := ctx
+		ctx = context.WithoutCancel(ctx)
+		err = h.seeds.artifacts.Locked(ctx, es.ID, func(ctx context.Context) error {
+			if build.Err() != nil {
+				return context.Cause(build)
+			}
+			return h.pveWriteSeed(ctx, ps, es, s, strings.TrimRight(base, "/"))
+		})
+		if errors.Is(err, pve.ErrOtherVM) && s.ID != "" {
+			h.pveDropSeeds(ctx, ps, []ServerSeed{*s}) // stored before its VM went: it must not pass for the other server's
+		}
+		return err
 	}
 }
 
@@ -268,7 +287,7 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 	if err != nil {
 		return fmt.Errorf("seed: bad vmid %q", s.ServerID)
 	}
-	cfg, err := ps.C.GetVMConfig(ctx, s.Node, vmid)
+	cfg, err := ps.VMConfigOf(ctx, s.Node, vmid, s.vmUUID)
 	if err != nil {
 		return err
 	}
@@ -305,7 +324,7 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 			if err := h.seeds.put(ctx, s); err != nil {
 				return err
 			}
-			if err := ps.SetSeedURL(ctx, s.Node, vmid, base+"/api/v1/nocloud/"+token+"/"); err != nil {
+			if err := ps.SetSeedURL(ctx, s.Node, vmid, s.vmUUID, base+"/api/v1/nocloud/"+token+"/"); err != nil {
 				return err
 			}
 			return nil
@@ -334,7 +353,7 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 		if err := h.seeds.put(ctx, s); err != nil {
 			return err
 		}
-		volume, err := ps.AttachSeedISO(ctx, s.Node, vmid, storage, seed, pve.SeedArtifact{SeedID: s.ID, ProjectID: s.ProjectID, InstanceID: s.InstanceID})
+		volume, err := ps.AttachSeedISO(ctx, s.Node, vmid, storage, seed, pve.SeedArtifact{SeedID: s.ID, ProjectID: s.ProjectID, InstanceID: s.InstanceID, VMUUID: s.vmUUID})
 		if err != nil {
 			return err
 		}
@@ -368,13 +387,14 @@ func (h *Handler) pveReseed(ctx context.Context, ps *pve.Service, es *externalse
 	}
 }
 
-// pveReleaseSeed revokes the server's token and removes its CD.
-func (h *Handler) pveReleaseSeed(ctx context.Context, ps *pve.Service, serviceID, serverID string) {
+// pveReleaseSeed revokes the server's token and removes its CD: of a seed made before the time before, since the vmid may
+// be another create's by now.
+func (h *Handler) pveReleaseSeed(ctx context.Context, ps *pve.Service, serviceID, serverID string, before time.Time) {
 	if h.seeds == nil {
 		return
 	}
 	var rows []ServerSeed
-	err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID}, &rows)
+	err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": before}}, &rows)
 	if err == nil {
 		h.pveDropSeeds(ctx, ps, rows)
 	} else {

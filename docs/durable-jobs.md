@@ -112,22 +112,26 @@ job's record (collection `pveServerBuild`: the checked plan, user data encrypted
 password only as its hash), key = the row's first `externalId`. Its runner
 (`project.ServerJobRunner`, always on, 8 builds at a time per process) renews a lease of
 `PROXCLOUD_JOBS_LEASE_DURATION` every third of it while the build runs, and stops the
-build when the lease is lost. Before each run it records the clone's build name, and
-the vmid once PVE accepted the clone (`Store.Checkpoint`). A run that finds what a
+build when the lease is lost. Before each run it records the clone's build name, then
+the vmid once PVE accepted the clone, and the VM's SMBIOS uuid once the clone's task is
+done (`Store.Checkpoint`): an accepted vmid can still be another create's, so a server
+is taken only by its uuid. A run that finds what a
 stopped run left removes a clone still under its build name, with its address and seed
 (`pve.Service.RemoveBuild`), and builds again, or takes a server that already has its
 name (`pve.Service.ResumedServer`). A clone that is still locked (PVE goes on with a
 clone whatever became of the process) returns the job to `pending` for 15 s through
 `Store.Defer` (`clone_busy`), for up to an hour (`clone_left_busy`). At the end the row
 moves to the vmid; a failed build leaves the row in `ERROR` (`build_failed`; an image
-whose template is gone or changed since the request, `image_gone`; a project that no
-longer exists, `project_gone`). Both release the quota reservation, which the request
+whose template is gone or changed since the request, or while a clone waited to be made
+again, `image_gone`; a project that no longer exists, `project_gone`; a server of that name
+under the vmid of a build an earlier release ran, which recorded no uuid to know it by,
+`build_unproven`). Both release the quota reservation, which the request
 set to last as long as the row may stay pending (24 hours). A store or provider that
 cannot be read retries after 30 s and spends an attempt (10): the last one fails the
 create. A run stops changing the cluster before another process may take its job: when
 a renewal finds the lease lost, and two thirds of a lease after the last renewal that held,
-even while a renewal hangs (each one gets a third of a lease). What it allocated for a clone
-it undid (address, seed, egress record) is given back all the same. A process that stops
+even while a renewal hangs (each one gets a third of a lease). It leaves its clone and what
+that holds (address, seed, egress record) to the next run. A process that stops
 cancels its builds and waits, within the shutdown grace, for them to undo what they made;
 their leases run out and another process resumes the jobs. A clone or a named server
 on a node that is down is waited for like a locked clone (`clone_busy`), never built a

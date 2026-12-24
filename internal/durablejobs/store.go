@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,23 @@ var (
 	ErrConflict  = errors.New("durable job identity conflicts with frozen payload")
 	ErrReplay    = errors.New("job cannot be replayed (missing, not dead, or invalid payload)")
 )
+
+type leaseLostKey struct{}
+
+// LeaseContext is ctx for the work done under a job's lease. lost ends it with the cause ErrLeaseLost. It also makes
+// LeaseLost true, even when the context had already ended for another reason: a context keeps only its first cause, and
+// work that undoes itself after a stop must still hear that its job is another process's by now. done frees it.
+func LeaseContext(ctx context.Context) (work context.Context, lost, done func()) {
+	mark := new(atomic.Bool)
+	work, cancel := context.WithCancelCause(context.WithValue(ctx, leaseLostKey{}, mark))
+	return work, func() { mark.Store(true); cancel(ErrLeaseLost) }, func() { cancel(nil) }
+}
+
+// LeaseLost reports that ctx is, or comes from, a LeaseContext whose lease was lost.
+func LeaseLost(ctx context.Context) bool {
+	mark, ok := ctx.Value(leaseLostKey{}).(*atomic.Bool)
+	return ok && mark.Load()
+}
 
 type Store struct{ db *pgdoc.DB }
 

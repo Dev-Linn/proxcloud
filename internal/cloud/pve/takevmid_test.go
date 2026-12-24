@@ -85,7 +85,7 @@ func TestCreatesTogetherGetTheirOwnVMID(t *testing.T) {
 	for i := range creates {
 		wg.Go(func() {
 			var err error
-			if ids[i], err = s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: fmt.Sprint("b", i), Full: true}); err != nil {
+			if ids[i], _, err = s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: fmt.Sprint("b", i), Full: true}, nil, nil); err != nil {
 				t.Errorf("create %d: %v", i, err)
 			}
 		})
@@ -118,7 +118,7 @@ func TestACreateGoesOnWithoutTheVMIDLock(t *testing.T) {
 		"none": nil,
 	} {
 		s := &Service{C: c, FirewallLock: lock}
-		if id, err := s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: "b", Full: true}); err != nil || id != 200 {
+		if id, _, err := s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: "b", Full: true}, nil, nil); err != nil || id != 200 {
 			t.Errorf("%s: %d %v", name, id, err)
 		}
 	}
