@@ -721,6 +721,27 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 		followed(t, repo, ids[vol])
 	})
+	// The rows say which disk is the boot disk as of the last sync, which can be from before the VM's boot order was
+	// changed, or from a release that went by the slot's name. The delete asks Proxmox, so the data volume's row follows
+	// its disk all the same, and the boot disk's is not marked.
+	t.Run("DELETE of a server keeps the row of a data volume that an old sync called bootable", func(t *testing.T) {
+		f := &rowsPVE{}
+		repo, ids, row, del, _ := deleting(t, f, nil)
+		v, _ := row.Data["volume"].(map[string]any)
+		v["bootable"] = true
+		if _, err := repo.Insert(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		f.afterMove = func() {
+			if r, err := repo.FindByID(ctx, ids[boot]); err != nil || r == nil || r.MovingSince != nil {
+				t.Errorf("the boot disk's row: %+v, %v, want it unmarked", r, err)
+			}
+		}
+		if code := del(); code != http.StatusAccepted {
+			t.Fatalf("delete: %d", code)
+		}
+		followed(t, repo, ids[vol])
+	})
 	// The task poller syncs the project after the tasks the delete itself makes. A sync between the disk's move and
 	// the follow sees the old volid gone: without the mark it archived the row there, and the volume got a new id.
 	t.Run("DELETE of a server keeps the row through a sync during the delete", func(t *testing.T) {

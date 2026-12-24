@@ -370,7 +370,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 }
 
 // growRootDisk grows the boot disk to gib, and does nothing for a disk that is already that large or a VM without
-// one of the boot slots. The sizes are compared in bytes, as ResizeServer does: ParseDisks rounds up, so a 3584M disk
+// a boot disk (bootSlot). The sizes are compared in bytes, as ResizeServer does: ParseDisks rounds up, so a 3584M disk
 // would count as the 4 GiB it is not. A size too large to count in bytes fails, as Proxmox refused it before.
 func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) error {
 	target, err := volumeTargetBytes(gib)
@@ -381,20 +381,18 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 	if err != nil {
 		return err
 	}
-	for _, slot := range bootDiskSlots {
-		if cfg.Str(slot) == "" {
-			continue
-		}
-		if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= target {
-			return nil
-		}
-		up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
-		if err != nil {
-			return err
-		}
-		return s.C.WaitTask(ctx, up)
+	slot := bootSlot(cfg)
+	if slot == "" {
+		return nil
 	}
-	return nil
+	if cur, ok := diskSizeBytes(cfg.Str(slot)); ok && cur >= target {
+		return nil
+	}
+	up, err := s.C.ResizeDisk(ctx, node, vmid, slot, fmt.Sprintf("%dG", gib))
+	if err != nil {
+		return err
+	}
+	return s.C.WaitTask(ctx, up)
 }
 
 // VMLeftError: a create failed and the VM it made is not known to be gone. Its addresses stay held, since the VM may
@@ -851,16 +849,13 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			return err
 		}
 		var root VMDisk
-		for _, slot := range bootDiskSlots {
-			for _, d := range ParseDisks(cfg) {
-				if d.Slot == slot {
-					root = d
-					break
-				}
+		for _, d := range ParseDisks(cfg) {
+			if d.Boot {
+				root = d
 			}
-			if root.Slot != "" {
-				break
-			}
+		}
+		if root.Slot == "" {
+			return noBootDisk(vm)
 		}
 		current, known := diskSizeBytes(cfg.Str(root.Slot))
 		if !known {
@@ -1069,12 +1064,14 @@ func (s *Service) dropSeedFromClone(ctx context.Context, node string, vmid int) 
 	if slot != "" && vol == "" {
 		return nil // still has PVE's drive
 	}
-	if slot == "" {
-		slot = "ide2"
-	}
-	storage, _, ok := strings.Cut(cfg.Str(s.bootDiskSlot(ctx, node, vmid)), ":")
+	storage, _, ok := strings.Cut(cfg.Str(bootSlot(cfg)), ":")
 	if !ok {
 		return nil
+	}
+	if slot == "" {
+		if slot = freeSeedSlot(cfg); slot == "" {
+			return errNoSeedSlot
+		}
 	}
 	up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{slot: storage + ":cloudinit"})
 	if err == nil {
@@ -1174,9 +1171,9 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 	if err != nil {
 		return "", err
 	}
-	slot := s.bootDiskSlot(ctx, node, vm.VMID)
+	slot := bootSlot(cfg)
 	if slot == "" {
-		return "", conflictf("Server %s has no boot disk", vm.Name)
+		return "", noBootDisk(vm)
 	}
 	oldVal := cfg.Str(slot)
 	oldVol, _, _ := strings.Cut(oldVal, ",")
@@ -1196,17 +1193,39 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		return "", fmt.Errorf("pve rebuild: clone: %w", err)
 	}
 	defer s.destroyBestEffort(context.WithoutCancel(ctx), node, tmpID)
-	tmpSlot := s.bootDiskSlot(ctx, node, tmpID)
+	donor, err := s.C.GetVMConfig(ctx, node, tmpID)
+	if err != nil {
+		return "", fmt.Errorf("pve rebuild: read the new disk's VM: %w", err)
+	}
+	tmpSlot := bootSlot(donor)
 	if tmpSlot == "" {
 		return "", conflictf("Image %s has no boot disk", req.ImageSlug)
 	}
-	// Still the VM read at the start: PVE hands a freed vmid out again, and the steps below stop it and replace its disk.
-	now, err := s.C.GetVMConfig(ctx, node, vm.VMID)
-	if err != nil {
-		return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
+	// Still the VM read at the start, and it still boots from that disk: PVE hands a freed vmid out again, the project's
+	// lease does not hold off an edit in Proxmox, and the steps below stop the VM and replace the disk. It answers the
+	// digest of the config it read, so that the detach is refused when one more edit comes in between.
+	unchanged := func() (string, error) {
+		now, err := s.C.GetVMConfig(ctx, node, vm.VMID)
+		if err != nil {
+			return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
+		}
+		if vmConfigUUID(now) != vmConfigUUID(cfg) || TagValue(now.Str("tags"), tagCreatedPref) != TagValue(cfg.Str("tags"), tagCreatedPref) ||
+			bootSlot(now) != slot || now.Str(slot) != oldVal {
+			return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
+		}
+		return now.Str("digest"), nil
 	}
-	if vmConfigUUID(now) != vmConfigUUID(cfg) || TagValue(now.Str("tags"), tagCreatedPref) != TagValue(cfg.Str("tags"), tagCreatedPref) {
-		return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
+	restart := func() {
+		if vm.Status == "running" {
+			rctx := context.WithoutCancel(ctx)
+			if up, err := s.C.StartVM(rctx, node, vm.VMID); err == nil {
+				_ = s.C.WaitTask(rctx, up)
+			}
+		}
+	}
+	digest, err := unchanged()
+	if err != nil {
+		return "", err
 	}
 
 	if vm.PoweredOn() {
@@ -1220,25 +1239,33 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 		if err := s.waitStopped(ctx, vm); err != nil {
 			return "", err
 		}
+		// A stop takes time, and it applies the changes that waited for one, which is a new digest.
+		if digest, err = unchanged(); err != nil {
+			restart()
+			return "", err
+		}
 	}
 	// Removing a disk from its slot parks it as unusedN.
-	up, err := s.C.SetVMConfig(ctx, node, vm.VMID, nil, slot)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
+	up, err := s.C.SetVMConfig(ctx, node, vm.VMID, map[string]string{"digest": digest}, slot)
+	if err != nil { // refused, as after an edit since the last look: nothing was detached
+		restart()
+		return "", fmt.Errorf("pve rebuild: detach: %w", err)
 	}
-	if err != nil {
+	if err := s.C.WaitTask(ctx, up); err != nil {
 		return "", fmt.Errorf("pve rebuild: detach: %w", err)
 	}
 	restore := func() {
 		rctx := context.WithoutCancel(ctx)
-		if up, err := s.C.SetVMConfig(rctx, node, vm.VMID, map[string]string{slot: oldVal}); err == nil {
-			_ = s.C.WaitTask(rctx, up)
+		back := []map[string]string{{slot: oldVal}}
+		if boot := cfg.Str("boot"); strings.Contains(boot, "order=") {
+			back = append(back, map[string]string{"boot": boot}) // PVE takes a detached disk out of the order, and does not put it back
 		}
-		if vm.Status == "running" {
-			if up, err := s.C.StartVM(rctx, node, vm.VMID); err == nil {
+		for _, params := range back {
+			if up, err := s.C.SetVMConfig(rctx, node, vm.VMID, params); err == nil {
 				_ = s.C.WaitTask(rctx, up)
 			}
 		}
+		restart()
 	}
 	up, err = s.C.MoveDisk(ctx, node, tmpID, MoveDiskOpts{Disk: tmpSlot, TargetVMID: vm.VMID, TargetDisk: slot})
 	if err == nil {
@@ -1296,6 +1323,11 @@ func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, er
 	}
 	s.waitUnderHA(ctx, vm, "START")
 	return destroyed, nil
+}
+
+// noBootDisk refuses what needs the boot disk of a VM without one (bootSlot). The portal's own servers have one.
+func noBootDisk(vm *ClusterResource) error {
+	return conflictf("Server %s has no boot disk: its boot order in Proxmox names none of its disks. Ask your operator to add the system disk to it", vm.Name)
 }
 
 func nodeIfOther(node, templateNode string) string {
@@ -1417,32 +1449,12 @@ func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name str
 	}
 }
 
-// bootDiskSlots are the config keys a boot disk is under, in the order they are looked at.
-var bootDiskSlots = []string{"scsi0", "virtio0", "sata0", "ide0"}
-
 // BootDiskGiB is the size of the boot disk in a VM or template config, rounded up; 0 when the config names none.
 func BootDiskGiB(cfg VMConfig) int {
-	disks := ParseDisks(cfg)
-	for _, slot := range bootDiskSlots {
-		for _, d := range disks {
-			if d.Slot == slot {
-				return d.SizeGiB
-			}
+	for _, d := range ParseDisks(cfg) {
+		if d.Boot {
+			return d.SizeGiB
 		}
 	}
 	return 0
-}
-
-// bootDiskSlot finds the VM's boot disk config key (scsi0/virtio0 by convention).
-func (s *Service) bootDiskSlot(ctx context.Context, node string, vmid int) string {
-	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
-	if err != nil {
-		return ""
-	}
-	for _, slot := range bootDiskSlots {
-		if cfg.Str(slot) != "" {
-			return slot
-		}
-	}
-	return ""
 }

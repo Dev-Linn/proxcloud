@@ -14,7 +14,7 @@ def classify_storages(storages):
         kind, content, shared = s.get("type"), _content(s), bool(s.get("shared")) or s.get("type") in ("nfs", "cifs", "rbd", "cephfs", "pbs")
         if kind == "rbd":
             out["tier"] = "full"
-        if "import" in content:
+        if "import" in content and kind != "esxi":  # an attached ESXi host is read-only: it takes no file
             out["imports"].append(s["storage"])
         if "backup" in content:
             out["backups"].append(s["storage"])

@@ -914,7 +914,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		retire := func(ctx context.Context) error {
 			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
 			if !deleteVolumes {
-				h.pveMarkKept(ctx, es, proj, cr.ExternalID, marked)
+				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
 			}
 			var err error
 			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, es.PVEBackupStorage(), !deleteVolumes); err != nil {
@@ -1068,16 +1068,28 @@ type keptMark struct {
 // row is archived with the server's), and past MoveKeepFor also when it fails after this marking (it took the mark
 // over). With no retry the mark stays until the repair in that document. Have the reconcile take a mark past
 // MoveKeepFor for none, as providers.Reconcile does, when that happens on a site.
-func (h *Handler) pveMarkKept(ctx context.Context, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
+func (h *Handler) pveMarkKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark) {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {
 		slog.Warn("pve delete: mark the kept volumes' rows", "project", proj.ID, "server", serverExtID, "err", err)
 		return
 	}
+	// The boot disk as KeepServerVolumes will read it, not the row's bootable: that is as old as the last sync, and says
+	// something else after the VM's boot order was changed. With no answer every row is marked: a mark too many is cleared.
+	boot := ""
+	if vm, err := ps.ResolveVM(ctx, proj.ID, serverExtID); err == nil && vm != nil {
+		if cfg, err := ps.C.GetVMConfig(ctx, vm.Node, vm.VMID); err == nil {
+			for _, d := range pve.ParseDisks(cfg) {
+				if d.Boot {
+					boot = d.VolID
+				}
+			}
+		}
+	}
 	now := time.Now().UTC()
 	for i := range rows {
 		vol, _ := rows[i].Data["volume"].(map[string]any)
-		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || vol["bootable"] == true || rows[i].Moving(now) {
+		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || rows[i].ExternalID == boot || rows[i].Moving(now) {
 			continue
 		}
 		ok, err := h.cloud.MarkMovingIfUnchanged(ctx, &rows[i], &now)

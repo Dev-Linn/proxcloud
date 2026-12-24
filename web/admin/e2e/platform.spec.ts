@@ -77,6 +77,18 @@ test("the nav links to the page for an admin who reads providers", async ({ page
   await expect(page.getByRole("list", { name: "Prerequisites" })).toContainText("The job scheduler is off")
 })
 
+// Proxmox gives an attached ESXi host the content type "import", but only reads VMs from it.
+test("the stores the form suggests leave out an ESXi host", async ({ page }) => {
+  await page.goto("/dashboard")
+  await recordCalls(page, { "POST /admin/service/proxmox/auth": { nodes: [{ node: "pve1" }], checks: [], storages: [
+    { storage: "esx-1", type: "esxi", content: "import" }, { storage: "local-zfs", type: "zfspool", content: "images" }, { storage: "nas-templates", type: "nfs", content: "iso,import" }] } })
+  await page.getByRole("link", { name: "Managed services", exact: true }).click()
+  const suggested = page.locator("datalist#pf-stores option")
+  await expect(suggested).toHaveCount(2)
+  expect(await suggested.evaluateAll((o) => o.map((x) => x.getAttribute("value")))).toEqual(["local-zfs", "nas-templates"])
+  await expect(page.getByLabel("Import store (optional)", { exact: true })).toHaveAttribute("list", "pf-stores")
+})
+
 test("from an empty form to a failed run, then Retry and Cancel", async ({ page }) => {
   test.setTimeout(90_000)
   await open(page)

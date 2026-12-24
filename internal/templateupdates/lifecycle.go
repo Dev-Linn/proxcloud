@@ -198,7 +198,7 @@ func servesLine(r pve.ClusterResource, p VMPayload) bool {
 	}
 	if p.Variant == "kubernetes" {
 		ver := strings.ReplaceAll(p.KubernetesVersion, ".", "-")
-		imported := hasTagValue(r.Tags, TagK8sPublished) && pve.TagValue(r.Tags, TagK8sVersion) == ver && strings.HasPrefix(r.Name, "pc-ghcr-"+p.OS+"-")
+		imported := hasTagValue(r.Tags, TagK8sPublished) && pve.TagValue(r.Tags, TagK8sVersion) == ver && strings.HasPrefix(r.Name, k8sNamePrefix(p.OS))
 		pipeline := hasTagValue(r.Tags, "pc-k8s") && hasTagValue(r.Tags, "pc-k8s-"+ver) && hasTagValue(r.Tags, "pc-k8s-os-"+p.OS)
 		return imported || pipeline
 	}
@@ -211,7 +211,7 @@ func servesAnyK8s(r pve.ClusterResource, os string) bool {
 	if r.Type != "qemu" || r.Template != 1 || r.NodeDown || r.Pool != pve.TemplatePool || hasTagValue(r.Tags, pve.TagTemplateWithdrawn) {
 		return false
 	}
-	return hasTagValue(r.Tags, TagK8sPublished) && strings.HasPrefix(r.Name, "pc-ghcr-"+os+"-") ||
+	return hasTagValue(r.Tags, TagK8sPublished) && strings.HasPrefix(r.Name, k8sNamePrefix(os)) ||
 		hasTagValue(r.Tags, "pc-k8s") && hasTagValue(r.Tags, "pc-k8s-os-"+os)
 }
 

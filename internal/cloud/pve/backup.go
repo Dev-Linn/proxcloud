@@ -187,7 +187,8 @@ func archivedDisks(archive VMConfig) []VMDisk {
 // A disk counts as held only if the archive names its volid and the disk was on this server when the backup started.
 // A slot says nothing, since the next disk takes the free one. A volid alone says nothing either: PVE names a disk with
 // the lowest free number, so a disk added after the first one left gets that one's name (lab, PVE 9.2).
-// The boot disk is the exception. It cannot leave its server, so rolling it back is what a restore is, a rebuild included.
+// The boot disk is the exception. It cannot leave its server, so rolling it back is what a restore is, a rebuild included:
+// the archive has to hold a boot disk on the same slot, and one with backup=0 is only a line in the archive's config.
 // ponytail: this also refuses a disk that did leave and came back, or was retyped and back, though the archive has an older
 // copy. Moving it away or taking a new backup gets past that; a per-volume id in the archive would tell them apart.
 //
@@ -196,14 +197,17 @@ func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]Re
 	if restoreCutDown(cur) {
 		return ""
 	}
-	held := map[string]bool{}
+	held, boot := map[string]bool{}, ""
 	for _, d := range archivedDisks(archive) {
 		held[d.VolID] = true
+		if d.Boot {
+			boot = d.Slot
+		}
 	}
 	disks := ParseDisks(cur)
 	slices.SortFunc(disks, func(a, b VMDisk) int { return strings.Compare(a.Slot, b.Slot) })
 	for _, d := range disks {
-		if d.Boot && archive[d.Slot] != nil {
+		if d.Boot && d.Slot == boot {
 			continue
 		}
 		v := vols[d.VolID]

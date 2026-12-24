@@ -138,6 +138,39 @@ func TestServesLineAndCopyOf(t *testing.T) {
 	}
 }
 
+// Two OS lines of one Kubernetes version whose names start alike: ubuntu-2604 and ubuntu-2604-nvidia. The import of the
+// second is newer and must not serve the first: not as its default, in its versions line, in the installed list, or as
+// "what is left" when the first's last image is withdrawn.
+func TestImportedNodeImageOfAnOSWithALongerName(t *testing.T) {
+	plain := k8sPayload()
+	nvidia := plain
+	nvidia.OS, nvidia.BuildVersion, nvidia.Digest = "ubuntu-2604-nvidia", "20261201000000", dg('7')
+	row := func(vmid int, node string, p VMPayload) pve.ClusterResource {
+		return pve.ClusterResource{Type: "qemu", VMID: vmid, Node: node, Template: 1, Pool: pve.TemplatePool, Tags: publishedTags(TemplateTags(p), p), Name: TemplateName(p)}
+	}
+	rows := []pve.ClusterResource{row(10, "pve1", plain), row(20, "pve1", nvidia), row(21, "pve2", nvidia)}
+
+	if a, b := lineDefault(rows, plain, "pve1"), lineDefault(rows, nvidia, "pve1"); a != 10 || b != 20 {
+		t.Errorf("defaults on pve1 = %d and %d, want 10 and 20", a, b)
+	}
+	if a, b := KubernetesVersionsValue(rows, plain.OS, "1.35.10"), KubernetesVersionsValue(rows, nvidia.OS, "1.35.10"); a != "pve1=10" || b != "pve1=20,pve2=21" {
+		t.Errorf("versions lines = %q and %q", a, b)
+	}
+	if pl := planWithdraw(rows, plain); !pl.lastOnProvider {
+		t.Errorf("withdraw of the only plain image: %+v, want the last on the provider", pl)
+	}
+	if missing := nodesMissingLine(rows, plain); len(missing) != 0 {
+		t.Errorf("nodes that lack the plain image: %v, want none: pve2 has images of the other OS only", missing)
+	}
+	line := &VMLine{OS: plain.OS, Variant: "kubernetes", KubernetesVersion: "1.35.10"}
+	if inst, ok := installedFor(line, rows[0]); !ok || inst.Version != plain.BuildVersion {
+		t.Errorf("the plain image in its own line: %+v %v", inst, ok)
+	}
+	if inst, ok := installedFor(line, rows[1]); ok {
+		t.Errorf("the other OS's image is listed in the plain line: %+v", inst)
+	}
+}
+
 func TestMarkWithdrawn(t *testing.T) {
 	d := &Discovery{VM: []VMLine{{Line: "a", Latest: &VerifiedVM{Candidate: Candidate{Digest: dg('1')}}, UpdateAvailable: true}, {Line: "b", Latest: &VerifiedVM{Candidate: Candidate{Digest: dg('2')}}, UpdateAvailable: true}}}
 	MarkWithdrawn(d, map[string]BlockedDigest{dg('1'): {Digest: dg('1'), Reason: "bad"}})

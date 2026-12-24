@@ -187,7 +187,8 @@ func TestSetupStatus(t *testing.T) {
 		{"no store takes import content", func() setupSnapshot {
 			s := ready(setupPinned)
 			s.Provider.Config["capabilities"] = map[string]any{"detectedAt": "2026-11-01T00:00:00Z", "storages": map[string]any{
-				"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}}}}
+				"local-zfs": map[string]any{"storage": "local-zfs", "type": "zfspool", "content": []any{"images"}},
+				"esx-1":     map[string]any{"storage": "esx-1", "type": "esxi", "content": []any{"import"}}}} // an attached ESXi host is read-only
 			return s
 		}(), map[string]string{stepStorage: stateAttention, stepGoLive: stateTodo}, map[string]string{"storage/importStore": stateAttention}},
 		{"live: no node has an active import store", withLive(ready(), &setupLive{Images: 1, Nodes: 2}),

@@ -398,7 +398,8 @@ digest the catalog does not list for that package with 409 `catalog_image_missin
 **Inputs that the code cannot know are explicit and fail closed**: the provider, node, import
 storage and template disk storage are chosen by the admin from
 `GET /admin/template-updates/placement/{serviceId}`, which lists per node only the *active* storages
-with `import` content and with `images` content (the provider's configured `importStorage` first). A
+with `import` content and with `images` content (the provider's configured `importStorage` first). An ESXi
+host attached as a storage (type `esxi`) lists `import` content too, but is read-only and never offered. A
 placement not in that list is refused. The dialog shows the exact OCI digest, disk sha256, sizes and
 source commit; `confirmDigest` must repeat the digest.
 

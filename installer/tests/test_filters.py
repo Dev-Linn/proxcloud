@@ -23,6 +23,8 @@ assert c["profiles"]["std"]["storages"] == {"*": "local-zfs"}
 assert c["profiles"]["capacity"]["storages"] == {"*": "nas-capacity"}
 assert c["templates"] == ["nas-templates"] and c["backups"] == ["local", "nas-backup"]
 assert c["imports"] == ["local", "nas-templates"]
+# An attached ESXi host lists import content and is read-only: the template build must not pick it.
+assert f.classify_storages([{"storage": "esx-1", "type": "esxi", "content": "import"}, *STD])["imports"] == c["imports"]
 assert f.default_profile(c["profiles"]) == "std" and f.default_profile(c["profiles"], "capacity") == "capacity"
 
 c = f.classify_storages([{"storage": "ceph", "type": "rbd", "content": "images"}])

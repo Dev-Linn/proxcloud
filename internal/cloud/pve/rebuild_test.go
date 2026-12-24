@@ -250,6 +250,89 @@ func rebuildAfterTheVMIDChangedHands(t *testing.T, other string) {
 	}
 }
 
+// The project's lease does not hold off an edit in Proxmox. When the VM no longer boots from the disk the rebuild chose,
+// the rebuild must leave that disk alone: it is data now. The edit can land while the donor is cloned or while the
+// server stops, and the detach carries the digest of the config it was decided on, for one still later.
+func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
+	const before = `"sata0":"local-zfs:vm-101-disk-0,size=8G","scsi0":"local-zfs:vm-101-disk-1,size=8G","digest":"d1","smbios1":"uuid=x","tags":"proxcloud"`
+	const clonePath, stopPath, cfgPath = "POST /api2/json/nodes/pve1/qemu/9000/clone", "POST /api2/json/nodes/pve1/qemu/101/status/stop", "/api2/json/nodes/pve1/qemu/101/config"
+	for _, tt := range []struct {
+		name, at, after string
+		refuseDetach    bool
+		stops, starts   int
+	}{
+		{"the boot order, during the clone", clonePath, `"boot":"order=scsi0;sata0",` + before, false, 0, 0},
+		{"the disk, during the clone", clonePath, `"boot":"order=sata0;scsi0",` + strings.Replace(before, "disk-0", "disk-7", 1), false, 0, 0},
+		{"the boot order, during the stop", stopPath, `"boot":"order=scsi0;sata0",` + before, false, 1, 1},
+		{"after the last look: Proxmox refuses the detach by its digest", "", "", true, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes []url.Values
+			var stopped []string
+			var starts int
+			routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
+			cfg := `"boot":"order=sata0;scsi0",` + before
+			routes["GET "+cfgPath] = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"data":{`+cfg+`}}`) }
+			if edit := routes[tt.at]; edit != nil {
+				routes[tt.at] = func(w http.ResponseWriter, r *http.Request) {
+					cfg = tt.after
+					edit(w, r)
+				}
+			}
+			if tt.refuseDetach {
+				routes["POST "+cfgPath] = func(w http.ResponseWriter, r *http.Request) {
+					if _ = r.ParseForm(); r.PostForm.Get("delete") != "sata0" || r.PostForm.Get("digest") != "d1" {
+						t.Errorf("write %v, want the detach of sata0 with the digest d1", r.PostForm)
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"detected modified configuration - file changed by other user? Try again."}`)
+				}
+			}
+			start := routes["POST /api2/json/nodes/pve1/qemu/101/status/start"]
+			routes["POST /api2/json/nodes/pve1/qemu/101/status/start"] = func(w http.ResponseWriter, r *http.Request) {
+				starts++
+				start(w, r)
+			}
+			_, c := fakePVE(t, routes)
+			gone, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq)
+			if err == nil || gone != "" || len(writes) != 0 {
+				t.Fatalf("destroyed %q, err %v, writes %v: want an error and the server's config untouched", gone, err, writes)
+			}
+			var ce *ConflictError
+			if !tt.refuseDetach && !errors.As(err, &ce) {
+				t.Errorf("err %v, want ConflictError", err)
+			}
+			stops := 0
+			for _, id := range stopped {
+				if id == "101" {
+					stops++
+				}
+			}
+			if stops != tt.stops || starts != tt.starts {
+				t.Errorf("stopped %d and started %d times, want %d and %d", stops, starts, tt.stops, tt.starts)
+			}
+		})
+	}
+}
+
+// Proxmox takes a detached disk out of the boot order and does not put it back with the disk. Without the order a server
+// whose rebuild failed would not boot, and its boot disk would count as data.
+func TestRebuildPutsTheBootOrderBack(t *testing.T) {
+	var writes []url.Values
+	var stopped []string
+	routes := rebuildRoutes(t, "running", `{"name":"current"}`, true, &writes, &stopped)
+	routes["GET /api2/json/nodes/pve1/qemu/101/config"] = func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":{"boot":"order=scsi0;ide2","scsi0":"local-zfs:vm-101-disk-0,size=8G","ide2":"nas:iso/x.iso,media=cdrom"}}`)
+	}
+	_, c := fakePVE(t, routes)
+	if _, err := (&Service{C: c, PoolPrefix: "tp-"}).RebuildServer(context.Background(), rebuildReq); err == nil {
+		t.Fatal("want the move's error")
+	}
+	if n := len(writes); n != 3 || writes[1].Get("scsi0") != "local-zfs:vm-101-disk-0,size=8G" || writes[2].Get("boot") != "order=scsi0;ide2" {
+		t.Fatalf("writes %v, want the detach, the disk and then the order", writes)
+	}
+}
+
 // busyStore reports an acquire that found the project's lease taken.
 type busyStore struct {
 	*memHolderStore

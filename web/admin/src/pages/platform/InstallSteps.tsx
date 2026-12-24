@@ -541,7 +541,8 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
         </p>
       ) : null}
       <datalist id="pf-nodes">{nodes.map((n) => <option key={n} value={n} />)}</datalist>
-      <datalist id="pf-stores">{(cluster.data?.storages ?? []).map((s) => <option key={s.storage} value={s.storage} />)}</datalist>
+      {/* An ESXi host attached as a storage is read-only: no field here can use it. */}
+      <datalist id="pf-stores">{(cluster.data?.storages ?? []).filter((s) => s.type !== "esxi").map((s) => <option key={s.storage} value={s.storage} />)}</datalist>
       <datalist id="pf-bridges">{[...new Set((cluster.data?.bridges ?? []).filter((b) => !b.management).map((b) => b.iface))].map((b) => <option key={b} value={b} />)}</datalist>
 
       <fieldset className="grid gap-2" aria-describedby="pf-preset-hint">

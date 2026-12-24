@@ -251,6 +251,11 @@ func TemplateName(p VMPayload) string {
 	return fmt.Sprintf("pc-ghcr-%s-%s-%s", p.OS, v, p.BuildVersion)
 }
 
+// k8sNamePrefix starts the name of every imported Kubernetes node image of one OS (TemplateName). The OS is in no tag
+// of an import, so the name tells it, and only up to "-k8s-": "pc-ghcr-ubuntu-2604-" also starts the images of an OS
+// named ubuntu-2604-<variant>.
+func k8sNamePrefix(os string) string { return "pc-ghcr-" + os + "-k8s-" }
+
 // TemplateTags are the final tags of an import. Every import lands STAGED (docs/template-updates.md,
 // lifecycle): the import marker pc-tu-import, the source digest and pc-tu-staged — and NO catalog
 // tag (no pc-public, pc-img-, pc-v-), so neither the tenant catalog, images/build.py nor an

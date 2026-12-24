@@ -298,6 +298,20 @@ func cloudInitSlot(cfg VMConfig) string {
 	return ""
 }
 
+// freeSeedSlot is the slot a seed drive goes on when the VM has none (cloudInitSlot): ide2, in place of another CD too,
+// else the first empty slot cloudInitSlot looks at. scsi1 is left to volumes. A disk is never replaced: "" = no room.
+func freeSeedSlot(cfg VMConfig) string {
+	if strings.Contains(cfg.Str("ide2"), "media=cdrom") {
+		return "ide2"
+	}
+	for _, slot := range []string{"ide2", "ide0", "ide1", "ide3", "sata0", "scsi30"} {
+		if cfg.Str(slot) == "" {
+			return slot
+		}
+	}
+	return ""
+}
+
 // seedVolOf returns the volid of a VM's seed CD ("" = none).
 func seedVolOf(cfg VMConfig) string {
 	v := cfg.Str(cloudInitSlot(cfg))
@@ -365,6 +379,13 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return err
 	}
+	old, slot := seedVolOf(cfg), cloudInitSlot(cfg)
+	hadDrive := slot != ""
+	if !hadDrive {
+		if slot = freeSeedSlot(cfg); slot == "" {
+			return errNoSeedSlot
+		}
+	}
 	_, name, _, _, _ := ownedSeedVolume(artifact.Volume)
 	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil {
 		return err
@@ -379,10 +400,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err := s.SeedArtifacts.status(ctx, artifact, "uploaded", "", nil); err != nil {
 		return err
 	}
-	old, slot := seedVolOf(cfg), cloudInitSlot(cfg)
-	if slot == "" {
-		slot = "ide2"
-	} else if old == "" {
+	if hadDrive && old == "" {
 		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, slot)
 		if err == nil {
 			err = seedTaskID(up, node)
@@ -420,6 +438,8 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	}
 	return nil
 }
+
+var errNoSeedSlot = conflictf("The server has a disk on every slot its start-up data could go on. Move a disk from an ide or sata slot to a scsi slot in Proxmox first")
 
 // dropUnattachedSeed requests cleanup of a superseded CD. Its independent
 // artifact journal survives a failed active-seed save and the sync retries it.

@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/feature"
@@ -97,7 +98,8 @@ func cloudFeatures(es *externalservice.ExternalService) []string {
 			out = append(out, "serverBackupCreate")
 		}
 	}
-	if es.PVEImportStorage() != "" {
+	// An attached ESXi host is read-only (pve.StorageCapability.HasContent): each import to it would be refused.
+	if store := es.PVEImportStorage(); store != "" && es.PVECapabilities().Storages[store].Type != pve.TypeESXi {
 		out = append(out, "imageImport")
 	}
 	// RETYPE moves a disk to another storage profile, so it needs a second one.

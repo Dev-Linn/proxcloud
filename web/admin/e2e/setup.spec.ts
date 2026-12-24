@@ -290,6 +290,36 @@ test("Network never offers a bridge that is the management bridge on any node", 
   await expect(page.getByRole("option")).toHaveText(["None", "vmbr2"])
 })
 
+// Proxmox gives an attached ESXi host the content type "import", but only reads VMs from it.
+test("Storage does not offer an ESXi host as the import store", async ({ page }) => {
+  await page.goto("/setup?tab=storage")
+  await expect(page.getByRole("button", { name: "Detect storage" })).toBeVisible()
+  const nodes = { pve1: { active: true } }
+  const esxi = { "esx-1": { type: "esxi", content: ["import"], shared: false, nodes } }
+  const detected = (storages: object) => ({ "POST /admin/service/svc-proxmox-01/storage/detect": { detectedAt: "2026-12-01T00:00:00Z", proposedProfiles: {}, storages } })
+  const importStore = page.getByRole("combobox", { name: "Import store (import content)" })
+
+  await recordCalls(page, detected({ ...esxi, "local-zfs": { type: "zfspool", content: ["images"], shared: false, nodes } }))
+  await page.getByRole("button", { name: "Detect storage" }).click()
+  await expect(page.getByRole("table", { name: "Detected storage" })).toContainText("esx-1")
+  // Neither store can take import content: a command for one of them would be refused.
+  await expect(page.getByText("none of these stores holds files")).toBeVisible()
+  await expect(page.getByLabel("pvesm set command", { exact: true })).toHaveCount(0)
+  await importStore.click()
+  await expect(page.getByRole("option")).toHaveText(["Leave unchanged"])
+  await page.keyboard.press("Escape")
+
+  // A store that holds files is named, whatever stands before it in the list.
+  await recordCalls(page, detected({ ...esxi, "local-zfs": { type: "zfspool", content: ["images"], shared: false, nodes }, tank: { type: "dir", content: ["images"], shared: false, nodes } }))
+  await page.getByRole("button", { name: "Detect again" }).click()
+  await expect(page.getByLabel("pvesm set command", { exact: true })).toHaveText("pvesm set tank --content images,import")
+
+  await recordCalls(page, detected({ ...esxi, local: { type: "dir", content: ["iso", "import"], shared: false, nodes } }))
+  await page.getByRole("button", { name: "Detect again" }).click()
+  await importStore.click()
+  await expect(page.getByRole("option")).toHaveText(["Leave unchanged", "local"])
+})
+
 test("Storage saves the confirmed proposals with the default and the backup store", async ({ page }) => {
   await page.goto("/setup?tab=storage")
   await expect(page.getByRole("button", { name: "Detect storage" })).toBeVisible()

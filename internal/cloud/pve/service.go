@@ -389,16 +389,41 @@ type VMDisk struct {
 	Storage string // "local-zfs"
 	SizeGiB int
 	CDROM   bool
-	Boot    bool // slot is the boot disk (scsi0 by convention)
+	Boot    bool // slot is the boot disk (bootSlot)
 }
 
 // diskSlots are the config key prefixes that carry disks.
 var diskSlots = []string{"scsi", "virtio", "sata", "ide", "unused"}
 
+// bootSlot is the config key of the disk a VM boots from: the first disk its boot order names (CD drives and network
+// cards in it are passed over). A VM with no order has the one the old bootdisk key names, else the first of the usual
+// slots. "" = no boot disk. An order that names no disk is such an answer too, as for a VM that boots over the network:
+// Proxmox tries only what the order names, so each of its disks is data, and a guess here would have a rebuild or a
+// delete destroy one. Every VM the portal makes boots from scsi0; one made by hand may boot from sata0 and have a data
+// disk on scsi0, so the slot's name alone does not tell.
+func bootSlot(cfg VMConfig) string {
+	slots := []string{cfg.Str("bootdisk"), "scsi0", "virtio0", "sata0", "ide0"}
+	for _, p := range strings.Split(cfg.Str("boot"), ",") { // "order=scsi0;ide2;net0", or the old "cdn"
+		if order, _ := strings.CutPrefix(p, "order="); order != p && order != "" {
+			slots = strings.Split(order, ";")
+		} else if old, _ := strings.CutPrefix(p, "legacy="); old != "" && strings.Trim(old, "adn") == "" {
+			return "" // the old form without "c", the disk: a floppy, a CD or the network only
+		}
+	}
+	for _, slot := range slots {
+		p, ok := diskSlotPrefix(slot)
+		if v := cfg.Str(slot); ok && p != "unused" && v != "" && !strings.Contains(v, "media=cdrom") {
+			return slot
+		}
+	}
+	return ""
+}
+
 // ParseDisks extracts disk entries from a VM config. efidisk/tpmstate are skipped
 // (they are boot plumbing, cents-scale storage — not customer volumes).
 func ParseDisks(cfg VMConfig) []VMDisk {
 	var out []VMDisk
+	boot := bootSlot(cfg)
 	for key := range cfg {
 		pref, ok := diskSlotPrefix(key)
 		if !ok {
@@ -408,7 +433,7 @@ func ParseDisks(cfg VMConfig) []VMDisk {
 		if raw == "" {
 			continue
 		}
-		d := VMDisk{Slot: key, Boot: key == "scsi0" || key == "virtio0"}
+		d := VMDisk{Slot: key, Boot: key == boot}
 		for i, part := range strings.Split(raw, ",") {
 			if i == 0 {
 				d.VolID = part

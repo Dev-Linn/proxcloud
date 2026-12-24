@@ -67,6 +67,9 @@ func TestCloudFeatures(t *testing.T) {
 			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups", "serverBackups"}},
 		{"proxmox with an import store", map[string]any{"provider": "proxmox", "importStorage": "nas-templates"},
 			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups", "imageImport"}},
+		{"an attached ESXi host is no import store", map[string]any{"provider": "proxmox", "importStorage": "esx-1",
+			"capabilities": map[string]any{"storages": map[string]any{"esx-1": map[string]any{"type": "esxi", "content": []any{"import"}}}}},
+			[]string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups"}},
 		{"proxmox with two profiles", map[string]any{
 			"provider": "proxmox", "storageProfiles": map[string]any{"std": profile("local-zfs"), "nas": profile("nas")},
 		}, []string{"serverSnapshots", "userData", "serverPassword", "serverRebuild", "serverDiskSnapshots", "subnets", "spreadGroups", "volumeRetype"}},

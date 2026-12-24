@@ -43,6 +43,7 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 	}
 	version := cur.Kubernetes.Version
 	tag, _ := templateupdates.ParseTag(cur.Kubernetes.NodeImage.Tag)
+	name := templateupdates.TemplateName(templateupdates.VMPayload{OS: tag.OS, Variant: tag.Variant, KubernetesVersion: tag.KubernetesVersion, BuildVersion: tag.BuildVersion})
 	tags := templateupdates.TagImport + ";" + templateupdates.TagStaged
 	pveDown := false
 	fakePVE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +56,7 @@ func TestPlatformOfferKubernetesVersion(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		fmt.Fprintf(w, `{"data":[{"type":"qemu","node":"pve1","vmid":9212,"name":"pc-ghcr-%s-k8s","template":1,"pool":%q,"tags":%q}]}`, tag.OS, pve.TemplatePool, tags)
+		fmt.Fprintf(w, `{"data":[{"type":"qemu","node":"pve1","vmid":9212,"name":%q,"template":1,"pool":%q,"tags":%q}]}`, name, pve.TemplatePool, tags)
 	}))
 	t.Cleanup(fakePVE.Close)
 	enc := textcrypt.New("test-key")

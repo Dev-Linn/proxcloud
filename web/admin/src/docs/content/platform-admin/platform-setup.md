@@ -38,7 +38,7 @@ Servers on a network without DHCP always get an ISO. **Save server seeds** chang
 
 ## 4. Storage
 
-**Detect** lists the cluster's storages with a proposed storage profile for each. Confirm the profiles, pick the default, the store for image imports (it needs the `import` content type) and the store for server backups. New backup store choices must be shared, allow `backup` content, and be active on at least one node. The page explains how to add NAS stores to Proxmox and how to connect TrueNAS for tenant file shares.
+**Detect** lists the cluster's storages with a proposed storage profile for each. Confirm the profiles, pick the default, the store for image imports (it needs the `import` content type; only a store that holds files can take it, such as a directory, NFS, CIFS or CephFS, and an attached ESXi host is read-only and not offered) and the store for server backups. New backup store choices must be shared, allow `backup` content, and be active on at least one node. The page explains how to add NAS stores to Proxmox and how to connect TrueNAS for tenant file shares.
 
 ## 5. OS templates
 

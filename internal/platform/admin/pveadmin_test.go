@@ -721,6 +721,7 @@ func TestPVESetupChecks(t *testing.T) {
 		}
 	}
 	const noImport = `{"data":[{"storage":"local","type":"dir","content":"iso,images"}]}`
+	const onlyESXi = `{"data":[{"storage":"esx-1","type":"esxi","content":"import"},{"storage":"local","type":"dir","content":"iso,images"}]}`
 	tests := []struct {
 		name    string
 		over    map[string]string
@@ -767,6 +768,8 @@ func TestPVESetupChecks(t *testing.T) {
 		{"no import content", map[string]string{"/storage": noImport}, nil, "import-store", checkWarn, "pvesm set <storage> --content <its content>,import"},
 		{"import store without import content", map[string]string{"/storage": noImport}, provider(func(cfg map[string]any) { cfg["importStorage"] = "local" }), "import-store", checkWarn, "pvesm set local --content iso,images,import"},
 		{"import store unknown", nil, provider(func(cfg map[string]any) { cfg["importStorage"] = "nas" }), "import-store", checkWarn, "importStorage nas is not a storage of this cluster"},
+		{"an ESXi host is no import store", map[string]string{"/storage": onlyESXi}, nil, "import-store", checkWarn, "No storage takes import content"},
+		{"importStorage is an ESXi host", map[string]string{"/storage": onlyESXi}, provider(func(cfg map[string]any) { cfg["importStorage"] = "esx-1" }), "import-store", checkWarn, "importStorage esx-1 is an ESXi host"},
 		{"storages unreadable", map[string]string{"/storage": "!403"}, nil, "import-store", checkWarn, "Could not read the storages"},
 
 		{"frr installed", nil, provider(nil), "frr", checkOK, ""},

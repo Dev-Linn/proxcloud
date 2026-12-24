@@ -20,6 +20,7 @@ func TestPlacementOptionsAndAllowed(t *testing.T) {
 		"nas-import": {Content: []string{"import", "iso"}, Nodes: map[string]pve.StorageNodeState{"pve1": up, "pve2": up}},
 		"local-zfs":  {Content: []string{"images", "rootdir"}, Nodes: map[string]pve.StorageNodeState{"pve2": up, "pve1": up, "pve3": {}}},
 		"ceph":       {Content: []string{"images"}, Nodes: map[string]pve.StorageNodeState{"pve1": up}},
+		"esx-1":      {Type: pve.TypeESXi, Content: []string{"import"}, Nodes: map[string]pve.StorageNodeState{"pve1": up, "pve4": up}}, // read-only
 		"iso-only":   {Content: []string{"iso"}, Nodes: map[string]pve.StorageNodeState{"pve4": up}},
 	}
 	got := PlacementOptions(caps, "nas-import")

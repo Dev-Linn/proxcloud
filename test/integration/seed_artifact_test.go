@@ -332,7 +332,9 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 func TestSeedAttachCrossNodeUploadWorker(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
-	cfg := pve.VMConfig{"name": "fixture", "digest": "d"}
+	// ide2 has a disk, which the CD must not replace: it goes on ide0.
+	const disk = "local-zfs:vm-7-disk-0,size=10G"
+	cfg := pve.VMConfig{"name": "fixture", "digest": "d", "boot": "order=ide2", "ide2": disk}
 	var events []string
 	polls := 0
 	reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
@@ -346,7 +348,9 @@ func TestSeedAttachCrossNodeUploadWorker(t *testing.T) {
 			t.Error("attach before upload task completed")
 		}
 		_ = r.ParseForm()
-		cfg["ide2"] = r.Form.Get("ide2")
+		for k, v := range r.Form {
+			cfg[k] = v[0]
+		}
 		events = append(events, "attach-pve2")
 		reply(w, "UPID:pve2:0:0:0:qmconfig:7:t:")
 	})
@@ -395,6 +399,9 @@ func TestSeedAttachCrossNodeUploadWorker(t *testing.T) {
 	}
 	if strings.Join(events, ",") != "upload-target-pve2,poll-pve1-running,poll-pve1-OK,attach-pve2,config-pve2-OK" {
 		t.Fatalf("unexpected ordering: %v", events)
+	}
+	if cfg.Str("ide2") != disk || cfg.Str("ide0") != volume+",media=cdrom" {
+		t.Fatalf("config %v: want the disk still on ide2 and the CD on ide0", cfg)
 	}
 	rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
 	if err != nil || len(rows) != 1 || rows[0].Volume != volume || rows[0].State != "attached" || rows[0].MutationPending {

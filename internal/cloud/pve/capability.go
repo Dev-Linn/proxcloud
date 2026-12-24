@@ -25,6 +25,9 @@ const (
 	ClassCapacity    = "capacity"
 )
 
+// TypeESXi is the storage type of an ESXi host or vCenter attached to the cluster (`pvesm add esxi`), read-only.
+const TypeESXi = "esxi"
+
 // ValidClass reports whether c is one of the three storage classes.
 func ValidClass(c string) bool {
 	return c == ClassPerformance || c == ClassStandard || c == ClassCapacity
@@ -53,8 +56,12 @@ type StorageNodeState struct {
 	Avail  int64 `json:"avail"`
 }
 
-// HasContent reports whether the storage accepts a content type ("images", "iso", …).
+// HasContent reports whether the storage accepts a content type ("images", "iso", …). An ESXi host attached as a
+// storage lists import content, but Proxmox only reads VMs from it: it takes no file, so it is no import store.
 func (s StorageCapability) HasContent(ct string) bool {
+	if ct == "import" && s.Type == TypeESXi {
+		return false
+	}
 	for _, c := range s.Content {
 		if c == ct {
 			return true

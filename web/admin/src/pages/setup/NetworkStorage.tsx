@@ -340,13 +340,17 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
   const proposed = detect.data?.proposedProfiles ?? {}
   const storages: Record<string, StorageCap> = detect.data?.storages ?? cfg.capabilities?.storages ?? {}
   const ids = Object.keys(storages).sort()
-  const withContent = (c: string) => ids.filter((id) => storages[id].content?.includes(c))
+  // An ESXi host attached as a storage lists import content, but it is read-only: templates and images cannot go there.
+  const writable = ids.filter((id) => storages[id].type !== "esxi")
+  const withContent = (c: string) => writable.filter((id) => storages[id].content?.includes(c))
   const backupStores = withContent("backup").filter((id) => storages[id].shared && Object.values(storages[id].nodes ?? {}).some((node) => node.active))
   if (cfg.backupStorage && !backupStores.includes(cfg.backupStorage)) backupStores.unshift(cfg.backupStorage)
   const selectedBackupStore = backupStores.includes(backupStorage) ? backupStorage : ""
   const profileSlugs = [...new Set([...Object.keys(storedProfiles), ...chosen])].sort()
-  // No store takes import content: the command for one, run as root (the portal token may not change storage).
-  const importCandidate = withContent("iso")[0] ?? ids[0]
+  // No store takes import content: the command for one, run as root (the portal token may not change storage). Proxmox
+  // takes the content type only for a store that holds files, so not for ZFS, LVM or Ceph RBD.
+  const fileStores = ids.filter((id) => ["dir", "nfs", "cifs", "cephfs", "btrfs"].includes(storages[id].type ?? ""))
+  const importCandidate = withContent("iso").find((id) => fileStores.includes(id)) ?? fileStores[0]
 
   const save = useMutation({
     mutationFn: async () => {
@@ -468,7 +472,13 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
         {storeSelect("st-backup", "Backup store (shared, active, backup content)", selectedBackupStore, setBackupStorage, backupStores)}
       </div>
 
-      {ids.length && !withContent("import").length ? (
+      {!ids.length || withContent("import").length ? null : !importCandidate ? (
+        <p className="text-sm">
+          No storage takes <code>import</code> content, so templates and images cannot be imported, and none of these
+          stores holds files. Add a directory, NFS, CIFS or CephFS store with <code>import</code> content to Proxmox, then
+          detect again.
+        </p>
+      ) : (
         <div className="grid gap-2 text-sm">
           <p>
             No storage takes <code>import</code> content, so templates and images cannot be imported. Add it as root on a
@@ -476,7 +486,7 @@ function StorageForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
           </p>
           <CopyBlock text={`pvesm set ${importCandidate} --content ${[...(storages[importCandidate]?.content ?? []), "import"].join(",")}`} label="pvesm set command" />
         </div>
-      ) : null}
+      )}
 
       <div className="flex justify-end">
         <Button onClick={() => save.mutate()} disabled={!defaultProfile || save.isPending}>{save.isPending ? "Saving…" : "Save storage"}</Button>

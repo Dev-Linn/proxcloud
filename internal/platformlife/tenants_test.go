@@ -26,7 +26,8 @@ func nodeImage(t *testing.T, node string, vmid int, published bool) pve.ClusterR
 		tags = strings.Join([]string{pve.TagManaged, templateupdates.TagK8sPublished, templateupdates.TagK8sImport,
 			templateupdates.TagK8sVersion + strings.ReplaceAll(cur.Kubernetes.Version, ".", "-"), pve.TagTemplateVersion + tag.BuildVersion[:12]}, ";")
 	}
-	return pve.ClusterResource{Type: "qemu", VMID: vmid, Node: node, Template: 1, Pool: pve.TemplatePool, Name: "pc-ghcr-" + tag.OS + "-k8s", Tags: tags}
+	return pve.ClusterResource{Type: "qemu", VMID: vmid, Node: node, Template: 1, Pool: pve.TemplatePool, Tags: tags,
+		Name: templateupdates.TemplateName(templateupdates.VMPayload{OS: tag.OS, Variant: tag.Variant, KubernetesVersion: tag.KubernetesVersion, BuildVersion: tag.BuildVersion})}
 }
 
 // The version is offered only when every node of the platform cluster publishes a node image of it; the nodes that do

@@ -410,6 +410,22 @@ func TestRestoreConflictVolumeIdentity(t *testing.T) {
 	}
 }
 
+// A boot disk is let through only when the archive brings a boot disk back on its slot: a slot that is only named in the
+// archive's config (backup=0), or that held a data disk then, is no copy of it.
+func TestRestoreConflictBootDisk(t *testing.T) {
+	cur := parseVMConf("boot: order=sata0\nsata0: z:vm-101-disk-9,size=8G\n")
+	for _, tt := range []struct{ name, archive, want string }{
+		{"rebuilt since", "boot: order=sata0\nsata0: z:vm-101-disk-0,size=8G\n", ""},
+		{"left out of the backup", "boot: order=sata0\nsata0: z:vm-101-disk-9,backup=0,size=8G\nscsi1: z:vm-101-disk-1,size=4G\n", "sata0"},
+		{"the slot held a data disk", "boot: order=scsi0\nscsi0: z:vm-101-disk-0,size=8G\nsata0: z:vm-101-disk-1,size=4G\n", "sata0"},
+	} {
+		got := restoreConflict(cur, parseVMConf(tt.archive), 1000, nil)
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestRestoreGuard(t *testing.T) {
 	ctx := context.Background()
 	// A quota refusal arrives as is, with nothing stopped.

@@ -319,21 +319,21 @@ func (s *Service) DetachVolume(ctx context.Context, projectID string, vmid int, 
 		}
 		defer release()
 	}
-	vm, slot, err := s.volumeSlot(ctx, projectID, vmid, volID)
+	vm, disk, err := s.volumeDisk(ctx, projectID, vmid, volID)
 	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(slot, "unused") {
+	if strings.HasPrefix(disk.Slot, "unused") {
 		return nil // already detached
 	}
-	if slot == "scsi0" || slot == "virtio0" {
+	if disk.Boot {
 		return conflictf("The boot disk cannot be detached")
 	}
 	if vm.Status == "paused" {
 		// A hot-unplug waits on the guest, which cannot answer: the task fails and leaves the change pending.
 		return conflictf("Server %s is suspended. Stop it first to detach this volume", vm.Name)
 	}
-	return s.holderConfig(ctx, projectID, vm, nil, slot)
+	return s.holderConfig(ctx, projectID, vm, nil, disk.Slot)
 }
 
 // AttachVolume re-links an unused disk into the next free scsi slot of the SAME

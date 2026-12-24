@@ -492,6 +492,13 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   `DELETE` destroys a detached disk and is 409 for an attached one. A server
   snapshot (image) is 409 while an attached disk sits on capacity storage. Typed
   refusals are `pve.ConflictError`, mapped to 409 by `pveVolumeErr`.
+- **Boot disk.** The first disk in the VM's boot order (`boot: order=…`; CD drives and network cards are passed over).
+  A VM with no order: the disk of the old `bootdisk` key, else the first of `scsi0`, `virtio0`, `sata0` and `ide0`
+  (`pve.bootSlot`). Servers made from ProxCloud's images boot from `scsi0`; a VM made by hand may not. Detach refuses
+  this disk, resize grows it, rebuild replaces it, a server delete destroys it and keeps the others, and its volume row
+  says `bootable`. An order that names none of the VM's disks (a VM that boots over the network) means that it has no
+  boot disk: every disk counts as data, can be detached and is kept by a delete that keeps volumes, and a rebuild and a
+  resize to a flavor with a disk answer 409. To give such a VM a boot disk, put the disk into its boot order in Proxmox.
 - **DBaaS.** A database create whose storage class is named after a profile closed
   to databases on any Proxmox provider is 409.
 - **Billing.** The volume sync stamps each disk's own `profile` and `storage_class`
@@ -571,6 +578,8 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
 - **Later changes.** Attaching or detaching a public NIC re-delivers the seed with the same instance id
   and the seed asks cloud-init to re-read the network at each boot (`updates.network.when: [boot]`), so
   user-data does not run again. Rebuild delivers it with a new instance id: the new disk runs it once.
+- **Slot of the CD.** The one that has the cloud-init drive or an earlier seed CD, else `ide2`, else the first empty one
+  of `ide0`, `ide1`, `ide3`, `sata0` and `scsi30`. A disk is never replaced: with a disk on each of them the answer is 409.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
 
@@ -621,7 +630,10 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
   change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
   server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
-  before any change to that VM and destroys only the donor.
+  before any change to that VM and destroys only the donor. The same when the server no longer boots from the disk the
+  rebuild began with, since the lease does not hold off an edit in Proxmox. It looks once more after the stop, and the
+  detach carries the config's `digest`, so Proxmox refuses it after a still later edit; the server is started again.
+  When the new disk cannot be moved in, the old one goes back into its slot and into the boot order.
   The new boot disk is a new volume with a row of its own, and the row of the destroyed one is archived in
   the same request, also when the rebuild fails after the swap. The same reconcile of the project's VOLUME
   rows ends a snapshot rollback and a restore, so the rows equal the disks without waiting for the
@@ -679,7 +691,8 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
   (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
   names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
-  can carry that one's name. The boot disk always counts, so a restore can roll back a rebuild. A disk with no row before
+  can carry that one's name. The boot disk always counts when the archive holds a boot disk for the same slot, so a
+  restore can roll back a rebuild; one with `backup=0` is not in the archive. A disk with no row before
   a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A retype keeps the
   row but dates its name from the move (`externalIdSince`), since the move can land on the name of a disk that left: a backup
   older than that does not hold it. A disk that left and came back, or was retyped and back, is refused too, though the

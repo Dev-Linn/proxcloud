@@ -467,13 +467,13 @@ func installedFor(row *VMLine, t pve.ClusterResource) (InstalledVM, bool) {
 	inst := InstalledVM{Node: t.Node, VMID: t.VMID, SourceDigest: val("pc-src-"), Published: has(pve.TagTemplatePub) || has(TagK8sPublished), Withdrawn: has(pve.TagTemplateWithdrawn)}
 	if row.Variant == "kubernetes" {
 		// Pipeline-built (images/k8s-node-template.sh): pc-k8s;pc-k8s-<ver dashes>;pc-k8s-os-<os>.
-		// Imported by this feature: pc-tu-k8s;pc-k8sver-<ver dashes> (+ name pc-ghcr-<os>-…).
+		// Imported by this feature: pc-tu-k8s;pc-k8sver-<ver dashes> (+ name pc-ghcr-<os>-k8s-…).
 		ver := strings.ReplaceAll(row.KubernetesVersion, ".", "-")
 		if has("pc-k8s") && has("pc-k8s-"+ver) && has("pc-k8s-os-"+row.OS) {
 			return inst, true
 		}
-		if has("pc-tu-k8s") && val("pc-k8sver-") == ver && strings.HasPrefix(t.Name, "pc-ghcr-"+row.OS+"-") {
-			inst.Version = strings.TrimPrefix(t.Name, "pc-ghcr-"+row.OS+"-k8s-"+ver+"-")
+		if has("pc-tu-k8s") && val("pc-k8sver-") == ver && strings.HasPrefix(t.Name, k8sNamePrefix(row.OS)) {
+			inst.Version = strings.TrimPrefix(t.Name, k8sNamePrefix(row.OS)+ver+"-")
 			return inst, true
 		}
 		return InstalledVM{}, false

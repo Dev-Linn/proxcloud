@@ -362,10 +362,11 @@ func frrCheck(ctx context.Context, cc *pve.Client) PVECheck {
 }
 
 // importContentProblems: template import and customer image import write to a storage with import content, which no
-// stock storage has. importStorage is the provider's configured one ("" = none yet).
+// stock storage has. An ESXi host attached as a storage lists that content too, but it is read-only. importStorage is
+// the provider's configured one ("" = none yet).
 func importContentProblems(defs []pve.StorageDef, importStorage string) []string {
 	takes := func(d pve.StorageDef) bool {
-		return d.Disable != 1 && slices.Contains(strings.Split(d.Content, ","), "import")
+		return d.Disable != 1 && d.Type != pve.TypeESXi && slices.Contains(strings.Split(d.Content, ","), "import")
 	}
 	if importStorage == "" {
 		if slices.ContainsFunc(defs, takes) {
@@ -377,6 +378,8 @@ func importContentProblems(defs []pve.StorageDef, importStorage string) []string
 	switch {
 	case i < 0:
 		return []string{"importStorage " + importStorage + " is not a storage of this cluster."}
+	case defs[i].Type == pve.TypeESXi:
+		return []string{"importStorage " + importStorage + " is an ESXi host: Proxmox reads VMs from it and cannot store a file there. Choose a file storage that takes import content (Platform setup, Storage)."}
 	case !takes(defs[i]):
 		return []string{"importStorage " + importStorage + " does not take import content: `pvesm set " + importStorage + " --content " + defs[i].Content + ",import`."}
 	}
