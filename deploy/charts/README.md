@@ -296,6 +296,21 @@ Published charts:
     same values no machine and no add-on changes. The portal's platform update can also move the load balancer
     controller's image (above). The platform's own cluster (kubeadm) renders the same bytes.
 
+  0.2.2 gives each container of a hosted control plane a CPU request, by the default of `kamajiControlPlane.resources`: 30m for the
+  API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
+  requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
+  autoscale, are laid over it and are larger.
+  - **The numbers are small on purpose:** 50m in all, so that on usual machines memory runs out before a pod stays Pending
+    ([the calculation](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). All four containers have one: in a pod where some
+    request CPU, one that does not gets almost nothing when they compete.
+  - **The etcd beside them must request CPU too**, or it is served last. A platform run gives it 50m from the first BOM that pins this
+    chart (`etcdValues` in `internal/platformlife`), and the installer gives it to a new etcd. The installer leaves an etcd that is
+    there as it is, with one member or three: [give that one a request by hand](../../docs/install.md#a-cpu-request-for-an-etcd-that-runs)
+    before a cluster takes 0.2.2. To keep the clusters below 0.2.2 is not enough there: the next `make install` moves the installer's
+    own sandbox cluster to the chart of the checkout.
+  - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. No machine and no add-on
+    changes. The platform's own cluster (kubeadm) renders the same bytes.
+
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
   "false"`: an autoscaled node group keeps their machine while it is reachable. Valkey is left out, its CRD has no field
@@ -346,7 +361,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.1`, platform
+the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.2`, platform
 `0.1.5`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.5` names the machines that answer for the load balancer addresses

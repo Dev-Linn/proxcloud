@@ -1856,7 +1856,7 @@ are several, `errors.details.problems`.
   `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `block-volumes` (always there, `ok` or `warn`: whether tenant
@@ -1915,6 +1915,9 @@ are several, `errors.details.problems`.
   (`status.clusters[].controlPlaneReplicas`, absent means one) and their node has no room for them. The message
   names the node, the memory the settings place there, what can be reserved, and both counts.
   `control-plane-memory` is a `warn` and is present only while the settings give a control plane machine less than 6144 MiB.
+  `kamaji-cpu` never fails: `warn` when a running machine of the group `kamaji` used more than half of its cores in the last hour, by
+  the record Proxmox keeps of the VM (`rrddata`, with `capmox@pve!capi`), and when that cannot be read; `ok` with the numbers otherwise.
+  It is absent until such a machine has 30 minutes of that hour on record.
   `bridge` fails when a node the settings use has no bridge or vnet of that name, or (mode `routed`) when a vnet of
   that name exists and is not the installation's; on an installed platform the same finding is `warn`.
   `tenant-path` never fails either and is absent in the same case. It reads the layout (the default zone's kind,
@@ -1995,7 +1998,8 @@ are several, `errors.details.problems`.
   (`installed`, `target`, `newer`, `changes`, `blocking`, `upgrade`). `upgrade.effects` holds
   `{service, interrupts, what}` for each service customers use: `what` is what they notice of the upgrade, `interrupts`
   says to tell them first. It is absent when the upgrade replaces machines: the rows `roll/...` say it then. With the row `announcers` in
-  `upgrade.changes` it has a line for the addresses of clusters and databases. `target` is
+  `upgrade.changes` it has a line for the addresses of clusters and databases. While the row `kamaji-cpu` of the Check warns of busy machines, the line
+  `Kubernetes clusters` of an upgrade that restarts something on the platform cluster says so, with `interrupts` true; that blocks nothing. `target` is
   the BOM an apply without `targetBom` runs with: this release's for a new
   installation (`changes` then lists every component), the installed one for an
   installed platform, and the target of an upgrade that has started. On an
@@ -2013,7 +2017,9 @@ are several, `errors.details.problems`.
   image, sandbox DNS or nodes of a node group without an apply that has done it. `changes`, or `upgrade.changes`
   when only the upgrade does it, holds `{cluster: "pc-platform", name: "etcd.members", from: "1", to: "3", class: "chart",
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
-  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
+  `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
+  members for a CPU request alone. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds

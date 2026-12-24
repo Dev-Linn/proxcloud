@@ -837,6 +837,8 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {
 			return platformlife.ReadEtcd(r.Context(), in, b, h.rollSite(r.Context(), in, portal))
 		})
+		// Whether the machines of the customers' control planes have CPU to spare, by what they used in the last hour.
+		plan.NeedKamajiCPU(r.Context(), in, h.rollSite(r.Context(), in, portal).CAPI)
 	}
 	httpx.OK(w, plan)
 }

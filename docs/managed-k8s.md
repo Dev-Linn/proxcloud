@@ -113,7 +113,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Flavors allowlist | `config.cluster.flavors` | Flavor ids offered for node groups. Empty = no restriction. |
 | Node startup timeout | `config.cluster.nodeStartupTimeoutSeconds` | API only (the form keeps the key). Seconds a worker may run without a Node before Cluster API replaces it; absent = 1800, `0` = never. `0` or a whole number from 900 to 86400: the save answers 400 to anything else ([Values the save refuses](#values-the-save-refuses)). Read by cluster chart 0.1.14 and later. See [A worker that does not join](#a-worker-that-does-not-join). |
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
-| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
+| Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica, and from cluster chart 0.2.2 5m for the konnectivity server), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
 
 ### Values the save refuses
@@ -653,6 +653,35 @@ recommends the change while the cluster has one replica.
 
 In the console the button is **Turn on high availability** on the cluster's page. The MCP tool is
 `enable_kubernetes_ha`. The action ran on a test site, from one replica to three.
+
+### CPU of a hosted control plane
+
+From cluster chart 0.2.2 every container of a hosted control plane requests some CPU: the API server 30m, the controller manager
+10m, the scheduler and the konnectivity server 5m each, 50m for one replica. Before, only control planes on machines that
+[autoscale](managed-services.md#node-autoscaling) requested any (135m, and still more than the chart's default).
+
+- **Why.** Without a request a pod gets what the others leave when a machine is busy. On test sites with two cores of 2.0 GHz for each
+  `kamaji` machine, a cluster with one API server was away for up to 79 seconds while the platform's network agent was replaced beside it.
+  How much of that the request takes away is not measured. It gives no more CPU than the machine has:
+  [look at its use before an upgrade](managed-services.md#how-to-upgrade).
+- **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
+  0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
+  Kamaji and three members of etcd:
+
+  | Machine | CPU left for control planes | Control planes by CPU | By memory | Clusters with one replica |
+  |---|---|---|---|---|
+  | 2 cores, 4 GiB (Homelab) | 1750m | 35 | 3 | 2 |
+  | 4 cores, 8 GiB (Standard) | 3750m | 75 | 9 | 8 |
+  | 2 cores, 16 GiB | 1750m | 35 | 21 | 20 |
+  | 2 cores, 32 GiB | 1750m | 35 | 44 | 34 |
+
+  By memory is as the portal counts it: nine tenths of the machine, 640 MiB for each control plane, and etcd as two of them. For the
+  clusters count each replica, and those of the largest cluster twice: an update starts the new pods beside the old ones. Where they do
+  not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
+- **An existing cluster gets it with its platform update** (*Apply platform update*, or the operator's **Bump**) and not before: the
+  update replaces the pods of its control plane once ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the
+  platform alone changes no control plane for it. It gives the etcd that the clusters share
+  [a request of its own](managed-services.md#three-members-of-etcd) first.
 
 ### Autoscaling a node group
 

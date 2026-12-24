@@ -67,10 +67,12 @@ type RenderInput struct {
 }
 
 // RenderEtcd is the member count of the tenants' etcd, whether new members join a cluster that exists, and whether the
-// DataStore is in the render: Kamaji then gives every tenant API server the addresses of Members members.
+// DataStore is in the render: Kamaji then gives every tenant API server the addresses of Members members. CPU is the
+// render's own: the BOM's tenant clusters run control planes that request CPU, so the members request it too.
 type RenderEtcd struct {
 	Members             int
 	Existing, Endpoints bool
+	CPU                 bool
 }
 
 // RenderNetwork is the platform network the seed and the workload VMs share. VLAN tags every NIC on Bridge (0 = none).
@@ -748,6 +750,7 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		}
 		v["replicas"], v["datastore"], v["jobs"] = 1, datastore, placementValues(group)
 		if versionAtLeast(c.Chart.Version, etcdChart) { // an apply of an older BOM renders as it did
+			in.Etcd.CPU = kamaji.ChartHasControlPlaneCPU(b.TenantCharts.Kubernetes.Version)
 			members, err := etcdValues(in.Etcd)
 			if err != nil {
 				return part{}, err

@@ -1356,7 +1356,7 @@ changed, in these cases:
 |---|---|
 | A node runs more machines of the group than its share of the new maximum. Cluster API would cut them at once, whatever runs there. Other `nodes`, or the same in another order, give each node another share too, at the same maximum | Lower the minimum first, wait until the autoscaler has removed what is not needed, then lower the maximum. With other nodes a larger maximum does it as well |
 | `kamaji`: a customer cluster is on a chart older than 0.2.0, whose control plane cannot state the memory it needs | Apply the platform update on that cluster first |
-| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 135 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or add machines to a group of a fixed size. Larger machines also help, but the apply replaces those that run: with one machine every customer API is away meanwhile |
+| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 140 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or add machines to a group of a fixed size. Larger machines also help, but the apply replaces those that run: with one machine every customer API is away meanwhile |
 | A node has no room for its share of a new maximum (`capacity`, above) | A lower maximum, smaller machines, or free memory on the node |
 | The seed or the platform cluster did not answer, so what runs is not known. Only where a group is turned on or gets other bounds or nodes: every other apply, also one that repairs the platform cluster while the `kamaji` group still waits for its control planes, and a Retry in the middle of a replacement of the machines, asks for nothing here | Read the plan again |
 
@@ -2286,6 +2286,7 @@ line (`PC-ENROLL:…`) into the page and press **Store the secrets**
 | `flags` | Template updates are off, or no GitHub integration is saved | `--managed-services`; save a GitHub token |
 | `spec` | The saved settings break a rule, for example an import store that is the boot store. Or they name a VLAN tag and the platform's BOM names a cluster chart older than 0.1.14, which cannot tag a NIC | Correct step 1 and save. For the tag: a bridge or vnet that carries the VLAN untagged, until a release whose BOM names chart 0.1.14 |
 | `control-plane-memory` | Never. Present, as a **warning**, while the settings give a control plane machine less than 6 GiB: it installs, and [no upgrade starts](#memory-of-the-control-plane) | Before the install: 6 GiB or more in step 1. On an installed platform an apply replaces the machine for it |
+| `kamaji-cpu` | Never. A **warning** when a machine of the group `kamaji` used more than half of its cores in the last hour, by Proxmox's own record: an upgrade can then take the API of customers' clusters on it away ([why](#how-to-upgrade)). The message names each machine with its use and its cores. Also a warning when that cannot be read; absent until a machine of the group has run for half an hour | Before an upgrade: more machines or more cores for the group, with an apply |
 | `bridge` | Mode `bridge`: a node the settings place a machine on has no bridge or vnet of that name, or did not report its networks. Mode `routed`: Proxmox already has a vnet of that name that the installation did not make, or a node has an interface of that name, or a node's interfaces could not be read. On an installed platform (the network is fixed and the machines run on it) the same finding is a **warning**, so that no apply stops on a read that went wrong | Correct the bridge or the nodes in step 1; apply a vnet you made (Datacenter, SDN, Apply). Mode `routed`: name another vnet |
 | `network` | The platform network overlaps a tenant, sandbox or public network, a seed API source is a tenant network, the load balancer range is inside a blocked or management network, or a node did not report its networks | Correct the network in step 1 |
 | `isolation` | The seed, the API address or part of the node range is in no blocked or management network, or the cluster firewall's isolation rules are not the ones a sync writes | Press **Save settings** in step 1: the save adds the CIDRs the message names to the provider's blocked networks. By hand: add them to **Networks tenants must not reach** on the provider's page (`blockedCidrs`). The message lists the smallest ranges that are missing; one network that covers them does the same (`10.90.0.0/26` for a seed on `.5`, an API address on `.10` and nodes on `.20` to `.60`), as long as the load balancer range stays outside it. Then **Run a provider sync, then check again**: with the installation saved (step 1), the sync writes the provider's rules whether or not it has a project. Check that the datacenter firewall is on. Five messages name a cause no sync of a provider without a project repairs: `cidrPool … overlaps the management network …` (choose another `cidrPool`), `rules … are for another pool`, `rules … drop … to …, which this provider's cidrPool, blockedCidrs and sandboxCidrs do not`, `rules … have an ACCEPT …` or `have no ACCEPT …` and `rules … are not this provider's set …, and a project's rules for cidrPool … are in place` (another portal or provider shares the rules: give this provider its own `poolPrefix`; the provider's own older rules: delete them under Datacenter > Firewall and sync). ([More](#the-isolation-check-and-the-provider-sync)) |
@@ -3916,14 +3917,17 @@ With several replicas on several machines it was not measured.
    - the `kamaji` machines, when customers are to get high availability and the group has fewer than three
      ([why before](#how-to-become-highly-available)), or when the plan says that three members of etcd do not fit. Each new
      machine can [disturb every address](#which-machines-answer-for-the-addresses) for some seconds;
-   - the `kamaji` machines, when they are short of processor. **The plan does not check this.** Look in Proxmox at the CPU usage of the VMs
-     `pc-platform-kamaji-…`. When etcd [grows to three members](#three-members-of-etcd), the upgrade replaces the API servers of one
+   - the `kamaji` machines, when they are short of processor. The Check says so in its row `kamaji-cpu`, and the plan in the line
+     **Kubernetes clusters** of **What customers notice**, when one of them used more than half of its cores in the last hour. Neither
+     blocks the upgrade, and neither knows the other hours: look in Proxmox at the CPU usage of the VMs `pc-platform-kamaji-…` over a day.
+     When etcd [grows to three members](#three-members-of-etcd), the upgrade replaces the API servers of one
      customer cluster after the other, and each has its old and its new ones side by side for some minutes. A site that keeps one
      member has no such replacement. When a machine uses more than about half of its cores in normal work, give the group more
      machines or more cores. More machines are better: more cores [replace the ones that run](#three-members-of-etcd). On slow
      processors (2.0 GHz) 2 cores carried five API servers under load only at the limit, and then not the new ones beside them: API
      servers restarted in a loop, and a cluster with one replica was away for 5 to 8 minutes. Cluster chart 0.2.1 gives API servers
-     more time; an existing customer cluster has it only after its own platform update.
+     more time, and 0.2.2 [a share of a busy processor](managed-k8s.md#cpu-of-a-hosted-control-plane); an existing customer cluster has
+     them only after its own platform update.
 
    Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
    [what they notice](#memory-of-the-control-plane). Leave the machines as they are in the upgrade itself: with a change of
@@ -4845,7 +4849,9 @@ moves, when one of these is missing:
 - **32 GiB on the boot store** of each Proxmox node of the group `kamaji`: two volumes of 8 GiB, and 16 GiB for snapshots,
   because a second one is written beside the first. A volume that is there from an earlier try counts. A new installation
   needs 16 GiB for the two more members; its Check does not count them.
-- **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. One
+- **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. With
+  a BOM that names cluster chart 0.2.2 or later each member also requests 50 thousandths of a core, as much as a customer's control
+  plane does from that chart on: without it a busy machine would serve etcd last. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
   three. Machines that are saved and not applied count on a Proxmox node where the group already runs: stage 7 of the upgrade
   adds them and waits for them before etcd grows. A node that is new to the group is refused until an apply has built the group there,
@@ -4884,7 +4890,10 @@ it, and can lose their leader for a moment.
 7. The first two members are replaced, one at a time, only when all three answer and none of their pods is being deleted. The
    first one also waits until no API server knows it alone: the message names the cluster it waits for.
 
-A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first.
+A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first. The upgrade from
+0.17.0 to a release whose BOM names cluster chart 0.2.2 is one, for the CPU request above: the plan has the row `etcd.cpu`. Three
+members are replaced one at a time, and the customer APIs keep serving. A single member restarts, and every customer API is away for that;
+while a tenant cluster there has several control planes the upgrade is refused, until `etcdMembers` is 3 and there is room for it.
 
 **The switch of a tenant cluster's API servers.** Kamaji starts the new API servers, and the old ones stop as soon as the
 new ones are Ready, while the load balancers still send to them. The run moves the Service to the new ones first.
@@ -5026,7 +5035,8 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/j
   stored.
 
 **A services cluster the installer built** is not grown: `make install` leaves an etcd with one member as it is and gives
-a new cluster three ([install.md](install.md#stages)).
+a new cluster three ([install.md](install.md#stages)). It does not replace the members of a store that runs, so one built before the CPU
+request keeps going without it ([by hand](install.md#a-cpu-request-for-an-etcd-that-runs)).
 
 **What it does not cover.** All members can be on one `kamaji` machine, or on one Proxmox node: the loss of a machine with two
 of them stops the tenant APIs until it is back. At the end of the step each run records on how many machines and Proxmox nodes they are

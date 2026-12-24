@@ -27,7 +27,7 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	clusters := Effect{Service: "Kubernetes clusters", What: "No interruption expected: no API server is replaced. Nodes and workloads are not touched."}
 	oneMember := false // etcd restarts and nothing takes over
 	switch etcd := moves("kamaji-etcd") || moves("etcd.members"); {
-	case etcd && in.Spec.etcdMembers() == 1:
+	case (etcd || moves(etcdCPU)) && in.Spec.etcdMembers() == 1:
 		oneMember = true
 		clusters.Interrupts = true
 		clusters.What = "The API of every cluster stops for about 10 to 16 seconds while etcd restarts, and that of some for minutes: this platform keeps one member of etcd. " +

@@ -881,7 +881,7 @@ func TestEtcdChartFollowsTheSteps(t *testing.T) {
 	}
 	const set = "apps/v1 StatefulSet kamaji-system/kamaji-etcd"
 	var fixed []any
-	for _, e := range []RenderEtcd{{1, false, true}, {2, true, false}, {3, true, false}, {3, true, true}, {3, false, true}} {
+	for _, e := range []RenderEtcd{{1, false, true, false}, {2, true, false, false}, {3, true, false, false}, {3, true, true, false}, {3, false, true, false}} {
 		objs := render(e)
 		sts := objs[set]
 		var ds map[string]any
@@ -936,7 +936,7 @@ func TestEtcdOfAnOlderReleaseRendersAsBefore(t *testing.T) {
 		}
 		in := renderInput()
 		var want string
-		for _, e := range []RenderEtcd{{}, {3, true, false}, {3, false, true}} {
+		for _, e := range []RenderEtcd{{}, {3, true, false, true}, {3, false, true, false}} {
 			in.Etcd = e
 			apps, err := Applications(b.BOM.For(Spec{}), in)
 			if err != nil {
