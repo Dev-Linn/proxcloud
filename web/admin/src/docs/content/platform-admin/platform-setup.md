@@ -48,6 +48,8 @@ Done as soon as the cluster has at least one published OS template, for example 
 
 Shows the default flavors, quota and price rules before anything is created. **Apply** asks you to confirm the rates: they become invoices. Only missing items are created; an existing public price plan is never replaced. The step also lists flavors that no price rule matches, which would be billed as zero.
 
+The step warns for each live Kubernetes, database or object storage provider without a price rule in an enabled public plan. One filtered rule clears the warning, so check every engine you offer. Private plans may already cover usage. Review **System → Price plans** before adding a paid rule: it also charges matching earlier usage in the open billing cycle. A price of 0 marks a deliberately free service. The warning does not block go-live.
+
 ## 7. Go live
 
 Enabled when steps 2 to 5 are done and step 6 is done or knowingly skipped, on a status just read from the cluster. It attaches new projects to the provider, runs one provider sync and attaches the projects created meanwhile. When the job scheduler is off, the step says so: nothing syncs on a timer and no charge runs until you turn it on (`./proxcloud-up.sh install --scheduler` on the one-host install). It does not block going live.

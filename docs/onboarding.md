@@ -191,7 +191,21 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    import is smoke-tested by itself; then **Publish all that passed**. On our site both were "PASS / ready to publish"
    **about 5 min** after Import.
 6. **Catalog and pricing.** Review the three flavors, the default quota and the rate table ("Public rate card",
-   placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). Then **System**, **Price plans**:
+   placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). The default plan always includes
+   `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
+   It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists and `bucket`
+   only if an object storage provider exists when you apply. Applying again leaves an existing plan alone.
+
+   Under **System → Price plans**, add `bucket` if you added object storage later. The defaults skip
+   `kubernetes_cluster` (the control plane; workers bill as servers), `database_cluster` (check each engine),
+   `sandbox`, `sandbox_snapshot` and `function`. Before offering a service, check that an enabled public plan covers
+   its provider. **Catalog and pricing** warns for each live Kubernetes, database or object storage provider
+   without a public price rule, including providers attached only to chosen projects. A rule for one engine clears
+   the warning, so check every engine you offer. Private plans can already cover usage. Check existing rates:
+   overlapping rules can charge twice, and a new paid rule also charges matching earlier usage in the open billing
+   cycle. If the service is free on public plans, set its price to 0. The warning does not block go-live.
+
+   For sandboxes and functions, under **System → Price plans**,
    add the per-minute rules for `sandbox` and `function`. We used 0.00142 per vCPU-minute and 0.00018 per GiB-minute
    for both; the page adds one priced attribute per rule, so that was four rules. Without a `sandbox` rule the
    sandbox provider cannot go live, and without a `function` rule functions bill nothing. Careful in the plan list:
@@ -226,8 +240,9 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
      of **Storage** that is no warning of the connection test can need attention too: `importStore`, while no store
      takes `import` content. Then no OS image can be imported and **OS templates** cannot read **Done**: the
      `pvesm set` of step 1 closes it, and the warning `import-store` that comes with it.
-   - **Catalog and pricing** needs attention only for business details that were not filled (`billingDetails`), a
-     flavor that no price rule prices (`unpricedFlavors`), or more than one enabled public price plan (`pricePlan`).
+   - **Catalog and pricing** needs attention for missing business details (`billingDetails`), an unpriced flavor
+     (`unpricedFlavors`), more than one enabled public price plan (`pricePlan`), or a live Kubernetes, database
+     or object storage provider without a matching public price rule (`unpriced:<serviceId>`).
    - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
      chapter installs them, and **Needs attention** while that install runs or after it failed.
 

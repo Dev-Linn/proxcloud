@@ -2,6 +2,8 @@ package pricing
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -332,10 +334,40 @@ func (e *Engine) applyFilter(filter PricePlanRuleFilter, resource *BillingResour
 	if err != nil {
 		return false, err
 	}
+	return e.matchesValue(filter, v, attrType), nil
+}
+
+func (e *Engine) matchesValue(filter PricePlanRuleFilter, v any, attrType string) bool {
 	if filter.Operator == "in" {
-		return e.applyOperatorOnList(filter.Operator, filter.Values, v, attrType), nil
+		return e.applyOperatorOnList(filter.Operator, filter.Values, v, attrType)
 	}
-	return e.applyOperator(filter.Operator, filter.Value, v, attrType), nil
+	return e.applyOperator(filter.Operator, filter.Value, v, attrType)
+}
+
+// HasServicePrice checks for a price, including zero, using the two filters determined by the provider.
+func (e *Engine) HasServicePrice(rule PricePlanRule, id, region string, catalog []*BillingResourceType) bool {
+	typ := catalogTypeFor(catalog, strings.ToLower(rule.ResourceType))
+	if typ == nil {
+		return false
+	}
+	for _, f := range rule.Filters {
+		if f.AttributeName == "service_id" && !e.matchesValue(f, id, "string") {
+			return false
+		}
+		if f.AttributeName == "region" && !e.matchesValue(f, region, "string") {
+			return false
+		}
+	}
+	for _, price := range rule.Prices {
+		if len(price.Tiers) == 0 || slices.ContainsFunc(price.Tiers, func(t PriceTier) bool { return t.Value == nil }) {
+			continue
+		}
+		kind, _ := typ.AttributeTypeByName(price.AttributeName)
+		if kind == "number" || equalsIgnoreCase(price.AttributeName, "existence") {
+			return true
+		}
+	}
+	return false
 }
 
 // applyOperator evaluates a comparison operator. NOTE the "number" branch
