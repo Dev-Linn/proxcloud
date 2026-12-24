@@ -144,7 +144,7 @@ func TestKamajiPlaceGroups(t *testing.T) {
 	eq("the number on another node", got, map[string]int{"pve1": 2})
 	// On no node at all: refused, and said so.
 	_, herr = one(kamaji.GroupPlacement{}, placeGroup("workers", 1, "pve1=9401,pve2=9402", nil), placeSite(64, 64, 64), nil)
-	if herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, `Node group "workers": no node still holds this version's image`) {
+	if herr == nil || herr.Status != http.StatusConflict || !strings.Contains(herr.Msg, `Node group "workers": no node still holds the group's image`) {
 		t.Errorf("no template left: %v", herr)
 	}
 	// Existing workers on a node that lost its template are left alone by an edit that places nothing.
@@ -504,6 +504,115 @@ func TestKamajiValuePatches(t *testing.T) {
 	tight.snapshot = func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(4, 4, 4), nil }
 	if err := kamajiSetGroupsValues(values, "0.1.13", want(5), d, tight); err == nil || group(values).Count != 3 {
 		t.Errorf("no room: err %v, values %+v", err, group(values))
+	}
+}
+
+// The operator gives a Kubernetes version another node image. An edit replaces no machine for that: the chart names a
+// machine template by its image, so every group that stays keeps the image it runs. A new group, another variant and an
+// upgrade take the provider's image of today.
+func TestKamajiEditKeepsTheNodeImage(t *testing.T) {
+	const v135, v136, ran, today = "1.35.10", "1.36.1", "pve1=9201,pve2=9202", "pve1=9301,pve2=9302"
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{v135: ran, v136: "pve1=9401,pve2=9402"},
+		ImageVariants: map[string]map[string]string{"nvidia": {v135: "pve1=9301"}}}
+	want := func(name string, count int) kamaji.NodeGroup {
+		return kamaji.NodeGroup{Name: name, FlavorID: "small", Count: count, Cores: 2, MemoryMiB: 8192}
+	}
+	// A cluster made while the version had the image ran, one worker of each group on each node.
+	live := func() map[string]any {
+		groups := []kamaji.NodeGroup{want("workers", 2), want("batch", 2)}
+		for i := range groups {
+			groups[i].Placement = map[string]int{"pve1": 1, "pve2": 1}
+		}
+		return map[string]any{"kubernetesVersion": v135, "proxmox": map[string]any{"storage": "local-zfs"},
+			"nodeGroups": kamaji.NodeGroupValues(kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{v135: ran}}, v135, groups)}
+	}
+	p := kamajiPlacer{unready: func() map[string]map[string]int { return nil },
+		snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 64, 64), nil }}
+	edit := func(chart, line string, to ...kamaji.NodeGroup) (map[string]any, []kamaji.GroupPlacement) {
+		t.Helper()
+		d.Versions[v135] = line
+		values := live()
+		if err := kamajiSetGroupsValues(values, chart, to, d, p); err != nil {
+			t.Fatal(err)
+		}
+		return values, kamaji.GroupPlacements(values)
+	}
+
+	// One group is resized and one is added.
+	for _, chart := range []string{"0.1.12", "0.1.13"} {
+		values, g := edit(chart, today, want("workers", 3), want("batch", 2), want("extra", 1))
+		if g[0].Image != ran || g[1].Image != ran || g[2].Image != today {
+			t.Errorf("chart %s: images %q, %q and %q of the new group, want %q twice and %q", chart, g[0].Image, g[1].Image, g[2].Image, ran, today)
+		}
+		if chart == "0.1.13" && (g[0].Placement["pve1"] < 1 || g[0].Placement["pve2"] < 1 || !maps.Equal(g[1].Placement, map[string]int{"pve1": 1, "pve2": 1})) {
+			t.Errorf("a worker moved: workers %v, batch %v", g[0].Placement, g[1].Placement)
+		}
+		// The upgrade is what brings them all to another image.
+		if err := kamajiUpgradeValues(values, chart, v136, d, p); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range kamaji.GroupPlacements(values) {
+			if g.Image != d.Versions[v136] {
+				t.Errorf("chart %s, upgrade: group %s has image %q", chart, g.Name, g.Image)
+			}
+		}
+	}
+	// Another variant is asked for by name.
+	gpu := want("workers", 2)
+	gpu.ImageVariant = "nvidia"
+	if _, g := edit("0.1.13", today, gpu, want("batch", 2)); g[0].Image != "pve1=9301" || g[1].Image != ran {
+		t.Errorf("another variant: images %q and %q", g[0].Image, g[1].Image)
+	}
+	// A node that is added to the same image replaces nothing, so a group may grow onto it. A chart that splits the count
+	// over the image's nodes itself would move a worker there.
+	const wider = ran + ",pve3=9203"
+	if _, g := edit("0.1.13", wider, want("workers", 3), want("batch", 2)); g[0].Image != wider || !maps.Equal(g[0].Placement, map[string]int{"pve1": 1, "pve2": 1, "pve3": 1}) ||
+		!maps.Equal(g[1].Placement, map[string]int{"pve1": 1, "pve2": 1}) {
+		t.Errorf("a node more: %+v", g)
+	}
+	if _, g := edit("0.1.12", wider, want("workers", 2), want("batch", 2)); g[0].Image != ran || g[1].Image != ran {
+		t.Errorf("a node more on a chart without placement: images %q and %q", g[0].Image, g[1].Image)
+	}
+}
+
+// An upgrade, or a create, onto a wrong image: no machine comes up. The operator corrects the version line, and the next
+// edit takes the group there. No machine that ever came up is replaced for it, and one that did not is no loss.
+func TestKamajiEditRepairsAnImageThatNeverRan(t *testing.T) {
+	const v136, line = "1.36.1", "pve1=9301,pve2=9302"
+	for _, tc := range []struct {
+		name, chart, runs, line string
+		built                   map[string]bool
+		count                   int
+		want                    string
+	}{
+		{"no machine came up", "0.1.13", "pve1=9998,pve2=9999", line, map[string]bool{"pve1=9201": true, "pve1=9998": false, "pve2=9999": false}, 2, line},
+		{"one worker more", "0.1.13", "pve1=9998,pve2=9999", line, map[string]bool{"pve1=9998": false}, 3, line},
+		{"an older chart", "0.1.12", "pve1=9998,pve2=9999", line, map[string]bool{"pve1=9998": false}, 2, line},
+		{"wrong on one node", "0.1.13", "pve1=9301,pve2=9999", line, map[string]bool{"pve1=9301": true, "pve2=9999": false}, 2, line},
+		{"wrong on one node, an older chart", "0.1.12", "pve1=9301,pve2=9999", line, map[string]bool{"pve1=9301": true, "pve2=9999": false}, 2, "pve1=9301,pve2=9999"},
+		{"wrong on one node, the other renewed", "0.1.13", "pve1=9201,pve2=9999", line, map[string]bool{"pve1=9201": true, "pve2=9999": false}, 2, "pve1=9201,pve2=9999"},
+		{"a new worker is not up yet", "0.1.13", "pve1=9201,pve2=9202", line, map[string]bool{"pve1=9201": true, "pve2=9202": false}, 2, "pve1=9201,pve2=9202"},
+		{"all came up", "0.1.13", "pve1=9201,pve2=9202", line, map[string]bool{"pve1=9201": true, "pve2=9202": true}, 2, "pve1=9201,pve2=9202"},
+		{"no machine yet", "0.1.13", "pve1=9201,pve2=9202", line, map[string]bool{}, 2, "pve1=9201,pve2=9202"},
+		{"the machines cannot be read", "0.1.13", "pve1=9201,pve2=9202", line, nil, 2, "pve1=9201,pve2=9202"},
+		{"the version has no line any more", "0.1.13", "pve1=9998,pve2=9999", "", map[string]bool{"pve1=9998": false}, 2, "pve1=9998,pve2=9999"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			group := kamaji.NodeGroup{Name: "workers", FlavorID: "small", Count: 2, Cores: 2, MemoryMiB: 8192, Placement: map[string]int{"pve1": 1, "pve2": 1}}
+			values := map[string]any{"kubernetesVersion": v136, "proxmox": map[string]any{"storage": "local-zfs"},
+				"nodeGroups": kamaji.NodeGroupValues(kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{v136: tc.runs}}, v136, []kamaji.NodeGroup{group})}
+			group.Count, group.Placement = tc.count, nil
+			err := kamajiSetGroupsValues(values, tc.chart, []kamaji.NodeGroup{group}, kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{v136: tc.line}}, kamajiPlacer{
+				unready:  func() map[string]map[string]int { return nil },
+				built:    func() map[string]bool { return tc.built },
+				snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 64, 64), nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g := kamaji.GroupPlacements(values)[0]; g.Image != tc.want || g.Count != tc.count {
+				t.Errorf("image %q with %d workers, want %q with %d", g.Image, g.Count, tc.want, tc.count)
+			}
+		})
 	}
 }
 

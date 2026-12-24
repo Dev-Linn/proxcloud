@@ -1133,7 +1133,10 @@ codes, their texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-
 Managed Kubernetes placement: on a cluster whose chart is 0.1.13 or later, `node_groups[i].placement` (`{"pve1": 2,
 "pve3": 1}`) says how many replicas of the group each Proxmox node runs. It is decided by the server at create,
 `SET_NODE_GROUPS` and `UPGRADE`, and is never read from a request; neither is a node group's `imageId`, which is
-ignored from v0.8.0 (the image comes from the provider's version matrix and the group's `imageVariant`). The node
+ignored from v0.8.0 (the image comes from the provider's version matrix and the group's `imageVariant`). From v0.17.1
+`SET_NODE_GROUPS` leaves a group whose `imageVariant` does not change on the image it runs, also when the provider names
+another one for the version by then; added nodes and the repair of an image that never ran are the exceptions
+([managed-k8s.md](managed-k8s.md#a-node-group-keeps-its-image)). The node
 names are the ones `image_id` already carried. Create, `SET_NODE_GROUPS` and `UPGRADE` can answer `409` when the new
 workers do not fit or the cluster's storage is on no node that holds the image, and `503` when Proxmox cannot be read:
 [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox).

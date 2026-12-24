@@ -863,7 +863,8 @@ What follows from keeping the old workers:
 - **Nothing bounds the wait.** When the replacements never become ready (no room on the new nodes, an image that
   does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
   group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
-  join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
+  join](#a-worker-that-does-not-join) or one more edit is the way on. For a wrong image the operator first corrects the
+  version's line, and the next edit takes it ([a node group keeps its image](#a-node-group-keeps-its-image)). While no new machine exists at all (the sync
   controller has not applied the values), the group has no `progress`: every machine it has is ready, and its
   `replicas` equals `count`, because only the old MachineDeployments exist. The cluster's row shows nothing then:
   only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
@@ -1058,10 +1059,37 @@ The placement rule (`kamajiPlaceGroups`, `pve.PlaceReplicas`, `pve.RemoveReplica
    loses: **which machine of that node goes is Cluster API's choice** (the MachineDeployment's deletion order,
    `Random` by default; the chart does not set it). On the lab a scale-down removed the older, original worker
    of the node and kept the one added last. "A running worker never moves" holds per node, not per machine.
-5. **The image string changes** (an UPGRADE to a version published on other nodes, or the operator edited
-   `config.cluster.versions` and the next node group edit picks it up): replicas on nodes that still hold the image
-   stay, a new node starts at 0, and the replicas of a node that no longer holds it are placed as new ones, by rule 2.
+5. **The image string changes** (an UPGRADE to a version published on other nodes, or an edit that gives the group
+   another `imageVariant`): replicas on nodes that still hold the image stay, a new node starts at 0, and the replicas
+   of a node that no longer holds it are placed as new ones, by rule 2. After a change of `config.cluster.versions`
+   alone [a group keeps the image it runs](#a-node-group-keeps-its-image).
 6. **In a `simple` zone all workers go to one Proxmox node** (from v0.17.0), see the next section.
+
+#### A node group keeps its image
+
+After the operator has given a version another image in `config.cluster.versions`, an edit (`SET_NODE_GROUPS`) leaves every
+group on the image it runs, and new workers of the group are cloned from that one too. A new node group, a group whose
+`imageVariant` the edit changes and an `UPGRADE` take the provider's image of that moment. Up to v0.17.0 an edit of one group
+put all groups of the cluster on the new image, which replaced their workers.
+
+- **Nodes that are added to the line** are used by the next edit, on a cluster with chart 0.1.13 or later, when the line still
+  names every template the group runs (`pve1=9210,pve2=9211` becomes `pve1=9210,pve2=9211,pve3=9212`). No worker is
+  replaced for that. A cluster on an older chart uses them after its platform update or an upgrade.
+- **A node that is taken out of the line** still gets new workers of the groups that run its template, as long as the
+  template is there.
+- **A wrong image is repaired by an edit.** When an upgrade or a create went to an image from which no machine came up, correct
+  the line and edit the node groups (the same counts will do): a group moves to the corrected line when at least one of its
+  templates has made a machine and none of them joined. The line must still name every template from which a machine did join,
+  so no worker that ever joined is replaced. On a chart before 0.1.13 this works only while no machine joined from any
+  template of the group's image. When the Machines cannot be read, the groups keep their image and the API log says so
+  (`kamaji: Machines not read, the node groups keep their images`).
+- **Keep the old templates** while a group uses them.
+  [Delete](template-updates.md#delete-a-withdrawn-template) refuses to remove a template that a node group names. When one
+  was removed in Proxmox by hand, its node gets no new worker of the group on chart 0.1.13 or later. Not checked are a larger
+  flavor for the same workers and, on an older chart, more workers: such an edit is accepted and its new machines cannot be
+  cloned, while the old workers stay. The way out is an upgrade, or a new group in place of the old one.
+- **To bring a group to the new image on the same Kubernetes version**, add a node group, move the workload to it and remove
+  the old group.
 
 #### One Proxmox node in a `simple` zone
 
@@ -1096,7 +1124,7 @@ Refusals are all or nothing and happen before anything is reserved, minted or wr
 | `409 Node group "G": only K of N new workers fit for its maximum of M (flavor F: X vCPU, Y MB, Z GiB disk). The room for the maximum is held from the start. Lower the maximum, choose a smaller flavor, or contact the operator.` | The nodes have no room for the maximum of a group that autoscales |
 | `409 Node group "G": this version's image is not on the Proxmox nodes of K of its workers. Moving them needs N free worker addresses and the cluster has M. Every group counts at its maximum, and so do the nodes the workers leave. Reduce the groups and their maxima first, wait until a move that is under way has ended, or ask the operator to put the image on those nodes.` | A group that autoscales would move, or moves already, and the cluster's 16 worker addresses do not hold every group at its maximum beside the most the old nodes may still have |
 | `409 Node group "G": no node that holds this version's image has the cluster's storage. Contact the operator.` | The cluster's storage is active on none of the image's nodes |
-| `409 Node group "G": no node still holds this version's image. Contact the operator.` | The template of the image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set) |
+| `409 Node group "G": no node still holds the group's image. Contact the operator.` | The template of the group's image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set). For a new group correct `config.cluster.versions`. A group that runs [keeps its image](#a-node-group-keeps-its-image): upgrade the cluster, or add a new group in its place |
 | `409 The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. …` | A create in a `simple` zone |
 | `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage |
 | `409 The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. It cannot get more workers. …` | More workers, a new group or a higher maximum for a cluster in a `simple` zone that is on several nodes |
@@ -1114,7 +1142,8 @@ What it does not do:
   replacements are built first, then the old workers are drained and deleted, at the next services sync or read of
   the cluster. Up to v0.14.0 nothing deleted it (ArgoCD does not prune it), and those workers stayed. Room for the
   replacements is checked before the edit is written. Publishing a version on fewer nodes than the current one
-  therefore moves workers at each cluster's next upgrade or node group edit.
+  therefore moves workers at each cluster's upgrade to it. A node group edit does not
+  ([a node group keeps its image](#a-node-group-keeps-its-image)).
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the

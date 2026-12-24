@@ -789,9 +789,8 @@ The report also carries:
 - `complete`: every node is `published` or `skipped` for a reason other than being down, and `nodesMissing` is empty.
   A node that is down is left out of `versionsLine` even when it holds a published copy, so the report is not
   complete until it is back (or removed from the cluster). While it is false the dialog warns
-  before the line: a line that covers fewer nodes moves a cluster's workers off the missing nodes at its next node
-  group change or upgrade, and ArgoCD deletes the workers of a dropped node at once
-  ([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)).
+  before the line: a line that covers fewer nodes moves a cluster's workers off the missing nodes when the cluster is
+  upgraded to this version ([managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)).
 - `next`: `advance`, `wait` (a job of the provider is running), `blocked` or `done`. `blocked`: nothing runs and a
   node is `smoke_failed`, `smoke_not_started`, `import_failed` or `publish_failed`. Each such node's `message` says
   what to do. An advance never repeats a smoke test or an import, so for the first three posting again changes
@@ -924,9 +923,9 @@ read again at each call, and each refusal is a 409 with its own `errors.details.
   such a provider, by the image the provider sync cached from the cluster's live values
   (`cluster.node_groups[].image_id`); a managed-services platform on that provider whose node image is
   that template. A node group keeps the image it was created or last upgraded with when the provider's map
-  moves on, so a cluster pinned to a withdrawn image keeps cloning its new workers from it: the refusal
-  names the cluster and the group. Upgrade the cluster or recreate the group on another image first. A
-  read error refuses the delete.
+  moves on, [also when it is edited](managed-k8s.md#a-node-group-keeps-its-image), so a cluster pinned to a
+  withdrawn image keeps cloning its new workers from it: the refusal names the cluster and the group. Upgrade the cluster or
+  recreate the group on another image first. A read error refuses the delete.
 - **The destroy** is `DELETE /nodes/{node}/qemu/{vmid}?purge=1` (`pve.Client.DeleteVMConfigDisks`): the VM,
   the disks its config names (unused ones included), and its entries in backup jobs, replication and HA.
   It never sends `destroy-unreferenced-disks`, which every other delete of the portal sends: a volume that

@@ -672,6 +672,7 @@ type pruneKube struct {
 	mu      sync.Mutex
 	app     map[string]any
 	mds     []map[string]any
+	crs     map[string][]map[string]any // plural → objects (ListCRs)
 	deleted []string
 	forbid  bool
 }
@@ -701,8 +702,8 @@ func (k *pruneKube) GetTenantControlPlane(context.Context, string, string) (map[
 func (k *pruneKube) ListTenantControlPlanes(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
-func (k *pruneKube) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
-	return nil, nil
+func (k *pruneKube) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+	return k.crs[plural], nil
 }
 func (k *pruneKube) ListMachineDeployments(_ context.Context, ns, _ string) ([]map[string]any, error) {
 	k.mu.Lock()
@@ -771,7 +772,8 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	}
 	kube := &pruneKube{
 		// Chart 0.1.12 reads no machinePlacement, so the edit asks Proxmox nothing. The group "workers" still has the
-		// pin on pve2 that the provider's version matrix has dropped since; "batch" is the group the edit removes.
+		// pin on pve2 that the provider's version matrix has dropped since, and an edit keeps it: only an upgrade moves
+		// a group to another image. "batch" is the group the edit removes.
 		app: map[string]any{
 			"metadata": map[string]any{"name": "pc-c-a", "labels": map[string]any{
 				kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelService: "k8s", kamaji.LabelProject: "p1"}},
@@ -878,43 +880,35 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	read("after a refused delete")
 	gone("a removed group's leftover and a later pass", "")
 
-	// The removed group goes at once, at the next edit. The kept group lost its pin on pve2 with the same edits, and
-	// its object there stays: pve1 has one ready worker of the two the group asks for. Neither later pass takes it.
-	// The second worker on pve1 is cloned and joins: then the sync deletes the object on pve2, with no request.
+	// The removed group goes at once, at the next edit. The kept group keeps its pin on pve2, so its object there is still
+	// rendered, and no later pass takes it either.
 	code, body = act(workers(2))
-	want("a group removed and a pin dropped", code, body, "UPDATING", p+"pc-c-a-batch-pve1")
-	runSync("the pin's replacement is not ready")
-	read("the pin's replacement is not ready")
-	gone("the pin's replacement is not ready", p+"pc-c-a-batch-pve1")
-
-	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 2, 1)
-	runSync("one of two ready")
-	gone("one of two ready", p+"pc-c-a-batch-pve1")
-	kube.set(md("pc-c-a-workers-pve1", of("pc-c-a", "workers")), 2, 2)
-	runSync("the pin's replacement is ready")
-	gone("the pin's replacement is ready", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
+	want("a group removed", code, body, "UPDATING", p+"pc-c-a-batch-pve1")
+	runSync("a group removed")
+	read("a group removed")
+	gone("a pin the version matrix has dropped", p+"pc-c-a-batch-pve1")
 
 	// An upgrade to a version whose image is on pve2 only. The cluster's chart places nothing, so nothing checks room
-	// on pve2. The group's only MachineDeployment stays, with its two workers: the answer is the same.
+	// on pve2. The group's MachineDeployment on pve1 stays, with its worker: the answer is the same.
 	code, body = act(`{"action":"UPGRADE","data":{"version":"1.36.6"}}`)
-	want("an upgrade that moves a group to another node", code, body, "UPGRADING", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
-	// The sync controller makes the object on pve2; its workers are cloned, then join one after the other.
+	want("an upgrade that moves a group to another node", code, body, "UPGRADING", p+"pc-c-a-batch-pve1")
+	// The sync controller asks for the second worker on pve2; both are replaced there and join one after the other.
 	for _, ready := range []int{0, 1} {
 		kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 2, ready)
 		runSync("the new node is not ready")
 		read("the new node is not ready")
-		gone(fmt.Sprintf("%d of 2 new workers ready", ready), p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2")
+		gone(fmt.Sprintf("%d of 2 new workers ready", ready), p+"pc-c-a-batch-pve1")
 	}
 	// Both are ready: a read of the cluster deletes the old object. The tenant sent no change.
 	kube.set(md("pc-c-a-workers-pve2", of("pc-c-a", "workers")), 2, 2)
 	read("the new node is ready")
-	gone("the new node is ready", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve2,"+p+"pc-c-a-workers-pve1")
+	gone("the new node is ready", p+"pc-c-a-batch-pve1,"+p+"pc-c-a-workers-pve1")
 
 	// One request that removes a group's leftover and moves another group: an earlier removal left "batch" behind,
 	// and 1.37.2 has its image on pve1 only. The leftover goes with the answer, the moved group's object stays.
 	kube.set(md("pc-c-a-batch-pve1", of("pc-c-a", "batch")), 1, 1)
 	code, body = act(`{"action":"UPGRADE","data":{"version":"1.37.2"}}`)
-	const upTo = p + "pc-c-a-batch-pve1," + p + "pc-c-a-workers-pve2," + p + "pc-c-a-workers-pve1," + p + "pc-c-a-batch-pve1"
+	const upTo = p + "pc-c-a-batch-pve1," + p + "pc-c-a-workers-pve1," + p + "pc-c-a-batch-pve1"
 	want("an upgrade that moves one group, with another group's leftover", code, body, "UPGRADING", upTo)
 
 	// A scale-down on the node the group is on changes no name: nothing to delete, and the old object still waits.
@@ -926,5 +920,25 @@ func TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders(t *testing.T
 	gone("the smaller group is ready", upTo+","+p+"pc-c-a-workers-pve2")
 	if left := len(kube.mds); left != 4 {
 		t.Errorf("%d MachineDeployments left, want the 3 that are not this cluster's node groups and the group's one", left)
+	}
+
+	// The operator corrects the image of 1.37.2. The group keeps the one it has as long as a machine of it came up, and
+	// takes the corrected one when none did.
+	if _, err := db.C("externalService").SetByID(ctx, "k8s", pgdoc.M{"config.cluster.versions": pgdoc.M{"1.37.2": "pve1=9401"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	worker := map[string]any{"metadata": map[string]any{"name": "w1", "labels": of("pc-c-a", "workers")},
+		"spec": map[string]any{"infrastructureRef": map[string]any{"name": "w1"}}, "status": map[string]any{"nodeRef": map[string]any{"name": "w1"}}}
+	kube.crs = map[string][]map[string]any{"machines": {worker}, "proxmoxmachines": {{"metadata": map[string]any{"name": "w1"},
+		"spec": map[string]any{"sourceNode": "pve1", "templateID": float64(9400)}}}}
+	for _, image := range []string{"pve1=9400", "pve1=9401"} {
+		if code, body = act(workers(1)); code != http.StatusOK {
+			t.Fatalf("an edit after the image was corrected: %d %s", code, body)
+		}
+		values := kube.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)
+		if got := kamaji.GroupPlacements(values)[0].Image; got != image {
+			t.Errorf("the group has image %q, want %q", got, image)
+		}
+		worker["status"] = map[string]any{"phase": "Provisioned"}
 	}
 }

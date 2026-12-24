@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,42 @@ func md(cluster, group string, want, have, ready float64) map[string]any {
 			"labels": map[string]any{labelClusterName: cluster, labelNodeGroup: group}},
 		"spec":   map[string]any{"replicas": want},
 		"status": map[string]any{"replicas": have, "readyReplicas": ready, "upToDateReplicas": have, "phase": "ScalingUp"},
+	}
+}
+
+// Which templates the machines of a cluster were made from, and whether one of each came up as a node.
+func TestBuiltTemplates(t *testing.T) {
+	from := func(name, node string, vmid float64) map[string]any {
+		pm := pmachine(name, "True", "", "")
+		pm["spec"] = map[string]any{"sourceNode": node, "templateID": vmid}
+		return pm
+	}
+	joined := func(m map[string]any) map[string]any {
+		m["status"].(map[string]any)["nodeRef"] = map[string]any{"name": "node"}
+		return m
+	}
+	api := newFakeAPI()
+	svc := NewWithAPI(api, testCfg(), "svc-1")
+	api.crs = map[string][]map[string]any{
+		"machines": {
+			joined(machine("pc-c-a", "workers", "old", "Running", 60)), machine("pc-c-a", "workers", "new", "Provisioned", 40),
+			joined(machine("pc-c-a", "workers", "up", "Running", 60)), machine("pc-c-a", "workers", "joining", "Provisioned", 1),
+			machine("pc-c-a", "workers", "pending", "Pending", 1), joined(machine("pc-c-b", "workers", "other", "Running", 60)),
+		},
+		"proxmoxmachines": {from("old", "pve1", 9201), from("new", "pve1", 9998), from("up", "pve2", 9202), from("joining", "pve2", 9202), from("other", "pve3", 9203)},
+	}
+	got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a")
+	if want := map[string]bool{"pve1=9201": true, "pve1=9998": false, "pve2=9202": true}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("BuiltTemplates = %v, %v, want %v", got, err, want)
+	}
+	// A node whose template cannot be told: no answer, so that no group is moved by a guess.
+	api.crs["proxmoxmachines"] = api.crs["proxmoxmachines"][1:]
+	if got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a"); err == nil || got != nil {
+		t.Errorf("a node of an unknown template: %v, %v", got, err)
+	}
+	api.crsErrFor = map[string]error{"proxmoxmachines": &kamajik8s.APIError{Status: 403, Message: "forbidden"}}
+	if got, err := svc.BuiltTemplates(context.Background(), "p1", "pc-c-a"); err == nil || got != nil {
+		t.Errorf("a forbidden read: %v, %v", got, err)
 	}
 }
 

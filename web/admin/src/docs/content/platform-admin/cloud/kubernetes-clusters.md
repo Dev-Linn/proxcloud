@@ -92,8 +92,10 @@ From cluster chart 0.1.13 ProxCloud decides how many workers of a group each nod
 Things to know:
 
 - **Existing clusters keep the even split** until you set the provider's chart version to 0.1.13 and **Bump** each cluster. After the bump nothing moves until the cluster's node groups change.
-- **A version published on fewer nodes moves workers.** At a cluster's next upgrade or node group edit, the workers on a node that no longer holds the image are deleted at once and rebuilt on the other nodes. Room for them is checked first.
-- **A template that is gone.** A node whose template was removed gets no new worker even while **Kubernetes versions** still names it; when no node holds the image the request is refused with *no node still holds this version's image*. Correct the versions line.
+- **A version published on fewer nodes moves workers.** At a cluster's upgrade to it, the workers on a node that does not hold the image are rebuilt on the other nodes and deleted once those are ready. Room for them is checked first.
+- **A new image for a version replaces nothing.** When you change the image in **Kubernetes versions**, the node groups that run keep theirs, also when a tenant edits them. New node groups and upgrades take the new image. Keep the old templates while a group uses them.
+- **A wrong image after an upgrade.** When no new machine comes up from it, correct **Kubernetes versions** and let the tenant save the node groups once more: the groups then take the corrected image.
+- **A template that is gone.** A node whose template was removed gets no new worker even while **Kubernetes versions** still names it; when no node holds the image the request is refused with *no node still holds the group's image*. For a new group correct the versions line. A group that already runs needs an upgrade of the cluster, or a new node group in its place.
 - **One storage name per cluster.** A node where the cluster's worker storage is not active gets no worker.
 - **Local volumes are not followed.** A tenant who scales a group below the number of nodes it runs on is warned in the console; ProxCloud does not read PersistentVolumes.
 

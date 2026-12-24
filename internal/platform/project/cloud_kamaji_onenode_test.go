@@ -52,7 +52,7 @@ func TestKamajiOneNode(t *testing.T) {
 
 		{name: "more workers", prev: groups{home}, next: groups{fixed("workers", 5, nil)}, zone: simple, mem: big, want: "map[pve1:5] map[]"},
 		{name: "more workers, no room", prev: groups{home}, next: groups{fixed("workers", 5, nil)}, zone: simple, mem: full, refuse: "only 0 of 3 new workers fit"},
-		{name: "more workers, the image is elsewhere", prev: groups{home}, next: groups{with(fixed("workers", 3, nil), 8192, "pve2=9202")}, zone: simple, mem: big, refuse: "does not have this version's image"},
+		{name: "more workers, the image is elsewhere", prev: groups{home}, next: groups{with(fixed("workers", 3, nil), 8192, "pve2=9202")}, zone: simple, mem: big, refuse: "does not have the group's image"},
 		{name: "more workers, another zone", prev: groups{home}, next: groups{fixed("workers", 4, nil)}, zone: connects, mem: big, want: "map[pve1:2 pve2:1 pve3:1] map[]"},
 		{name: "more workers, unreadable", prev: groups{home}, next: groups{fixed("workers", 3, nil)}, zone: unreadable, mem: big, refuse: errPVEUnavailable.Msg},
 		{name: "a new group", prev: groups{home}, next: groups{home, fixed("batch", 2, nil)}, zone: simple, mem: big, want: "map[pve1:2] map[] map[pve1:2] map[]"},

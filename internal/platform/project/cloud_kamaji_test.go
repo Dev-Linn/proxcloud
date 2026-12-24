@@ -108,8 +108,8 @@ func TestRotateNodeGroupImages(t *testing.T) {
 	}
 }
 
-// TestApplyNodeGroupImages pins the SET_NODE_GROUPS fallback ladder: keep-previous fires ONLY
-// for an unchanged variant (matrix narrowing must not brick resizes), while a CHANGED variant —
+// TestApplyNodeGroupImages pins the SET_NODE_GROUPS image ladder: keep-previous fires ONLY for an
+// unchanged variant (an edit replaces no workers, TestKamajiEditKeepsTheNodeImage), while a CHANGED variant —
 // including changing to the default — must resolve or be refused, so the stored variant can
 // never disagree with the image the pool actually boots.
 func TestApplyNodeGroupImages(t *testing.T) {
@@ -126,7 +126,7 @@ func TestApplyNodeGroupImages(t *testing.T) {
 
 	// Unchanged variant, unresolvable (version dropped from the matrix) → keeps the previous image.
 	unchanged := []any{group("gpu", "nvidia", "")}
-	if err := applyNodeGroupImages(unchanged, prevImage, prevVariant, "1.34.2"); err != nil {
+	if err := applyNodeGroupImages(unchanged, prevImage, prevVariant, "1.34.2", true, nil); err != nil {
 		t.Fatalf("unchanged variant: %v", err)
 	}
 	if img := unchanged[0].(map[string]any)["machineImageId"]; img != "img-nv-old" {
@@ -135,29 +135,31 @@ func TestApplyNodeGroupImages(t *testing.T) {
 
 	// Variant CHANGED (default → nvidia) but unresolvable → refused, never the silent fallback.
 	changed := []any{group("workers", "nvidia", "")}
-	if err := applyNodeGroupImages(changed, prevImage, prevVariant, "1.34.2"); err == nil || !strings.Contains(err.Error(), "nvidia") {
+	if err := applyNodeGroupImages(changed, prevImage, prevVariant, "1.34.2", true, nil); err == nil || !strings.Contains(err.Error(), "nvidia") {
 		t.Errorf("changed variant: err = %v", err)
 	}
 
 	// Variant cleared (nvidia → default) with no default image → refused, not a silent no-op.
 	cleared := []any{group("gpu", "", "")}
-	if err := applyNodeGroupImages(cleared, prevImage, prevVariant, "1.34.2"); err == nil || !strings.Contains(err.Error(), "no image") {
+	if err := applyNodeGroupImages(cleared, prevImage, prevVariant, "1.34.2", true, nil); err == nil || !strings.Contains(err.Error(), "no image") {
 		t.Errorf("cleared variant: err = %v", err)
 	}
 
 	// New group with an unoffered variant → the variant-specific refusal.
 	fresh := []any{group("newpool", "nvidia", "")}
-	if err := applyNodeGroupImages(fresh, prevImage, prevVariant, "1.34.2"); err == nil || !strings.Contains(err.Error(), "variant") {
+	if err := applyNodeGroupImages(fresh, prevImage, prevVariant, "1.34.2", true, nil); err == nil || !strings.Contains(err.Error(), "variant") {
 		t.Errorf("new group variant: err = %v", err)
 	}
 
-	// Resolved groups pass through untouched.
-	ok := []any{group("workers", "", "img-new")}
-	if err := applyNodeGroupImages(ok, prevImage, prevVariant, "1.35.4"); err != nil {
+	// A new group and a changed variant that resolve take the provider's image.
+	ok := []any{group("newpool", "", "img-new"), group("gpu", "", "img-new")}
+	if err := applyNodeGroupImages(ok, prevImage, prevVariant, "1.35.4", true, nil); err != nil {
 		t.Fatalf("resolved: %v", err)
 	}
-	if img := ok[0].(map[string]any)["machineImageId"]; img != "img-new" {
-		t.Errorf("resolved image = %v", img)
+	for _, g := range ok {
+		if img := g.(map[string]any)["machineImageId"]; img != "img-new" {
+			t.Errorf("resolved image = %v", img)
+		}
 	}
 }
 
