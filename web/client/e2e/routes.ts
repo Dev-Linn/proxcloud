@@ -60,6 +60,7 @@ export const routes: RouteEntry[] = [
   { path: `${P}/databases/res-database-cluster-001`, name: "database-detail", hasTable: true, hasDialogs: true },
   { path: `${P}/sandboxes`, name: "sandboxes", hasTable: true, hasDialogs: true },
   { path: `${P}/functions`, name: "functions", hasTable: true, hasDialogs: true },
+  { path: `${P}/registry`, name: "registry", hasTable: true, hasDialogs: true },
 
   // Billing
   // Billing is one page with a tab per route; /billing itself redirects to the Funds tab.

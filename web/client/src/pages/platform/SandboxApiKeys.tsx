@@ -18,7 +18,7 @@ import { config } from "@/lib/config"
 import { timeAgo } from "@/lib/format"
 import type { SandboxApiKey } from "@/lib/types"
 
-async function copy(label: string, value: string) {
+export async function copy(label: string, value: string) {
   try {
     await navigator.clipboard.writeText(value)
     toast.success(`${label} copied`)
@@ -27,10 +27,11 @@ async function copy(label: string, value: string) {
   }
 }
 
-function Snippet({ label, text }: { label: string; text: string }) {
+export function Snippet({ label, text }: { label: string; text: string }) {
   return (
     <div className="relative">
-      <pre className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
+      {/* A long line scrolls: the keyboard has to reach it. */}
+      <pre role="region" aria-label={label} tabIndex={0} className="overflow-auto bg-muted p-3 pr-12 font-mono text-xs">{text}</pre>
       <Button variant="ghost" size="icon-sm" className="absolute top-1.5 right-1.5" onClick={() => void copy(label, text)} aria-label={`Copy ${label}`}>
         <Copy className="size-4" aria-hidden="true" />
       </Button>

@@ -38,4 +38,5 @@ The **Custom menu** page lists the same placeholders under **URL variables you c
 
 - Hit **Save** and the item goes live immediately — clients see it on their next page load, with no redeploy.
 - Items are listed together in the custom section of the client portal navigation.
+- A display name that is also the name of a service (`Registry`, `DNS`, `Kubernetes`, `Database`, `Network`, `Object store` and so on, in any letter case) never opens the console page of that service. Where your site offers that service, the console page takes the name and **your link is not shown**: give the link another name, such as `Company registry`, before you switch the service on.
 

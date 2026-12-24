@@ -344,6 +344,9 @@ export function useProjectInit(pid: string) {
       void qc.invalidateQueries({ queryKey: ["locations", pid] })
       void qc.invalidateQueries({ queryKey: ["ui-menu", pid] })
       void qc.invalidateQueries({ queryKey: ["projects"] })
+      // The registry answers 404 until this call has attached the project. Reset, not invalidated: that would wait for a
+      // request already on its way, and take the 404 it brings. What was read stays.
+      void qc.resetQueries({ queryKey: ["registry", pid], predicate: (q) => q.state.data === undefined })
       return { ok: true }
     },
     enabled: !!pid,

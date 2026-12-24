@@ -127,6 +127,7 @@ export const uiMenu = {
       network: { enabled: true },
       database: { enabled: true },
       sandbox: { enabled: true },
+      registry: { enabled: true },
       kubernetes: { enabled: true },
       dns: { enabled: true },
       shares: { enabled: true },

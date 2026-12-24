@@ -338,6 +338,31 @@ export type SandboxLimits = {
 // A sandbox API key as listed: the key itself is shown once, at create.
 export type SandboxApiKey = { id: string; name: string; hint: string; createdAt: string; lastUsedAt?: string }
 
+// The project's container registry (GET /project/{id}/registry). prefix is the project's part of every image name:
+// <host>/<prefix>/<repository>. usedBytes is the last count of the stored bytes, taken at measuredAt.
+export type Registry = {
+  host: string
+  prefix: string
+  state: "READY" | "UNAVAILABLE"
+  usedBytes: number
+  measuredAt?: string
+  quotaGiB: number
+}
+// GET /project/{id}/registry/repositories answers pages of repository names without the prefix.
+// GET /project/{id}/registry/tags?repository= answers these. createdAt is the date in the image, not that of the push.
+// usedBy: the functions that keep the image.
+export type RegistryTag = { name: string; digest: string; sizeBytes: number | null; createdAt: string | null; usedBy?: string[] }
+// A registry token as listed. The secret comes once, as `token` in the answer to the create.
+export type RegistryToken = {
+  id: string
+  name: string
+  hint: string
+  push: boolean
+  createdAt: string
+  expiresAt?: string
+  lastUsedAt?: string
+}
+
 // Session-authenticated console defaults and limits, selected by the project location.
 export type SandboxTemplateCapabilities = {
   importEnabled: boolean

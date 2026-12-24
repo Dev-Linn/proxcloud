@@ -1,7 +1,7 @@
-import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
+import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
   Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
-  Image, KeyRound, LayoutDashboard, LogOut, Monitor, Moon, Network, Scale,
+  Image, KeyRound, LayoutDashboard, LogOut, Monitor, Moon, Network, Package, Scale,
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "@/lib/auth"
@@ -36,6 +36,8 @@ type Item = {
   cloudFeature?: CloudFeature
   // hidden unless a service of the project carries the `functions` block (GET /project/{id}/service).
   functions?: boolean
+  // hidden also while /init loads or when it fails: an entry most sites do not have must not flash.
+  waitForMenu?: boolean
 }
 type Group = { label: string; items: Item[] }
 
@@ -82,6 +84,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/databases`, label: "Databases", icon: DatabaseZap, service: "database" },
         { to: `${p}/sandboxes`, label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
         { to: `${p}/functions`, label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
+        { to: `${p}/registry`, label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
       ],
     },
     {
@@ -121,7 +124,10 @@ function useNavGate(pid: string) {
   const items = init.data?.menu?.items
   const featureSet = features ? new Set(features) : undefined
   const allows = (it: Item) => {
-    if (it.service && items && !(items[it.service]?.enabled === true)) return false
+    if (it.waitForMenu && !items) return false
+    // A link of the operator's custom menu sits under its own name in lower case: one called "Registry" is no registry.
+    const service = it.service ? items?.[it.service] : undefined
+    if (it.service && items && !(service?.enabled === true && service.newMenuItem !== true)) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
     // Unlike the gates above, hidden also while the services load: an entry nobody offers must not flash.
@@ -161,9 +167,9 @@ function useGatedNavGroups(pid: string): Group[] {
 // "pending" while the gates are still loading: the page must not start its requests before the answer.
 function usePageHidden(pid: string, pathname: string): Item | "pending" | undefined {
   const { allows, pending, servicesPending } = useNavGate(pid)
-  const item = navGroups(pid)
-    .flatMap((g) => g.items)
-    .find((it) => pathname === it.to || pathname.startsWith(it.to + "/"))
+  // Matched as the router matches: it opens /Registry too, and a check of the raw text would let that one through.
+  const pages = navGroups(":pid").flatMap((g) => g.items).map((item) => ({ path: `${item.to}/*`, item }))
+  const item = matchRoutes(pages, pathname)?.[0].route.item
   if (!item || !(item.service || item.feature || item.cloudFeature)) return undefined
   if (pending || (item.functions && servicesPending)) return "pending"
   return allows(item) ? undefined : item
@@ -223,7 +229,7 @@ export function AppShell() {
   // A project /init could not bring up (billing not active, suspended, operator's disable, deletion) gets a notice saying
   // why, instead of the pages carrying on as if it worked (#216).
   const { data: init } = useProjectInit(pid)
-  const { data: menu } = useUIMenu(pid)
+  const menu = useUIMenu(pid)
 
   const email = auth.user?.profile.email
   const initial = (email ?? "?").slice(0, 1).toUpperCase()
@@ -301,7 +307,7 @@ export function AppShell() {
             </SidebarGroup>
           ))}
         </SidebarContent>
-        <ConsoleVersion version={menu?.version} />
+        <ConsoleVersion version={menu.data?.version} />
       </Sidebar>
 
       <SidebarInset>
@@ -332,7 +338,7 @@ export function AppShell() {
             <Button variant="ghost" size="sm" asChild>
               <NavLink to="/docs">
                 <BookOpen className="size-4" />
-                <span className="hidden md:inline">Docs</span>
+                <span className="max-md:sr-only">Docs</span>
               </NavLink>
             </Button>
             <ThemeMenu />
@@ -369,7 +375,14 @@ export function AppShell() {
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
             <ProjectStatusNotice pid={pid} init={init} />
-            {hidden === "pending" ? null : hidden ? (
+            {hidden === "pending" ? null : hidden && menu.isLoadingError ? (
+              // Not read is not the same as not offered: do not say that the operator left it out.
+              <EmptyState
+                title="This project's menu could not be loaded"
+                hint={`It says whether this project has ${hidden.label}. Try again in a moment.`}
+                action={<Button variant="outline" onClick={() => void menu.refetch()}>Retry</Button>}
+              />
+            ) : hidden ? (
               <EmptyState
                 title={`${hidden.label} is not available in this project`}
                 hint="Your operator has not enabled it for this project's location."
