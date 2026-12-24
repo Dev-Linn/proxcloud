@@ -24,7 +24,7 @@ import (
 // BOM is the platform bill of materials. The YAML keys and the JSON keys of GET /admin/platform/bom are the same.
 type BOM struct {
 	SchemaVersion int          `yaml:"schemaVersion" json:"schemaVersion"`
-	Release       string       `yaml:"release" json:"release"` // "-dev" on main, the release version at its tag
+	Release       string       `yaml:"release" json:"release"` // ends in "-dev" between releases, the release version at its tag
 	Kubernetes    Kubernetes   `yaml:"kubernetes" json:"kubernetes"`
 	Seed          Seed         `yaml:"seed" json:"seed"`
 	Images        Images       `yaml:"images" json:"images"`

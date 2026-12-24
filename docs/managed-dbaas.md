@@ -280,7 +280,9 @@ endpoint and bucket the whole backup surface (capability, UI, CRs) is off. The l
 operator's choice; customers only pick a schedule and a retention. A project reads which it is
 on the database service of `GET /api/v1/project/{id}/service`: `databaseBackupConfigured`. Where
 that is `false`, `SET_BACKUP` and `CREATE_BACKUP` answer `400 this location has no backup object
-store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups.
+store configured`, and `LIST_BACKUPS` answers an empty list: a database there has no backups. The engine is
+asked first: for one without backups all three answer `400 engine <engine> does not support backups`, with a
+store or without.
 
 Operator-configured stores do not advertise a managed policy. On the platform-managed store every
 backup-capable engine the provider offers (postgresql, ferretdb, mariadb, mysql) gets the policy, the

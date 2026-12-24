@@ -18,8 +18,8 @@ A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 
 seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
 there on (each wait up to a fifth shorter, so that replicas do not ask together).
 A realm found starts the short waits again for the ones still missing, and is not
-asked again itself. The log has one `oidc issuer discovery failed` line per realm
-and cause, not one per try, and one `oidc realm discovered` line per realm.
+asked again itself. The log has one `oidc issuer discovery failed` line each time
+the error of a realm changes, not one per try, and one `oidc realm discovered` line per realm.
 See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
@@ -264,7 +264,7 @@ second organization as well, or has moved the owner organization to another prof
 of the profile still asks only the profile's own organization (its `organizationId`;
 `GetOrganizationForBillingProfile`): its bills and transactions, its `cost-info`, credits, cards,
 bank transfers, savings and every change of it answer a member of the owner organization under
-the role held there, the read of the profile answers any member of it (below), and a person who
+the role held there. Only the read of the profile itself reads no role: it answers any member of it (below). A person who
 is a member only of another organization that pays with the profile gets the profile's `404`,
 whatever their role. The profile list (`GET /billing-profile`) shows the profiles that the
 caller's organizations pay with now, each where the caller holds `billing_profile:read` in its

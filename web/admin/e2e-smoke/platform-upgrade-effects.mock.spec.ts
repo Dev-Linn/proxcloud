@@ -43,6 +43,7 @@ test("the upgrade names what customers notice and which services have one replic
   await expect(box).not.toContainText("Tenant clusters and databases keep running")
   const effects = box.getByRole("table", { name: "What customers notice" })
   await expect(effects.getByRole("row", { name: /^Databases/ })).toContainText("no database restarts")
+  await expect(effects.getByRole("row", { name: /^Load balancers and servers/ })).toContainText("Not touched")
   await expect(effects).not.toContainText("Tell these customers first")
   const single = box.getByRole("group", { name: "Services with one replica" })
   await single.getByText("2 Kubernetes clusters with one control plane replica").click()

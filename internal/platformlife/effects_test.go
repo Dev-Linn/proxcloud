@@ -49,7 +49,10 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 		if d := effect(t, up, "Databases"); d.Interrupts || !strings.Contains(d.What, "no database restarts") {
 			t.Errorf("%+v", d)
 		}
-		if len(up.Effects) != 2 { // neither object storage nor sandboxes run there
+		if s := effect(t, up, "Load balancers and servers"); s.Interrupts || !strings.Contains(s.What, "Not touched") {
+			t.Errorf("%+v", s)
+		}
+		if len(up.Effects) != 3 { // neither object storage nor sandboxes run there
 			t.Errorf("%+v", up.Effects)
 		}
 	})
@@ -73,7 +76,7 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 		if s := effect(t, up, "Sandboxes and functions"); !s.Interrupts || !strings.Contains(s.What, "DNS") || strings.Contains(s.What, "etcd") {
 			t.Errorf("%+v", s)
 		}
-		if o := effect(t, up, "Object storage"); !o.Interrupts {
+		if o := effect(t, up, "Object storage"); !o.Interrupts || !strings.Contains(o.What, "1.8 to 17 seconds") { // docs/managed-services.md, "What stops, and for how long"
 			t.Errorf("%+v", o)
 		}
 	})
@@ -83,7 +86,7 @@ func TestEffectsOfTheMoveFrom0161(t *testing.T) {
 func TestEffectsWithoutAMove(t *testing.T) {
 	in := validInstallation(t)
 	got := in.effects([]PlanChange{{Name: "release", Class: ClassRecordOnly}})
-	if len(got) != 2 || got[0].Interrupts || got[1].Interrupts || !strings.Contains(got[0].What, "no API server is replaced") {
+	if len(got) != 3 || got[0].Interrupts || got[1].Interrupts || !strings.Contains(got[0].What, "no API server is replaced") {
 		t.Errorf("%+v", got)
 	}
 	if got := in.effects([]PlanChange{{Name: "kubernetes.version", Class: ClassMachines}}); got != nil {

@@ -78,7 +78,7 @@ export function ApiKeysTab({ pid, e2b }: { pid: string; e2b: boolean }) {
       { id: "created", accessorFn: (k) => k.createdAt, header: sortableHeader("Created"), cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{timeAgo(getValue())}</span> },
       { id: "lastUsed", accessorFn: (k) => k.lastUsedAt ?? "", header: sortableHeader("Last used"), cell: ({ getValue }) => <span className="text-sm text-muted-foreground">{getValue() ? timeAgo(getValue()) : "Never"}</span> },
       {
-        id: "actions", header: () => null, enableSorting: false,
+        id: "actions", header: () => null, enableSorting: false, meta: { width: "w-28" },
         cell: ({ row }) => (
           <div className="flex justify-end">
             <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke API key ${row.original.name || row.original.hint}`}>

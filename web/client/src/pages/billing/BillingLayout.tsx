@@ -186,7 +186,7 @@ function creditLeft(
   // A postpaid profile charges each bill to the card: the balance is not what keeps it running.
   if (summary.paymentMode === "POSTPAID") return { value: "—", hint: "Bills are charged to your card" }
   if (balance === undefined) return { value: "—", hint: "The balance could not be read" }
-  if (balance <= 0) return { value: "0", hint: "Add funds to keep resources running", tone: "warn" }
+  if (balance <= 0) return { value: "0", hint: "No credit left. Add funds", tone: "warn" }
   if (soFar === undefined) return { value: "—", hint: "This month's costs could not be read" }
   if (burn === undefined) return { value: "—", hint: "Not enough usage to estimate yet" }
   if (burn < 0.005) return { value: "—", hint: "Nothing is running up cost right now" }

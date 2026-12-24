@@ -97,6 +97,7 @@ export default function ValidationsPage() {
         id: "actions",
         header: () => null,
         enableSorting: false,
+        meta: { width: "w-56" },
         cell: ({ row }) => {
           const v = row.original
           const who = validationWho(v)

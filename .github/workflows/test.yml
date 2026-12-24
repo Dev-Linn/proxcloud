@@ -497,7 +497,8 @@ jobs:
 
   # A pull request into a release line must not bring commits of main that the line lacks (a branch made from main
   # after the cut, or one with main merged in: one squash would carry them all into the line). Every merge base of
-  # its head with origin/main has to be on the line. Any other event passes: the job always runs (seconds).
+  # its head with origin/main has to be on the line. Any other event passes that step, and the push that creates a
+  # release branch runs the second one: the job always runs (seconds).
   # A change of the base (the event `edited`) starts no run of this workflow: release-base.yml runs the check then.
   base-check:
     runs-on: ubuntu-latest

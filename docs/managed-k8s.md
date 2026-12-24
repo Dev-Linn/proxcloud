@@ -424,7 +424,7 @@ group leaves the row at once as well. From v0.14.1 the portal deletes its Machin
 ([a node group that is removed](#a-node-group-that-is-removed)); up to v0.14.0 nothing deleted them, and the group's
 workers stayed. While a group moves to other Proxmox nodes (an upgrade or an edit that puts it on an image those
 nodes hold), its old workers stay until the new ones are ready, and the group's `replicas` and `ready_replicas`
-count both: they can read up to twice the `count`, and `replicas` equals `count` again once the old workers are
+count both: they can read as much as the old count plus the new one, and `replicas` equals `count` again once the old workers are
 gone.
 
 **READY after a change of a node group.** On a production site (2026-11-18) the row read PROGRESSING for 1 min 46 s
@@ -839,7 +839,7 @@ What follows from keeping the old workers:
   only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
   new workers exist beside the old ones. The portal does not give up for the tenant.
 - **Old and new workers exist together for a time**, and each is a server of the project and billed while its VM
-  exists: a group of `count` workers holds up to twice that until the old ones are drained. The project's usage
+  exists: a group holds as much as its old count plus the new one until the old ones are drained. The project's usage
   counts them all ([quota](#4-billing)): no request is refused for it at the move, another create in the project can
   answer 409 meanwhile, and the project can stand over a limit until the old workers are gone.
 - **A MachineDeployment that a v0.14.0 upgrade or edit left on a node its group no longer uses** is deleted by the

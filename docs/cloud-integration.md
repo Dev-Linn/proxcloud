@@ -381,10 +381,10 @@ by sync and the charge loop.
   `deny` create replaced any older record with its own and forgets nothing.
   Not covered: a list read in the seconds between the build getting its name
   and the create writing its row can still show `deny`; until that create
-  ends, the answer of an
-  outbound rule of a group the new server uses can count it as enforced, and a
-  VM that takes the vmid without a server create (an image, a worker of a
-  Kubernetes cluster) keeps the record until a pass sees the other uuid.
+  ends, the answer of an outbound rule of a group the new server uses can
+  count it as enforced, and a VM that takes the vmid without a server create
+  (an image, a worker of a Kubernetes cluster) keeps the record until a pass
+  sees the other uuid.
   A project whose inventory is not trusted in that pass (a VM id with an
   unknown seed record, [server-seed-safety.md](server-seed-safety.md)) returns
   from the pass before this check, so its recorded servers are neither read nor

@@ -418,7 +418,10 @@ on("GET /admin/suspensions/:bpId", ({ params }) => ({ data: db.suspensionsByBp[p
 
 // ─── Bills ────────────────────────────────────────────────────────────────────
 
-on("GET /admin/bill", () => ({ data: db.bills }))
+on("GET /admin/bill", ({ query }) => {
+  const limit = Number(query.get("limit") || 50), offset = Number(query.get("offset") || 0)
+  return { data: db.bills.slice(offset, offset + limit), paging: { limit, offset, total: db.bills.length } }
+})
 
 on("GET /admin/bill/:bpId/billing-profile", ({ params }) => ({
   data: db.billOverviewsByBp[params.bpId] ?? [],

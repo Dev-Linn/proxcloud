@@ -61,11 +61,14 @@ type LabeledHeader = ((...args: any[]) => React.ReactNode) & { displayName?: str
 // Column presentation hints: `meta: { align: "right" }` right-aligns the header
 // and its cells; `numeric` does the same and sets tabular figures (counts,
 // sizes, money). The header helpers below stay the way to make a column sortable.
+// `width` is the width class of an `actions` column whose buttons carry text: its
+// default has room for one icon button.
 declare module "@tanstack/react-table" {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   interface ColumnMeta<TData, TValue> {
     align?: "left" | "right"
     numeric?: boolean
+    width?: string
   }
 }
 
@@ -73,6 +76,10 @@ function alignClass<TData>(column: Column<TData, unknown>): string | undefined {
   const meta = column.columnDef.meta
   if (!meta) return undefined
   return cn((meta.numeric || meta.align === "right") && "text-right", meta.numeric && "tabular-nums")
+}
+
+function widthClass<TData>(column: Column<TData, unknown>): string | undefined {
+  return column.id === "actions" ? cn("w-12 px-1", column.columnDef.meta?.width) : undefined
 }
 
 function useDesktopTableLayout(): boolean {
@@ -477,7 +484,7 @@ export function DataTable<TData>({
                     className={cn(
                       "whitespace-normal",
                       alignClass(header.column),
-                      header.column.id === "actions" && "w-12 px-1",
+                      widthClass(header.column),
                     )}
                   >
                     {header.isPlaceholder
@@ -535,10 +542,13 @@ export function DataTable<TData>({
                       className={cn(
                         "min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]",
                         alignClass(cell.column),
-                        cell.column.id === "actions" && "w-12 px-1",
+                        widthClass(cell.column),
                       )}
                     >
-                      <div className="min-w-0 max-w-full [overflow-wrap:anywhere] [&>*]:max-w-full">
+                      {/* A column keeps its width whatever is in it, so text that must not wrap (a badge) would
+                          be drawn over the next column: here it wraps. Not a button: its height is fixed, so its
+                          column needs the room or the label truncates. */}
+                      <div className="min-w-0 max-w-full [overflow-wrap:anywhere] [&>*]:max-w-full [&_.whitespace-nowrap:not(button)]:max-w-full [&_.whitespace-nowrap:not(button)]:whitespace-normal">
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </div>
                     </TableCell>

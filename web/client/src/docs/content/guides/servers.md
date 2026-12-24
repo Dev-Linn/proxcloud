@@ -41,6 +41,8 @@ SSH access is by key pair, managed under **Compute → Key pairs**. Either uploa
 
 **Compute → Images** lists the machine images you can boot from — both the templates the operator publishes and any you own. Choose one when launching a server; the image determines the OS and the default login user.
 
+An image with a desktop is used on the **Graphical (VNC)** tab of the server's console. Its sign-in screen asks for a password, not for a key: create the server with a password, or set one afterwards (**More actions → Set password**). As an estimate, plan 2 vCPUs and 4 GiB of memory for a desktop; Xfce is expected to need about 2 GiB.
+
 To save a server as your own image, open the server's **Images** tab and create an image. ProxCloud clones the server into a template that belongs to your project; it appears under **Compute → Images** and can be used to launch new servers. Deleting the image removes the template.
 
 When your operator has set up an import store, **Import image** on the Images page brings in a public cloud image by URL (qcow2 or VMDK, with cloud-init). Downloading and importing can take minutes; the image then appears in the list.

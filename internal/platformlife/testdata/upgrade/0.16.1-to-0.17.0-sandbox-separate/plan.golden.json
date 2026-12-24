@@ -118,6 +118,11 @@
       "what": "No interruption expected, with one instance or several: no database restarts."
     },
     {
+      "service": "Load balancers and servers",
+      "interrupts": false,
+      "what": "Not touched, those of customer clusters included."
+    },
+    {
       "service": "Sandboxes and functions",
       "interrupts": true,
       "what": "Running sandboxes stay. A connection to a sandbox or a function that is still open two minutes after its proxy was replaced is cut once."

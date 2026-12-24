@@ -116,3 +116,22 @@ for (const { version, link } of [{ version: "1.2.3", link: true }, { version: "1
     }
   })
 }
+
+test("when the sign-in rules cannot be checked, Try again opens the console once they can", async ({ page }) => {
+  let refuse = true
+  await fakeProviderAndApi(page)
+  await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
+    `oidc.user:${ISSUER}:proxcloud-ui`,
+    JSON.stringify({ access_token: "at", id_token: idToken, token_type: "Bearer", scope: "openid", expires_at: now + 3600, profile: { sub: "u-1", email: "pat@example.com" } }),
+  ])
+  await page.route(`${API}/**`, (route) => refuse && route.request().method() !== "OPTIONS"
+    ? route.fulfill({ status: 403, headers: CORS, json: { errors: { code: 403, message: "sso_unavailable" } } }) : route.fallback())
+  await page.goto("/")
+  const notice = page.getByRole("alert").filter({ hasText: "The sign-in rules could not be checked just now." })
+  await expect(notice.getByRole("button", { name: "Sign out" })).toBeVisible()
+  refuse = false
+  const init = signedIn(page) // the user init that was refused is made again
+  await notice.getByRole("button", { name: "Try again" }).click()
+  await init
+  await expect(notice).toHaveCount(0)
+})

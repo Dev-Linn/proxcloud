@@ -1,6 +1,6 @@
 # Automatic Suspension
 
-Automatic suspension is your defense against customers who keep consuming resources without paying. ProxCloud watches each billing profile, fires off escalating warnings as the account slides, and finally suspends it — pausing the account's cloud resources — once the configured threshold is crossed.
+Automatic suspension is your defense against customers who keep consuming resources without paying. ProxCloud watches each billing profile, fires off escalating warnings as the account slides, and finally suspends it once the configured threshold is crossed: its running servers are paused and its running sandboxes are deleted ([What a suspension does](#what-a-suspension-does)).
 
 ## Turning it on and picking a trigger
 

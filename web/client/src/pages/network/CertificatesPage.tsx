@@ -101,7 +101,7 @@ export default function CertificatesPage() {
         cell: ({ row }) => <span className="text-sm text-muted-foreground">{row.original.usedBy.length ? row.original.usedBy.join(", ") : "No listener"}</span>,
       },
       {
-        id: "actions", header: () => null, enableSorting: false,
+        id: "actions", header: () => null, enableSorting: false, meta: { width: "w-28" },
         cell: ({ row }) => (
           <div className="flex justify-end">
             <Button variant="ghost" size="sm" onClick={() => setToDelete(row.original)} aria-label={`Delete certificate ${row.original.name}`}>

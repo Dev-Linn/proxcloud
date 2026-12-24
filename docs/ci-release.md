@@ -219,6 +219,8 @@ change reports, and that run fails for a branch of `main`.
     branch.
 - A pull request whose head conflicts with its new base gets no run at all (GitHub starts no
   `pull_request` run without a merge commit): the check stays missing, and GitHub refuses the merge.
+  That holds for a pull request moved from `main`. One moved from another release branch keeps the older result of
+  `release-base-check` on its head: read in its log which base it judged.
 
 ### Older release branches and the forward merge
 
@@ -233,9 +235,11 @@ ancestors of `main`. A rule, a notice and a script keep that merge from being fo
   forward first". A tag on `release/v0.14` is not asked about its own branch or about a newer
   one. A pick of the fix does not satisfy the rule; a shallow checkout is refused. The push run
   of `test.yml` that creates a release branch runs the same rule (`release_policy.py older`, a
-  step of `base-check`): a cut that lacks a fix is red on the day of the cut. Once a newer
-  release branch exists, a fix on the older one has to be merged into the newer one too before
-  its next tag; the script below does not make that merge.
+  step of `base-check`): a cut that lacks a fix is red on the day of the cut. So is
+  the push that creates a branch `release/<anything else>`: the name is no release line.
+  The rule reads `origin` when the gate runs: a gate started again after an older branch got a commit refuses
+  a tag it accepted before. Once a newer release branch exists, a fix on the older one has to be merged into
+  the newer one too before its next tag; the script below does not make that merge.
 - **The notice.** Job `forward-notice` of `test.yml`, on a pull request into `main` and on a push
   of `main`, says "release/vX.Y holds N commits main does not" as a notice and in its job
   summary. On a pull request it counts against `main` with the pull request merged, so the pull
@@ -903,7 +907,8 @@ runs on them once the run is approved. A runner label is a routing hint, not a p
 ### The checklist before "Approve workflows to run"
 
 Every time, also for the second and the tenth push of a pull request you approved before. Read
-**Files changed** at the head you are about to approve.
+**Files changed** at the head you are about to approve, open the files GitHub shows collapsed too, and look
+again that the head is still the same one when you press the button.
 
 1. **Does the diff touch what the run executes?** `.github/` (workflows, scripts, `CODEOWNERS`,
    `dependabot.yml`), a Dockerfile or build script that a workflow runs (`deploy/`, `images/`,

@@ -123,7 +123,12 @@ test("what the portal cannot tell is said before the click, and a refusal stays 
   await page.getByRole("button", { name: "All clusters" }).click()
   await page.getByRole("button", { name: "Create cluster" }).first().click()
   await expect(dialog.getByTestId("k8s-ha-message")).toHaveCount(0)
+  // What the choice means is beside it, without a request, and the guide opens next to the filled form.
+  const one = dialog.getByTestId("k8s-one-replica")
+  await expect(one).toContainText("With 1 replica the cluster's API is away when its platform machine stops, and when a platform upgrade replaces that machine")
+  await expect(one.getByRole("link", { name: "What stops when" })).toHaveAttribute("target", "_blank")
   await dialog.getByRole("switch", { name: "High availability" }).click()
+  await expect(one).toHaveCount(0)
   await expect(dialog.getByTestId("k8s-ha-message")).toHaveText(UNKNOWN)
 })
 
@@ -210,8 +215,12 @@ test("a database that grows to three instances: the dialog says what they do not
 
   await page.goto("/p/p1/databases")
   await page.getByRole("button", { name: "Create database" }).first().click()
+  const one = page.getByRole("dialog").getByTestId("db-one-replica")
+  await expect(one).toContainText("With 1 replica the database is away while it restarts, when its platform machine stops, and when a platform upgrade replaces that machine")
+  await expect(one.getByRole("link", { name: "What stops when" })).toHaveAttribute("href", /\/docs\/guides\/high-availability$/)
   await page.getByRole("dialog").getByRole("combobox").filter({ hasText: "single node" }).click()
   await page.getByRole("option", { name: "3 — high availability" }).click()
+  await expect(one).toHaveCount(0)
   await expect(page.getByRole("dialog").getByRole("note")).toHaveText(NOTE)
 })
 

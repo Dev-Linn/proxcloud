@@ -224,7 +224,7 @@ The steps above apply as they are. What is different:
   diff and approved the run, and that is asked again after every push. Expect a wait,
   not a failure. A run that waits more than 30 days expires.
 - **The checks run without rights.** GitHub gives a pull request from a fork a read-only
-  token and no secret, on GitHub-hosted runners. That is enough: the required checks
+  token and no secret, and our workflows run its jobs on GitHub-hosted runners. That is enough: the required checks
   (`security-gate`, and `test-gate` and `docker-gate` where they are required) can be
   green for you. Images are built and scanned, never pushed.
 - **Not held against you:** there is no security-scan comment on your pull request (the
@@ -299,7 +299,8 @@ The maintainers' steps, from the cut of a branch to each tag and the forward mer
 
   So a fix already written on `main`'s base, with a pull request against `main`: move
   it with `git rebase --onto origin/release/v0.17 <its base> <its branch>`, change the
-  base (`gh pr edit <number> --base release/v0.17`), then push the moved branch: that
+  base (`gh pr edit <number> --base release/v0.17`), then push the moved branch
+  (`git push --force-with-lease origin <its branch>`: the rebase rewrote it). That
   push starts every check against the release branch. When the head does not change
   after the change of the base, `release-base-check` alone has run against the release
   branch: close the pull request and reopen it about a minute later for the three

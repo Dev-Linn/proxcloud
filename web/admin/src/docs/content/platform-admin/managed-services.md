@@ -229,7 +229,7 @@ After a ProxCloud upgrade, step 4 compares the installed platform release with t
 | Kubernetes clusters | No interruption expected, with one control plane replica or three. The API servers of each cluster are replaced once, one cluster at a time; on a test cluster no request on a new connection failed. A connection that stays open is closed once, and a request on it in that moment can get a 503. In a cluster with one node, webhooks, `kubectl logs` and `exec` fail for some seconds. |
 | The same, on a platform that keeps one member of etcd | The API of every cluster stops for about 10 to 16 seconds, for some clusters for minutes. Tell their owners first. |
 | Databases | No interruption expected, with one instance or several: none restarts. On a test cluster no write failed. |
-| Object storage | An upload or a download that is still open 30 seconds after its gateway pod was told to stop is cut and must be repeated. |
+| Object storage | An upload or a download that is still open 30 seconds after its gateway pod was told to stop is cut and must be repeated. New requests can fail for some seconds: 1.8 to 17 seconds in upgrades on test sites. |
 | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its proxy was replaced is cut, and DNS lookups fail on a machine while its network agent restarts. |
 | Servers, networks, load balancers, and the nodes and workloads of customer clusters | Not touched. |
 

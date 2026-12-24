@@ -131,6 +131,7 @@ export default function BillsPage() {
         id: "actions",
         header: () => null,
         enableSorting: false,
+        meta: { width: "w-52" },
         cell: ({ row }) => {
           const b = row.original
           return (

@@ -107,6 +107,11 @@
       "service": "Databases",
       "interrupts": false,
       "what": "No interruption expected, with one instance or several: no database restarts."
+    },
+    {
+      "service": "Load balancers and servers",
+      "interrupts": false,
+      "what": "Not touched, those of customer clusters included."
     }
   ]
 }

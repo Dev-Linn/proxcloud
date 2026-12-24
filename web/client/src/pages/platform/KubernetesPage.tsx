@@ -623,9 +623,9 @@ export default function KubernetesPage() {
           const upgradable =
             !!current && versionsFor(rowServiceId(row.original)).some((v) => isUpgradeTarget(current, v))
           return (
-            <span className="flex items-center gap-2 whitespace-nowrap">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono text-sm">{current || "—"}</span>
-              {upgradable ? <Badge variant="outline" className="whitespace-nowrap">Upgrade available</Badge> : null}
+              {upgradable ? <Badge variant="outline">Upgrade available</Badge> : null}
             </span>
           )
         },
@@ -1196,6 +1196,13 @@ function ClusterFormDialog({
             <div>
               <Label className="text-sm font-medium">High availability</Label>
               <div className="text-xs text-muted-foreground">3 control-plane replicas instead of 1.</div>
+              {!ha ? (
+                <p className="mt-1 text-xs text-muted-foreground" data-testid="k8s-one-replica">
+                  With 1 replica the cluster's API is away when its platform machine stops, and when a platform upgrade replaces
+                  that machine (104 seconds and about 7 minutes in two tests). Nodes and workloads keep running.{" "}
+                  <Link to="/docs/guides/high-availability" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">What stops when</Link>
+                </p>
+              ) : null}
               {haOffer?.message && (ha || !haOffer.available) ? (
                 <p className="mt-1 text-xs text-muted-foreground" data-testid="k8s-ha-message">{haOffer.message}</p>
               ) : null}

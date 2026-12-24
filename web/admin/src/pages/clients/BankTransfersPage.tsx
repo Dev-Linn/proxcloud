@@ -137,7 +137,7 @@ export default function BankTransfersPage() {
         // a note, and the proof file (streamed from /admin/bank-transfer/{id}/proof).
         id: "submitted",
         accessorFn: (t) => (t.submittedAt as string) ?? "",
-        header: sortableHeader("Submitted"),
+        header: sortableHeader("Reported"),
         cell: ({ row }) => {
           const t = row.original
           if (!t.submittedAt) return <span className="text-sm text-muted-foreground">—</span>
@@ -177,12 +177,13 @@ export default function BankTransfersPage() {
               variant="ghost"
               size="sm"
               className="h-7 px-2 text-xs"
+              title={proof.fileName}
               onClick={(e) => {
                 e.stopPropagation()
                 downloadProof(rowId(t), proof.fileName ?? "").catch((err: Error) => toast.error(err.message))
               }}
             >
-              <Download className="size-3.5" /> {proof.fileName || "Download"}
+              <Download className="size-3.5" /> <span className="min-w-0 truncate">{proof.fileName || "Download"}</span>
             </Button>
           )
         },
@@ -197,12 +198,13 @@ export default function BankTransfersPage() {
         id: "actions",
         header: () => null,
         enableSorting: false,
+        meta: { width: "w-32" },
         cell: ({ row }) => {
           const t = row.original
           const id = rowId(t)
           if (t.status !== "PENDING") return null
           return (
-            <div className="flex justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-wrap justify-end gap-2" onClick={(e) => e.stopPropagation()}>
               <Button
                 variant="outline"
                 size="sm"
@@ -235,7 +237,7 @@ export default function BankTransfersPage() {
       <PageHeader
         title="Bank transfers"
         eyebrow="Clients"
-        description="When a customer deposits via a Bank Transfer payment gateway, a pending transfer with a reference number appears here. Once the customer reports the transfer (date, bank reference, proof) the Submitted column fills in and the finance e-mail is notified; approve (credits the account and settles the linked bill) or reject. Select a Bank Transfer gateway above; if none exists, install one under Integrations."
+        description="When a customer deposits via a Bank Transfer payment gateway, a pending transfer with a reference number appears here. Once the customer reports the transfer (date, bank reference, proof) the Reported column fills in and the finance e-mail is notified; approve (credits the account and settles the linked bill) or reject. Select a Bank Transfer gateway above; if none exists, install one under Integrations."
         actions={
           gateways.length > 1 ? (
             <Select value={gw} onValueChange={setSelected}>

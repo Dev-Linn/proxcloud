@@ -1121,8 +1121,8 @@ field is left out. Without a provider default a group without it answers `400`, 
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
 the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
 fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted
-later, with no further request: at the next services sync or read of the cluster after the group has its `count` of
-ready workers on its other nodes. Until then the old workers stay and serve, with no time limit. A worker is a server
+once the group has its `count` of ready workers on its other nodes: with the answer when it has them already, else
+at a later services sync or read of the cluster, with no further request. Until then the old workers stay and serve, with no time limit. A worker is a server
 of the project, and billed, until its VM is gone ([managed-k8s.md](managed-k8s.md#a-node-group-that-is-removed)).
 From v0.15.0 a `SET_NODE_GROUPS` under a quota also reads the cluster's MachineDeployments: the workers of a group
 that neither the cluster's row nor the request names count as the project's while the group's object stands, and
@@ -2427,7 +2427,8 @@ can hold back as it can an event stream; only `subscriptions/listen` answers
 `text/event-stream`. A client that sends `Accept-Encoding: gzip` gets each
 `application/json` answer to an accepted credential gzip-compressed (the tool list: about 60 KB, about 12 KB
 compressed); the event stream is never compressed, because a compressor would hold
-its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of `/mcp`
+its events back (`TestMCPToolListIsCompressedNotTheStream`). Every answer of the MCP handler
+(not the `204` to an `OPTIONS` request, nor the `413` to a body over the limit)
 carries `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and, once
 the credential is accepted, `Vary: Accept-Encoding`. A client of protocol version 2026-07-28
 may open a `subscriptions/listen` stream: it gets one event at once and then
