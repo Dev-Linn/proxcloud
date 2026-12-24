@@ -88,6 +88,8 @@ Reads Proxmox with the stored tokens and changes nothing. Each failed check come
 
 Shows the release, its components, what is created and, for each node, the cores and memory its machines take, the memory with the one more machine an update of the control plane makes, the memory with one more of each group as well, the memory with every autoscaled group at its maximum, and the memory Proxmox reports as free on that node now. "That is not enough" marks a node with less free than the machines and the control plane's one more need. Free memory is what is not in use at this moment; the **Capacity** check in step 3 is the one that decides.
 
+On an installed platform the step lists what an apply changes. When a saved change gives machines another size, the rows `controlPlane.size` and `size/<group>` show both sizes and what stops while the apply replaces these machines one by one.
+
 **Install** starts a run. You can leave the page; the run goes on.
 
 ## While a run is going
@@ -111,7 +113,7 @@ The page lists the stages and reads the run every few seconds:
 - A stage that did not work yet and is trying again shows why and what you can do meanwhile, before its time limit ends the run. A cluster that has just started (the seed after a restart) refuses ProxCloud's credential for some seconds; the stage says so and tries again, and fails only when it is refused five times on end (about four minutes).
 - If ProxCloud itself stopped during a run, the run is shown as failed with `job_dead`. **Retry** or **Remove managed services** goes on; until then the settings cannot be saved.
 
-With shared sandboxes, step 9 can show a `template-prepull` pod and the built-in image it is waiting on. `PodInitializing` alone does not mean the download is progressing. For `ErrImagePull` or `ImagePullBackOff`, check the pod events in `sandbox-system` on the platform cluster. If the wave times out, wait for `template-prepull` to be ready and fix any other reported issue, then press **Retry**. A failed run does not finish automatically.
+With shared sandboxes, step 9 can show a `template-prepull` pod and the built-in image it is waiting on. The run does not wait for these images: it goes on when the rest of the sandbox components is ready. While a sandbox machine is new and not set up yet, the run takes `template-prepull` away and adds it again afterwards, so that these pulls come last. Until the images are there the platform shows **Needs attention**, an upgrade that replaces machines does not start, and a sandbox from a built-in template waits for the pull on a machine that lacks the image; it fails when the image has not come after 12 minutes (the default). `PodInitializing` alone does not mean the download is progressing. If `ErrImagePull` or `ImagePullBackOff` stays, check the pod events in `sandbox-system` on the platform cluster. The pull is tried again by itself, without **Retry**.
 
 ## When a run fails
 

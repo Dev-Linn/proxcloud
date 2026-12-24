@@ -1349,8 +1349,9 @@ and failed on a busy node; they are not a current startup SLA.
 
 On a managed platform with placement `shared`, the `template-prepull` DaemonSet in `sandbox-system` prepares
 the two images in order. During a build or upgrade the `pc-platform-sandbox` row can name one waiting pod,
-the image and its Kubernetes waiting reason. This is not a download counter. If the wave times out, check
-the pod events and the DaemonSet before [retrying the run](managed-services.md#how-long-running-states-look).
+the image and its Kubernetes waiting reason. This is not a download counter. The run does not wait for the
+images once the rest of the sandbox chart is ready, and on a machine that is not set up yet it starts these
+pulls last ([how it looks](managed-services.md#how-long-running-states-look)). When an image does not come, check the pod events.
 This check uses the run's existing workload client. It neither changes the sandbox provider's permissions nor
 adopts a template.
 

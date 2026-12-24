@@ -518,6 +518,11 @@ func (x *acq) compareAgain(ctx context.Context, seed *kamajik8s.Client, a appOf,
 // A component named *-crds comes first in its wave: the ones after it in the BOM are applied once it is in, so their
 // objects never meet the old CRDs (kamaji-etcd's DataStore and kamaji-crds).
 //
+// The shared sandbox chart is ready without its template prepull, whose images can take hours to come. A node pulls one
+// image at a time and the chart's own images would wait behind the templates, so the chart is applied without the
+// prepull on the first build, and while a sandbox machine, a new one for example, has no ready node pods yet
+// (sandboxNodesWait); it comes once the rest is ready. A prepull that still pulls holds no wave (sandboxPrepullHint).
+//
 // With stall, the stage's deadline starts again when the run reaches a wave for the first time: every
 // acquisition walks the waves from the first, and the ones the stored progress already names leave the deadline alone.
 func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []appOf, stall time.Duration, after func(wave int) error) error {
@@ -548,10 +553,30 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 					return err
 				}
 			}
+			sandbox := a.c.Feature == FeatureSandbox && x.in.Spec.sandboxMode() == SandboxShared
+			values, _ := dig(a.obj, "spec", "source", "helm", "valuesObject").(map[string]any)
+			var prepull any // held back for now
+			if sandbox {
+				live, err := seed.GetApplication(ctx, argoNamespace, a.name())
+				if err != nil {
+					return classify(CodeComponentUnhealthy, err)
+				}
+				if dig(live, "spec", "source", "helm", "valuesObject", "prepull") == nil || sandboxNodesWait(ctx, target) {
+					prepull = values["prepull"]
+					delete(values, "prepull")
+				}
+			}
 			if err := seed.ApplyApplication(ctx, a.obj); err != nil {
 				return classify(CodeComponentUnhealthy, err)
 			}
 			live, state, detail, ok, err := x.settled(ctx, seed, a)
+			if err == nil && ok && prepull != nil {
+				values["prepull"] = prepull
+				if err := seed.ApplyApplication(ctx, a.obj); err != nil {
+					return classify(CodeComponentUnhealthy, err)
+				}
+				live, state, detail, ok, err = x.settled(ctx, seed, a)
+			}
 			if err != nil {
 				return err
 			}
@@ -569,6 +594,19 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 			detail = strings.TrimSuffix(detail, "; ")
 			if ok {
 				detail = "" // what ArgoCD still shows of an earlier attempt (a condition it has not cleared) is no news
+			} else if sandbox {
+				hint, only := sandboxPrepullHint(ctx, target, a, live)
+				if only && !lastSyncIsCurrent(live) { // as settled: ArgoCD may say Synced of a source it never synced
+					if live, err = x.compareAgain(ctx, seed, a, live); err != nil {
+						return err
+					}
+					hint, only = sandboxPrepullHint(ctx, target, a, live)
+				}
+				if only {
+					ok, detail = true, hint
+				} else if hint != "" {
+					detail = strings.TrimSpace(hint + " " + detail)
+				}
 			}
 			if !ok {
 				pending = append(pending, a.name()+" ("+state+")")
@@ -583,10 +621,6 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				}
 				if msg != "" {
 					detail = strings.TrimSuffix(msg+"; "+detail, "; ")
-				} else if a.c.Feature == FeatureSandbox && x.in.Spec.sandboxMode() == SandboxShared {
-					if hint := sandboxPrepullHint(ctx, target, a, live); hint != "" {
-						detail = strings.TrimSpace(hint + " " + detail)
-					}
 				}
 				if why == "" && detail != "" {
 					why = " " + a.name() + ": " + detail

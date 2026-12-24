@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 // Classes of a change in an upgrade plan.
@@ -39,7 +40,8 @@ const (
 // From and To the counts, with Stage and Impact), or the cluster firewall rule a run writes because Proxmox does not
 // hold it (Name pve-api-rule, class site: Plan.ListAPIAccess), or the address of the platform cluster's ArgoCD (Name
 // access.argocd, class chart: From and To the URLs), or the control plane's memory that an upgrade is refused for (Name
-// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory). From "" is an install, To "" a removal. Class and Wave
+// controlPlane.memory, class refused: Plan.NeedControlPlaneMemory), or machines the settings give another size (Name
+// controlPlane.size or size/<group>, class machines: Plan.NeedRecord). From "" is an install, To "" a removal. Class and Wave
 // are set in an upgrade plan only (Class also on the address), Stage and Impact there, on a count, on the rule and on
 // the address.
 type PlanChange struct {
@@ -134,8 +136,9 @@ type Plan struct {
 	Replacement *Upgrade `json:"replacement,omitempty"`
 }
 
-// NeedRecord adds to p.Blocking why an apply without a target is refused on a platform that runs newer charts than its
-// record says (olderThanLive), as the run finds it before it writes a chart. The upgrade stays on offer: it is the way
+// NeedRecord adds the rows of machines that get another size (sizeChanges), and to p.Blocking why an apply without a
+// target is refused on a platform that runs newer charts than its record says (olderThanLive), as the run finds it
+// before it writes a chart. The upgrade stays on offer: it is the way
 // out, unless the settings would take machines away (takesAway) or change machines that no apply has made yet (unapplied),
 // which blocks every upgrade. A seed that does not answer within five seconds adds nothing: the run asks again. Of site only
 // Portal and Imports are read, for the node templates; without them those are not compared.
@@ -149,6 +152,9 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 	}
 	if why, err := olderThanLive(ctx, seed, in, b.BOM); err == nil && why != "" {
 		p.Blocking = append(p.Blocking, CodeRecordOutdated+": "+why)
+	}
+	if in.Status.TargetBOM == nil { // else the apply continues the upgrade, which refuses other sizes (below)
+		p.Changes = append(p.Changes, in.sizeChanges(ctx, seed)...)
 	}
 	if p.Upgrade == nil && p.Replacement == nil {
 		return
@@ -178,6 +184,65 @@ func (p *Plan) NeedRecord(ctx context.Context, in *Installation, sec *Secrets, s
 	}
 }
 
+// sizeChanges are the plan rows controlPlane.size and size/<group> of an installed platform: the cores, memory or disk of
+// the settings against the Applications of the platform cluster and of a separate sandbox cluster on the seed, which hold
+// what the last run applied. An apply replaces those machines. None for a cluster that cannot be read.
+func (in *Installation) sizeChanges(ctx context.Context, seed *kamajik8s.Client) (out []PlanChange) {
+	if len(in.Spec.Clusters) == 0 {
+		return nil
+	}
+	values := func(app string) any {
+		live, _ := seed.GetApplication(ctx, argoNamespace, app)
+		return dig(live, "spec", "source", "helm", "valuesObject")
+	}
+	const room = " The Proxmox node needs memory for one machine more of the new size meanwhile: without it the apply ends with " + CodeMachineFailed +
+		" and the old machine goes on running."
+	add := func(c PlanChange, had any, cores, memoryMiB, diskGiB int) {
+		size := func(cores, memoryMiB, diskGiB int) string {
+			return fmt.Sprintf("%d cores, %s, %d GiB disk", cores, memoryText(memoryMiB), diskGiB)
+		}
+		c.From = size(intAt(had, "machineCores"), intAt(had, "machineMemoryMiB"), intAt(had, "machineRootVolume", "diskSize"))
+		if c.To = size(cores, memoryMiB, diskGiB); had != nil && c.From != c.To {
+			c.Class, c.Impact = ClassMachines, c.Impact+room
+			out = append(out, c)
+		}
+	}
+	groups := func(cluster, stage string, values any, want []NodeGroup) {
+		live, _ := dig(values, "nodeGroups").([]any)
+		for _, g := range want {
+			i := slices.IndexFunc(live, func(v any) bool { return dig(v, "name") == g.Name })
+			if i < 0 {
+				continue
+			}
+			impact := "The apply replaces the machines of the group one by one: a new one joins, then an old one is removed."
+			switch {
+			case g.Name == groupKamaji && min(g.floor(), intAt(live[i], "machineCount")) <= 1: // also when the same apply adds machines
+				impact += " The group has one machine: every customer API is away for that, for minutes. Tell the customers before."
+			case g.Name == groupKamaji:
+				impact += " The API of a customer cluster with one control plane replica is away while it moves to another machine."
+			case g.Name == GroupDBaaS:
+				impact += " A database with one instance is away while it moves to another machine; one with several fails over."
+			case g.Name == SandboxGroup:
+				impact += " Every sandbox that runs on a replaced machine ends."
+			}
+			add(PlanChange{Cluster: cluster, Name: "size/" + g.Name, Stage: stage, Impact: impact}, live[i], g.Cores, g.MemoryMiB, g.DiskGiB)
+		}
+	}
+	c, live := in.Spec.platformCluster(), values(ClusterName)
+	impact := "The apply replaces the control plane machine: a second one joins, then the old one is removed. The platform's own API is away for about a minute: " +
+		"nothing is created, changed or failed over then. Customers' clusters and databases keep running."
+	if len(in.Status.Clusters) > 0 && in.Status.Clusters[0].ControlPlaneReplicas > 1 {
+		impact = "The apply replaces the control plane machines one after the other. The others are expected to keep the platform's own API."
+	}
+	add(PlanChange{Cluster: ClusterName, Name: "controlPlane.size", Stage: stageCluster, Impact: impact}, dig(live, "controlPlane", "kubeadm"),
+		c.ControlPlane.Cores, c.ControlPlane.MemoryMiB, c.ControlPlane.DiskGiB)
+	groups(ClusterName, stageCluster, live, c.NodeGroups)
+	if in.Spec.sandboxMode() == SandboxSeparate {
+		groups(SandboxClusterName, stageWorkloadPlatform, values(SandboxClusterName), in.Spec.sandboxGroups())
+	}
+	return out
+}
+
 // refuse holds the move for reason, both of its parts too: either one starts the upgrade.
 func (u *Upgrade) refuse(reason string) {
 	u.Blocking, u.Allowed, u.Confirm = append(u.Blocking, reason), false, ""
@@ -203,6 +268,7 @@ func refOf(b Embedded) BOMRef { return BOMRef{Release: b.Release, SHA256: b.SHA2
 // build, Replacement is the move to this build's. An installed BOM this build does not embed blocks with
 // bom_unsupported. Changes of an installed platform are the control plane counts above what a run built (whether the
 // new machines fit needs a read of Proxmox, which the route adds to Blocking: Preflight.GrowthBlocking), the
+// machines that get another size (which needs a read of the seed: NeedRecord), the
 // address of the platform cluster's ArgoCD and the bounds of the groups that autoscale where the settings differ from
 // what a run built (argoAccessChange, autoscaleChanges; the route completes the latter with NeedAutoscale).
 func PlanFor(in *Installation, target string) (Plan, error) {
