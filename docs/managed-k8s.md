@@ -70,8 +70,8 @@ One-time, per management cluster (apply order:
 Building a Kubernetes node image does **not** require DHCP as a Kubernetes
 prerequisite. The manual `k8s-node-templates` Actions workflow defaults to
 `network_mode=static`: existing `BUILD_IP` (host CIDR), `BUILD_GATEWAY`,
-`BUILD_NAMESERVER` and optional build VLAN Repository Secrets generate a private
-local NoCloud `cidata` ISO. The live installer and installed build OS receive the
+`BUILD_NAMESERVER` and optional build VLAN secrets of the GitHub environment
+`pve-build-1` generate a private local NoCloud `cidata` ISO. The live installer and installed build OS receive the
 same fixed-MAC Netplan configuration; Packer has an explicit SSH address, with no
 guest-to-runner HTTP seed route. Direct script use still defaults to legacy DHCP,
 so set `PVE_BUILD_NETWORK_MODE=static` explicitly.

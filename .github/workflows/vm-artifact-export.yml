@@ -49,17 +49,17 @@ jobs:
     if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, proxcloud-vm-artifact-export]
     # No build target named: the environment vm-artifact-export. The owner limits it to the branch main and keeps
-    # the lab secrets in it, so a workflow on another branch cannot read them; until they are moved, the repository
-    # secrets of the same names are used. A named build target is another cluster: that environment's secrets and
-    # variables replace these (a name it lacks still comes from the repository). The plan step checks the name.
+    # the lab secrets in it: GitHub gives them to no run of another branch. That does not keep such a run off this
+    # runner: docs/vm-artifact-publishing.md, "Trust model", precondition 1. A named build target is another
+    # cluster: that environment's secrets and variables are used instead. The plan step checks the name.
     environment: ${{ inputs.environment == '' && 'vm-artifact-export' || inputs.environment }}
     timeout-minutes: 240
     permissions:
       contents: read
     # The group of vm-templates.yml and k8s-node-templates.yml for the same build target: one lab network, one
-    # token, one job at a time. No target named: "vm-templates", that of the repository's cluster.
+    # token, one job at a time. No target named: that of pve-build-1, the cluster vm-artifact-export reads too.
     concurrency:
-      group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}
+      group: vm-templates-${{ inputs.environment || 'pve-build-1' }}
       cancel-in-progress: false
     defaults:
       run:

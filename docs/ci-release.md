@@ -773,15 +773,47 @@ A token-created pin PR may need a reviewed GitHub App/manual check path if norma
 PR checks are not triggered; never bypass this by running unreviewed code under
 `pull_request_target` with privileged credentials.
 
-PVE template jobs use repository Actions **Secrets** for all cluster values; the
-placeholder-only [configuration example](../.github/pve-actions.env.example)
-explains exact keys. No GitHub Environment is wired into these jobs; environment
-secrets alone will not be consumed without a workflow change. Secrets masking is
+**No secret is a repository secret.** A repository secret can be read by every workflow of every
+branch that a person with write access pushes. Each secret is in a GitHub environment, which names
+the refs that may use it, and only the job that reads it names the environment:
+
+| Environment | May be used by | Read by |
+|---|---|---|
+| `pve-build-1` | Branch `main` | `vm-templates.yml`, `k8s-node-templates.yml` |
+| `pve-build-2` | Branch `main` | The same two, and the `export` job, when a dispatch names it as its build target |
+| `vm-artifact-export` | Branch `main` | The `export` job of `vm-artifact-export.yml` |
+| `release` | Tags `v*` | The `proxcloud-api` leg of the `build` job of `docker.yml`, on a tag only |
+
+- The ref is the one of the run, so a dispatch on another branch is refused before the job reaches a
+  runner. A pull request's ref is `refs/pull/<n>/merge`, which none of them allows.
+- `release` protects its secret only while a ruleset restricts who may create a tag `v*`: the workflow
+  that runs for a tag is the one of the tagged commit.
+- An environment decides which run GitHub gives a secret to, not which run reaches a machine. The
+  self-hosted runners are persistent, so whoever can start a job on one can take the secrets of a later
+  job there. Limit each runner to its workflows on `main`
+  ([Trust model](vm-artifact-publishing.md#trust-model), precondition 1), and only then replace the
+  Proxmox token.
+- An environment name that is empty is no environment. That is how the other legs of `build`, and every
+  leg on a branch or a pull request, have none. A name that does not exist is created by GitHub without
+  secrets and without a rule: create the environment, its rule and its secrets before a workflow names it.
+- A called workflow (`workflow_call`) sees an environment's secrets only when its own job names the
+  environment and the caller passes the secrets; the calling job cannot name one. No called workflow
+  here gets a secret.
+- A job that names an environment is listed under the repository's deployments.
+
+GitHub's pages: [Deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
+[Reuse workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows). They do
+not describe the empty name; GitHub's published parser reads it as no environment
+([`ConvertToActionEnvironmentReference`](https://github.com/actions/runner/blob/main/src/Sdk/WorkflowParser/Conversion/WorkflowTemplateConverter.cs)).
+
+PVE template jobs read all cluster values from secrets; the placeholder-only
+[configuration example](../.github/pve-actions.env.example) explains exact keys. Secrets masking is
 best-effort and does not sanitize artifacts, substrings or transformed values.
 The OS manifest intentionally exports only `os`, `built`, `version`.
 
-`docker.yml` reads one repository secret, `UPDATE_CHECK_MASTER`: the master key of the daily
-[update check](update-check.md), which only this workflow and the receiver hold. On a `v*` tag
+`docker.yml` reads one secret besides its token, `UPDATE_CHECK_MASTER` of the environment `release`:
+the master key of the daily [update check](update-check.md), which only this workflow and the
+receiver hold. On a `v*` tag
 `.github/scripts/update_check_key.py` derives the key of that one release, HMAC-SHA256(master key,
 version without the `v`), and only that key goes into the API's build, as a build secret:
 
@@ -796,8 +828,8 @@ version without the `v`), and only that key goes into the API's build, as a buil
 To set it:
 
 - `openssl rand -hex 32` makes the master key. The receiver holds the same value.
-- Add the secret last, when the receiver answers under its host: a release has the host and its key
-  compiled in.
+- Add the secret to the environment `release` last, when the receiver answers under its host: a
+  release has the host and its key compiled in.
 - A key taken out of one release needs no new master key: the receiver switches that version off.
   Change the master key only when it leaked itself. Every older release then stops being counted and
   no longer hears of a newer version.
@@ -833,15 +865,13 @@ attestation, so these settings are part of the release process, not optional har
 What a maintainer checks before the workflows of an outside pull request run is in
 [Pull requests from outside the organisation](#pull-requests-from-outside-the-organisation).
 
-Both PVE template workflows and the `export` job of `vm-artifact-export.yml` share
-concurrency group `vm-templates`, intentionally serializing their shared
-network/build resource use. The one exception is a run of any of the three that
-names a second build target (its `environment` input, another Proxmox cluster with its own
-build address): it runs in that target's group, `vm-templates-<name>`, the same for the three
-workflows, so an OS build, a node build and an export on one target never run together. The group is all
-that separates the targets: both jobs ask for the runner label `proxcloud-pve`, so while one
-runner carries it a named build still waits for that runner behind a build on the repository's
-cluster ([images/README.md](../images/README.md#runner)). Two registered runners do
+Both PVE template workflows and the `export` job of `vm-artifact-export.yml` run in the concurrency group
+of their build target, `vm-templates-<name>`, so an OS build, a node build and an export on one target
+never run together: they share its network and its build address. The name is the `environment` input, and
+`pve-build-1` when it is blank, for the export too. The group is all that separates the targets: both
+template jobs ask for the runner label `proxcloud-pve`, so while one runner carries it a build on the
+second cluster still waits for that runner behind a build on the first
+([images/README.md](../images/README.md#runner)). Two registered runners do
 not imply two concurrent template builds are safe. Before enabling final routing
 labels, review/cancel stale queued runs: assigning a matching runner can start an
 old workflow immediately. Runner registration must not accidentally execute an
@@ -932,10 +962,11 @@ A pull request that aims at the self-hosted runners on purpose is closed, and th
 workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
 `workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
 runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` (one exact
-exception: `UPDATE_CHECK_MASTER` in `docker.yml`, only in the expression that asks for a tag first) or has a
+exception: `UPDATE_CHECK_MASTER` and its environment in `docker.yml`, only in the expressions that ask for a tag first) or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
-dispatch, the schedule and its one push filter. In every workflow, a job whose token may write (a `write`
+dispatch, the schedule and its one push filter. In every workflow, a secret other than `GITHUB_TOKEN` is read
+only by a job that names an environment, and a job whose token may write (a `write`
 permission, or no `permissions` at all) names each action and each called workflow by a full commit hash,
 not by a tag or a branch that its owner can move; a local one (`./`) and a job with a read-only token may
 keep a tag. It runs from
@@ -1312,7 +1343,7 @@ The repository settings are the owner's and are not in this repository. Read on 
 | Merges into `main` | `security-gate`, `test-gate` and `docker-gate` required, through the merge queue ([The merge flow](#the-merge-flow)) | Ruleset `require-security-gate` requires `security-gate` alone; `protect-main` refuses deletion and force pushes; no merge queue |
 | Merges into `release/**` | The four checks required, squash only | Ruleset `release-lines` requires `security-gate`, `test-gate`, `docker-gate` and `release-base-check`, and refuses deletion and force pushes. The repository allows squash merges only |
 | Release tags (`v*` and the five chart prefixes) | Never moved or deleted | Ruleset `release-tags` refuses updates and deletion |
-| Who may create `release/**` and push a release tag | Restricted to named people: an open owner decision, to be taken before `release/v0.15` is cut | No rule restricts it yet; the guards meanwhile are the tag gate above and that a tag never moves |
+| Who may create `release/**` and push a release tag | Restricted to named people: an open owner decision, to be taken before `release/v0.15` is cut | No rule restricted it on that date. The secret of the environment `release` needs the rule for `v*` ([Permissions and secrets](#permissions-and-secrets)); for the rest the guards are the tag gate above and that a tag never moves |
 | The forward merge | A real merge commit on `main`, by a fast-forward push after green checks and a review | The push meets the rules of `main` above like any other; that the commit was reviewed and green is the procedure's, no setting checks it |
 
 ## Release candidates

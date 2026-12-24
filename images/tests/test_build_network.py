@@ -638,30 +638,27 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
                 self.assertEqual(capture.read_text().splitlines(), expected)
 
-    def test_os_workflow_build_target_is_an_environment_only_when_named(self):
+    def test_os_workflow_reads_its_secrets_from_the_environment_of_the_build_target(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
         self.assertIn('      environment:\n        description: "Build target: ', workflow)
         self.assertIn('        type: string\n        required: false\n        default: ""\n  schedule:\n', workflow)
-        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
-        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
-        self.assertTrue(default.startswith("  build:\n"))
-        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
-        self.assertNotRegex(default, r"(?m)^\s*environment:")
-        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
-        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
-                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
-                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
-                         "    env: *build-env\n    steps: *build-steps\n")
-        # Two job conditions, the key, the first step's variable, and the group name twice: never inside a script.
-        self.assertEqual(workflow.count("inputs.environment"), 6)
+        job = workflow.split("\njobs:\n", 1)[1]
+        self.assertTrue(job.startswith("  build:\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud'\n", job)
+        # One job, always in an environment: the named one, or the first cluster's. Never at repository level.
+        self.assertEqual(re.findall(r"(?m)^    environment: (.*)$", job), ["${{ inputs.environment || 'pve-build-1' }}"])
+        self.assertEqual(re.findall(r"(?m)^  ([a-z-]+):$", job), ["build"])
+        # The group, the job's environment and the first step's variable: never inside a script.
+        self.assertEqual(workflow.count("${{ inputs.environment || 'pve-build-1' }}"), 3)
+        self.assertEqual(workflow.count("inputs.environment"), 3)
         for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
             self.assertNotIn("inputs.", "".join(script))
-        self.assertLess(default.index("- name: Select build target\n"), default.index("- name: Validate required configuration\n"))
-        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        self.assertLess(job.index("- name: Select build target\n"), job.index("- name: Validate required configuration\n"))
+        self.assertEqual(job.split("    steps:\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
         script = workflow_run("vm-templates.yml", "Select build target")
         self.assertNotIn("${{", script)
         with tempfile.TemporaryDirectory() as tmp:
-            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+            for name, target in (("pve-build-1", "environment pve-build-1"), ("", None), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
                                  ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
                                  ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
                 with self.subTest(environment=name):
@@ -674,12 +671,12 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(result.stdout, summary.read_text() if target else
                                      "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
 
-    def test_os_workflow_named_target_has_its_own_concurrency_group(self):
+    def test_os_workflow_target_has_its_own_concurrency_group(self):
         workflow = (ROOT / ".github/workflows/vm-templates.yml").read_text()
-        # No target named (schedule and push runs have no input at all: null == '' holds in an Actions expression):
-        # the group shared with the node-template workflow and the export job. A named target: the group named
-        # after it, so an OS build and a node build on one second cluster are never in two groups.
-        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+        # The group is named after the target, and no name (schedule and push runs have no input at all: null is false
+        # in an Actions expression) is the first cluster's, so an OS build and a node build on one cluster are never
+        # in two groups. The export job has the same expression (test_vm_export_workflow.py).
+        self.assertIn("\nconcurrency:\n  group: vm-templates-${{ inputs.environment || 'pve-build-1' }}\n"
                       "  cancel-in-progress: false\n", workflow)
         self.assertEqual(workflow.count("concurrency:"), 1)
         self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
@@ -710,34 +707,31 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0 if value in ("ubuntu-2604", "ubuntu-2404") else 1)
             self.assertNotIn("BAD", result.stdout + result.stderr)
 
-    def test_k8s_workflow_build_target_is_an_environment_only_when_named(self):
+    def test_k8s_workflow_reads_its_secrets_from_the_environment_of_the_build_target(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
         self.assertIn('      environment:\n        description: "Build target: ', workflow)
         self.assertIn('        type: string\n        required: false\n        default: ""\n\npermissions:\n', workflow)
-        default, named = workflow.split("\njobs:\n", 1)[1].split("\n  build-environment:\n")
-        # No name: the job as it always was, with no environment key at all (repository secrets, no deployment).
-        self.assertTrue(default.startswith("  build:\n    runs-on: [self-hosted, proxcloud-pve]\n"))
-        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''\n", default)
-        self.assertNotRegex(default, r"(?m)^\s*environment:")
-        # A name: the same settings and steps, read inside that environment. Fails if the key is removed.
-        self.assertEqual(named, "    runs-on: [self-hosted, proxcloud-pve]\n"
-                         "    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''\n"
-                         "    timeout-minutes: 240\n    environment: ${{ inputs.environment }}\n"
-                         "    env: *build-env\n    steps: *build-steps\n")
+        job = workflow.split("\njobs:\n", 1)[1]
+        self.assertTrue(job.startswith("  build:\n    runs-on: [self-hosted, proxcloud-pve]\n"))
+        self.assertIn("    if: github.repository == 'mutex-solutions/proxcloud'\n", job)
+        # One job, always in an environment: the named one, or the first cluster's. Never at repository level.
+        self.assertEqual(re.findall(r"(?m)^    environment: (.*)$", job), ["${{ inputs.environment || 'pve-build-1' }}"])
+        self.assertEqual(re.findall(r"(?m)^  ([a-z-]+):$", job), ["build"])
         # Every setting the build script reads is in the shared block, so a named target supplies each of them.
-        settings = default.split("    env: &build-env\n", 1)[1].split("    steps: &build-steps\n", 1)[0]
+        settings = job.split("\n    env:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertEqual(re.findall(r"secrets\.([A-Z_]+)", settings),
                          ["PVE_URL", "PVE_TOKEN_ID", "PVE_TOKEN_SECRET", "PVE_NODES", "PVE_TEMPLATE_STORAGE", "PVE_ISO_STORAGE", "PVE_BRIDGE",
                           "PVE_BUILD_VLAN", "BUILD_IP", "BUILD_GATEWAY", "BUILD_NAMESERVER", "BUILD_DHCP_RANGE", "BUILD_GATEWAY"])
         self.assertNotIn("secrets.", workflow.replace(settings, ""))
-        # The name is used as a value four times and as a group name twice, never inside a script.
-        self.assertEqual(workflow.count("inputs.environment"), 6)
+        # The group, the job's environment and the first step's variable: never inside a script.
+        self.assertEqual(workflow.count("${{ inputs.environment || 'pve-build-1' }}"), 3)
+        self.assertEqual(workflow.count("inputs.environment"), 3)
         for script in re.findall(r"(?m)^ +run: (?:\|\n((?:(?: {10}.*)?\n)+)|(.+)\n)", workflow):
             self.assertNotIn("${{", "".join(script))
-        self.assertEqual(default.split("    steps: &build-steps\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
+        self.assertEqual(job.split("    steps:\n", 1)[1].split("\n", 1)[0], "      - name: Select build target")
         script = workflow_run("k8s-node-templates.yml", "Select build target")
         with tempfile.TemporaryDirectory() as tmp:
-            for name, target in (("", "repository secrets"), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
+            for name, target in (("pve-build-1", "environment pve-build-1"), ("", None), ("site-b", "environment site-b"), ("Site_2", "environment Site_2"),
                                  ("a" * 64, "environment " + "a" * 64), ("a" * 65, None), ("site b", None), ("site-b\n", None), (" ", None),
                                  ("a/b", None), ("a.b", None), ("$(id)", None), ("${{ secrets.PVE_URL }}", None), ("sité", None)):
                 with self.subTest(environment=name):
@@ -750,10 +744,10 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(result.stdout, summary.read_text() if target else
                                      "::error::The environment input must be 1 to 64 letters, digits, dashes or underscores\n")
 
-    def test_k8s_workflow_named_target_has_its_own_concurrency_group(self):
+    def test_k8s_workflow_target_has_its_own_concurrency_group(self):
         workflow = (ROOT / ".github/workflows/k8s-node-templates.yml").read_text()
-        # No target named: the group shared with the OS template workflow and the export job. A named target: its own.
-        self.assertIn("\nconcurrency:\n  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}\n"
+        # The group of the OS template workflow and of the export job for the same target.
+        self.assertIn("\nconcurrency:\n  group: vm-templates-${{ inputs.environment || 'pve-build-1' }}\n"
                       "  cancel-in-progress: false\n", workflow)
         self.assertEqual(workflow.count("concurrency:"), 1)
         self.assertEqual(workflow.count("cancel-in-progress: false"), 1)
