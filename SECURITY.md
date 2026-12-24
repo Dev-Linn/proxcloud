@@ -8,19 +8,17 @@ Proxmox firewall requirements and sandbox placement.
 Use [GitHub Issues](https://github.com/mutex-solutions/proxcloud/issues/new/choose)
 for ordinary bugs and support requests.
 
-**For a suspected security vulnerability, open only a minimal contact-request
-issue**, for example "Security report: requesting a private contact channel".
-Mention the affected component and version/commit only if safe to disclose, and
-ask a maintainer how to share the full report privately. A verified security email
-and GitHub private vulnerability reporting are not configured yet; do not use a
-placeholder address or assume a public issue is confidential.
+**For a suspected security vulnerability, use GitHub's private vulnerability
+reporting**: [Report a vulnerability](https://github.com/mutex-solutions/proxcloud/security/advisories/new)
+on the repository's Security tab. Only you and the maintainers see the report.
+Give the affected component and version/commit, the impact, reproduction steps
+and a suggested remediation if you have one. If you cannot use that form, write to
+the project's security contact, [admin@mutex.solutions](mailto:admin@mutex.solutions).
 
 **Do not post exploit steps, a proof of concept, credentials/tokens, private
-endpoints, customer data, database dumps or unredacted logs in that public issue.**
-Once the maintainer supplies a private channel, send the impact, reproduction
-steps, affected versions and suggested remediation there. If you already exposed
-a credential, revoke/rotate it immediately; deleting an issue does not revoke a
-secret or erase copies.
+endpoints, customer data, database dumps or unredacted logs in a public issue.**
+If you already exposed a credential, revoke/rotate it immediately; deleting an
+issue does not revoke a secret or erase copies.
 
 A weakness in the CI, the workflows or the build runners (for example a way for a pull
 request to reach a self-hosted runner or a secret) is a security report and goes the
@@ -117,5 +115,5 @@ See [release readiness](docs/release-readiness.md) for validation limits.
   prefer a separate private operations repository for that trust domain.
 
 If you find a committed secret, treat it as compromised: revoke/rotate it first,
-then request a private maintainer channel as described above without reposting
-the secret in an issue.
+then report it privately as described above without reposting the secret in an
+issue.

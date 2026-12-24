@@ -165,7 +165,7 @@ and the [CHANGELOG](CHANGELOG.md) collects each release. Merged work waits for t
 
 - **Contribute.** Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Issues and pull requests are welcome.
 - **Report a bug or ask for a feature.** [Open an issue](https://github.com/mutex-solutions/proxcloud/issues/new/choose).
-- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md): open only a minimal public issue asking for a private contact, with no details of the vulnerability.
+- **Report a vulnerability.** Follow [SECURITY.md](SECURITY.md): report it privately on the repository's [Security tab](https://github.com/mutex-solutions/proxcloud/security/advisories/new), never in a public issue.
 
 ProxCloud builds on [Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview),
 [Kamaji (CLASTIX)](https://github.com/clastix/kamaji), [Cluster API](https://cluster-api.sigs.k8s.io/),

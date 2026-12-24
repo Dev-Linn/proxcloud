@@ -337,8 +337,8 @@ The maintainers' steps, from the cut of a branch to each tag and the forward mer
 ## Reporting bugs & requesting features
 
 Use the [issue templates](.github/ISSUE_TEMPLATE). For anything security-related,
-please follow [`SECURITY.md`](SECURITY.md): a minimal public contact request is
-allowed, but never put the full report, exploit steps or sensitive data in an issue.
+please follow [`SECURITY.md`](SECURITY.md): report it privately on the Security tab,
+and never put the report, exploit steps or sensitive data in an issue.
 
 An issue is answered by the release that ships its fix: a pull request that says
 `Closes #n` gets it a comment that names the release, and the stable release closes it

@@ -65,7 +65,8 @@ class ClassifyTests(unittest.TestCase):
     def test_docs_only_runs_nothing(self):
         got = run("docs/install.md", "README.md", "docs/adr/0009-managed-services-platform-lifecycle.md",
                   "docs/architecture/c4/CHANGELOG.md", "docs/changelog.d/fix-a-thing.md",
-                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE")
+                  "docs/architecture/c4/changelog.d/fix-a-thing.md", "CONTRIBUTING.md", "LICENSE",
+                  ".oss-scanner/Dockerfile", ".oss-scanner/threat_model.md")
         self.assertEqual((got["jobs"], got["spa"], got["scan"], got["images"]), (set(), [], [], []))
         self.assertTrue(got["docs_only"])
         self.assertFalse(got["full"])

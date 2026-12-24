@@ -1,0 +1,4 @@
+# Read in place of the root .dockerignore when .oss-scanner/Dockerfile is built. The root file keeps the tests, the
+# consoles and the docs out of the product images; the scan needs the whole checkout, Git history included.
+**/node_modules
+/bin

@@ -55,6 +55,10 @@ RULES = (
     # compares the consoles' copies with them (test_brand_assets.py) is in rebrand-gate, which always runs.
     # The README's tour clip and its still stay off this row, on the reviewed unknown list of test_ci_changes.py.
     ("docs", r"docs/assets/brand/[^/]+\.(svg|png)$", ()),
+    # What Anthropic's OSS Scanner reads from its own clone (projects/proxcloud in anthropics/oss-scanner): its
+    # Dockerfile, the threat model and the report and patch guidelines. No build, test or scan of this repository
+    # reads them.
+    ("docs", r"\.oss-scanner/", ()),
     # CHANGELOG.md is read by a Go test too (TestEveryReleaseHasItsPreviousBOM), but only a release pull request
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
