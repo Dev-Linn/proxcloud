@@ -4,7 +4,7 @@
 // service and mirrors CreateServerPage's flavor gating:
 // quota + region GPU capacity + no ephemeral/swap flavors + the admin's kubernetesFlavorIds
 // allowlist. Actions map to Go cloud_kamaji.go: create/delete + GET_KUBECONFIG / UPGRADE /
-// SET_NODE_GROUPS / SET_HA / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
+// SET_NODE_GROUPS / SET_HA / SET_FIXED_NODES_ANNOUNCE / SET_OIDC / GET_LOAD_BALANCER / RELEASE_LOAD_BALANCER_ADDRESS / ENABLE_BLOCK_VOLUMES.
 import { useCallback, useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -130,12 +130,13 @@ const ADDONS = [
   { key: "nginxGatewayFabric", label: "NGINX Gateway Fabric", hint: "Gateway API controller and nginx GatewayClass; create Gateway/HTTPRoute and TLS listeners separately. Where the platform's load balancer serves the cluster, each Gateway takes a public address, billed", on: false },
 ] as const
 const defaultAddons = () => Object.fromEntries(ADDONS.map((a) => [a.key, a.on])) as Record<string, boolean>
-const gatewayFabricChartSupported = (pin: string) => {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(pin)
+const chartAtLeast = (version: string, minMinor: number, minPatch: number) => {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version)
   if (!match) return false
   const [, major, minor, patch] = match.map(Number)
-  return major > 0 || minor > 1 || (minor === 1 && patch >= 10)
+  return major > 0 || minor > minMinor || (minor === minMinor && patch >= minPatch)
 }
+const gatewayFabricChartSupported = (pin: string) => chartAtLeast(pin, 1, 10)
 const gatewayFabricKubernetesSupported = (version: string) => {
   const match = /^v?1\.(\d+)(?:\.\d+)?$/.exec(version)
   return !!match && Number(match[1]) >= 32
@@ -1976,6 +1977,18 @@ function ClusterDetail({
             </Table>
           </div>
 
+          {/* An older chart does not read the choice and the API refuses it (kamaji.AnnouncersChartVersion). */}
+          {(groups.some((g) => g.autoscale) && chartAtLeast(chartVersion, 3, 0)) || c.fixed_nodes_announce ? (
+            <FixedNodesAnnounce
+              c={c}
+              onSet={async (enabled) => {
+                await act("SET_FIXED_NODES_ANNOUNCE", { enabled })
+                onPatch({ fixed_nodes_announce: enabled, announcing_groups: [] })
+                await qc.invalidateQueries({ queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"] })
+              }}
+            />
+          ) : null}
+
           {/* The pool's actual VMs — click through to the server page (console, metrics, volumes). */}
           <div className="overflow-hidden border bg-card">
             <Table>
@@ -2283,6 +2296,42 @@ function ClusterDetail({
           />
         )}
     </>
+  )
+}
+
+// Which nodes announce the addresses of the cluster's own MetalLB. Off by default: with it on, a Service with
+// externalTrafficPolicy Local whose pods are on autoscaled nodes alone is not answered, and while all fixed nodes are down
+// nothing is, until the portal notices.
+function FixedNodesAnnounce({ c, onSet }: { c: Cluster; onSet: (enabled: boolean) => Promise<void> }) {
+  const on = c.fixed_nodes_announce === true
+  const named = (c.announcing_groups as string[] | undefined) ?? []
+  const set = useMutation({ mutationFn: onSet, onError: (e: Error) => toast.error(e.message) })
+  return (
+    <div className="flex items-start justify-between gap-4 border bg-card p-4">
+      <div>
+        <Label htmlFor="k8s-fixed-announce" className="text-sm">Only fixed node groups answer for load balancer addresses</Label>
+        <div id="k8s-fixed-announce-hint" className="mt-1 grid gap-1 text-xs text-muted-foreground">
+          <p>
+            For Services on the cluster's own MetalLB, not on the ProxCloud load balancer. A node that joins answers for all
+            their addresses for a moment, which cuts connections. With this on, a node the autoscaler adds does not. Turning
+            it on or off can move addresses once.
+          </p>
+          <p>
+            With it on, the address of a Service with <code>externalTrafficPolicy: Local</code> whose pods run only on
+            autoscaled nodes does not answer. And when all nodes of the fixed groups are down, no address answers for up to
+            about 15 minutes, until the autoscaled nodes take over. Opening this page makes that sooner.
+          </p>
+        </div>
+        {on ? (
+          <p className="mt-1 text-xs" data-testid="k8s-announcing">
+            {named.length > 0
+              ? `In effect: the nodes of ${named.join(", ")} answer.`
+              : "Not in effect yet, all nodes answer: one node group must autoscale, and those with a fixed size need two ready nodes together that no NoSchedule or NoExecute taint keeps pods off."}
+          </p>
+        ) : null}
+      </div>
+      <Switch id="k8s-fixed-announce" checked={on} disabled={set.isPending} aria-describedby="k8s-fixed-announce-hint" onCheckedChange={(v) => set.mutate(v)} />
+    </div>
   )
 }
 

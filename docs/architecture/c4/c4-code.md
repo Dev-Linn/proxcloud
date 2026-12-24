@@ -683,6 +683,8 @@ Invariants:
 | `Handler.enforcePVEGPUQuota` | `cloud_writes_pve.go:605` | GPU quota per model; a resize frees the replaced flavor's GPUs first |
 | `kamajiEnforceQuota` / `kamajiSiblingGap` | `internal/platform/project/cloud_kamaji_create.go` | Kubernetes worker quota: rows and `prev`, plus the sibling clusters' requested workers (`ListClusterValues` less their worker rows), read and written under `kamajiPlaceLock` |
 | `kamajiApplyPlacement` / `kamajiOneNode` | `internal/platform/project/cloud_kamaji_placement.go` | Where a cluster's workers go: spread over the nodes with room, or all on one node when the zone of its network is `simple` |
+| `Handler.SpreadClusters` | `internal/platform/project/cloud_kamaji_placement.go` | The clusters whose workers are on several nodes of a `simple` zone, for the operator's cluster list |
+| `kamaji.Announcers` / `Service.SetFixedNodesAnnounce` | `internal/cloud/kamaji/values.go`, `service.go` | The node groups that answer for a customer cluster's own MetalLB addresses, when its owner chose the fixed ones |
 | `BootstrapProxmoxOnto` | `internal/platform/project/bootstrap.go` | Pool, default security group, binding; writes no quota (`pveQuotaLimits` applies the provider default live to a project without its own) |
 
 Keys: `servers`, `vcpus`, `ramMb`, `diskGb`, `networks`, `floatingIps`, plus the

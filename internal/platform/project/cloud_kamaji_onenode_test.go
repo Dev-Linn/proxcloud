@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -59,12 +60,19 @@ func TestKamajiOneNode(t *testing.T) {
 		{name: "a higher maximum", prev: groups{auto(1, 2, at{"pve1": 1}, at{"pve1": 2})}, next: groups{auto(1, 5, nil, nil)}, zone: simple, mem: big, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:5]"},
 		{name: "a higher maximum, no room", prev: groups{auto(1, 2, at{"pve1": 1}, at{"pve1": 2})}, next: groups{auto(1, 5, nil, nil)}, zone: simple, mem: full, running: at{"pve1": 1}, refuse: "for its maximum of 5"},
 		{name: "a higher minimum in the room it holds, unreadable", prev: groups{spreadMax}, next: groups{auto(2, 3, nil, nil)}, zone: unreadable, mem: big, running: at{"pve1": 1}, refuse: errPVEUnavailable.Msg},
-		{name: "a larger flavor alone, as in another zone", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: simple, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:1 pve2:1 pve3:1]"},
-		{name: "a larger flavor alone, unreadable", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: unreadable, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:1 pve2:1 pve3:1]"},
+		{name: "a larger flavor alone, another zone", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: connects, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:1 pve2:1 pve3:1]"},
+		{name: "a larger flavor alone", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: simple, mem: big, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:3]"},
+		{name: "a larger flavor alone, no room", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: simple, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, refuse: "only 0 of 2 new workers fit for its maximum of 3"},
+		{name: "spread, a larger flavor", prev: groups{spreadMax}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: simple, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:1 pve2:1 pve3:1]"},
+		{name: "a larger flavor alone, unreadable", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 3, nil, nil), 16384, three)}, zone: unreadable, mem: []int64{4, 64, 64}, running: at{"pve1": 1}, refuse: errPVEUnavailable.Msg},
 		{name: "a larger flavor and a higher maximum", prev: groups{auto(1, 3, at{"pve1": 1}, at{"pve1": 3})}, next: groups{with(auto(1, 4, nil, nil), 16384, three)}, zone: simple, mem: big, running: at{"pve1": 1}, want: "map[pve1:1] map[pve1:4]"},
 		{name: "another name", prev: groups{home}, next: groups{fixed("batch", 2, nil)}, zone: simple, mem: big, want: "map[pve1:2] map[]"},
 		{name: "another name, unreadable", prev: groups{home}, next: groups{fixed("batch", 2, nil)}, zone: unreadable, mem: big, refuse: errPVEUnavailable.Msg},
-		{name: "a version whose image is elsewhere", prev: groups{home}, next: groups{with(home, 8192, "pve2=9302,pve3=9303")}, zone: simple, mem: big, want: "map[pve2:1 pve3:1] map[]"},
+		{name: "a version whose image is elsewhere", prev: groups{home}, next: groups{with(home, 8192, "pve2=9202,pve3=9203")}, zone: simple, mem: big, refuse: "does not have this version's image"},
+		{name: "fewer workers, after the node left the versions", prev: groups{home}, next: groups{with(fixed("workers", 1, nil), 8192, "pve2=9202,pve3=9203")}, zone: simple, mem: big, refuse: "does not have this version's image"},
+		{name: "a version whose image is elsewhere, another zone", prev: groups{home}, next: groups{with(home, 8192, "pve2=9202,pve3=9203")}, zone: connects, mem: big, want: "map[pve2:1 pve3:1] map[]"},
+		{name: "a version whose image is elsewhere, unreadable", prev: groups{home}, next: groups{with(home, 8192, "pve2=9202,pve3=9203")}, zone: unreadable, mem: big, refuse: errPVEUnavailable.Msg},
+		{name: "a version whose image is on the node, unreadable", prev: groups{home}, next: groups{with(home, 8192, "pve1=9201,pve2=9202")}, zone: unreadable, mem: full, want: "map[pve1:2] map[]"},
 
 		{name: "spread, more workers", prev: groups{spread}, next: groups{fixed("workers", 4, nil)}, zone: simple, mem: big, refuse: errKamajiSpread.Msg},
 		{name: "spread, a new group", prev: groups{spread}, next: groups{spread, fixed("batch", 1, nil)}, zone: simple, mem: big, refuse: errKamajiSpread.Msg},
@@ -116,6 +124,29 @@ func TestKamajiOneNode(t *testing.T) {
 		}
 		if s := strings.Join(got, " "); s != c.want {
 			t.Errorf("%s: %s, want %s", c.name, s, c.want)
+		}
+	}
+}
+
+// Where the workers of a cluster are, for the operator's list of clusters that are spread over nodes.
+func TestKamajiWorkerNodes(t *testing.T) {
+	vm := func(tag, node string) pve.ClusterResource {
+		return pve.ClusterResource{Type: "qemu", Node: node, Tags: "proxcloud;pc-k8s-" + tag}
+	}
+	vms := []pve.ClusterResource{vm("c1", "pve2"), vm("c1", "pve2"), vm("c2", "pve1"), vm("c2", "pve3"), {Type: "qemu", Node: "pve9"}}
+	auto := map[string]any{"nodeGroups": []any{map[string]any{"name": "burst", "autoscale": true, "machinePlacementMax": map[string]any{"pve1": 2, "pve3": 0}}}}
+	for _, c := range []struct {
+		id     string
+		values map[string]any
+		want   string
+	}{
+		{"c1", nil, "[pve2]"},
+		{"c1", auto, "[pve1 pve2]"}, // where the autoscaler may make one
+		{"c2", nil, "[pve1 pve3]"},
+		{"c3", auto, "[]"}, // its workers are on another provider
+	} {
+		if got := fmt.Sprint(kamajiWorkerNodes(kamaji.ClusterValues{ID: c.id, Values: c.values}, vms)); got != c.want {
+			t.Errorf("%s: %s, want %s", c.id, got, c.want)
 		}
 	}
 }

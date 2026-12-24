@@ -391,12 +391,15 @@ function KamajiClustersCard({ id }: { id: string }) {
   const q = useAdminGet<{
     providerChartVersion?: string
     clusters?: KamajiCluster[]
+    spreadClusters?: Record<string, string[]> | null // cluster id → the Proxmox nodes of workers that cannot all reach each other
+    spreadError?: string
   }>(`/admin/service/${id}/k8s-clusters`)
   const pin = q.data?.providerChartVersion ?? ""
   const clusters = q.data?.clusters ?? []
   // Behind the pin: by its chart, or by its load balancer controller's image alone (a release that changed only the
   // controller). "Bump all" moves both kinds.
   const behind = clusters.filter((c) => pin && (c.chartVersion !== pin || c.lbControllerBehind))
+  const spread = q.data?.spreadClusters ?? {}
   const [machinesOf, setMachinesOf] = useState<{ id: string; name?: string } | null>(null)
   const [firewallOf, setFirewallOf] = useState<{ id: string; name?: string } | null>(null)
   const [lbOf, setLbOf] = useState<KamajiCluster | null>(null)
@@ -454,6 +457,32 @@ function KamajiClustersCard({ id }: { id: string }) {
           Update controller, or Bump all, sets its image to the portal's, which restarts the controller's pod and
           replaces no machine.
         </p>
+        {Object.keys(spread).length > 0 ? (
+          <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">
+            <p className="font-medium">Clusters whose workers cannot all reach each other</p>
+            <ul className="list-disc pl-5">
+              {Object.entries(spread).map(([cid, nodes]) => (
+                <li key={cid}>{clusters.find((c) => c.id === cid)?.name || cid}: workers or room for them on {nodes.join(", ")}</li>
+              ))}
+            </ul>
+            <p>
+              Their network is in a simple zone, which does not connect Proxmox nodes: pods, DNS and Services fail between
+              workers on different nodes while the cluster reads READY. ProxCloud does not move these workers. With the
+              cluster's owner, do one of these:
+            </p>
+            <ul className="list-disc pl-5">
+              <li>
+                Create a new cluster and move the workloads. It gets one node, or several on a network of an EVPN or VLAN zone.
+              </li>
+              <li>
+                Bring this one to one node. Bump it first if its chart is before 0.1.13. Save the data of volumes on the nodes
+                that lose their workers, give autoscaled groups a fixed size, lower the node groups until one Proxmox node
+                has all workers, and raise them again.
+              </li>
+            </ul>
+          </div>
+        ) : null}
+        {q.data?.spreadError ? <p className="text-sm text-warning-text">{q.data.spreadError}</p> : null}
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -476,6 +505,7 @@ function KamajiClustersCard({ id }: { id: string }) {
                   <TableCell>
                     <span className="font-medium">{c.name || c.id}</span>{" "}
                     <span className="font-mono text-xs text-muted-foreground">{c.id}</span>
+                    {spread[c.id] ? <span className="ml-2 text-xs text-warning-text">workers on {spread[c.id].length} unconnected nodes</span> : null}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{c.projectId || "—"}</TableCell>
                   <TableCell className="font-mono text-sm">

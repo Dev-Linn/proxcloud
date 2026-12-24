@@ -187,6 +187,12 @@ proxmox:
   metallb:
     # -- LoadBalancer addresses inside the tenant cluster, carved from the same subnet.
     addresses: ["192.0.2.216-192.0.2.231"]
+    # -- From chart 0.3.0. The nodes that announce these addresses, a list of label selectors of which a node must match one,
+    # for example {matchLabels: {proxcloud.io/node-group: workers}}. Empty: every node, as before. A node that joins
+    # announces every address for a moment, which cuts connections, so the portal names the fixed node groups when the
+    # customer chose that and another group autoscales. While none of the named nodes is up, no address answers, and none
+    # answers for a Service with externalTrafficPolicy Local whose pods run on no node named here.
+    nodeSelectors: []
     # -- Taints MetalLB's speaker tolerates on top of its defaults: a node group whose taint keeps other pods off but
     # that runs a LoadBalancer's endpoints (externalTrafficPolicy Local) needs its speaker there. Empty for tenants.
     speakerTolerations: []

@@ -162,3 +162,25 @@ test("a cluster on the provider's chart can take the provider's settings without
   await page.getByRole("button", { name: "Apply the provider's settings to staging" }).click()
   await expect.poll(() => calls(page, "POST", "/admin/service/svc-k8s-01/k8s-clusters/pc-c-stuck/bump-chart")).toHaveLength(1)
 })
+
+// #1215: a cluster made before the placement read the zone of its network can be on nodes that do not reach each other.
+test("a cluster spread over nodes its network does not connect is shown with what to do", async ({ page }) => {
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-k8s-01": svc, "GET /admin/service/svc-k8s-01/k8s-clusters": { ...clusters, spreadClusters: { "pc-c-stuck": ["pve1", "pve3"] } } })
+  await navigate(page, "/system/cloud-providers/svc-k8s-01")
+  const alert = page.getByTestId("spread-clusters")
+  await expect(alert).toContainText("staging: workers or room for them on pve1, pve3")
+  await expect(alert).toContainText("Create a new cluster")
+  await expect(page.getByRole("row", { name: /staging/ })).toContainText("workers on 2 unconnected nodes")
+})
+
+test("while Proxmox cannot be read the list says that spread clusters are not known", async ({ page }) => {
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  const spreadError = "Not all workers could be looked up, so a cluster whose workers cannot reach each other may be missing here. The API log has the reason."
+  await recordCalls(page, { "GET /admin/service/svc-k8s-01": svc, "GET /admin/service/svc-k8s-01/k8s-clusters": { ...clusters, spreadClusters: {}, spreadError } })
+  await navigate(page, "/system/cloud-providers/svc-k8s-01")
+  await expect(page.getByText(spreadError)).toBeVisible()
+  await expect(page.getByTestId("spread-clusters")).toHaveCount(0)
+})

@@ -1177,6 +1177,16 @@ There is no way back ([managed-k8s.md](managed-k8s.md#high-availability-of-the-c
 | 409 | `This cluster's control plane has three replicas already` |
 | 409 | `High availability is not offered at this location yet: the store that its Kubernetes clusters share (etcd) does not have three members, so the API would still stop with one machine. Ask your platform operator.` (a create with `ha: true` too) |
 
+From v0.18.0 `{"action": "SET_FIXED_NODES_ANNOUNCE", "data": {"enabled": true}}` lets only nodes of fixed node groups answer
+for the addresses of the cluster's own MetalLB, `false` all nodes again. It is off until it is set
+([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). It answers `{"result": "UPDATING"}`. While it is on the
+row has `fixed_nodes_announce: true` and `announcing_groups`, the groups whose nodes answer, empty while all do. Refusals:
+
+| HTTP | Text |
+|---|---|
+| 400 | `enabled must be true or false` |
+| 409 | `This choice needs a newer platform version of this cluster. Apply the platform update on the cluster page, then turn it on. Without one on offer, contact the operator.` (a cluster chart below 0.3.0) |
+
 From v0.17.0 some actions of a managed database answer `409` and change nothing
 ([managed-dbaas.md](managed-dbaas.md#actions-a-database-does-not-take-now)):
 
@@ -1194,7 +1204,7 @@ primary. It answers `{"result": "REBUILDING"}`. The database's row names such in
 with `rebuild: true`
 ([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
 
-From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
+From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers
 `409 Another change of this cluster is running. Try again in a moment.` and changes nothing (the load balancer
 controller enable, the CSI gateway switch and the block volumes action below take the lock before their first write).
@@ -1265,7 +1275,10 @@ on `POST /api/v1/project/{pid}/cloud/{id}/action`: `{"result": {"storageClasses"
 a `409` that names what the customer can change and otherwise sends them to the operator, or a `404` when the cluster is
 gone or being deleted. The cluster list (`GET /api/v1/admin/service/{id}/k8s-clusters`) says per cluster `blockVolumes`
 (`gateway`, `tenant` for the older controller, `shared` for the operator's own controller where the provider runs shared
-workers, or `""`), `storageClasses` and `rwx`.
+workers, or `""`), `storageClasses` and `rwx`. From v0.18.0 the answer also has `spreadClusters`, `{"<clusterId>": ["pve1",
+"pve3"]}`: the clusters whose workers are on several Proxmox nodes that a `simple` zone does not connect
+([managed-k8s.md](managed-k8s.md#one-proxmox-node-in-a-simple-zone)), and `spreadError`, a text, when not every worker could
+be looked up and a cluster may be missing.
 
 `POST /api/v1/admin/service/{id}/k8s-clusters/{clusterId}/load-balancer` (`admin:service:manage`) is "Enable load
 balancer controller" for one existing cluster ([managed-k8s.md](managed-k8s.md); not verified on a lab): class-only

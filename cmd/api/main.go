@@ -635,6 +635,7 @@ func run() error {
 	})
 	adminH.SetLBEnabler(projectH.EnableClusterLB)
 	adminH.SetLBViewer(projectH.ClusterLBView)
+	adminH.SetSpreadFinder(projectH.SpreadClusters)
 	adminH.SetWorkerFirewall(func(ctx context.Context, ks *kamaji.Service, clusterID, method string) (any, error) {
 		switch method {
 		case http.MethodPost:

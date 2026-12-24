@@ -177,6 +177,10 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 	if mode := LBMode(values); mode != "" {
 		c["load_balancer"] = mode
 	}
+	// The choice, and the node groups it names now: none while every node still announces (Announcers).
+	if FixedNodesAnnounce(values) {
+		c["fixed_nodes_announce"], c["announcing_groups"] = true, anySlice(Announcing(values))
+	}
 	// Customer add-on toggles, read back for the UI (absent block = chart defaults). Filtered to
 	// the curated menu: a legacy credential-push addon (and any operator hand-edit)
 	// must not surface as a customer toggle — it would round-trip into SET_ADDONS and be

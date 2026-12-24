@@ -144,6 +144,10 @@ stringData:
       namespace: metallb-system
     spec:
       ipAddressPools: [tenant]
+      {{- /* From chart 0.3.0. */}}
+      {{- with .Values.proxmox.metallb.nodeSelectors }}
+      nodeSelectors: {{ toJson . }}
+      {{- end }}
 ---
 apiVersion: addons.cluster.x-k8s.io/v1beta2
 kind: ClusterResourceSet

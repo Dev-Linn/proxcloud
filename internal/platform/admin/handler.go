@@ -101,6 +101,8 @@ type Handler struct {
 	lbEnable LBEnabler
 	// lbView reads a cluster's load balancer (nil → 501).
 	lbView LBViewer
+	// spread finds the clusters whose workers cannot all reach each other (nil → the cluster list does not say it).
+	spread SpreadFinder
 	// pveFlavors is the Proxmox flavor catalog (nil in tests → the surface 503s).
 	pveFlavors *pveflavor.Repo
 	pay        *billing.PayService // bill record-payment (nil → 501)

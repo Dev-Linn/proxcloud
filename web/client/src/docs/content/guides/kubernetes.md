@@ -75,6 +75,7 @@ Turn on **Autoscale** for a node group and set a minimum and a maximum, in the c
 - A node that stopped answering is not removed, and you pay for it. Replace it on the cluster page.
 - A cluster without a single ready node does not grow.
 - Control plane nodes are not autoscaled.
+- A node that joins can cut connections to Services with a private address ([Which nodes answer](#which-nodes-answer-for-a-private-address)).
 
 **Turning it on for a group that runs** keeps the nodes it has, and adds some only when the minimum is higher. **Turning it off** gives the group the number of nodes you enter: the form starts from the number that runs now, so nothing changes unless you lower it.
 
@@ -136,6 +137,18 @@ The cluster page shows the load balancer once it exists: its two VMs and which o
 Your project's dashboard lists every public address in use under **Quota & usage**, with what holds it: each Service by its name and cluster, each address a cluster keeps, each load balancer and each server with a public IP. That is the list to read when a Service is refused with `QuotaExceeded`.
 
 The address shows in `kubectl get service` once it is ready, and `kubectl describe service` lists Events: a Service the platform refuses says why there, for example `QuotaExceeded` (no public address left in your quota), `ProtocolNotSupported` (an SCTP port), `NoNodePort` or `TooManySourceRanges`. Idle connections are closed after an hour unless you set a timeout. A Service deleted gives its address back at once, unless it asks to keep it.
+
+### Which nodes answer for a private address
+
+A private address is answered by one of your nodes. A node that joins answers for all of them for a moment, and connections to addresses that move are cut. With autoscaling that can happen at any time. Public addresses of the platform's load balancer are not affected.
+
+When a node group autoscales, the cluster page has the switch **Only fixed node groups answer for load balancer addresses**. With it on, nodes that the autoscaler adds leave the addresses alone. It is off until you turn it on:
+
+- A Service with `externalTrafficPolicy: Local` is only answered by a node that runs one of its pods. If its pods run only on autoscaled nodes, its address **does not answer** while the switch is on, although `kubectl` still shows it. NGINX Gateway Fabric makes such Services. Put those pods on a fixed node group first, with a `nodeSelector` on the label `proxcloud.io/node-group`.
+- It takes effect once the groups with a fixed size have two ready nodes together. A group with a `NoSchedule` or `NoExecute` taint does not count. Until then all nodes answer, and the page says so. After that one ready node is enough.
+- When **all** nodes of the fixed groups are down, no private address answers, even while autoscaled nodes run. ProxCloud then lets all nodes answer again, but notices it only after up to about 15 minutes, or sooner when somebody opens the cluster page. With the switch off, another node takes the addresses over by itself. So keep two or more fixed nodes, and ask your operator whether your network lets a cluster use several hosts.
+- Turning it on or off can move addresses once. So can a node that joins a fixed group.
+- The switch shows from platform version 0.3.0 of the cluster. Without it, apply the **Platform update** on the cluster page first. If the page offers none, ask your operator.
 
 ### A cluster made before v0.11.1
 

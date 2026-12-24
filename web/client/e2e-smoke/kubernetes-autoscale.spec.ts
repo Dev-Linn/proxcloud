@@ -169,3 +169,35 @@ test("the room an autoscaled cluster holds keeps a flavor from a new cluster, no
   await page.getByRole("dialog").getByRole("combobox").filter({ hasText: "Pick a flavor" }).click()
   await expect(page.getByRole("option", { name: /medium.*exceeds project quota/ })).toBeDisabled()
 })
+
+// #1206: a node that joins announces every MetalLB address for a moment, so the cluster's owner may leave it to the others.
+test("only fixed node groups answer for the load balancer addresses", async ({ page }) => {
+  const site = await open(page, autoscaled(1, 6, 2), DETAIL)
+  site.cluster.node_groups.push({ ...fixed(2), name: "base" })
+  const choice = page.getByRole("switch", { name: "Only fixed node groups answer for load balancer addresses" })
+  await expect(page.getByRole("button", { name: "Edit node groups" })).toBeVisible()
+  await expect(choice).toHaveCount(0) // the API refuses it on this chart
+  site.cluster.chart_version = "0.3.0"
+  await page.reload()
+  await expect(choice).not.toBeChecked()
+  await expect(page.getByTestId("k8s-announcing")).toHaveCount(0)
+  Object.assign(site.cluster, { fixed_nodes_announce: true, announcing_groups: [] }) // no two of them are ready yet
+  await choice.click()
+  await expect(page.getByTestId("k8s-announcing")).toContainText("Not in effect yet, all nodes answer")
+  await expect(choice).toBeChecked()
+  Object.assign(site.cluster, { announcing_groups: ["base"] })
+  await page.reload()
+  await expect(page.getByTestId("k8s-announcing")).toHaveText("In effect: the nodes of base answer.")
+  Object.assign(site.cluster, { fixed_nodes_announce: false })
+  await choice.click()
+  await expect(choice).not.toBeChecked()
+  expect(site.writes).toEqual([true, false].map((enabled) => ({ action: "SET_FIXED_NODES_ANNOUNCE", data: { enabled } })))
+})
+
+test("a cluster without an autoscaled group is not asked which nodes answer", async ({ page }) => {
+  const site = await open(page, fixed(3), DETAIL)
+  site.cluster.chart_version = "0.3.0"
+  await page.reload()
+  await expect(page.getByRole("button", { name: "Edit node groups" })).toBeVisible()
+  await expect(page.getByRole("switch", { name: "Only fixed node groups answer for load balancer addresses" })).toHaveCount(0)
+})

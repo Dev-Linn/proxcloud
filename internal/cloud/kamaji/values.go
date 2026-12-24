@@ -251,6 +251,84 @@ func autoscalerBlock(values map[string]any) map[string]any {
 	return b
 }
 
+// FixedNodesAnnounce reports the choice that only nodes of fixed node groups announce the addresses of the cluster's own
+// MetalLB, so that a node the autoscaler adds does not disturb them (#1206). Off unless the customer turned it on: a
+// Service with externalTrafficPolicy Local whose pods run on autoscaled nodes alone is answered by no node with it. The chart
+// does not read the key; it reads nodeSelectors, which Announcers decides.
+func FixedNodesAnnounce(values map[string]any) bool {
+	return dig(values, "proxmox", "metallb", "fixedNodesAnnounce") == true
+}
+
+// Announcing are the node groups that values' proxmox.metallb.nodeSelectors names; none when every node announces.
+func Announcing(values map[string]any) (groups []string) {
+	selectors, _ := dig(values, "proxmox", "metallb", "nodeSelectors").([]any)
+	for _, raw := range selectors {
+		if sel, ok := raw.(map[string]any); ok {
+			groups = append(groups, digStr(sel, "matchLabels", labelNodeGroup))
+		}
+	}
+	return groups
+}
+
+// Announcers are the node groups that should announce under FixedNodesAnnounce, none for every node: the fixed ones, while
+// another group autoscales and they have two machines or more. With one, no address would answer while it is away.
+//
+// ready is how many nodes of each group are Ready. A group is named once it has one, the first ones once they have two
+// together, and when no node of those named is Ready every node announces again. Without ready (nil, an edit of the node
+// groups) no group is added, so that the addresses never wait for nodes that are still being made.
+//
+// ponytail: from the last named node's end to the next settleAutoscale (the services sync, a read of the cluster) no
+// address answers. A shorter gap needs a watch on the nodes.
+func Announcers(values map[string]any, ready map[string]int) (groups []string) {
+	if !FixedNodesAnnounce(values) || !Autoscales(values) {
+		return nil
+	}
+	named, machines, up := Announcing(values), 0, 0
+	raw, _ := values["nodeGroups"].([]any)
+	for _, item := range raw {
+		ng, _ := item.(map[string]any)
+		g := groupPlacement(ng)
+		if g.Autoscale || !maySpeak(ng) || (!slices.Contains(named, g.Name) && ready[g.Name] == 0) {
+			continue
+		}
+		groups, machines, up = append(groups, g.Name), machines+g.Count, up+ready[g.Name]
+	}
+	if machines < 2 || (ready != nil && (up == 0 || len(named) == 0 && up < 2)) {
+		return nil
+	}
+	return groups
+}
+
+// maySpeak reports whether the nodes of a rendered group can announce and be named by the group's label: no taint keeps
+// MetalLB's speaker off, and none of the group's own labels takes them from it or replaces that label.
+func maySpeak(ng map[string]any) bool {
+	taints, _ := ng["taints"].([]any)
+	return dig(ng, "nodeLabels", labelNodeGroup) == nil && dig(ng, "nodeLabels", "node.kubernetes.io/exclude-from-external-load-balancers") == nil &&
+		!slices.ContainsFunc(taints, func(t any) bool {
+			taint, _ := t.(map[string]any)
+			return digStr(taint, "effect") != "PreferNoSchedule"
+		})
+}
+
+// SettleAnnouncers writes Announcers into values and reports whether that changed them.
+func SettleAnnouncers(values map[string]any, ready map[string]int) bool {
+	groups := Announcers(values, ready)
+	if slices.Equal(groups, Announcing(values)) {
+		return false
+	}
+	metallb, _ := dig(values, "proxmox", "metallb").(map[string]any)
+	if len(groups) == 0 {
+		delete(metallb, "nodeSelectors")
+		return true
+	}
+	selectors := make([]any, 0, len(groups))
+	for _, g := range groups {
+		selectors = append(selectors, map[string]any{"matchLabels": map[string]any{labelNodeGroup: g}})
+	}
+	metallb["nodeSelectors"] = selectors
+	return true
+}
+
 // NodeGroupValues renders the chart's nodeGroups value — shared by BuildValues and the
 // SET_NODE_GROUPS action (which swaps ONLY this key on the live Application values). Field
 // spellings follow the verified chart contract (wrapper shape): machineCount is always set, to the

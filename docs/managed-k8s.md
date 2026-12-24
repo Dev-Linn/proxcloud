@@ -780,6 +780,34 @@ when it has as many ready nodes as its MachineDeployments ask for.
   at the minimum ([A worker that does not join](#a-worker-that-does-not-join)), whose guard for such a group is its
   maximum minus one.
 
+**The addresses of the cluster's own MetalLB.** A worker that joins announces every address of it for a moment, and some then
+stay on it: connections to addresses that move are cut (#1206). The autoscaler adds workers without anybody doing anything.
+Services on the ProxCloud load balancer are not affected. From cluster chart 0.3.0 the owner can choose that only nodes of
+groups with a fixed size announce: the switch **Only fixed node groups answer for load balancer addresses** on the
+cluster's page, or
+
+```json
+{"action": "SET_FIXED_NODES_ANNOUNCE", "data": {"enabled": true}}
+```
+
+- **It is off, for a new cluster too.** With it on, no node answers for a Service with `externalTrafficPolicy: Local` whose
+  pods run only on autoscaled nodes, although `kubectl` still shows its address: NGINX Gateway Fabric makes such Services.
+  That is worse than what it prevents, and only the owner knows where the pods run. Keep them on a
+  fixed group (`nodeSelector` on `proxcloud.io/node-group`) before you turn it on.
+- **When it is in effect.** It starts when one group autoscales and the fixed ones have two machines or more, two of them
+  Ready. After that one Ready node is enough. A fixed group with a `NoSchedule` or `NoExecute` taint does not count:
+  MetalLB does not run there. A new or renamed group is named once it has a Ready node, by the services sync or a read of
+  the cluster. The cluster's row says it: `fixed_nodes_announce` is the choice, `announcing_groups` the
+  groups that answer (empty: all nodes).
+- **When all nodes of the fixed groups are down, no address answers**, although autoscaled nodes run: they take the addresses
+  over only when the portal notices, at the next services sync (every 15 minutes) or read of the cluster, and ArgoCD has
+  applied it. Without the choice MetalLB moves the addresses by itself. Have fixed nodes on more than one Proxmox node where the
+  network's zone allows it ([one node in a `simple` zone](#one-proxmox-node-in-a-simple-zone)).
+- **Turning it on or off can move addresses once**, and so can an edit that changes the fixed groups. A worker that joins a
+  fixed group still disturbs them.
+- **How:** the portal writes `proxmox.metallb.nodeSelectors`, which the chart renders into the cluster's
+  `L2Advertisement`. A cluster on an older chart answers 409, and its page does not show the switch. Not run on a lab yet.
+
 **Quota.** A group counts at its maximum: at a create, at an edit, and for the other clusters of the project. The room
 between the workers that exist and the maximum is held, also for a cluster on another Kubernetes provider over the same
 Proxmox: a server, a resize, a volume, an image, a restore or a
@@ -884,6 +912,7 @@ templates and its MachineHealthCheck, which select nothing and go with the clust
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
 the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,
+`SET_FIXED_NODES_ANNOUNCE`,
 `APPLY_PLATFORM_UPDATE`, the operator's bump of the chart, the switch to the CSI gateway and the load balancer
 controller's enable of one cluster run one after the other, and none writes back values that another one changed after its read. A change waits up to 30 s
 for the one that runs, then answers `409 Another change of this cluster is running. Try again in a moment.` and
@@ -1072,15 +1101,34 @@ therefore reads the zone of the cluster's network when a request asks for room, 
   autoscales at its maximum. When there is none it answers 409.
 - **More workers, a new node group or a higher maximum** go to the node that has the cluster's workers. When that node has no
   room, or not the image, the edit answers 409. A node group with another name is made again, so it goes to that node too.
-- **A cluster that is on several nodes already** (made before v0.17.0) gets no more workers: such an edit answers 409.
-  ProxCloud does not move its workers. Create a new cluster, or lower the node groups until one node has all workers.
-  Fewer workers, a removed group, another name for a group, labels and an upgrade work as before.
-- **While the zone cannot be read**, these requests answer 503. A scale-down, a larger flavor and an upgrade do not read it.
+- **An upgrade, or an edit after a change of the provider's versions**, whose image is not on that node answers 409 (from
+  v0.18.0; before, the workers moved to the nodes that have the image, which could be several). Publish a version on every
+  node that held the one before. After a node is taken out of the provider's versions, every node group edit (fewer workers
+  too) and every upgrade of the clusters on it is refused. ProxCloud moves no cluster to another node: to retire a node, its
+  clusters have to be made new on another one first.
+- **A larger flavor of a group that autoscales** places its maximum again, on that node (from v0.18.0; before, on any).
+  While it is checked the room at the old size still counts, so it can be refused where it would just fit: lower the
+  maximum first.
+- **A cluster that is on several nodes already** (made before v0.17.0, or moved there by an upgrade before v0.18.0) gets
+  no more workers: such an edit answers 409. Fewer workers, a removed group, another name for a group, labels, a larger
+  flavor and an upgrade work as before, and can use several nodes.
+- **While the zone cannot be read**, a request that needs a place answers 503. One that places nothing does not read it: a
+  scale-down, and an upgrade whose image is on the nodes the workers are on.
 
-An upgrade follows rule 5 alone: when the new version's image is not on the cluster's node, the workers move to the nodes
-that have it, which can be several. Publish a version on every node that held the one before. A larger flavor of a group
-that autoscales places its maximum again by rule 2 alone, which can be on several nodes. The nodes a zone is limited
-to (`nodes` of the zone in Proxmox) are not read, in no type of zone.
+**To find the clusters that are spread already:** from v0.18.0 the Kubernetes provider's page lists them above its
+clusters, with their Proxmox nodes (`spreadClusters` in `GET /api/v1/admin/service/{id}/k8s-clusters`). A node counts when
+a worker's VM is on it, or when an autoscaled group may make one there. With shared workers
+(`cluster.shared`) the list can miss a cluster: their VMs may be in a pool that the portal cannot read. ProxCloud moves no
+worker of a cluster on the list. What to do, with the cluster's owner:
+
+1. Create a new cluster, which gets one node, or one that spans several on a network of an EVPN or a VLAN zone, and move
+   the workloads. This is the way without a loss.
+2. Or bring the cluster to one node: remove or lower the node groups until all workers are on one Proxmox node (one group
+   with one worker is, and a group that autoscales needs a fixed size first), wait until the others are gone, and raise
+   them again. **Bump** a cluster on a chart before 0.1.13 first, or its workers are spread again. Pods whose volume is on
+   the local storage of a node that lost its workers cannot start elsewhere: save that data first.
+
+The nodes a zone is limited to (`nodes` of the zone in Proxmox) are not read, in no type of zone.
 
 A plain bridge, a VLAN, EVPN, QinQ or VXLAN zone and a site with one Proxmox node: rules 1 to 5 alone. A cluster on a
 chart before 0.1.13 is not placed by ProxCloud at all.
@@ -1097,7 +1145,7 @@ Refusals are all or nothing and happen before anything is reserved, minted or wr
 | `409 Node group "G": no node that holds this version's image has the cluster's storage. Contact the operator.` | The cluster's storage is active on none of the image's nodes |
 | `409 Node group "G": no node still holds this version's image. Contact the operator.` | The template of the image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set) |
 | `409 The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. …` | A create in a `simple` zone |
-| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage |
+| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage: more workers, a larger flavor of a group that autoscales, or an upgrade |
 | `409 The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. It cannot get more workers. …` | More workers, a new group or a higher maximum for a cluster in a `simple` zone that is on several nodes |
 | `503 proxmox cluster unavailable` | Nodes, VMs, storage or the zone of the cluster's network could not be read |
 | `409 Another change is being placed on this provider. Try again in a moment.` | The lock was held for 30 s. A server create and turning on protection of a server take it too |

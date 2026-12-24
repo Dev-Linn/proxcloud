@@ -215,6 +215,8 @@ func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource,
 //     one minor at a time, never backwards
 //   - SET_NODE_GROUPS {nodeGroups} → replaces the nodeGroups value (add/remove/resize/labels/taints)
 //   - SET_HA {ha: true}       → three control plane replicas instead of one, never back (cloud_kamaji_ha.go)
+//   - SET_FIXED_NODES_ANNOUNCE {enabled} → only nodes of fixed node groups announce the addresses of the cluster's own
+//     MetalLB (kamaji.Announcers), or all nodes again
 //   - SET_OIDC {oidc}         → replaces the customer OIDC block; empty issuerUrl disables
 //   - REPLACE_MACHINE {machine, confirm} → deletes one worker Machine; Cluster API makes a new one. confirm is
 //     needed for the last Ready node of a group
@@ -346,6 +348,20 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 
 	case "SET_HA":
 		h.kamajiSetHA(w, r, es, ks, cr, data)
+		return true
+
+	case "SET_FIXED_NODES_ANNOUNCE":
+		on, sent := data["enabled"].(bool)
+		if !sent {
+			h.fail(w, httpx.BadRequest("enabled must be true or false"))
+			return true
+		}
+		if err := ks.SetFixedNodesAnnounce(r.Context(), proj.ID, cr.ExternalID, on); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		h.refreshKamajiClusters(context.WithoutCancel(r.Context()), proj) // the page says which node groups answer now
+		httpx.OK(w, map[string]any{"result": "UPDATING"})
 		return true
 
 	case "SET_OIDC":

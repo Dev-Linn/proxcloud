@@ -8,6 +8,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -58,7 +59,8 @@ func (h *Handler) kamajiService(w http.ResponseWriter, r *http.Request) (*extern
 }
 
 // kamajiClusterPins lists every managed cluster with its pinned chart version, plus the
-// provider's own pin so the UI can mark who is behind. ADMIN_SERVICE_READ.
+// provider's own pin so the UI can mark who is behind, and the clusters whose workers cannot all reach each other
+// (spreadClusters: the Proxmox nodes by cluster id; spreadError when not every worker's node could be read). ADMIN_SERVICE_READ.
 func (h *Handler) kamajiClusterPins(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "admin:service:read") {
 		return
@@ -71,11 +73,27 @@ func (h *Handler) kamajiClusterPins(w http.ResponseWriter, r *http.Request) {
 	if writeClusterErr(w, err) {
 		return
 	}
-	httpx.OK(w, map[string]any{
+	out := map[string]any{
 		"providerChartVersion": es.KamajiConfig().ChartVersion,
 		"clusters":             pins,
-	})
+	}
+	if h.spread != nil {
+		spread, err := h.spread(r.Context(), es, ks)
+		if err != nil { // the list is of use without it
+			slog.WarnContext(r.Context(), "kamaji: the nodes of the clusters' workers were not all read", "service", es.ID, "err", err)
+			out["spreadError"] = "Not all workers could be looked up, so a cluster whose workers cannot reach each other may be missing here. The API log has the reason."
+		}
+		out["spreadClusters"] = spread
+	}
+	httpx.OK(w, out)
 }
+
+// SpreadFinder finds the clusters of a kamaji provider whose workers cannot all reach each other
+// (project.Handler.SpreadClusters).
+type SpreadFinder func(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service) (map[string][]string, error)
+
+// SetSpreadFinder wires kamajiClusterPins (nil = the list does not say it).
+func (h *Handler) SetSpreadFinder(f SpreadFinder) { h.spread = f }
 
 // kamajiClusterBump re-pins ONE cluster onto the provider's current chartVersion.
 // ADMIN_SERVICE_MANAGE.

@@ -472,6 +472,16 @@ func TestKamajiValuePatches(t *testing.T) {
 	if g := group(values); len(g.Placement) != 1 || g.Placement["pve1"] != 3 || slices.Contains(reads, "snapshot local-zfs") {
 		t.Errorf("0.1.13 same count: %+v, reads %v", g, reads)
 	}
+	// The same write takes a group off MetalLB's announcers that may not be one any more: here nothing autoscales (#1206).
+	values = live(stored)
+	values["proxmox"].(map[string]any)["metallb"] = map[string]any{"fixedNodesAnnounce": true,
+		"nodeSelectors": []any{map[string]any{"matchLabels": map[string]any{"proxcloud.io/node-group": "workers"}}}}
+	if named := kamaji.Announcing(values); !slices.Equal(named, []string{"workers"}) {
+		t.Fatalf("announcers before the edit: %v", named)
+	}
+	if err := kamajiSetGroupsValues(values, "0.1.13", want(3), d, placer()); err != nil || kamaji.Announcing(values) != nil {
+		t.Errorf("announcers after the edit: %v %v, want none", kamaji.Announcing(values), err)
+	}
 	// The first edit of a cluster that has no stored placement writes the even split it runs, less the one removed.
 	values = live(nil)
 	if err := kamajiSetGroupsValues(values, "0.1.13", want(2), d, placer()); err != nil {

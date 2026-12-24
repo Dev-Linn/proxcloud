@@ -311,6 +311,11 @@ Published charts:
   - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. No machine and no add-on
     changes. The platform's own cluster (kubeadm) renders the same bytes.
 
+  0.3.0 can name the nodes that answer for the addresses of a customer cluster's own MetalLB: `proxmox.metallb.nodeSelectors`, a
+  list of label selectors, goes into the cluster's `L2Advertisement` (#1206). The portal writes it when the cluster's owner
+  chose that only fixed node groups answer. Empty, the default, it renders what the version before rendered, so taking the
+  chart restarts nothing by itself. Not published yet, and no platform BOM pins it.
+
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
   "false"`: an autoscaled node group keeps their machine while it is reachable. Valkey is left out, its CRD has no field
@@ -365,7 +370,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.3`, Kubernetes `0.2.2`, platform
+the matching tag. The current source versions are database `0.6.3`, Kubernetes `0.3.0`, platform
 `0.1.6`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database

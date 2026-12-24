@@ -3,6 +3,7 @@ package project
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -326,8 +327,9 @@ func kamajiPlaceGroups(prev, next []kamaji.GroupPlacement, snapshot func() (*kam
 // refused, and so is a request that needs a place while Proxmox cannot be read.
 //
 // oneNode says whether the cluster's network ends at the Proxmox node (kamajiOneNode; nil: it does not). It is asked when
-// the request wants more (kamajiMore). New workers and shares then go to the node that has the cluster's, or at a create to
-// one that takes them all. A cluster on several nodes gets no more. The rest, a larger flavor too, is as usual.
+// the request wants more (kamajiMore) or needs a place for anything, as a version whose image is on other nodes and a
+// larger flavor do. All of it then goes to the node that has the cluster's workers, or at a create to one that takes them
+// all, or the request is refused. A cluster on several nodes gets no more; the rest is placed there as in another zone.
 func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot func() (*kamajiCapacity, *httpx.HTTPError), unready map[string]map[string]int, freeMem func() map[string]int64, live kamajiLive, oneNode func() (bool, error)) error {
 	next := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})
 	if len(next) != len(rendered) {
@@ -351,7 +353,7 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	// ponytail: until the edit is written the snapshot counts the old room next to the new one, so such an edit can be
 	// refused where it would just fit, and the machines that run are not checked at their new size, as in a fixed group.
 	grown := map[string]bool{}
-	more, named := kamajiMore(prev, asked, running)
+	more := kamajiMore(prev, asked, running)
 	home, spread := "", false // the node with a worker or a share of the cluster, and whether there are more of them
 	prev = slices.Clone(prev)
 	for i, p := range prev {
@@ -374,19 +376,25 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	if running != nil {
 		prev = kamajiLiveBaseline(prev, next, running, grown)
 	}
-	// The minimum of every group first, then the maxima on what is left of the same snapshot.
-	if oneNode != nil && (more || (named && !spread)) {
-		read := snapshot
-		switch one, err := oneNode(); {
-		case err != nil:
-			return errPVEUnavailable.WithCause(err)
-		case one && spread:
-			return errKamajiSpread
-		case one:
+	if oneNode != nil {
+		oneNode = sync.OnceValues(oneNode)
+		if more { // also where the room is held already, and no snapshot is taken
+			switch one, err := oneNode(); {
+			case err != nil:
+				return errPVEUnavailable.WithCause(err)
+			case one && spread:
+				return errKamajiSpread
+			}
+		}
+		if read := snapshot; !spread {
 			snapshot = func() (*kamajiCapacity, *httpx.HTTPError) {
+				one, err := oneNode()
+				if err != nil {
+					return nil, errPVEUnavailable.WithCause(err)
+				}
 				snap, herr := read()
-				if herr != nil {
-					return nil, herr
+				if herr != nil || !one {
+					return snap, herr
 				}
 				if snap.only = home; home == "" {
 					herr = snap.pickOnly(next)
@@ -395,6 +403,7 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 			}
 		}
 	}
+	// The minimum of every group first, then the maxima on what is left of the same snapshot.
 	snapshot = sync.OnceValues(snapshot)
 	for _, g := range next {
 		if grown[g.Name] && running != nil && (g.Autoscale || slices.ContainsFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name && p.Autoscale })) {
@@ -432,10 +441,10 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	return nil
 }
 
-// kamajiMore says whether next asks for more workers, one more group or a higher maximum than prev, and whether it has a
-// name that prev has not. The API knows a group by its name only: a new name that asks for no more than a group that is
-// gone from next is that group renamed, and its workers are made again.
-func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[string]int) (more, named bool) {
+// kamajiMore says whether next asks for more workers, one more group or a higher maximum than prev. The API knows a group
+// by its name only: a new name that asks for no more than a group that is gone from next is that group renamed, and its
+// workers are made again.
+func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[string]int) bool {
 	in := func(groups []kamaji.GroupPlacement, name string) bool {
 		return slices.ContainsFunc(groups, func(g kamaji.GroupPlacement) bool { return g.Name == name })
 	}
@@ -459,13 +468,12 @@ func kamajiMore(prev, next []kamaji.GroupPlacement, running map[string]map[strin
 				best = i
 			}
 		}
-		if named = named || added; best < 0 {
-			more = true
-		} else {
-			left = slices.Delete(left, best, best+1)
+		if best < 0 {
+			return true
 		}
+		left = slices.Delete(left, best, best+1)
 	}
-	return more, named
+	return false
 }
 
 // kamajiPlaceUnbuilt refuses the larger flavor of g where a machine its MachineDeployments ask for is not Ready and does
@@ -654,6 +662,101 @@ func (h *Handler) kamajiOneNode(ctx context.Context, compute *externalservice.Ex
 		err = fmt.Errorf("proxmox does not list the zone of vnet %s", bridge)
 	}
 	return zone == "simple", err
+}
+
+// SpreadClusters are the clusters of the Kubernetes provider es whose workers cannot all reach each other, with the Proxmox
+// nodes they are on: more than one, and a network in a simple zone. A cluster made before the placement read the zone can
+// be so. A worker counts where its VM is, and a node also where an autoscaled group may make one. The map is never nil,
+// and has what could be read beside an error.
+func (h *Handler) SpreadClusters(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service) (map[string][]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, kamajiReadTimeout)
+	defer cancel()
+	out := map[string][]string{}
+	clusters, err := ks.ListClusterValues(ctx)
+	if err != nil || len(clusters) == 0 {
+		return out, err
+	}
+	services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		return out, err
+	}
+	only := es.KamajiConfig().Defaults.ProxmoxServiceID
+	var errs []error
+	for i := range services {
+		compute := &services[i]
+		if !compute.IsProxmox() || (only != "" && compute.ID != only) {
+			continue
+		}
+		if err := h.kamajiSpreadOn(ctx, compute, clusters, out); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", compute.Name, err))
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// kamajiSpreadOn adds those of clusters to out that SpreadClusters finds on compute.
+func (h *Handler) kamajiSpreadOn(ctx context.Context, compute *externalservice.ExternalService, clusters []kamaji.ClusterValues, out map[string][]string) error {
+	ps, err := h.pveFor(compute)
+	if err != nil {
+		return err
+	}
+	vms, err := ps.C.ClusterResources(ctx, "vm")
+	if err != nil {
+		return err
+	}
+	on, bridges := map[string][]string{}, map[string]string{}
+	for _, c := range clusters {
+		if nodes := kamajiWorkerNodes(c, vms); len(nodes) > 1 {
+			on[c.ID], bridges[c.ID] = nodes, digAnyStr(c.Values, "proxmox", "network", "bridge")
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	vnets, err := ps.C.ListSDNVnets(ctx)
+	if err != nil {
+		return err
+	}
+	zones, err := ps.C.ListSDNZones(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for id, nodes := range on {
+		i := slices.IndexFunc(vnets, func(v pve.SDNVnet) bool { return v.Vnet == bridges[id] })
+		if i < 0 {
+			continue // a plain bridge
+		}
+		z := slices.IndexFunc(zones, func(z pve.SDNZone) bool { return z.Zone == vnets[i].Zone })
+		if z < 0 {
+			errs = append(errs, fmt.Errorf("proxmox does not list the zone of vnet %s", bridges[id]))
+		} else if zones[z].Type == "simple" {
+			out[id] = nodes
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// kamajiWorkerNodes are the Proxmox nodes with a worker of c among vms, and those where a group of it that autoscales may
+// get one; none when vms has no worker of c.
+func kamajiWorkerNodes(c kamaji.ClusterValues, vms []pve.ClusterResource) []string {
+	nodes := map[string]bool{}
+	for _, r := range vms {
+		if r.Type == "qemu" && r.Template != 1 && pve.HasTag(r.Tags, "pc-k8s-"+c.ID) {
+			nodes[r.Node] = true
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	for _, g := range c.Groups() {
+		for node, n := range g.PlacementMax {
+			if n > 0 {
+				nodes[node] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(nodes))
 }
 
 // kamajiSnapshot reads the compute provider for a placement: nodes, VMs, the state of storage on each node, the
@@ -1051,6 +1154,7 @@ func kamajiSetGroupsValues(values map[string]any, chartVersion string, groups []
 	}
 	values["nodeGroups"] = rendered
 	kamaji.EnableAutoscaler(values)
+	kamaji.SettleAnnouncers(values, nil)
 	return nil
 }
 

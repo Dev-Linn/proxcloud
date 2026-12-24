@@ -104,6 +104,13 @@ const LBControllerChartVersion = "0.1.17"
 // ChartHasLBController reports whether chart version v renders the load balancer controller.
 func ChartHasLBController(v string) bool { return chartAtLeast(v, LBControllerChartVersion) }
 
+// AnnouncersChartVersion is the first cluster chart that reads proxmox.metallb.nodeSelectors: the nodes that announce the
+// addresses of the cluster's own MetalLB. An older chart ignores the key and every node announces.
+const AnnouncersChartVersion = "0.3.0"
+
+// ChartHasAnnouncers reports whether chart version v can hold MetalLB's announcements to some nodes.
+func ChartHasAnnouncers(v string) bool { return chartAtLeast(v, AnnouncersChartVersion) }
+
 // LBGatewaySecretName is the Secret of the cluster's load balancer controller on the services cluster: its gateway
 // credential (token) and the gateway's CA. Management side only.
 func LBGatewaySecretName(clusterID string) string { return clusterID + "-lb-gateway" }

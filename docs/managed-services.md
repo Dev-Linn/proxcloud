@@ -2953,8 +2953,9 @@ that runs one of their pods answers for them, and a machine without such a pod d
 `status.clusters[].announcers` holds the groups a run last named. A platform on an older BOM is applied as before: its chart
 cannot name machines, and the plan says nothing of them.
 
-Customer clusters have a MetalLB of their own, in which every worker answers. A worker that joins there still disturbs the
-addresses of Services with `externalTrafficPolicy: Cluster` (#1206).
+Customer clusters have a MetalLB of their own, in which every worker answers. A worker that joins there disturbs the
+addresses of Services with `externalTrafficPolicy: Cluster` (#1206), unless the cluster's owner chose that only fixed node
+groups answer ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)).
 
 ## 5. The stages of a run
 
