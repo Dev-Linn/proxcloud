@@ -580,7 +580,7 @@ No setting of the provider names them. What a server is given depends on its net
 
 | Machine | DNS servers it is given |
 |---|---|
-| Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers |
+| Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
 | Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`), on PVE's own cloud-init drive | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node |
 | The same, with a platform seed (above) | those of its Proxmox node, also when the VM has a `nameserver` |
 | A load balancer's appliance | as a server without DHCP; with a platform seed when the provider sets `vendorData` |
