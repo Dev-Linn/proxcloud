@@ -503,7 +503,7 @@ func (h *Handler) billingSummary(w http.ResponseWriter, r *http.Request) {
 // getBillingProfile(sub,id) read gate (bp 404 → org 404 → BILLING_PROFILE_READ 403). Then the
 // project status is synced (NEW → DISABLED) + the billingProfileId swap.
 // A move to a profile that cannot pay disables the project, and is refused while it holds anything billable (holdForProfile), so
-// there is nothing to suspend here.
+// there is nothing to suspend here. A project on its way out is refused (409).
 func (h *Handler) changeBillingProfile(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {

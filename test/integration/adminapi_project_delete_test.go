@@ -364,6 +364,27 @@ func TestDeletingProjectRefusesWrites(t *testing.T) {
 	}
 }
 
+// The customer's two changes of who pays for a project get the same answer, and leave its row as it was.
+func TestDeletingProjectRefusesBillingAndOrganizationChange(t *testing.T) {
+	f := newSuspendedFixture(t)
+	for _, status := range []string{project.StatusScheduledForDeletion, project.StatusDeleteInProgress, project.StatusDeleted} {
+		for _, c := range []struct{ name, method, path, body string }{
+			{"billing profile", http.MethodPost, "/project/p1/billing/bp-active", ""},
+			{"organization", http.MethodPut, "/project/p1/organization", `{"organizationId":"o2"}`},
+		} {
+			t.Run(c.name+" on "+status, func(t *testing.T) {
+				f.seed(t, pgdoc.M{"status": status, "billingProfileId": "bp-cur"})
+				if code, body := f.do(c.method, c.path, c.body); code != http.StatusConflict || !strings.Contains(body, "This project is being deleted") {
+					t.Errorf("%d %s", code, body)
+				}
+				if p := f.stored(t); p.Status != status || p.OrganizationID != "o1" || p.BillingProfileID != "bp-cur" {
+					t.Errorf("%+v", p)
+				}
+			})
+		}
+	}
+}
+
 // A write of the project from a read taken before a move does not move it back: the organization it was in may be deleted
 // by then.
 func TestStaleProjectWriteDoesNotUndoAMove(t *testing.T) {

@@ -1,6 +1,13 @@
 package project
 
-import "testing"
+import (
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
 
 // A member's cancel and billing's resume are the two routes back to ENABLED: neither may pass through a state it does not own.
 func TestCheckTransition(t *testing.T) {
@@ -28,6 +35,28 @@ func TestCheckTransition(t *testing.T) {
 		for _, st := range []string{StatusDeleteInProgress, StatusDeleted} {
 			if CheckTransition(action, st) == nil {
 				t.Errorf("%q must be refused on %s", action, st)
+			}
+		}
+	}
+}
+
+// A refused status action is a 400. A change of who pays is a write like a rename: on a project on its way out it is the 409
+// docs/api.md names.
+func TestCheckTransitionRefusalStatus(t *testing.T) {
+	for action, ok := range allowedFrom {
+		for _, st := range []string{StatusEnabled, StatusDisabled, StatusScheduledForDeletion, StatusDeleteInProgress, StatusDeleted} {
+			if slices.Contains(ok, st) {
+				continue
+			}
+			err := CheckTransition(action, st)
+			if action == ActionChangeBilling {
+				if !errors.Is(err, ErrProjectDeleting) {
+					t.Errorf("%q from %s: got %v, want %v", action, st, err, ErrProjectDeleting)
+				}
+				continue
+			}
+			if he := (*httpx.HTTPError)(nil); !errors.As(err, &he) || he.Status != http.StatusBadRequest {
+				t.Errorf("%q from %s: got %v, want a 400", action, st, err)
 			}
 		}
 	}
