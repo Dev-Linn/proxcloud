@@ -655,6 +655,16 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   rollback task and for the start task, so what held the lock was not found in the code; it has to be read off a
   node (`qm` tasks and `/var/lock/qemu-server/lock-<vmid>.conf` right after a rollback). With Proxmox's own wait the
   delete now waits up to about 30 s and then answers 409 busy as before. Tested against a fake Proxmox API only.
+  On a protected server with replication, Proxmox refuses to delete a snapshot at two moments: until the replication
+  job has run (after protection is turned on, and again after a rollback that removed the replication snapshot;
+  `snapshot '...' needed by replication job '...' - run replication first`), and while the job runs (`Failed to obtain
+  guest migration lock - replication running?`, after a wait of 10 s). The delete answers 409 for both and says that
+  the snapshot cannot be deleted until the next copy is done and that Protection shows its state (before v0.17.1, 502).
+  When the server has no replication job, or one that is being removed, the same refusals answer 409 busy: a migration
+  or a rollback holds the lock too. A protected server that is being moved keeps its job, so a delete then gets the
+  sentence about the next copy as well. The first refusal was seen on a site before the first copy (4 of 4 deletes, and
+  0 of 3 after it). The second, and what a rollback does, are read from Proxmox's source and tested against a fake
+  Proxmox API only.
 - **Console state** (`GET_CONSOLE_STATE` on a SERVER, v0.8.2): `{status, uptime, serialDisplay}` from the VM's
   status and config. `serialDisplay` is true when `vga` is a serial port in the values in effect (`current=1`, so a
   `vga: std` an operator set by hand on a running VM does not count before its next stop and start; the portal

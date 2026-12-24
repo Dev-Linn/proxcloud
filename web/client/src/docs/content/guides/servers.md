@@ -97,6 +97,9 @@ snapshot only: delete newer ones first. A server with a disk on capacity storage
 Right after a rollback the server is busy for some seconds. Deleting a snapshot then waits for it, up to about half a
 minute, before it answers that the server is busy.
 
+On a protected server whose disks are copied to a second host, a snapshot may not be deletable until the next copy is
+done. The **Protection** tab shows its state.
+
 **Images** on the same page are something else: a full copy of the server's disk, to create new servers from.
 
 ## Public IP

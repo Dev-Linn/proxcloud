@@ -404,6 +404,67 @@ func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
 	}
 }
 
+// PVE refuses to delete a snapshot until the VM's replication job has run, and while it runs, before it changed anything:
+// a conflict that names the wait. Without a job that will run (being removed, or a move holds the lock) the server is
+// busy. Any other failed task stays PVE's failure. None is asked again.
+func TestDeleteServerSnapshotNeededByReplication(t *testing.T) {
+	const (
+		upid = "UPID:pve1:0:0:0:qmdelsnapshot:101:u:"
+		// PVE 9's own sentences, the first with this fixture's names.
+		needed  = "snapshot 'before-upgrade' needed by replication job '101-0' - run replication first"
+		running = "Failed to obtain guest migration lock - replication running?"
+		live    = `{"data":[{"id":"101-0","guest":101,"target":"pve2"}]}`
+		removed = `{"data":[{"id":"101-0","guest":101,"target":"pve2","remove_job":"full"}]}`
+		others  = `{"data":[{"id":"200-0","guest":200,"target":"pve2"}]}`
+
+		wait = "Snapshot before-upgrade cannot be deleted until the server's next copy to the second node is done. See Protection for its state"
+		busy = "The server is busy with another operation. Try again in a moment"
+	)
+	for _, tt := range []struct {
+		name, exit, jobs, conflict string
+	}{
+		{"not replicated yet", needed, live, wait},
+		{"the copy is running", running, live, wait},
+		{"the job is being removed", needed, removed, busy},
+		{"the replica is being removed", running, removed, busy},
+		{"a move holds the lock", running, others, busy},
+		{"the jobs cannot be read", running, "", busy},
+		// Made up: the refusals' words in another failure.
+		{"another failure", "zfs error: dataset is busy, guest migration, replication job or lock left it so", live, ""},
+		{"a locked config", "VM is locked (snapshot-delete)", live, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var writes []url.Values
+			var stopped []string
+			deletes := 0
+			routes := rebuildRoutes(t, "running", `{"name":"current","parent":"before-upgrade"},{"name":"before-upgrade","snaptime":1}`, false, &writes, &stopped)
+			routes["DELETE /api2/json/nodes/pve1/qemu/101/snapshot/before-upgrade"] = func(w http.ResponseWriter, _ *http.Request) {
+				deletes++
+				fmt.Fprintf(w, `{"data":%q}`, upid)
+			}
+			routes["GET /api2/json/nodes/pve1/tasks/"+upid+"/status"] = func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, tt.exit)
+			}
+			if tt.jobs != "" {
+				routes["GET /api2/json/cluster/replication"] = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, tt.jobs) }
+			}
+			_, c := fakePVE(t, routes)
+			err := (&Service{C: c, PoolPrefix: "tp-"}).DeleteServerSnapshot(context.Background(), "p1", "101", "before-upgrade")
+			var ce *ConflictError
+			var tf *TaskFailedError
+			if tt.conflict != "" && (!errors.As(err, &ce) || ce.Msg != tt.conflict) {
+				t.Errorf("want the conflict %q, got %v", tt.conflict, err)
+			}
+			if tt.conflict == "" && (!errors.As(err, &tf) || tf.ExitStatus != tt.exit) {
+				t.Errorf("want the failed task, got %v", err)
+			}
+			if deletes != 1 {
+				t.Errorf("%d deletes at PVE, want 1", deletes)
+			}
+		})
+	}
+}
+
 func TestSubnetHolds(t *testing.T) {
 	for _, c := range []struct {
 		cidr, within string
