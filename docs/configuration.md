@@ -228,6 +228,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 | Concern | env | file | Default | Meaning |
 |---------|-----|------|---------|---------|
 | Scheduler | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | `proxcloud.jobs.scheduler-enabled` | `false` | Auto-start the charge/metrics crons (charges bills on a timer). |
+| Maintenance jobs | `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | `proxcloud.jobs.maintenance-enabled` | `true` | The portal's own upkeep, with a scheduler of its own: it charges nothing and runs with the scheduler off too ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)). `false` only to [start a restored database without new timed jobs](jobs-scheduling.md#maintenance-jobs); every page of the operator console then says so. Any other word refuses startup. |
 | Debug triggers | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | `proxcloud.jobs.debug-triggers` | `false` | Expose the unauthenticated on-demand `POST :8081/debug/*` triggers **without** starting the crons — for deterministic, manual runs on a development or lab install. The scheduler does not expose them. |
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |

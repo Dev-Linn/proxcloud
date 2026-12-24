@@ -47,7 +47,7 @@ def jobs_config_problem(config, release=""):
         seconds = _seconds(jobs.get(key))
         if seconds is None or not low <= seconds <= high:
             return "jobs.%s must be a Go duration in %s..%ss" % (key, low, high)
-    for key in ("scheduler_enabled", "debug_triggers"):
+    for key in ("scheduler_enabled", "maintenance_enabled", "debug_triggers"):
         if not isinstance(jobs.get(key), bool):
             return "jobs.%s must be a YAML boolean" % key
     if not _integer(database.get("instances"), 1):

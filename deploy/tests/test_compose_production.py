@@ -1057,6 +1057,30 @@ class ScriptDryRunTests(unittest.TestCase):
                     self.assertEqual({flag: api[variable] for flag, (_, variable) in FEATURES.items()}, expected)
                 install.adopt()
 
+    def test_maintenance_jobs_are_on_unless_turned_off_and_a_rerun_keeps_the_choice(self):
+        install = Install(self)
+        for flags, on in (((), True), (("--no-maintenance", "--no-scheduler"), False), ((), False), (("--scheduler",), False),
+                          (("--maintenance",), True)):
+            with self.subTest(flags=flags):
+                result = install.install(*BASE, "--tls", "internal", *PLATFORM, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(read_env(install.dir)["JOBS_MAINTENANCE_ENABLED"], str(on).lower())
+                self.assertEqual("Maintenance jobs  OFF" in result.stdout, not on)
+                model = self.compose_model(install, "internal")
+                if model is not None:
+                    self.assertEqual(model["services"]["api"]["environment"]["PROXCLOUD_JOBS_MAINTENANCE_ENABLED"], str(on).lower())
+                install.adopt()
+        # The .env of an install older than the switch has no such key: on.
+        env = install.dir / ".env"
+        env.write_text("".join(line for line in env.read_text().splitlines(True) if not line.startswith("JOBS_MAINTENANCE_ENABLED=")))
+        upgrade = install.run("upgrade", "v9.9.9", "--dry-run")
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+        model = self.compose_model(install, "internal")
+        if model is not None:
+            self.assertEqual(model["services"]["api"]["environment"]["PROXCLOUD_JOBS_MAINTENANCE_ENABLED"], "true")
+        refused = install.run("upgrade", "--no-maintenance", "--dry-run")
+        self.assertNotEqual(refused.returncode, 0)
+
     def test_optional_features_survive_an_upgrade_and_belong_to_install_only(self):
         install = Install(self)
         self.assertEqual(install.install(*BASE, "--tls", "internal", *PLATFORM, "--scheduler", "--managed-services").returncode, 0)

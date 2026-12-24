@@ -58,6 +58,9 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
                                cluster's nodes reach; published there only, with a certificate the API makes
                                itself. Off unless managed services are turned on (above). Needs ProxCloud
                                v0.11.0 or later, or a dev-<sha> build
+  --no-maintenance             stop the portal's own upkeep, which charges nothing and is on by default:
+                               to start a restored database (README.md, Restore)
+  --maintenance                start it again
   --no-template-updates, --no-scheduler, --no-managed-services, --no-cluster-gateway,
   --no-acme-dns-disable-ans-checks
                                turn one off again. Without its flag an option keeps the value in .env
@@ -315,7 +318,7 @@ internal_tls() {
 # PULL_VERSION is the one deliberate override (upgrade pulls before it writes .env).
 compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
-    -u JOBS_SCHEDULER_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
+    -u JOBS_SCHEDULER_ENABLED -u JOBS_MAINTENANCE_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
     -u ACME_DNS_DELAY_BEFORE_CHECKS -u UPDATE_CHECK -u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key
   while IFS= read -r key; do
     drop+=(-u "$key")
@@ -550,6 +553,7 @@ cmd_install() {
   # --no- flag turns one off again.
   TEMPLATE_UPDATES="$(first "$F_TEMPLATE_UPDATES" "$(env_get TEMPLATE_UPDATES_VM_ENABLED)" false)"
   SCHEDULER="$(first "$F_SCHEDULER" "$(env_get JOBS_SCHEDULER_ENABLED)" false)"
+  MAINTENANCE="$(first "$F_MAINTENANCE" "$(env_get JOBS_MAINTENANCE_ENABLED)" true)"
   MANAGED="$(first "$F_MANAGED" "$(env_get PLATFORM_ENABLED)" false)"
   # The gateway: an address sets it, --no-cluster-gateway ("off") clears it, nothing keeps .env's.
   previous_gateway="$(env_get CLUSTER_GATEWAY_ADDRESS)"
@@ -603,6 +607,8 @@ cmd_install() {
   is_bool "$SCHEDULER" \
     || die "invalid JOBS_SCHEDULER_ENABLED '$SCHEDULER' in .env (true or false): pass --scheduler or --no-scheduler"
   [ "$SCHEDULER" = false ] || check_scheduler_release "$VERSION"
+  is_bool "$MAINTENANCE" \
+    || die "invalid JOBS_MAINTENANCE_ENABLED '$MAINTENANCE' in .env (true or false): pass --maintenance or --no-maintenance"
   is_bool "$MANAGED" \
     || die "invalid PLATFORM_ENABLED '$MANAGED' in .env (true or false): pass --managed-services or --no-managed-services"
   # The platform job imports the node images through template updates: on with managed services,
@@ -706,6 +712,7 @@ EOF
   [ -z "$ACME_EMAIL" ] || env_set ACME_EMAIL "$ACME_EMAIL"
   env_set TEMPLATE_UPDATES_VM_ENABLED "$TEMPLATE_UPDATES"
   env_set JOBS_SCHEDULER_ENABLED "$SCHEDULER"
+  env_set JOBS_MAINTENANCE_ENABLED "$MAINTENANCE"
   env_set PLATFORM_ENABLED "$MANAGED"
   env_set ACME_DNS_DISABLE_ANS_CHECKS "$NO_ANS_CHECKS"
   # Without the look-up lego asks Let's Encrypt at once and Let's Encrypt finds no record yet (NXDOMAIN): wait instead.
@@ -755,6 +762,8 @@ EOF
   else
     echo "  Job scheduler     off: no resource sync and no charge on a timer (--scheduler turns it on)"
   fi
+  [ "$MAINTENANCE" = true ] \
+    || echo "  Maintenance jobs  OFF: the portal does no upkeep of its own (--maintenance turns them on again)"
   if [ "$MANAGED" = true ]; then
     echo "  Template updates  on (needed by managed services)"
   elif [ "$TEMPLATE_UPDATES" = true ]; then
@@ -894,7 +903,7 @@ esac
 DRY_RUN=0 ASSUME_YES=0 PURGE=0 POSITIONAL=""
 F_DOMAIN="" F_APP_HOST="" F_ADMIN_HOST="" F_API_HOST="" F_AUTH_HOST="" F_TLS="" F_ACME_EMAIL=""
 F_CF_TOKEN_FILE="" F_OPERATOR_EMAIL="" F_VERSION="" F_HTTP_PORT="" F_HTTPS_PORT="" F_PROJECT=""
-F_TEMPLATE_UPDATES="" F_SCHEDULER="" F_MANAGED="" F_CLUSTER_GATEWAY="" F_NO_ANS_CHECKS=""
+F_TEMPLATE_UPDATES="" F_SCHEDULER="" F_MAINTENANCE="" F_MANAGED="" F_CLUSTER_GATEWAY="" F_NO_ANS_CHECKS=""
 PROJECT="" URL_PORT="" TLS_MODE="" PULL_VERSION="" INSTALL_OPTIONS=""
 
 while [ $# -gt 0 ]; do
@@ -908,6 +917,8 @@ while [ $# -gt 0 ]; do
     --no-template-updates) F_TEMPLATE_UPDATES=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --scheduler) F_SCHEDULER=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-scheduler) F_SCHEDULER=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
+    --maintenance) F_MAINTENANCE=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
+    --no-maintenance) F_MAINTENANCE=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --managed-services) F_MANAGED=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-managed-services) F_MANAGED=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-cluster-gateway) F_CLUSTER_GATEWAY=off; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;

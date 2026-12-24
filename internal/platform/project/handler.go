@@ -17,6 +17,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/cephcred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -178,6 +179,8 @@ type Handler struct {
 	sbNotifier sandboxNotifier
 	// dnsOwnership holds short-lived, nonexclusive TXT proofs for new zones only.
 	dnsOwnership *pgdoc.Store
+	// dnsCreds keeps the projects' DNS tokens (SetDNSCredentials; nil = none is taken, 503).
+	dnsCreds *dnsnames.Credentials
 	// inviteCleanup deletes a project's invitations and cancels their queued mail (SetInviteCleanup; nil = teardown leaves
 	// them).
 	inviteCleanup func(ctx context.Context, projectID string) error
@@ -439,6 +442,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipStatus)
 	r.Post("/project/{id}/dns-ownership/{ownershipId}/verify", h.dnsOwnershipVerify)
 	r.Delete("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipCancel)
+	// DNS tokens of the project (cloud_dns_credentials.go).
+	dnsnames.Routes(r, "/project/{id}", h.dnsCredentialGate)
 	r.Delete("/project/{id}/cloud/{resourceId}", h.cloudDelete)
 	r.Post("/project/{id}/cloud/{resourceId}/action", h.cloudAction)
 	// POST /{id}/cloud/{resourceId}/upload-bucket-file

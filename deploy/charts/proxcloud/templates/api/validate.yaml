@@ -13,6 +13,11 @@
 {{- fail "legacy PROXCLOUD_JOBS_RABBIT_FANOUT in api.extraEnv must be cleared after drain/reconciliation, not forwarded to the new workers" -}}
 {{- end -}}
 {{- end -}}
+{{- /* No key: values saved before it existed, which means on. A misspelt word must not start what somebody meant to stop. */ -}}
+{{- $maintenance := .Values.api.jobs.maintenanceEnabled -}}
+{{- if not (or (kindIs "invalid" $maintenance) (has (toString $maintenance) (list "true" "false"))) -}}
+{{- fail "api.jobs.maintenanceEnabled must be true or false" -}}
+{{- end -}}
 {{- $m := .Values.jobsMigration -}}
 {{- if not (has $m.mode (list "" "retain" "cutover")) -}}
 {{- fail "jobsMigration.mode must be empty (fresh install only), retain, or cutover" -}}

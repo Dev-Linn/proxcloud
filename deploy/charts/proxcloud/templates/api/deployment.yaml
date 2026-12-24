@@ -149,6 +149,11 @@ spec:
             - name: PROXCLOUD_JOBS_SCHEDULER_ENABLED
               value: "true"
             {{- end }}
+            {{- /* Compared as text: an upgrade with --reuse-values has no such key, and that means on. */}}
+            {{- if eq (toString .Values.api.jobs.maintenanceEnabled) "false" }}
+            - name: PROXCLOUD_JOBS_MAINTENANCE_ENABLED
+              value: "false"
+            {{- end }}
             {{- if .Values.api.jobs.debugTriggers }}
             - name: PROXCLOUD_JOBS_DEBUG_TRIGGERS
               value: "true"

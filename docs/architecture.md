@@ -116,6 +116,7 @@ sequenceDiagram
     else default
         Note over Sched: no NEW timed work; existing durable jobs still run
     end
+    M->>Sched: start the maintenance jobs (a second scheduler, on by default)
     M->>Srv: serve :8080 (AppRouter) + :8081 (MgmtRouter)
     Srv-->>M: block until SIGINT/SIGTERM → graceful Shutdown
 ```
@@ -141,6 +142,9 @@ Key properties of the boot, all visible in `run()`:
   jobs even with both gates off. The unauthenticated `:8081` `/debug/*` triggers
   are mounted only with `PROXCLOUD_JOBS_DEBUG_TRIGGERS=true` (development and lab
   installs), never by the scheduler.
+- **Maintenance jobs do not wait for that switch.** The portal's own upkeep has a second
+  scheduler that starts by default and charges nothing
+  ([maintenance jobs](jobs-scheduling.md#maintenance-jobs)).
 - **Cross-service wiring uses setters to break import cycles.** For example the
   org handler can't import project, so `orgH.SetProjectMemberAdder(projectSvc)`
   injects the project service after both exist. The same pattern wires the
@@ -219,8 +223,8 @@ On `SIGTERM` (`cmd/api/main.go`, the end of `run`), in the order that loses noth
    listeners stop taking connections and let running requests finish; the server create runner waits for its
    cancelled builds to undo what they made (a clone not yet named is destroyed, its address, seed and egress record
    given back; a seed write in progress finishes first), seconds as a rule, while it still renews their leases;
-   the scheduler stops firing, gives its running jobs 30 seconds, then cancels their contexts and waits for them to
-   return. Requests still running when the budget ends are closed. A server create is not a request that runs: its
+   the two schedulers (scheduled and maintenance jobs) stop firing, give their running jobs 30 seconds, then cancel
+   their contexts and wait for them to return. Requests still running when the budget ends are closed. A server create is not a request that runs: its
    job is taken up by another process once its lease has run out (a minute).
 4. The management listener closes last, so the probes answer throughout; the deferred stops (the durable job
    worker, the runners) and the database close follow.

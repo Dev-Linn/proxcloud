@@ -184,3 +184,18 @@ func TestUpdateCheckFromTheEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// The maintenance jobs run unless somebody says no in so many words; a word the switch does not know stops the start.
+func TestMaintenanceSwitch(t *testing.T) {
+	t.Setenv("PROXCLOUD_JOBS_RABBIT_FANOUT", "")
+	for v, off := range map[string]bool{"": false, "true": false, "false": true, "False": true} {
+		t.Setenv("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", v)
+		if c, err := Load(); err != nil || c.Jobs.MaintenanceOff != off || c.Jobs.SchedulerEnabled {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	t.Setenv("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", "no")
+	if _, err := Load(); err == nil {
+		t.Error("a word that is neither true nor false was taken")
+	}
+}

@@ -8,6 +8,7 @@ import { useEffect, useState } from "react"
 import { useAdminMe, useAuth } from "@/lib/auth"
 import { useAdminGet } from "@/lib/hooks"
 import { useTheme, type ThemePref } from "@/lib/theme"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -260,6 +261,20 @@ export function AdminShell() {
         <SearchModal groups={visibleGroups} open={searchOpen} onOpenChange={setSearchOpen} />
         <main className="flex-1 px-4 py-6 md:px-6">
           <div className="mx-auto w-full max-w-6xl">
+            {me?.maintenanceOff && (
+              <Alert variant="destructive" className="mb-6">
+                <AlertTitle className="line-clamp-none">Maintenance jobs are off</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    The portal does no upkeep of its own, as after a restore that was started with <code>--no-maintenance</code>. When you
+                    have checked the data, turn them on again: <code>./proxcloud-up.sh install --maintenance</code>,{" "}
+                    <code>api.jobs.maintenanceEnabled: true</code> in the chart's values, or{" "}
+                    <code>jobs.maintenance_enabled: true</code> in the installer's configuration. They charge nothing. The job scheduler
+                    has a switch of its own: turn it on again too if it was on before.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
             <UpdateCheckNotice />
             <Outlet />
           </div>

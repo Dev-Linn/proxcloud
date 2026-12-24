@@ -24,6 +24,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -340,6 +341,12 @@ func run() error {
 		return fmt.Errorf("DNS ownership index: %w", err)
 	}
 	projectH.SetDNSOwnership(dnsOwnership)
+	// DNS tokens of the projects and of the site, sealed with the portal's encryption key (blobKeys nil: 503).
+	dnsCreds := dnsnames.NewCredentials(pg.C("dnsCredential"), blobKeys)
+	if err := dnsCreds.Store.Ensure(ctx); err != nil {
+		return fmt.Errorf("DNS token store: %w", err)
+	}
+	projectH.SetDNSCredentials(dnsCreds)
 	projectH.SetCustomMenu(project.NewCustomMenuReader(pg))
 	// Ceph RGW (S3) per-project credentials — enables ceph-s3 provisioning + bucket writes.
 	cephCredRepo := cephcred.New(pg, enc)
@@ -1455,13 +1462,14 @@ func run() error {
 		defer func() { stopTU(); <-tuDone }()
 		log.Warn("template updates: VM import + smoke test runner ENABLED")
 	}
-	if cfg.Jobs.SchedulerEnabled {
-		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
-		sched.Start()
-		defer sched.Stop() // an error return; a signal goes through sched.Shutdown below
-	} else {
-		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
-	}
+	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
+	maintenance := scheduler.New(lock.New(pg))
+	registerMaintenance(maintenance, dnsCreds, log)
+	adminH.SetDNSCredentials(dnsCreds)
+	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)
+	startTimers(cfg, sched, maintenance, log)
+	defer sched.Stop() // an error return; a signal goes through drainTimers below
+	defer maintenance.Stop()
 	// On-demand triggers (mgmt port) for development and lab drills — deterministic instead of
 	// cron-timed: run-sync (populate the cache) → run-metrics (ingest usage metrics) → run-charge.
 	// Debug triggers only, never the scheduler: see debugTriggers.
@@ -1746,8 +1754,8 @@ func run() error {
 	//  2. the platform runner hands its job back, and the server create runner cancels its builds;
 	//  3. within ONE budget, side by side: the HTTP servers stop taking connections and let the requests that run
 	//     finish (a server create is not one: it builds in a durable job that the next process resumes), the
-	//     server create runner waits for its cancelled builds to undo what they made, and the scheduler stops firing,
-	//     lets its runs finish for a while, then cancels them;
+	//     server create runner waits for its cancelled builds to undo what they made, and the two schedulers stop firing,
+	//     let their runs finish for a while, then cancel them;
 	//  4. the deferred stops (job worker, runners) and the database close follow as run returns.
 	// A second signal ends the wait at once.
 	h.Drain()
@@ -1793,19 +1801,13 @@ func run() error {
 	if csiSrv != nil {
 		shut("csi-gateway", csiSrv)
 	}
-	if cfg.Jobs.SchedulerEnabled {
-		drain.Add(1)
-		go func() {
-			defer drain.Done()
-			// Scheduled jobs are sweeps that pick up where they left off: they get a short time to finish, not the
-			// whole grace, then their contexts are cancelled.
-			jctx, jcancel := context.WithTimeout(sctx, min(cfg.Server.ShutdownGrace, schedulerDrain))
-			defer jcancel()
-			if !sched.Shutdown(jctx) {
-				log.Warn("shutdown: a scheduled job did not return after it was cancelled")
-			}
-		}()
-	}
+	drain.Go(func() {
+		// Scheduled jobs are sweeps that pick up where they left off: they get a short time to finish, not the
+		// whole grace, then their contexts are cancelled.
+		jctx, jcancel := context.WithTimeout(sctx, min(cfg.Server.ShutdownGrace, schedulerDrain))
+		defer jcancel()
+		drainTimers(jctx, log, sched, maintenance)
+	})
 	drain.Wait()
 	// Last: the probes answer until the work is drained, so the kubelet sees a live pod throughout.
 	mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1843,6 +1845,48 @@ func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, cfg *config.Config, sch
 
 // schedulerDrain is how long running scheduled jobs get to finish at shutdown before they are cancelled.
 const schedulerDrain = 30 * time.Second
+
+// startTimers starts the two schedulers, each behind its own switch: the scheduled jobs, which charge, are off unless
+// the operator turned them on; the maintenance jobs are on unless he turned them off.
+func startTimers(cfg *config.Config, sched, maintenance *scheduler.Scheduler, log *slog.Logger) {
+	if cfg.Jobs.SchedulerEnabled {
+		log.Warn("scheduled jobs ENABLED (charge cron + cloud metrics) — bills will be charged on a timer")
+		sched.Start()
+	} else {
+		log.Info("scheduled jobs are wired but NOT started (set PROXCLOUD_JOBS_SCHEDULER_ENABLED=true to enable)")
+	}
+	if cfg.Jobs.MaintenanceOff {
+		log.Warn("maintenance jobs are OFF (PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false): the portal does no upkeep of its own until they are on again")
+	} else {
+		maintenance.Start()
+	}
+}
+
+// drainTimers stops the schedulers side by side: no new run, and those in progress may finish until ctx ends. One that
+// was never started has nothing to wait for.
+func drainTimers(ctx context.Context, log *slog.Logger, timers ...*scheduler.Scheduler) {
+	var wg sync.WaitGroup
+	for _, s := range timers {
+		wg.Go(func() {
+			if !s.Shutdown(ctx) {
+				log.Warn("shutdown: a scheduled job did not return after it was cancelled")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// registerMaintenance wires the maintenance jobs: the portal's own upkeep, which every site needs. A job belongs here
+// only when it charges nothing and starts no charge.
+func registerMaintenance(s *scheduler.Scheduler, dnsCreds *dnsnames.Credentials, log *slog.Logger) {
+	for _, j := range []scheduler.Job{
+		{Name: "dnsTokenCleanup", Spec: scheduler.DNSTokenCleanupSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: dnsCreds.Sweep},
+	} {
+		if err := s.Register(j); err != nil {
+			log.Error("register maintenance job", "name", j.Name, "err", err)
+		}
+	}
+}
 
 // registerJobs wires the charge cron (minutely/hourly/monthly) + the usage metrics job
 // with the verified cron specs + lock names/durations. The charge crons

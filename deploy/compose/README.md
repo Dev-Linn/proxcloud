@@ -453,7 +453,12 @@ gunzip -c backups/proxcloud-<UTC time>.sql.gz | docker compose exec -T postgres 
 ```
 
 To start a restored database without new timed jobs, end with `./proxcloud-up.sh install
---no-scheduler`, and turn the scheduler on again when you have checked the data. That is not a
+--no-scheduler --no-maintenance`, and turn both on again when you have checked the data
+(`install --scheduler --maintenance`; leave out `--scheduler` if it was off before). The maintenance
+jobs are the portal's own upkeep: they charge nothing, run with the scheduler off too, and are on
+unless `--no-maintenance` turned them off; until they are on again every page of the operator console
+says so in red. Today they do one thing: remove test records that a check of a DNS token left behind
+([maintenance jobs](../../docs/jobs-scheduling.md#maintenance-jobs)). This is not a
 start without billing writes: billing work already queued in the database is still processed by
 the API's job worker when it starts, and a backup taken while the scheduler was on (every
 `upgrade` takes one) can hold such work. To read the data before anything is written, query the
@@ -579,6 +584,7 @@ Written by the script; change them by re-running `install` with flags.
 | `OPERATOR_EMAIL` | The first operator, once created |
 | `TEMPLATE_UPDATES_VM_ENABLED` | `true` or `false`: VM template updates (`--template-updates`, `--no-template-updates`) |
 | `JOBS_SCHEDULER_ENABLED` | `true` or `false`: the job scheduler (`--scheduler`, `--no-scheduler`) |
+| `JOBS_MAINTENANCE_ENABLED` | `true` (also when absent) or `false`: the maintenance jobs (`--maintenance`, `--no-maintenance`; [Restore](#restore)) |
 | `PLATFORM_ENABLED` | `true` or `false`: managed services (`--managed-services`, `--no-managed-services`) |
 | `TEMPLATE_UPDATES_CATALOG`, `TEMPLATE_UPDATES_CATALOG_DIGEST`, `TEMPLATE_UPDATES_CATALOG_REGISTRY` | Optional, written by hand: the [VM catalog mode](#vm-catalog-mode) (`follow` when absent), the pin of `pinned`, and the v0.15.3 catalog mirror host (empty = `ghcr.io`) |
 | `UPDATE_CHECK`, `DO_NOT_TRACK` | Optional, written by hand: the [update check](#update-check) (`on` when absent) |

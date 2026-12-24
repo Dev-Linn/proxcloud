@@ -261,6 +261,8 @@ services:
       PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED: ${TEMPLATE_UPDATES_VM_ENABLED:-false}
       PROXCLOUD_JOBS_SCHEDULER_ENABLED: ${JOBS_SCHEDULER_ENABLED:-false}
       PROXCLOUD_PLATFORM_ENABLED: ${PLATFORM_ENABLED:-false}
+      # On unless "proxcloud-up.sh install --no-maintenance" wrote false (README.md, Restore).
+      PROXCLOUD_JOBS_MAINTENANCE_ENABLED: ${JOBS_MAINTENANCE_ENABLED:-true}
       # The signed VM catalog (docs/template-updates.md, 2a): follow (default), pinned (with the digest) or off.
       # Optional .env keys, read when the API starts; an air-gapped site sets TEMPLATE_UPDATES_CATALOG=off.
       PROXCLOUD_TEMPLATE_UPDATES_CATALOG: ${TEMPLATE_UPDATES_CATALOG:-follow}

@@ -31,6 +31,7 @@ spec:
           updateCheck: {{ pc.update_check | to_json }}
           jobs:
             schedulerEnabled: {{ pc.jobs.scheduler_enabled | to_json }}
+            maintenanceEnabled: {{ pc.jobs.maintenance_enabled | to_json }}
             debugTriggers: {{ pc.jobs.debug_triggers | to_json }}
             workerConcurrency: {{ pc.jobs.worker_concurrency }}
             pollInterval: {{ pc.jobs.poll_interval | to_json }}

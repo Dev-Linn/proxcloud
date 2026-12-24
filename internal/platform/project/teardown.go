@@ -504,11 +504,20 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
+	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
+	dnsTokensLeft := false
+	if h.dnsCreds != nil {
+		if err := h.dnsCreds.DeleteOwner(ctx, p.ID); err != nil {
+			slog.Error("teardown: DNS tokens", "project", p.ID, "err", err)
+			dnsTokensLeft = true
+		}
+	}
+
 	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
 	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
 	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || registryTokensLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -520,6 +529,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if registryTokensLeft {
 		return fmt.Errorf("teardown could not remove the project's registry tokens; the deletion job retries")
+	}
+	if dnsTokensLeft {
+		return fmt.Errorf("teardown could not remove the project's DNS tokens or a test record they left at the provider; the deletion job retries")
 	}
 	if sandboxesLeft {
 		return fmt.Errorf("teardown could not remove the project's sandboxes or their namespace; the deletion job retries")

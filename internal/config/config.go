@@ -124,6 +124,9 @@ type Config struct {
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
 	Jobs struct {
 		SchedulerEnabled bool // auto-start the charge/metrics crons (charges bills on a timer)
+		// MaintenanceOff stops the maintenance jobs (PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false): the portal's own
+		// upkeep, which charges nothing and runs with the scheduler off too. For a look at a restored database.
+		MaintenanceOff bool
 		// DebugTriggers exposes the on-demand mgmt triggers (POST /debug/run-{sync,metrics,charge},
 		// gen-hmac-key, ...) WITHOUT auto-starting the crons. They have no authentication, so this
 		// flag alone mounts them (SchedulerEnabled does not) and belongs on development and lab
@@ -315,6 +318,13 @@ func Load() (*Config, error) {
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.
 	c.Jobs.SchedulerEnabled = boolEnv("PROXCLOUD_JOBS_SCHEDULER_ENABLED") || k.Bool("proxcloud.jobs.scheduler-enabled")
+	switch v := strings.ToLower(envOr("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", k.String("proxcloud.jobs.maintenance-enabled"))); v {
+	case "", "true":
+	case "false":
+		c.Jobs.MaintenanceOff = true
+	default: // a misspelt switch must not start what somebody meant to stop
+		return nil, fmt.Errorf("invalid PROXCLOUD_JOBS_MAINTENANCE_ENABLED: use true or false")
+	}
 	c.Jobs.DebugTriggers = boolEnv("PROXCLOUD_JOBS_DEBUG_TRIGGERS") || k.Bool("proxcloud.jobs.debug-triggers")
 	c.Jobs.RabbitFanout = boolEnv("PROXCLOUD_JOBS_RABBIT_FANOUT") || k.Bool("proxcloud.jobs.rabbit-fanout")
 	c.Jobs.TemplateUpdatesVM = boolEnv("PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED") || k.Bool("proxcloud.template-updates.vm-enabled")

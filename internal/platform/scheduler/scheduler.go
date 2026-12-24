@@ -85,6 +85,9 @@ const (
 	// ProjectDeletionSpec — every minute at :30 (project deletion): delete projects past their
 	// deletion grace window (cascade cloud delete → remove the doc).
 	ProjectDeletionSpec = "30 * * * * *"
+
+	// DNSTokenCleanupSpec: every minute at :50, a maintenance job: test records a check of a DNS token left behind.
+	DNSTokenCleanupSpec = "50 * * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

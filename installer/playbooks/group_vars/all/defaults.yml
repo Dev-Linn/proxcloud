@@ -8,6 +8,7 @@ pc_defaults:
   # API durable workers always run. These gates control NEW scheduled work and debug routes only.
   jobs:
     scheduler_enabled: false
+    maintenance_enabled: true    # the portal's own upkeep, charges nothing; false only after a restore
     debug_triggers: false        # unauthenticated POST :8081/debug/*; lab only, scheduler_enabled does not expose them
     worker_concurrency: 2         # 1..16 per API pod
     poll_interval: 1s            # 100ms..1m

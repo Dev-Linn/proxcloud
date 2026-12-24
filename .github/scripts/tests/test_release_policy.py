@@ -1204,7 +1204,7 @@ class InstallerReleaseFloorTests(unittest.TestCase):
             ("jobs", "worker_concurrency", True), ("jobs", "poll_interval", "99ms"),
             ("jobs", "poll_interval", "61s"), ("jobs", "lease_duration", "9s"),
             ("jobs", "lease_duration", "11m"), ("jobs", "scheduler_enabled", "false"),
-            ("jobs", "debug_triggers", "true"), ("database", "instances", 0),
+            ("jobs", "maintenance_enabled", "false"), ("jobs", "debug_triggers", "true"), ("database", "instances", 0),
             ("database", "status_read_replica", True), ("images", "build", "false"),
         ]
         for section, key, value in cases:

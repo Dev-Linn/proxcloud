@@ -77,6 +77,14 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(env["PROXCLOUD_JOBS_WORKER_CONCURRENCY"]["value"], "2")
         self.assertEqual(env["PROXCLOUD_JOBS_POLL_INTERVAL"]["value"], "1s")
         self.assertEqual(env["PROXCLOUD_JOBS_LEASE_DURATION"]["value"], "1m")
+        # Maintenance jobs: silent means on, also for values saved before the key existed (helm upgrade --reuse-values).
+        self.assertNotIn("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", env)
+        self.assertNotIn("PROXCLOUD_JOBS_MAINTENANCE_ENABLED", api_env(render({"api": {"jobs": {"maintenanceEnabled": None}}})))
+        for off in (False, "false"):
+            self.assertEqual(api_env(render({"api": {"jobs": {"maintenanceEnabled": off}}}))["PROXCLOUD_JOBS_MAINTENANCE_ENABLED"]["value"], "false")
+        for word in ("flase", "False", "off", 0, ""):  # never silently on
+            with self.subTest(word=word):
+                render({"api": {"jobs": {"maintenanceEnabled": word}}}, error="api.jobs.maintenanceEnabled must be true or false")
         secret = api_secret(docs)
         self.assertIn("@regression-proxcloud-pg-rw:", secret["db-url"])
         self.assertNotIn("db-read-url", secret)
@@ -258,6 +266,11 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(values["rabbitmq"]["enabled"])
         self.assertFalse(values["api"]["jobs"]["schedulerEnabled"])
         self.assertFalse(values["api"]["jobs"]["debugTriggers"])
+        self.assertIs(values["api"]["jobs"]["maintenanceEnabled"], True)
+        looking = copy.deepcopy(DEFAULTS)
+        looking["jobs"]["maintenance_enabled"] = False
+        app = self.template("app-proxcloud.yml.j2", looking)[0]
+        self.assertIs(app["spec"]["source"]["helm"]["valuesObject"]["api"]["jobs"]["maintenanceEnabled"], False)
         self.assertEqual(values["api"]["jobs"]["workerConcurrency"], 2)
         docs = self.template("secrets.yml.j2")
         secret = next(doc for doc in docs if doc["metadata"]["name"] == "proxcloud-secrets")
@@ -329,6 +342,7 @@ else:
             ({"jobs": {"worker_concurrency": 0}}, "worker_concurrency"),
             ({"jobs": {"worker_concurrency": 17}}, "worker_concurrency"),
             ({"jobs": {"worker_concurrency": True}}, "worker_concurrency"),
+            ({"jobs": {"maintenance_enabled": "false"}}, "maintenance_enabled"),
             ({"jobs": {"poll_interval": "99ms"}}, "poll_interval"),
             ({"jobs": {"poll_interval": "61s"}}, "poll_interval"),
             ({"jobs": {"lease_duration": "9s"}}, "lease_duration"),

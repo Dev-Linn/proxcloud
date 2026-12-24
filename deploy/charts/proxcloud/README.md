@@ -189,6 +189,7 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.defaultRegion` | `""` (`default`) | Region assumed when a provider names none. |
 | `api.updateCheck` | `"on"` | The daily [update check](../../../docs/update-check.md): `on`, `off`, or `log` (the request goes to the API's log, nothing is sent). `DO_NOT_TRACK=1` and `HTTPS_PROXY` go through `api.extraEnv`. |
 | `api.jobs.schedulerEnabled` | `false` | Admit new scheduled billing/sync work. Opt in deliberately after fresh-install verification or the migration/cutover checklist; false does not stop existing durable workers. |
+| `api.jobs.maintenanceEnabled` | `true` | The portal's own upkeep ([maintenance jobs](../../../docs/jobs-scheduling.md#maintenance-jobs)). It charges nothing and runs with `schedulerEnabled: false` too. `false` only to start a restored database without new timed jobs; work already queued in it still runs. |
 | `api.jobs.debugTriggers` | `false` | On-demand `POST :8081/debug/*` triggers, with no authentication: any pod that can reach the API pod can run them. Development and lab only. `schedulerEnabled` does not expose them; in production run a job on demand with the authenticated `/api/v1/admin/job/*` endpoints ([jobs-scheduling.md](../../../docs/jobs-scheduling.md#manual-triggers)). |
 | `api.jobs.workerConcurrency` | `2` | Bounded workers per API pod, `1..16`; always run even with scheduler/debug off. |
 | `api.jobs.pollInterval`, `api.jobs.leaseDuration` | `1s`, `1m` | Go durations, `100ms..1m` / `10s..10m`. |

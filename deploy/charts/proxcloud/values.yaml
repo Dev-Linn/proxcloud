@@ -94,6 +94,10 @@ api:
   jobs:
     # Auto-start the charge/metrics crons (charges bills on a timer!).
     schedulerEnabled: false
+    # The portal's own upkeep (docs/jobs-scheduling.md, "Maintenance jobs"). It charges nothing and runs with
+    # schedulerEnabled false too. Set false only to start a restored database without new timed jobs; work already
+    # queued in it still runs. Any other word than true or false is refused.
+    maintenanceEnabled: true
     # Expose the on-demand POST :<managementPort>/debug/* triggers without starting the crons.
     # They have NO authentication: any pod that can reach the API pod can run them (charge bills,
     # delete projects, mint an Admin API key). Development and lab only. schedulerEnabled does

@@ -157,6 +157,7 @@ export type AdminMe = {
   role?: string
   permissions?: string[]
   version?: string // of the portal
+  maintenanceOff?: boolean // the portal's own upkeep is switched off (--no-maintenance)
 }
 
 // Permission match supports the wildcard grants /admin/me can carry

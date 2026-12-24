@@ -58,7 +58,7 @@ The following restores the backed-up Kubernetes objects/volume copies. Before ru
 velero restore create --from-backup proxcloud-hourly-<timestamp>
 ```
 
-Restoring Kubernetes objects is not proof of a usable or financially consistent recovery. Restore the matching database backup and encryption key first, keep new producers off, and verify database health, existing durable work, identity and ingress before admitting customers. Bounded durable workers start even when the scheduler is off; restoring queued work can resume processing.
+Restoring Kubernetes objects is not proof of a usable or financially consistent recovery. Restore the matching database backup and encryption key first, keep new producers off (`api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false`), and verify database health, existing durable work, identity and ingress before admitting customers. Bounded durable workers start even when the scheduler is off; restoring queued work can resume processing. When you have checked the data, set `api.jobs.maintenanceEnabled` back to `true`, and `api.jobs.schedulerEnabled` too if it was on before. The maintenance jobs are the portal's own upkeep and charge nothing, and the operator console shows a red notice until they run.
 
 ## Approach 2 — targeted database dumps
 

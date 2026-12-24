@@ -39,6 +39,22 @@ Each project's detail page also carries a **public networks** allow-list. By def
 
 Your Proxmox VE clusters and other providers are managed from **System → Cloud providers**. That's where you register a cluster, shape its networks, storage profiles, templates and GPU mappings, and switch services (compute, networks, volumes, object storage, managed Kubernetes and databases) on or off. The Cloud Providers guides cover all of this.
 
+### Maintenance jobs
+
+ProxCloud does some upkeep of its own, whether the job scheduler is on or not. It charges nothing, and there is nothing to set up.
+
+To start a restored database without new timed jobs, turn off both this and the job scheduler:
+
+| Installed with | Off | On again |
+|---|---|---|
+| Docker Compose | `./proxcloud-up.sh install --no-scheduler --no-maintenance` | `./proxcloud-up.sh install --maintenance` |
+| The Helm chart | `api.jobs.schedulerEnabled: false` and `api.jobs.maintenanceEnabled: false` | `api.jobs.maintenanceEnabled: true` |
+| The installer | `jobs.scheduler_enabled: false` and `jobs.maintenance_enabled: false` | `jobs.maintenance_enabled: true` |
+
+If the job scheduler was on before the restore, turn it on again too (`--scheduler`, `api.jobs.schedulerEnabled: true`, `jobs.scheduler_enabled: true`): without it nothing is charged on a timer. While maintenance is off, every page shows **Maintenance jobs are off** in red.
+
+This is not a read-only start. Work that was already queued in the database, such as bills and server builds, goes on as soon as the API runs. To read the data before anything is written, keep the API stopped and query the database.
+
 ### Look and settings
 
 - **System → Platform** — general platform configuration. **Show the version to customers** decides whether signed-in customers see the installed ProxCloud version at the foot of their sidebar (on by default); your own console always shows it.

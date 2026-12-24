@@ -174,6 +174,27 @@ Notes:
 - Every job body logs-and-continues on error; the scheduler never crashes on a
   job failure.
 
+### Maintenance jobs
+
+The scheduler above is off after an install, because turning it on also starts billing. What a site needs
+whether it bills or not is registered in `registerMaintenance` instead, on a second scheduler with the same
+locks:
+
+| Job (lock name) | Cron spec | Cadence | atMostFor / atLeastFor | What it does |
+|---|---|---|---|---|
+| `dnsTokenCleanup` | `50 * * * * *` | every minute at :50 | 5m / 10s | Removes, by its exact value, a test record that the check of a DNS token wrote and could not remove (a crash, Cloudflare away). When the answer to the write was lost, it looks for the value for five minutes before it takes it for never written. After five refusals of one record it stops trying that one and the list of tokens names it as `leftover`; an outage or a missing encryption key is no refusal |
+
+- **It always starts**, with `PROXCLOUD_JOBS_SCHEDULER_ENABLED` on or off, and at a stop its runs get the same
+  30 seconds as those of the other one. A job belongs here only if it charges nothing and starts no charge.
+- **One switch turns it off**: `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false` (`./proxcloud-up.sh install
+  --no-maintenance`, `api.jobs.maintenanceEnabled: false` in the chart, `jobs.maintenance_enabled: false` in the
+  installer's configuration). Every page of the operator console says so in red until it is on again.
+- **A restored database without new timed jobs** needs both switches off, this one and the scheduler's. That is not a
+  read-only start: the API's job worker and its runners take up what is already queued in the database, so bills can be
+  written and server builds go on. To read the data before anything is written, keep the API stopped and query the
+  database. Afterwards turn this switch on again, and the scheduler too if it was on before the restore.
+- The update check is not one of them; it has [a switch of its own](update-check.md).
+
 ### The charge job specifically
 
 `internal/platform/billingjob/billingjob.go` is the rating driver. `Charge(ctx,
@@ -322,11 +343,14 @@ accepted durable jobs, even with the scheduler off; a new empty deployment produ
 no timed billing work:
 
 ```go
+// startTimers
 if cfg.Jobs.SchedulerEnabled {   // PROXCLOUD_JOBS_SCHEDULER_ENABLED
     sched.Start()                // crons begin firing
-    defer sched.Stop()
 } else {
     // wired but dormant
+}
+if !cfg.Jobs.MaintenanceOff {    // PROXCLOUD_JOBS_MAINTENANCE_ENABLED, on by default
+    maintenance.Start()
 }
 ```
 
@@ -335,6 +359,7 @@ The runtime settings (`internal/config/config.go`):
 | Env var | Default / effect |
 |---|---|
 | `PROXCLOUD_JOBS_SCHEDULER_ENABLED` | false; starts timed cron producers |
+| `PROXCLOUD_JOBS_MAINTENANCE_ENABLED` | true; the [maintenance jobs](#maintenance-jobs), which charge nothing |
 | `PROXCLOUD_JOBS_DEBUG_TRIGGERS` | false; expose the unauthenticated management debug triggers (development and lab only) |
 | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | 2 per API replica; 1..16 |
 | `PROXCLOUD_JOBS_POLL_INTERVAL` | 1s; 100ms..1m, jittered empty/error polling |
