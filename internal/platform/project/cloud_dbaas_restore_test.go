@@ -2,6 +2,7 @@ package project
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -133,9 +134,9 @@ func TestRestoreRowEngines(t *testing.T) {
 
 func TestPostgresRestoreTimeInput(t *testing.T) {
 	for _, raw := range []any{nil, true, float64(12), " ", []any{}, map[string]any{}} {
-		data := map[string]any{"name": "restore", "engine": "postgresql", "version": "17", "replicas": 1, "cpu": 1, "memoryGiB": 1, "storageGiB": 10, "restoreFrom": map[string]any{"sourceDatabaseId": "pc-d-00000001", "targetTime": raw}}
-		if _, err := dbaasSpecFromData("p1", data); err == nil {
-			t.Fatal("malformed recovery target was treated as latest")
+		data := map[string]any{"name": "restore", "engine": "postgresql", "version": "17", "replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(10), "restoreFrom": map[string]any{"sourceDatabaseId": "pc-d-00000001", "targetTime": raw}}
+		if _, err := dbaasSpecFromData("p1", data); err == nil || !strings.Contains(err.Error(), "targetTime") {
+			t.Fatalf("malformed recovery target %v: %v, want a refusal of targetTime", raw, err)
 		}
 	}
 }
