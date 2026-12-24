@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 )
 
@@ -45,48 +46,21 @@ func TestGPUInventoryPerCardMappings(t *testing.T) {
 		},
 	})
 	s := &Service{C: c, ServiceID: "svc", PoolPrefix: "tp-"}
-	inv, err := s.GPUInventoryFor(context.Background(), "nvidia-p40", []string{"gpu1", "gpu2", "gpu3"})
+	aliasOf := aliases(map[string]string{"gpu1": "nvidia-p40", "gpu2": "nvidia-p40", "gpu3": "nvidia-p40"})
+	cards, err := s.GPUCards(context.Background(), "nvidia-p40", aliasOf, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inv.All) != 3 {
-		t.Fatalf("all = %d, want 3 (one per mapping)", len(inv.All))
+	if total, free := cards.Count("nvidia-p40"); total != 3 || free != 2 {
+		t.Fatalf("%d of %d free, want 2 of 3 (gpu2 held by an ops VM)", free, total)
 	}
-	if len(inv.Free) != 2 {
-		t.Fatalf("free = %d, want 2 (gpu2 held by an ops VM)", len(inv.Free))
+	if got := cards.Sets("nvidia-p40", 2, false)["pve"].MappingIDs(); !slices.Equal(got, []string{"gpu1", "gpu3"}) {
+		t.Fatalf("picked %v", got)
 	}
-	if n := inv.FreeCountByNode()["pve"]; n != 2 {
-		t.Fatalf("free on pve = %d", n)
-	}
-	// Two GPUs must come from DISTINCT mappings.
-	picked, err := inv.PickGPUSlots("pve", 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(picked) != 2 || picked[0] == picked[1] {
-		t.Fatalf("picked = %v (must be distinct mappings)", picked)
-	}
-	for _, id := range picked {
-		if id == "gpu2" {
-			t.Fatal("picked a mapping already in use")
-		}
-	}
-	// Asking for more than free must fail rather than over-promise.
-	if _, err := inv.PickGPUSlots("pve", 3); err == nil {
-		t.Fatal("want capacity error")
-	}
-	// Placement on a node with no mapped device must fail too.
-	if _, err := inv.PickGPUSlots("pve2", 1); err == nil {
-		t.Fatal("want error for a node with no devices")
+	// More than is free, or a node without cards, has no set.
+	if sets := cards.Sets("nvidia-p40", 3, false); len(sets) != 0 {
+		t.Fatalf("3 of 2 free cards: %v", sets)
 	}
 }
 
-func TestGPUCreateParams(t *testing.T) {
-	p := GPUCreateParams([]string{"gpu1", "gpu3"})
-	if p["machine"] != "q35" {
-		t.Fatalf("machine = %v (passthrough needs q35)", p["machine"])
-	}
-	if p["hostpci0"] != "mapping=gpu1,pcie=1" || p["hostpci1"] != "mapping=gpu3,pcie=1" {
-		t.Fatalf("params = %v", p)
-	}
-}
+func aliases(m map[string]string) GPUAliasFunc { return func(id string) string { return m[id] } }

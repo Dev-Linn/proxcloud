@@ -107,6 +107,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
@@ -1068,8 +1069,8 @@ func (e *ExternalService) PVEBlockProfiles() []PVEStorageProfile {
 	return out
 }
 
-// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a normalized GPU
-// alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
+// PVEGPUMappingsFor resolves EVERY cluster PCI mapping carrying a GPU alias, however it is spelled: this and the two
+// below compare and answer the normalized alias (config.gpus = {"<mappingId>": {"alias": "nvidia-p40"}}). Several mappings
 // may share one alias — the common "one mapping per card" operator shape — so this
 // returns a set, sorted for deterministic scheduling. Empty = the alias is unmapped.
 func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
@@ -1080,7 +1081,7 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 		if !ok {
 			continue
 		}
-		if str(g["alias"]) == alias {
+		if a := cloud.NormalizeGPUAlias(str(g["alias"])); a != "" && a == cloud.NormalizeGPUAlias(alias) {
 			out = append(out, mappingID)
 		}
 	}
@@ -1092,7 +1093,7 @@ func (e *ExternalService) PVEGPUMappingsFor(alias string) []string {
 func (e *ExternalService) PVEGPUAliasOf(mappingID string) string {
 	m, _ := e.Config["gpus"].(map[string]any)
 	g, _ := m[mappingID].(map[string]any)
-	return str(g["alias"])
+	return cloud.NormalizeGPUAlias(str(g["alias"]))
 }
 
 // PVEGPUAliases lists the distinct GPU aliases the provider offers, each with its
@@ -1105,7 +1106,7 @@ func (e *ExternalService) PVEGPUAliases() map[string][]string {
 		if !ok {
 			continue
 		}
-		if alias := str(g["alias"]); alias != "" {
+		if alias := cloud.NormalizeGPUAlias(str(g["alias"])); alias != "" {
 			out[alias] = append(out[alias], mappingID)
 		}
 	}

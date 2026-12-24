@@ -7,11 +7,12 @@ package project
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
-	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -22,6 +23,10 @@ type gpuCapacityEntry struct {
 	Model     string `json:"model"`
 	Available int    `json:"available"`
 	Total     int    `json:"total"`
+	// MaxPerServer is how many one new server can get: the free cards of a region can be on several hosts.
+	// MaxOnOneSocket is the same for a server with gpuSameSocket.
+	MaxPerServer   int `json:"maxPerServer"`
+	MaxOnOneSocket int `json:"maxOnOneSocket"`
 }
 
 type gpuCapacityResponse struct {
@@ -78,8 +83,8 @@ func (h *Handler) projectGPUCapacity(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, resp)
 }
 
-// gpuCapacityForService sums each configured GPU mapping's devices vs the tagged
-// VMs' usage across the cluster, cached briefly.
+// gpuCapacityForService counts the cards of each GPU model and the free ones among them across the cluster, cached
+// briefly.
 func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice.ExternalService) ([]gpuCapacityEntry, error) {
 	key := es.ID
 	if v, ok := gpuCapacityCache.Load(key); ok {
@@ -92,15 +97,16 @@ func (h *Handler) gpuCapacityForService(ctx context.Context, es *externalservice
 		return nil, err
 	}
 	aliases := es.PVEGPUAliases()
+	cards, err := h.gpuCards(ctx, ps, es, "")
+	if err != nil {
+		return nil, err
+	}
 	caps := make([]gpuCapacityEntry, 0, len(aliases))
-	for alias, mappings := range aliases {
-		inv, err := ps.GPUInventoryFor(ctx, cloud.NormalizeGPUAlias(alias), mappings)
-		if err != nil {
-			continue // one bad alias must not hide the others
-		}
-		caps = append(caps, gpuCapacityEntry{
-			Model: inv.Alias, Available: len(inv.Free), Total: len(inv.All),
-		})
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		e := gpuCapacityEntry{Model: alias}
+		e.Total, e.Available = cards.Count(alias)
+		e.MaxPerServer, e.MaxOnOneSocket = cards.Room(alias)
+		caps = append(caps, e)
 	}
 	gpuCapacityCache.Store(key, gpuCapacityCached{at: time.Now(), caps: caps})
 	return caps, nil

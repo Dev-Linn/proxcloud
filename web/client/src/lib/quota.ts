@@ -128,6 +128,13 @@ export function serverQuotaViolations(
   return violations
 }
 
+// A resize moves no GPUs: it can only go to a flavor with the same ones.
+export function sameGpus(a?: Record<string, unknown>, b?: Record<string, unknown>): boolean {
+  const x = gpuFromFlavor(a)
+  const y = gpuFromFlavor(b)
+  return x?.model === y?.model && x?.count === y?.count
+}
+
 // Region GPU capacity gate. A GPU flavor whose model has no project limit still can't be created
 // when the region's cluster has no free devices — the project-quota check above never sees this, so
 // the cluster rejects it at create. When capacity is visible we block it up front.
@@ -136,18 +143,24 @@ export function serverQuotaViolations(
 export function gpuCapacityViolations(
   capacity: GpuCapacityUsage | undefined,
   flavor: FlavorQuotaRequest | undefined,
+  sameSocket = false,
 ): QuotaViolation[] {
   if (!capacity?.visible || !flavor) return []
   const gpu = gpuFromFlavor(flavor.data?.extra_specs)
   if (!gpu) return []
   const entry = capacity.capacity.find((c) => normalizeGPUAlias(c.model) === gpu.model)
-  if (!entry || gpu.count <= entry.available) return []
-  return [
-    {
-      resource: "gpu",
-      message: `GPU ${gpu.model}: ${gpu.count} requested exceeds the ${entry.available} of ${entry.total} available in the region.`,
-    },
-  ]
+  if (!entry) return []
+  const perServer = entry.maxPerServer ?? entry.available
+  const oneSocket = entry.maxOnOneSocket ?? perServer
+  let message = ""
+  if (gpu.count > entry.available) {
+    message = `${gpu.count} requested exceeds the ${entry.available} of ${entry.total} available in the region.`
+  } else if (gpu.count > perServer) {
+    message = `${gpu.count} requested, and one server can get ${perServer} at most right now, of the ${entry.available} free in the region.`
+  } else if (sameSocket && gpu.count > oneSocket) {
+    message = `no host has ${gpu.count} free GPUs known to share a CPU socket (${oneSocket} at most).`
+  }
+  return message ? [{ resource: "gpu", message: `GPU ${gpu.model}: ${message}` }] : []
 }
 
 export function volumeCreateQuotaViolations(

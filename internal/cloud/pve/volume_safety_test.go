@@ -225,7 +225,7 @@ func TestResizeServerGrowthRefusesBeforePowerOrConfig(t *testing.T) {
 				"POST " + safetyVM + "/status/shutdown": func(http.ResponseWriter, *http.Request) { writes++ },
 			}
 			s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes)
-			err := s.ResizeServer(context.Background(), "p1", "101", ServerSpec{DiskGb: 40, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10)
+			err := s.ResizeServer(context.Background(), "p1", "101", ServerSpec{DiskGb: 40, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10, nil)
 			if err == nil || writes != 0 || (grows != 0) != tt.backendFailure {
 				t.Fatalf("err=%v power/config writes=%d grows=%d", err, writes, grows)
 			}

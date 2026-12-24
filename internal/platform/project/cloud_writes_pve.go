@@ -299,27 +299,17 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, qerr
 		}
 	}
-	// GPU: build the alias's device inventory (every mapping carrying it) and its
-	// free slots per node — both feed the scheduler and, after placement, the exact
-	// mappings this VM reserves. An unmapped GPU flavor fails honestly.
-	var gpuInv *pve.GPUInventory
-	var gpuFree map[string]int
-	if fl.GPUCount > 0 {
-		alias := cloud.NormalizeGPUAlias(fl.GPUModel)
-		mappings := es.PVEGPUMappingsFor(alias)
-		if len(mappings) == 0 {
-			return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
+	// An unmapped GPU flavor fails honestly.
+	gpuAlias, sameSocket := cloud.NormalizeGPUAlias(fl.GPUModel), false
+	gpuMappings := es.PVEGPUMappingsFor(gpuAlias)
+	if v, asked := data["gpuSameSocket"]; asked {
+		var isBool bool
+		if sameSocket, isBool = v.(bool); !isBool {
+			return nil, nil, nil, httpx.BadRequest("gpuSameSocket must be true or false")
 		}
-		inv, ierr := ps.GPUInventoryFor(ctx, alias, mappings)
-		if ierr != nil {
-			return nil, nil, nil, upstreamErr(computeBackend, ierr)
-		}
-		if len(inv.All) == 0 { // not "no capacity": waiting or another size does not help
-			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
-				"GPU model %q is not set up correctly on this site, so no server can use it. Ask your operator to check it, or choose a flavor without this GPU.", fl.GPUModel)).
-				WithCause(errors.New(pve.PCIMappingsHidden(mappings)))
-		}
-		gpuInv, gpuFree = inv, inv.FreeCountByNode()
+	}
+	if fl.GPUCount > 0 && len(gpuMappings) == 0 {
+		return nil, nil, nil, httpx.BadRequest(fmt.Sprintf("GPU model %q has no PCI mapping on this provider", fl.GPUModel))
 	}
 	// Placement inputs: live storage capabilities give the profile's storage per node (node
 	// restriction + free space) and tell whether the template can be cloned off its node.
@@ -356,7 +346,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// Scheduler: capacity-ranked node pick over the live cluster snapshot, one decision at a time on the provider: from
 	// this read to the node on the reservation, which the next one counts.
-	unlock, lerr := h.placeLockFresh(ctx, es, ps)
+	work, unlock, lerr := h.placeLockFresh(ctx, es, ps)
 	if lerr != nil {
 		return nil, nil, nil, lerr
 	}
@@ -365,7 +355,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// What is decided and may have no VM yet, before the VMs: the servers being made, and the workers of clusters, those the
 	// maximum of an autoscaled node group holds the room for among them.
 	// ponytail: their memory and vCPUs; their disks are not taken off a storage's free space here.
-	locked := kamajiReadOnce(ctx)
+	locked := kamajiReadOnce(work)
 	pending, cerr := h.PendingVMs(locked, es)
 	if cerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Free capacity cannot be checked right now. Try again in a moment.").WithCause(cerr)
@@ -375,12 +365,30 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 			return nil, nil, nil, qerr
 		}
 	}
-	nodes, nerr := ps.C.Nodes(ctx)
-	vms, verr := ps.C.ClusterResources(ctx, "vm")
+	// GPUs: the best set of free cards on each node. The node and its cards are one decision, under the one lock.
+	var gpuSets map[string]pve.GPUSet
+	if fl.GPUCount > 0 {
+		cards, gerr := h.gpuCards(locked, ps, es, gpuAlias)
+		if gerr != nil {
+			return nil, nil, nil, upstreamErr(computeBackend, gerr)
+		}
+		if total, _ := cards.Count(gpuAlias); total == 0 { // not "no capacity": waiting or another size does not help
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf(
+				"GPU model %q is not set up correctly on this site, so no server can use it. Ask your operator to check it, or choose a flavor without this GPU.", fl.GPUModel)).
+				WithCause(errors.New(pve.PCIMappingsHidden(gpuMappings)))
+		}
+		gpuSets = cards.Sets(gpuAlias, fl.GPUCount, sameSocket)
+		if sameSocket && len(gpuSets) == 0 && len(cards.Sets(gpuAlias, fl.GPUCount, false)) > 0 {
+			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict,
+				fmt.Sprintf("No host has %d free %s GPUs that are known to share one CPU socket. Create the server without gpuSameSocket to use GPUs on two sockets", fl.GPUCount, gpuAlias))
+		}
+	}
+	nodes, nerr := ps.C.Nodes(locked)
+	vms, verr := ps.C.ClusterResources(locked, "vm")
 	if nerr != nil || verr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(errors.Join(nerr, verr))
 	}
-	reserve, rerr := ps.ReserveMem(ctx, vms)
+	reserve, rerr := ps.ReserveMem(locked, vms)
 	if rerr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(rerr)
 	}
@@ -394,7 +402,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	target, serr := pve.PickNode(nodes, vms, pve.SchedReq{
 		VCPUs: fl.VCPUs, RAMMb: int64(fl.RAMMb), OvercommitCPU: es.PVEOvercommitCPU(),
-		AllowedNodes: pl.allowed, GPUs: fl.GPUCount, GPUFree: gpuFree,
+		AllowedNodes: pl.allowed, GPUSets: gpuSets,
 		Storage: pl.storage, DiskBytes: int64(diskGb) << 30, HeadroomPct: es.PVEStorageHeadroomPct(),
 		ReserveMem: reserve,
 		SpreadPool: ps.PoolFor(proj.ID), SpreadGroup: spreadGroup, SpreadStrict: strictSpread,
@@ -411,8 +419,9 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		}
 		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 	}
-	if perr := h.pvePlaced(ctx, reservation, target); perr != nil {
-		slog.Error("pve create: record the node of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
+	gpus := gpuSets[target]
+	if perr := h.pvePlaced(locked, reservation, target, gpus.MappingIDs()); perr != nil {
+		slog.Error("pve create: record the place of a server", "project", proj.ID, "serviceId", es.ID, "err", perr)
 		return nil, nil, nil, errQuotaUsageUnavailable()
 	}
 	unlock()
@@ -423,21 +432,6 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// "" (no profile) = full clone onto the template's storage on the target.
 	cloneStorage := profiles[profileSlug].StorageFor(target)
-	// Reserve the concrete mappings on the chosen node (distinct ids — two hostpci
-	// entries on one mapping resolve to the same card and the VM refuses to start).
-	var gpuMappings []string
-	if gpuInv != nil {
-		picked, perr := h.reservePVEGPUSlots(ctx, es, reservation, gpuInv, target, fl.GPUCount)
-		var taken *gpuSlotsTaken
-		if errors.As(perr, &taken) || (perr != nil && reservation == "") {
-			return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, perr.Error())
-		}
-		if perr != nil {
-			slog.Error("pve create: reserve gpu slots", "project", proj.ID, "serviceId", es.ID, "err", perr)
-			return nil, nil, nil, errQuotaUsageUnavailable()
-		}
-		gpuMappings = picked
-	}
 	// SSH key (cloud-init): resolve the user's stored KEYPAIR by name.
 	sshKeys := ""
 	if kn := strAny(data["keyName"]); kn != "" {
@@ -524,7 +518,8 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		TargetNode:     target,
 		Storage:        cloneStorage,
 		Bridge:         bridge,
-		GPUMappingIDs:  gpuMappings,
+		GPUMappingIDs:  gpus.MappingIDs(),
+		GPU:            pve.GPURow(gpus.Slots),
 		SSHKeys:        sshKeys,
 		Password:       passwordHash,
 		RootDiskGiB:    rootGiB,
@@ -909,6 +904,12 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			}
 			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID)
 			h.forgetEgress(ctx, es.ID, cr.ExternalID)
+			if h.pveReservations != nil {
+				// What a failed restore held.
+				if _, err := h.pveReservations.col.DeleteMany(context.WithoutCancel(ctx), gpuHolds(es.ID, cr.ExternalID)); err != nil {
+					slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
+				}
+			}
 			return nil
 		}
 		if h.seeds != nil {
@@ -1299,7 +1300,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		if err := ps.ResizeServer(ctx, proj.ID, cr.ExternalID, pve.ServerSpec{
 			Slug: fl.Slug, VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, DiskGb: fl.DiskGb,
 			StorageProfile: fl.StorageProfile, GPUModel: fl.GPUModel, GPUCount: fl.GPUCount,
-		}, es.PVEStorageHeadroomPct()); err != nil {
+		}, es.PVEStorageHeadroomPct(), es.PVEGPUAliasOf); err != nil {
 			h.fail(w, pveVolumeErr(err))
 			return true
 		}

@@ -1146,7 +1146,7 @@ func TestLBClusterBuildBesideAutoscaling(t *testing.T) {
 	if herr != nil {
 		t.Fatal(herr.Msg)
 	}
-	if err := s.h.pvePlaced(ctx, id, "n1"); err != nil {
+	if err := s.h.pvePlaced(ctx, id, "n1", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.until("the pair", []string{"web"}, func(ans []lbgw.ServiceStatus) bool { return lbAllReady(ans) && len(s.row().Appliances) == 2 })

@@ -2,34 +2,36 @@ package pve
 
 // gpu.go — GPU passthrough via cluster PCI resource mappings.
 //
-// Operators map GPUs in Proxmox (Datacenter → Resource Mappings → PCI) in one of
-// two shapes, and BOTH are supported here:
+// Operators map GPUs in Proxmox (Datacenter → Resource Mappings → PCI), one mapping per physical card and node:
 //
-//	A) one mapping per model, one map entry per physical card
-//	   gpu-p40: [node=a,path=…18:00.0], [node=a,path=…3b:00.0], [node=b,path=…]
-//	B) one mapping per card (the common homelab shape)
-//	   gpu1: [node=a,path=…18:00.0]   gpu2: [node=a,path=…3b:00.0]   …
+//	gpu1: [node=a,path=…18:00.0]   gpu2: [node=a,path=…3b:00.0]   …
+//
+// A mapping may have an entry on several nodes: one card on each. With several cards on ONE node Proxmox picks the card
+// when the VM starts, so such a mapping counts as one card whose place is unknown.
 //
 // The platform maps mapping-id → customer-facing alias in config.gpus:
 //
 //	"gpus": {"gpu1": {"alias": "nvidia-p40"}, "gpu2": {"alias": "nvidia-p40"}, …}
 //
-// so several mappings can share one alias. Availability is therefore computed per
-// MAPPING, not per alias: a mapping already referenced by any VM's hostpciN is
-// taken (PVE itself refuses to start a second VM on the same device). Counting
-// live references — instead of platform tags — also sees VMs created outside
-// proxcloud, so the scheduler never hands out a card an ops VM already holds.
+// so several mappings can share one alias. What is free is computed per CARD, by node and PCI address: a card that any
+// VM's hostpciN names, through whichever mapping, is taken, and so is every card of its IOMMU group. The token reads only
+// the VMs it may audit (its own pools and what the operator granted), so a card held by a VM outside them reads as free:
+// gpu-scan.py on the node finds those (gputopology.go).
 //
 // A created VM still carries a `g-<alias>x<n>` tag: the sync rebuilds
 // extra_specs from it, which is what makes GPU billing + the GPU quota gate work
 // unchanged (cloud.GPUFromFlavor).
 
 import (
-	"context"
+	"cmp"
 	"fmt"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 const tagGPUPref = "g-"
@@ -66,9 +68,8 @@ func GPUSpecsFromTags(tags string) map[string]any {
 	return map[string]any{"pci_passthrough:alias": fmt.Sprintf("%s:%d", alias, count)}
 }
 
-// GPUSpecsFromConfig counts a VM's GPUs from its hostpciN mapping= entries, which is what the VM
-// actually holds (the tag says what it was created with). aliasOf names a mapping's GPU model; a
-// hostpci entry on a mapping it does not know (a NIC, an HBA) is not a GPU. nil when there are none.
+// GPUSpecsFromConfig counts a VM's GPUs from its hostpciN entries (gpuDevs), which is what the VM actually holds (the tag
+// says what it was created with). nil when there are none.
 func GPUSpecsFromConfig(cfg VMConfig, aliasOf func(mappingID string) string) map[string]any {
 	if aliasOf == nil {
 		return nil
@@ -85,162 +86,115 @@ func GPUSpecsFromConfig(cfg VMConfig, aliasOf func(mappingID string) string) map
 	return map[string]any{"pci_passthrough:alias": strings.Join(parts, ",")}
 }
 
-// GPUCounts counts a VM's GPUs per model from its hostpciN mapping= entries.
+// GPUCounts counts a VM's GPUs per model from its hostpciN entries (gpuDevs).
 func GPUCounts(cfg VMConfig, aliasOf func(mappingID string) string) map[string]int {
 	counts := map[string]int{}
-	for key := range cfg {
-		if !strings.HasPrefix(key, "hostpci") {
-			continue
-		}
-		for _, kv := range splitCommaKV(cfg.Str(key)) {
-			if kv[0] == "mapping" {
-				if alias := aliasOf(kv[1]); alias != "" {
-					counts[alias]++
-				}
-			}
-		}
+	for _, d := range gpuDevs(cfg, aliasOf) {
+		counts[d.alias]++
 	}
 	return counts
 }
 
-// GPUSlot is one assignable passthrough device: a mapping id plus the node its
-// entry lives on. A mapping holding entries on several nodes yields one slot per
-// node (only the local one is usable by a VM placed there).
-type GPUSlot struct {
-	MappingID string
-	Node      string
-}
-
-// GPUInventory is the per-alias view the scheduler and the capacity reads share.
-type GPUInventory struct {
-	Alias string
-	All   []GPUSlot // every mapped device carrying this alias
-	Free  []GPUSlot // those not referenced by any VM right now
-}
-
-// FreeByNode groups the free slots per node.
-func (inv GPUInventory) FreeByNode() map[string][]GPUSlot {
-	out := map[string][]GPUSlot{}
-	for _, s := range inv.Free {
-		out[s.Node] = append(out[s.Node], s)
-	}
-	return out
-}
-
-// FreeCountByNode is the scheduler's SchedReq.GPUFree input.
-func (inv GPUInventory) FreeCountByNode() map[string]int {
-	out := map[string]int{}
-	for _, s := range inv.Free {
-		out[s.Node]++
-	}
-	return out
-}
-
-// MappingsInUse returns the set of mapping ids referenced by any VM's hostpciN
-// (cluster-wide, templates excluded — a template is never running). Reads each
-// VM's config; fine at homelab/rack scale, and the only truthful source since
-// PVE has no "who holds this mapping" API.
+// gpuDevs are the GPUs among a VM's hostpciN entries, each with its model, in guest order. Every count of a server's GPUs
+// goes through it.
 //
-// ponytail: O(VMs) config reads per scheduling decision. Cache it per request if
-// a cluster ever has hundreds of VMs.
-func (s *Service) MappingsInUse(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.C.ClusterResources(ctx, "vm")
-	if err != nil {
-		return nil, err
-	}
-	used := map[string]bool{}
-	for _, r := range rows {
-		if r.Type != "qemu" || r.Template == 1 {
-			continue
+// aliasOf names the model of a mapping in the provider's gpus. A device it does not know is a NIC or an HBA, or a card
+// whose mapping gpus no longer has (one of several cards that was split into one per card) and the server still holds. The
+// VM's tag tells: as many of them are GPUs as the known ones fall short of what the server was made with.
+//
+// Their model is the tag's. When none of the known ones has it, the model was renamed in gpus since the server was made, and
+// they get the name of the first known one: under the old name the server would be billed, and counted in the quota, as
+// another model.
+//
+// ponytail: a server whose GPU was swapped for a NIC by hand counts the NIC until its g- tag is mended. Read what the
+// mapping points at if that ever happens.
+func gpuDevs(cfg VMConfig, aliasOf func(mappingID string) string) []hostPCIDev {
+	devs := hostPCI(cfg)
+	var known []string // the models that gpus names
+	for i, d := range devs {
+		if d.mapping != "" {
+			devs[i].alias = aliasOf(d.mapping)
 		}
-		cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
-		if err != nil {
-			// A VM that vanished mid-walk is not holding anything; anything else
-			// would silently over-promise capacity, so surface it.
-			if IsNotFound(err) {
-				continue
-			}
-			return nil, err
-		}
-		for key := range cfg {
-			if !strings.HasPrefix(key, "hostpci") {
-				continue
-			}
-			for _, kv := range splitCommaKV(cfg.Str(key)) {
-				if kv[0] == "mapping" && kv[1] != "" {
-					used[kv[1]] = true
-				}
-			}
+		if devs[i].alias != "" {
+			known = append(known, devs[i].alias)
 		}
 	}
-	return used, nil
+	model, made := gpuFromTags(cfg.Str("tags"))
+	model = cloud.NormalizeGPUAlias(model)
+	if len(known) > 0 && !slices.Contains(known, model) {
+		model = known[0]
+	}
+	missing := made - len(known)
+	for i := range devs {
+		if devs[i].alias == "" && missing > 0 {
+			devs[i].alias = model
+			missing--
+		}
+	}
+	return slices.DeleteFunc(devs, func(d hostPCIDev) bool { return d.alias == "" })
 }
 
-// GPUInventoryFor builds the availability view for one alias. aliasMappings are
-// the mapping ids configured under that alias (config.gpus).
-func (s *Service) GPUInventoryFor(ctx context.Context, alias string, aliasMappings []string) (*GPUInventory, error) {
-	if len(aliasMappings) == 0 {
-		return &GPUInventory{Alias: alias}, nil
-	}
-	want := map[string]bool{}
-	for _, id := range aliasMappings {
-		want[id] = true
-	}
-	maps, err := s.C.ListPCIMappings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	inv := &GPUInventory{Alias: alias}
-	for _, m := range maps {
-		if !want[m.ID] {
+// hostPCIDev is one hostpciN of a VM: the mapping it names, or the PCI addresses.
+type hostPCIDev struct {
+	index   int
+	mapping string
+	addrs   []string
+	alias   string // the GPU model, only from gpuDevs
+}
+
+// hostPCI lists a VM's hostpciN entries in the order the guest sees the devices: Proxmox puts hostpci4-15 on lower slots
+// (0x10, 0x11) than hostpci0-3 (0x1c).
+func hostPCI(cfg VMConfig) []hostPCIDev {
+	var out []hostPCIDev
+	for key := range cfg {
+		n, ok := strings.CutPrefix(key, "hostpci")
+		i, err := strconv.Atoi(n)
+		if !ok || err != nil {
 			continue
 		}
-		for _, entry := range m.Map {
-			if node := MapEntryNode(entry); node != "" {
-				inv.All = append(inv.All, GPUSlot{MappingID: m.ID, Node: node})
+		d := hostPCIDev{index: i}
+		for part := range strings.SplitSeq(cfg.Str(key), ",") {
+			k, v, named := strings.Cut(part, "=")
+			switch {
+			case k == "mapping":
+				d.mapping = v
+			case k == "host":
+				d.addrs = pciAddrs(v)
+			case !named: // the default key: the address by itself
+				d.addrs = pciAddrs(k)
 			}
 		}
+		out = append(out, d)
 	}
-	used, err := s.MappingsInUse(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, slot := range inv.All {
-		if !used[slot.MappingID] {
-			inv.Free = append(inv.Free, slot)
-		}
-	}
-	return inv, nil
+	slices.SortFunc(out, func(a, b hostPCIDev) int { return cmp.Compare((a.index+12)%16, (b.index+12)%16) })
+	return out
 }
 
-// PickGPUSlots reserves n distinct free mappings on one node. Distinct mappings
-// matter: two hostpci entries pointing at the SAME mapping would resolve to the
-// same physical device and the VM would fail to start.
-func (inv GPUInventory) PickGPUSlots(node string, n int) ([]string, error) {
-	if n <= 0 {
-		return nil, nil
-	}
-	seen := map[string]bool{}
-	out := make([]string, 0, n)
-	for _, s := range inv.Free {
-		if s.Node != node || seen[s.MappingID] {
-			continue
-		}
-		seen[s.MappingID] = true
-		out = append(out, s.MappingID)
-		if len(out) == n {
-			return out, nil
+// inheritedDevices are the keys of a cloned config that belong to the source server's hardware: its passed-through
+// devices, which a new server may not have, and the NUMA nodes they were bound to.
+func inheritedDevices(cfg VMConfig) []string {
+	var out []string
+	for key := range cfg {
+		if inheritedDeviceKey.MatchString(key) {
+			out = append(out, key)
 		}
 	}
-	return nil, fmt.Errorf("pve gpu: node %s has %d free %s device(s), %d requested", node, len(out), inv.Alias, n)
+	slices.Sort(out)
+	return out
 }
 
-// GPUCreateParams renders the create/config params for a GPU VM: q35 machine +
-// one hostpciN per reserved mapping.
+var inheritedDeviceKey = regexp.MustCompile(`^(hostpci|numa)[0-9]+$`)
+
+// GPUCreateParams renders the create/config params for a GPU VM: q35 machine + one hostpciN per card, so that card i of
+// mappingIDs is device i in the guest (hostPCI has the order). Above four cards the first ones go to hostpci4.
 func GPUCreateParams(mappingIDs []string) map[string]string {
 	params := map[string]string{"machine": "q35"}
+	first := 0
+	if len(mappingIDs) > 4 {
+		first = 4
+	}
 	for i, id := range mappingIDs {
-		params["hostpci"+strconv.Itoa(i)] = "mapping=" + id + ",pcie=1"
+		params["hostpci"+strconv.Itoa((first+i)%16)] = "mapping=" + id + ",pcie=1"
 	}
 	return params
 }

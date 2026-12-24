@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -42,10 +42,15 @@ type PVEReservation struct {
 	Servers   int    `json:"servers"`
 	GPUModel  string `json:"gpuModel,omitempty"` // normalized alias
 	GPUCount  int    `json:"gpuCount,omitempty"`
-	// GPUMappings are the PCI mappings the create picked: no other create of the provider picks them meanwhile.
+	// GPUMappings are the PCI mappings the create picked on Node: no other create of the provider picks them meanwhile.
 	GPUMappings []string `json:"gpuMappings,omitempty"`
 	// Node is where a building server was placed: every later placement counts it there (pveQueuedServers).
 	Node string `json:"node,omitempty"`
+	// VMID is set on a hold of GPUMappings alone, for a server that a restore or a rollback gives them back to
+	// (holdGPUsBack). It takes no quota, and the server counts as the VM it is.
+	VMID int `json:"vmid,omitempty"`
+	// Ended is set on such a hold when its request is over and the server did not come back.
+	Ended bool `json:"ended,omitempty"`
 	// Holder names what the platform builds the server for (a load balancer's id), "" for a tenant's server.
 	Holder    string    `json:"holder,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -203,13 +208,146 @@ func (h *Handler) holdPVEQuota(ctx context.Context, proj *Project, es *externals
 	return res.ID, func() { h.pveReservations.release(ctx, res.ID) }, nil
 }
 
-// pvePlaced records on a create's reservation the node it was placed on, before the place lock is released.
-func (h *Handler) pvePlaced(ctx context.Context, reservationID, node string) error {
+// pvePlaced records on a create's reservation the node it was placed on and the GPU mappings it takes there, before the
+// place lock is released: the next placement counts both. A reservation that is gone (it ran out) holds nothing, so that
+// is an error.
+func (h *Handler) pvePlaced(ctx context.Context, reservationID, node string, gpuMappings []string) error {
 	if h.pveReservations == nil || reservationID == "" {
 		return nil
 	}
-	_, err := h.pveReservations.col.SetByID(ctx, reservationID, pgdoc.M{"node": node}, nil)
+	set := pgdoc.M{"node": node}
+	if len(gpuMappings) > 0 {
+		set["gpuMappings"] = gpuMappings
+	}
+	found, err := h.pveReservations.col.SetByID(ctx, reservationID, set, nil)
+	if err == nil && !found {
+		err = fmt.Errorf("reservation %s is gone", reservationID)
+	}
 	return err
+}
+
+// GPUHolds answers the GPU mappings of the servers that are placed on the provider and not built, and of those being
+// restored or rolled back. Their reservation lasts until the action ended, so it covers the time in which the VM's config
+// names none of them (pve.Service.GPUCards).
+func (h *Handler) GPUHolds(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error) {
+	if h.pveReservations == nil {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	held, err := h.pveReservations.active(ctx, pgdoc.M{"serviceId": es.ID}, now)
+	if err != nil {
+		return nil, fmt.Errorf("the servers being placed: %w", err)
+	}
+	var out []pve.GPUHold
+	for _, r := range held {
+		if len(r.GPUMappings) > 0 {
+			out = append(out, pve.GPUHold{Node: r.Node, MappingIDs: r.GPUMappings, VMID: r.VMID, AtWork: now.Sub(r.CreatedAt) < pveReservationTTL()})
+		}
+	}
+	return out, nil
+}
+
+func gpuHoldID(svcID, serverExtID, request string) string {
+	return "gpus:" + svcID + ":" + serverExtID + ":" + request
+}
+
+// gpuHolds is the filter for the holds of holdGPUsBack for a server.
+func gpuHolds(svcID, serverExtID string) pgdoc.M {
+	vmid, _ := strconv.Atoi(serverExtID)
+	return pgdoc.M{"serviceId": svcID, "vmid": vmid}
+}
+
+// holdGPUsBack holds the cards that a restore or a rollback of cr to target gives it, and refuses it when one of them has
+// gone to another server since: two servers would name one card, and only the first of them would start. While a restore
+// runs, and for good when it failed, the VM's config names no card, so without the hold a create would get them and the
+// next restore, the only way back, would be refused.
+//
+// It is one step with the creates, under the place lock. Each request has a hold of its own, so that one that ends does
+// not take that of another which is about to begin. settleGPUHold ends it.
+func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, target pve.VMConfig, request string) error {
+	if !pve.HasPassthrough(target) {
+		return nil
+	}
+	vm, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
+	if err != nil {
+		return err
+	}
+	if vm == nil {
+		return serverLookupErr(nil)
+	}
+	work, unlock, err := h.placeLockRequest(ctx, es.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cards, err := h.gpuCards(work, ps, es, "")
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, card := range cards.NamedBy(vm.Node, target) {
+		if card.NodeDown {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict,
+				fmt.Sprintf("The host of this server does not answer, so it is not known whether its %s GPU is free. Try again in a moment", card.Alias))
+		}
+		if card.HeldByOther(vm.VMID) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict,
+				fmt.Sprintf("Another server uses a %s GPU that this one had then. It can go back once that GPU is free", card.Alias))
+		}
+		ids = append(ids, card.MappingID)
+	}
+	if h.pveReservations == nil || len(ids) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	id := gpuHoldID(es.ID, cr.ExternalID, request)
+	// It does not run out: a failed restore can wait for the next one as long as its server is there.
+	if err := h.pveReservations.col.Upsert(work, id, PVEReservation{ID: id, ServiceID: es.ID, ProjectID: proj.ID, Node: vm.Node, VMID: vm.VMID,
+		GPUMappings: ids, CreatedAt: now, ExpiresAt: now.AddDate(100, 0, 0)}); err != nil {
+		slog.Error("hold the GPUs of a restore", "project", proj.ID, "server", cr.ExternalID, "err", err)
+		return errQuotaUsageUnavailable()
+	}
+	return nil
+}
+
+// settleGPUHold ends the hold of holdGPUsBack, however the action ended. It stays while the server's config does not name
+// its cards: a restore failed, or its task outlived the request. The request that brings the server back also ends the
+// holds left by those before it, but not that of one still at work: its restore may be about to begin.
+func (h *Handler) settleGPUHold(ctx context.Context, ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, request string) {
+	if h.pveReservations == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second) // the client may have left
+	defer cancel()
+	id := gpuHoldID(es.ID, cr.ExternalID, request)
+	now := time.Now().UTC()
+	held, err := h.pveReservations.active(ctx, gpuHolds(es.ID, cr.ExternalID), now)
+	if err == nil && len(held) == 0 {
+		return
+	}
+	settled := false
+	if err == nil {
+		settled, err = ps.GPUsSettled(ctx, proj.ID, cr.ExternalID)
+	}
+	if err != nil {
+		slog.Warn("the GPUs of a restore stay held", "project", proj.ID, "server", cr.ExternalID, "err", err)
+	}
+	if !settled {
+		if _, err := h.pveReservations.col.SetByID(ctx, id, pgdoc.M{"ended": true}, nil); err != nil {
+			slog.Warn("mark the GPU hold of a restore as ended", "id", id, "err", err)
+		}
+		return
+	}
+	for _, r := range held {
+		if r.ID == id || r.Ended || now.Sub(r.CreatedAt) >= pveReservationTTL() {
+			h.pveReservations.release(ctx, r.ID)
+		}
+	}
+}
+
+// gpuCards reads the provider's GPU cards with who holds them (pve.Service.GPUCards), the holds of GPUHolds included.
+func (h *Handler) gpuCards(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, alias string) (pve.GPUCards, error) {
+	return ps.GPUCards(ctx, alias, es.PVEGPUAliasOf, func(ctx context.Context) ([]pve.GPUHold, error) { return h.GPUHolds(ctx, es) })
 }
 
 // addressOverQuota is the floatingIps quota's refusal, told apart from a pool that has no address.
@@ -236,41 +374,6 @@ func (h *Handler) pveTakePublicIP(ctx context.Context, proj *Project, es *extern
 	}
 	return ip, err
 }
-
-// reservePVEGPUSlots picks the PCI mappings of a create on node and records them on its reservation, one create of
-// the provider at a time: the free slots are read off the VMs' configs, and a server that is still being cloned has
-// none of its devices in its config yet. Without a reservation store the pick is the plain one.
-func (h *Handler) reservePVEGPUSlots(ctx context.Context, es *externalservice.ExternalService, reservationID string, inv *pve.GPUInventory, node string, n int) ([]string, error) {
-	if h.pveReservations == nil || reservationID == "" {
-		return inv.PickGPUSlots(node, n)
-	}
-	var picked []string
-	db := h.pveReservations.col.DB()
-	err := db.WithTx(ctx, func(tc context.Context) error {
-		if err := db.LockXact(tc, "pve-gpu-slots:"+es.ID); err != nil {
-			return err
-		}
-		held, err := h.pveReservations.active(tc, pgdoc.M{"serviceId": es.ID}, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		free := *inv
-		free.Free = slices.DeleteFunc(slices.Clone(inv.Free), func(s pve.GPUSlot) bool {
-			return slices.ContainsFunc(held, func(r PVEReservation) bool {
-				return r.ID != reservationID && slices.Contains(r.GPUMappings, s.MappingID)
-			})
-		})
-		if picked, err = free.PickGPUSlots(node, n); err != nil {
-			return &gpuSlotsTaken{err}
-		}
-		_, err = h.pveReservations.col.SetByID(tc, reservationID, pgdoc.M{"gpuMappings": picked}, nil)
-		return err
-	})
-	return picked, err
-}
-
-// gpuSlotsTaken: the node has too few free devices (a tenant's 409), as opposed to a store that failed.
-type gpuSlotsTaken struct{ error }
 
 // checkPVEGPUQuota is enforcePVEGPUQuota with the building servers' GPUs counted.
 func (h *Handler) checkPVEGPUQuota(ctx context.Context, proj *Project, es *externalservice.ExternalService, gpuModel string, gpuCount int, replaced *cloud.CloudResource) *httpx.HTTPError {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,12 @@ func main() {
 	pid := "gpu" + fmt.Sprintf("%x", time.Now().Unix()%0xfffff)
 	pool := svc.PoolFor(pid)
 	alias := "nvidia-p40"
-	mappings := []string{"gpu1", "gpu2", "gpu3", "gpu4"}
+	aliasOf := func(id string) string {
+		if slices.Contains([]string{"gpu1", "gpu2", "gpu3", "gpu4"}, id) {
+			return alias
+		}
+		return ""
+	}
 	fmt.Printf("== GPU E2E ==  project=%s pool=%s alias=%s\n", pid, pool, alias)
 
 	defer func() {
@@ -49,28 +55,28 @@ func main() {
 			fmt.Println("   orphan check: pool gone ✓")
 		}
 		// The cards must be free again.
-		if inv, err := svc.GPUInventoryFor(tctx, alias, mappings); err == nil {
-			fmt.Printf("   GPU inventory after teardown: %d/%d free\n", len(inv.Free), len(inv.All))
+		if cards, err := svc.GPUCards(tctx, alias, aliasOf, nil); err == nil {
+			total, free := cards.Count(alias)
+			fmt.Printf("   GPU inventory after teardown: %d/%d free\n", free, total)
 		}
 		fmt.Println("== DONE ==")
 	}()
 
 	fmt.Println("\n[1] GPU inventory (mappings → free cards)")
-	inv, err := svc.GPUInventoryFor(ctx, alias, mappings)
+	cards, err := svc.GPUCards(ctx, alias, aliasOf, nil)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("    total mapped: %d | free: %d\n", len(inv.All), len(inv.Free))
-	for _, s := range inv.All {
+	total, free := cards.Count(alias)
+	fmt.Printf("    total mapped: %d | free: %d\n", total, free)
+	for _, c := range cards {
 		state := "IN USE"
-		for _, f := range inv.Free {
-			if f.MappingID == s.MappingID {
-				state = "free"
-			}
+		if c.Free() {
+			state = "free"
 		}
-		fmt.Printf("      %-6s node=%s  %s\n", s.MappingID, s.Node, state)
+		fmt.Printf("      %-6s node=%s  %s\n", c.MappingID, c.Node, state)
 	}
-	if len(inv.Free) == 0 {
+	if free == 0 {
 		panic("no free GPU — refusing to touch a card another VM holds")
 	}
 
@@ -83,17 +89,12 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	target, err := pve.PickNode(nodes, vms, pve.SchedReq{
-		VCPUs: 2, RAMMb: 2048, OvercommitCPU: 4,
-		GPUs: 1, GPUFree: inv.FreeCountByNode(),
-	})
+	sets := cards.Sets(alias, 1, false)
+	target, err := pve.PickNode(nodes, vms, pve.SchedReq{VCPUs: 2, RAMMb: 2048, OvercommitCPU: 4, GPUSets: sets})
 	if err != nil {
 		panic(err)
 	}
-	picked, err := inv.PickGPUSlots(target, 1)
-	if err != nil {
-		panic(err)
-	}
+	picked := sets[target].MappingIDs()
 	fmt.Printf("    node=%s reserved mapping=%v\n", target, picked)
 
 	fmt.Println("\n[3] Create the GPU VM")
@@ -141,16 +142,17 @@ func main() {
 	}
 
 	fmt.Println("\n[6] Inventory now reports the card as taken")
-	inv2, err := svc.GPUInventoryFor(ctx, alias, mappings)
+	after, err := svc.GPUCards(ctx, alias, aliasOf, nil)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("    free: %d (was %d)\n", len(inv2.Free), len(inv.Free))
-	if len(inv2.Free) != len(inv.Free)-1 {
+	_, left := after.Count(alias)
+	fmt.Printf("    free: %d (was %d)\n", left, free)
+	if left != free-1 {
 		panic(fmt.Errorf("free count did not drop by exactly one"))
 	}
-	for _, f := range inv2.Free {
-		if f.MappingID == picked[0] {
+	for _, c := range after {
+		if c.Free() && c.MappingID == picked[0] {
 			panic(fmt.Errorf("the reserved mapping is still advertised as free"))
 		}
 	}

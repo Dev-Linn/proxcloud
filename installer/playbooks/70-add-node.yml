@@ -103,7 +103,7 @@
         msg:
           - "nftables firewall: {{ pc_nf.results[0].json.data.nftables | default(0) }} (must be 1)"
           - "active storages: {{ pc_nf.results[1].json.data | selectattr('active', 'eq', 1) | map(attribute='storage') | join(', ') }}"
-          - "GPU nodes: add this node to /cluster/mapping/pci for each alias it serves."
+          - "GPU nodes: map each card in /cluster/mapping/pci, then run installer/playbooks/files/gpu-scan.py --apply on the node as root."
           - "No replication job was added. Protected VMs that can take a replica here are the operator's call."
           - "A 2-node cluster: pvecm qdevice setup <host>, on a machine outside the cluster."
 

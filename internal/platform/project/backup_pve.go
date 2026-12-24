@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -73,7 +74,9 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 		}
 	case "RESTORE_BACKUP":
-		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(proj, es, cr))
+		request := pgdoc.NewID()
+		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(ps, proj, es, cr, request))
+		h.settleGPUHold(ctx, ps, proj, es, cr, request)
 	case "DELETE_BACKUP":
 		err = ps.DeleteServerBackup(ctx, proj.ID, cr.ExternalID, store, id)
 	}
@@ -106,7 +109,7 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 // pveRestoreGuard refuses a restore that would take the project over its quota, as a resize would, and hands the
 // provider the server's VOLUME rows. It runs on what the restore would produce, before anything is destroyed: the archive
 // can hold more vCPUs and RAM than a server resized down since, a GPU it has left, and a disk now on another server.
-func (h *Handler) pveRestoreGuard(proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource) pve.RestoreGuard {
+func (h *Handler) pveRestoreGuard(ps *pve.Service, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, request string) pve.RestoreGuard {
 	return func(ctx context.Context, cur, archive pve.VMConfig) (map[string]pve.RestoreVolume, error) {
 		if err := h.enforcePVEGPURestore(ctx, proj, es, cur, archive); err != nil {
 			return nil, err
@@ -125,6 +128,9 @@ func (h *Handler) pveRestoreGuard(proj *Project, es *externalservice.ExternalSer
 			vcpus, ramMb, diskGb = pveRowsDemand(srv, rows, archive)
 		}
 		if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{VCPUs: vcpus, RAMMb: ramMb, DiskGb: diskGb}); err != nil {
+			return nil, err
+		}
+		if err := h.holdGPUsBack(ctx, ps, proj, es, cr, archive, request); err != nil {
 			return nil, err
 		}
 		return pveRestoreVolumes(rows, cr.ExternalID), nil
@@ -185,7 +191,7 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 	}
 }
 
-// enforcePVEGPURestore gates the GPUs a restore would bring back. It reads the hostpci entries, like the sync, since
+// enforcePVEGPURestore gates the GPUs a restore would bring back. It counts them like the sync (pve.GPUCounts), since
 // that is what the VM would hold; devices the server has now are its own and count once.
 func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *externalservice.ExternalService, cur, archive pve.VMConfig) error {
 	have := pve.GPUCounts(cur, es.PVEGPUAliasOf)

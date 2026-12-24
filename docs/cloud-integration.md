@@ -392,7 +392,7 @@ by sync and the charge loop.
   and `deny` while `firewallEnforced` is not ok.
 - **Scheduler** (`scheduler.go`, `PickNode`) — capacity-ranked node choice with
   CPU overcommit, storage-profile node restriction, free space on the profile's
-  storage (minus headroom) and free GPU slots. Memory taken on a node is the
+  storage (minus headroom) and a free set of GPUs (`gputopology.go`, below). Memory taken on a node is the
   larger of the configured memory of the running VMs the token may audit and the
   node's own used memory, plus the VMs that do not run (`CommittedMem`), so VMs
   hidden from the token still take room; their vCPUs are not counted. On top come the memory kept for failovers and for
@@ -677,7 +677,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
-  (vCPUs, RAM, disk, GPUs), or when the NICs changed since the backup. A volume counts as in the archive when the archive
+  (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
   names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
   can carry that one's name. The boot disk always counts, so a restore can roll back a rebuild. A disk with no row before
   a restore dates from that backup (`dataSince` on the row), so the same archive can restore it again. A retype keeps the
@@ -719,6 +719,27 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Spread groups** (`spreadGroup`, `spreadStrict` on create): a `grp-<name>` tag on the VM. The scheduler
   prefers the node with the fewest members of the group in the project; strict refuses a node that has one.
   At create time only: nothing moves a member later. PVE 9's own affinity rules are HA-only, and strict.
+- **GPUs** (`gpuSameSocket` on create; `gputopology.go`). One PCI mapping stands for one card on a node. The node and its
+  cards are one decision, under the provider's place lock, and go into the reservation in one write (`pvePlaced`). On a
+  node the cheapest set of free cards wins: fewest CPU sockets, then even shares per socket, then whole PCIe switches,
+  then the other socket left whole, then the lowest addresses. The guest gets them in the order of socket and PCI
+  address, so that the default order of devices crosses between sockets as little as possible. A set on two sockets is
+  created and shown on the server (`data.server.gpu`: `{model, count, sockets, groups}`, where `groups: [[0,1,2],[3]]`
+  lists the guest's device numbers per socket, and is null when it is not known); `gpuSameSocket: true` answers 409
+  instead. A free card is one that no VM the token sees names, by node and PCI address and through any mapping, one outside `gpus` too, that no
+  server being built or restored holds, and whose IOMMU group is free too; a group only goes to one server as a whole. The cards of a node
+  that Proxmox lists as offline, or that does not answer a read of a VM's config within 10 seconds, are not free, and the
+  node is not asked again for that request. Where a card
+  sits is not in the Proxmox API: `installer/playbooks/files/gpu-scan.py`, run as root on each GPU node, writes it into
+  the mapping's description ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#gpu-capacity-and-quotas)).
+  Without it the cards are used in the order of their addresses and `gpuSameSocket` is refused for two or more. A server
+  that runs is never changed; `POST /admin/service/{id}/server/{vmid}/sort-gpus` gives a stopped one the same cards in
+  order. A resize to a flavor with another GPU model or count, and a rollback or restore to a card that another server
+  has by now, are refused with 409; a server whose restore failed keeps its cards for the next one. A server made from an image never takes the `hostpciN` and `numaN` of the image.
+  A server's GPUs, for billing, quota, a resize and a restore, are its `hostpciN` entries on a mapping in `gpus`. When
+  they are fewer than its `g-<model>x<n>` tag says, its other passed-through devices count too, up to that number
+  (`gpuDevs`): a mapping can leave `gpus` while a server still uses it. They count as the tag's model, or, when the
+  model was renamed in `gpus` since, as the one of the server's GPUs that are still there.
 - **Subnets** (`ADD_SUBNET {cidr?, snat?}`, `REMOVE_SUBNET {cidr}`, `SET_SNAT {cidr, snat}` on a NETWORK): a vnet
   holds several subnets, from the same `cidrPool` with the same overlap check, and the project's isolation
   ACCEPT covers them all. A server picks one with `networkInterfaces[0].subnet`. A subnet with an allocated
@@ -1378,9 +1399,13 @@ of a cluster's balancer is run again until the build or the replace has ended. A
 cannot be written is removed and its build fails; the quota would not count it. While it cannot be removed, its
 reservation stands, and goes with it when a later try removes it. A server's disk counts from its own row until its
 `VOLUME` rows are there (`pveUsageOf`): Proxmox lists a new server under its build name for some seconds, and its
-disks are read only after that. A GPU create also records the PCI mappings it picked, under a lock per provider, and no other create
-picks them meanwhile (`reservePVEGPUSlots`): the free devices are read off the VMs' configs, and a server that is
-still being cloned has none in its config yet. A check reads the reservations first, then the rows, then what the project's
+disks are read only after that. A GPU create also records the PCI mappings it picked (`pvePlaced`, under the place lock), and no other create
+picks them meanwhile (`GPUHolds`, read before the VMs): the free devices are read off the VMs' configs, and a server that
+is still being cloned has none in its config yet. A restore or a rollback to a config with GPUs holds them the same way
+(`holdGPUsBack`, one row per request with the server's `vmid`, no quota amounts): while a restore runs, and for good after a failed
+one, the VM's config is cut down to `{memory: 128}` and names no card. The row goes when the action ended and the config
+names the cards again (`settleGPUHold`, which also takes the rows of failed attempts before it), or with the server; after 25 minutes it only counts while the config is cut
+down. A check reads the reservations first, then the rows, then what the project's
 clusters may grow into: a create that ends in between has its row by then. The server create of a project whose clusters
 may grow is checked later than any other: under the place lock, with the one read of the management clusters that its
 placement needs too, and that read is not made while the quota's lock is held. Every other check of the same quota (a volume, a resize, a restore, a

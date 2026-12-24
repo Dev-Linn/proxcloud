@@ -41,7 +41,7 @@ func TestVolumeSafetyRefusalHasNoPostgresIntent(t *testing.T) {
 			case "extend":
 				err = s.ExtendVolume(ctx, "p1", 101, "local-zfs:vm-101-disk-1", 40, 10)
 			case "root resize":
-				err = s.ResizeServer(ctx, "p1", "101", ServerSpec{DiskGb: 40, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10)
+				err = s.ResizeServer(ctx, "p1", "101", ServerSpec{DiskGb: 40, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10, nil)
 			case "retype":
 				err = s.RetypeVolume(ctx, "p1", 101, "local-zfs:vm-101-disk-1", "nas", 10)
 			}

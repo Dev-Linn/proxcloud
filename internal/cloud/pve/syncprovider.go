@@ -12,6 +12,7 @@ package pve
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"path"
 	"strconv"
@@ -144,6 +145,24 @@ type ServerSyncProvider struct {
 	inventory *vmInventory
 	skipped   []SkippedVM
 	unsynced  map[int]bool // the VMs whose replication job had no completed sync when List read it
+	cards     GPUCards     // the provider's cards, read for the first VM that has one (stampGPU)
+	cardsRead bool
+}
+
+// stampGPU writes which of a server's cards share a socket (GPURow) into its data. The cards are read once per list; one
+// that cannot be read leaves them of unknown place until the next.
+func (p *ServerSyncProvider) stampGPU(ctx context.Context, r ClusterResource, cfg VMConfig, data map[string]any) {
+	if p.gpuAlias == nil || len(GPUCounts(cfg, p.gpuAlias)) == 0 {
+		return
+	}
+	if !p.cardsRead {
+		p.cardsRead = true
+		var err error
+		if p.cards, err = p.svc.gpuCards(ctx, p.gpuAlias); err != nil {
+			slog.Warn("pve sync: read the GPU mappings", "err", err)
+		}
+	}
+	data["server"].(map[string]any)["gpu"] = GPURow(p.cards.OfVM(r.Node, cfg, p.gpuAlias))
 }
 
 // Skipped is what the last List left out of the project's servers, and why.
@@ -192,6 +211,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 	p.unread = map[int]bool{}
 	p.skipped = nil
 	p.unsynced = map[int]bool{}
+	p.cards, p.cardsRead = nil, false
 	var known map[string]bool
 	if p.isSampled && p.cached != nil {
 		known = make(map[string]bool, len(p.cached))
@@ -240,6 +260,7 @@ func (p *ServerSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, e
 			// that is no reason to distrust the project's inventory for as long as it stays down.
 			p.inventory.addressUnknown[r.VMID] = !agentOK && r.Status == "running"
 			data = ServerData(r, addrs, GPUSpecsFromConfig(cfg, p.gpuAlias))
+			p.stampGPU(ctx, r, cfg, data)
 			protection, err := p.svc.inventoryProtection(ctx, r, cfg)
 			if err != nil {
 				return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "protection read unknown", err)
@@ -335,7 +356,7 @@ func (p *ServerSyncProvider) sampledData(r ClusterResource) map[string]any {
 					specs = m
 				}
 			}
-			for _, k := range []string{"protection", "snapshots", "fault"} {
+			for _, k := range []string{"protection", "snapshots", "fault", "gpu"} {
 				if v, ok := srv[k]; ok {
 					carried[k] = v
 				}

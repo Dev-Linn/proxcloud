@@ -278,13 +278,6 @@ func TestVMConfigHelpers(t *testing.T) {
 	}
 }
 
-func TestMapEntryNode(t *testing.T) {
-	e := "id=10de:2204,iommugroup=27,node=pve2,path=0000:41:00,subsystem-id=10de:1454"
-	if got := MapEntryNode(e); got != "pve2" {
-		t.Fatalf("node = %q", got)
-	}
-}
-
 func contains(s, sub string) bool {
 	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || indexOf(s, sub) >= 0)
 }

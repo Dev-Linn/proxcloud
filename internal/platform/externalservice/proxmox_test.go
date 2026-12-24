@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -671,5 +672,23 @@ func TestValidatePVENetworkAcceptsShippedConfigs(t *testing.T) {
 		if (v.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), v.wantErr)) {
 			t.Errorf("installer defaults with kind %s, bridge %q, isolation %s, cidr_pool %s: %v, want %q", v.kind, v.bridge, v.isolation, v.pool, err, v.wantErr)
 		}
+	}
+}
+
+// config.gpus is typed by an operator and the flavor's model by another form: one spelling must find the other.
+func TestPVEGPUAliasSpelling(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"gpus": map[string]any{
+		"gpu1": map[string]any{"alias": "NVIDIA_P40"}, "gpu2": map[string]any{"alias": " nvidia-p40"}, "nic": map[string]any{"alias": ""}}}}
+	if got := es.PVEGPUMappingsFor("Nvidia-P40"); !slices.Equal(got, []string{"gpu1", "gpu2"}) {
+		t.Errorf("mappings %v", got)
+	}
+	if got := es.PVEGPUMappingsFor(""); got != nil {
+		t.Errorf("no model has %v", got)
+	}
+	if got := es.PVEGPUAliasOf("gpu1"); got != "nvidia-p40" {
+		t.Errorf("alias %q", got)
+	}
+	if got := es.PVEGPUAliases(); len(got) != 1 || len(got["nvidia-p40"]) != 2 {
+		t.Errorf("aliases %v", got)
 	}
 }

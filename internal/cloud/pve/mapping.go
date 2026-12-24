@@ -6,10 +6,8 @@ import (
 	"strings"
 )
 
-// PCIMapping is one cluster PCI resource mapping (GET /cluster/mapping/pci) — the
-// admin-side unit of GPU passthrough: one mapping per GPU model, one map entry per
-// physical device per node. The scheduler counts free slots per node as
-// (map entries on node) − (cached VMs using the mapping on node).
+// PCIMapping is one cluster PCI resource mapping (GET /cluster/mapping/pci), the admin-side unit of GPU passthrough: one
+// mapping per card, one map entry per node. What the scheduler reads from an entry is in gputopology.go.
 type PCIMapping struct {
 	ID          string   `json:"id"`
 	Description string   `json:"description"`
@@ -35,14 +33,25 @@ func PCIMappingsHidden(ids []string) string {
 		"If both have them, no mapping has these names: correct config.gpus."
 }
 
-// MapEntryNode extracts the node= field of one PCIMapping.Map entry.
-func MapEntryNode(entry string) string {
-	for _, kv := range splitCommaKV(entry) {
-		if kv[0] == "node" {
-			return kv[1]
+// PCIMappingProblems has node compare its entries with its hardware (check-node: a card that moved, another IOMMU
+// group) and answers what it finds, by mapping id.
+func (c *Client) PCIMappingProblems(ctx context.Context, node string) (map[string][]string, error) {
+	var rows []struct {
+		ID     string `json:"id"`
+		Checks []struct {
+			Message string `json:"message"`
+		} `json:"checks"`
+	}
+	if err := c.get(ctx, "/cluster/mapping/pci", url.Values{"check-node": {node}}, &rows); err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, m := range rows {
+		for _, p := range m.Checks {
+			out[m.ID] = append(out[m.ID], p.Message)
 		}
 	}
-	return ""
+	return out, nil
 }
 
 // splitCommaKV parses "k=v,k2=v2" into pairs (PVE property-string syntax).

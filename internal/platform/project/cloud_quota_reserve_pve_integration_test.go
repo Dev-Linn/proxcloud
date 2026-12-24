@@ -14,7 +14,6 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
-	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
@@ -149,36 +148,20 @@ func TestPVEQuotaReservationHoldsParallelCreates(t *testing.T) {
 		}
 	}
 
-	// GPUs: the count is held with the rest, and two creates never pick the same device.
+	// GPUs: the count is held with the rest.
 	var gpuPassed int64
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	picked := map[string]int{}
-	inv := &pve.GPUInventory{Alias: "nvidia-p40", Free: []pve.GPUSlot{{MappingID: "gpu-a", Node: "n1"}, {MappingID: "gpu-b", Node: "n1"}, {MappingID: "gpu-c", Node: "n1"}}}
 	for range 20 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{}, "nvidia-p40", 1, "")
-			if herr != nil {
-				return
+			if _, _, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{}, "nvidia-p40", 1, ""); herr == nil {
+				atomic.AddInt64(&gpuPassed, 1)
 			}
-			atomic.AddInt64(&gpuPassed, 1)
-			slots, err := h.reservePVEGPUSlots(ctx, es, id, inv, "n1", 1)
-			if err != nil {
-				t.Errorf("pick: %v", err)
-				return
-			}
-			mu.Lock()
-			picked[slots[0]]++
-			mu.Unlock()
 		}()
 	}
 	wg.Wait()
 	if gpuPassed != 2 {
 		t.Fatalf("%d of 20 parallel GPU creates passed a quota of 2", gpuPassed)
-	}
-	if len(picked) != 2 {
-		t.Fatalf("two creates share a device: %v", picked)
 	}
 }

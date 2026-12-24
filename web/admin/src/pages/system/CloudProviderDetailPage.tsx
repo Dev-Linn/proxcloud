@@ -1337,7 +1337,13 @@ function FirewallFileCard({ id }: { id: string }) {
 }
 
 // ── 6b. GPU (PVE resource-mapping capacity + unpriced-flavor guard) ─────────────────────
-type GpuRegionCapacity = { region: string; gpus: Array<{ name: string; total: number; inUse: number }> }
+type GpuCard = {
+  node: string; address: string; mapping: string; model: string; socket: number | null; switch?: string; group?: string
+  link?: string; free: boolean; holders: Array<{ vmid: number; name: string }>; problems: string[]
+}
+type GpuRegionCapacity = {
+  region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; problems?: string[]
+}
 // ── Storage (detected capabilities + per-storage class override) ─────────────
 // config.capabilities is written by detection (services sync / Re-detect / profile save);
 // config.storageClasses.<id> holds the admin override (class, wins) and the installer's fio
@@ -1457,6 +1463,91 @@ function StorageTab({ id, provider }: TabProps) {
   )
 }
 
+// Every GPU card of the provider: where it sits, who has it, what is wrong with it. A server gets cards in this order.
+function GpuCards({ id, regions }: { id: string; regions: GpuRegionCapacity[] }) {
+  const qc = useQueryClient()
+  const cards = regions.flatMap((r) => r.cards ?? [])
+  const problems = regions.flatMap((r) => r.problems ?? [])
+  const sort = useMutation({
+    mutationFn: (vmid: number) => apiFetch<{ sorted: boolean }>(`/admin/service/${id}/server/${vmid}/sort-gpus`, { method: "POST" }),
+    onSuccess: (d) => {
+      toast.success(d?.sorted ? "GPUs sorted. The server sees the new order at its next start" : "The GPUs are in order already")
+      void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/gpu-info`] })
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  })
+  if (cards.length + problems.length === 0) return null
+  const cardsOf = (vmid: number) => cards.filter((c) => c.holders.some((h) => h.vmid === vmid))
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-eyebrow">GPU cards</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          The place of a card comes from <span className="font-mono text-xs">gpu-scan.py</span>, run as root on its node (see the
+          guide "Connect a cloud"). Link is the most the card and its slot both take: equal cards in unequal slots are not equally fast.
+        </p>
+        {problems.map((p) => (
+          <p key={p} className="text-sm text-destructive">{p}</p>
+        ))}
+        {cards.length > 0 && (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Card</TableHead>
+                  <TableHead>Model</TableHead>
+                  <TableHead>Socket</TableHead>
+                  <TableHead>Switch</TableHead>
+                  <TableHead>Link</TableHead>
+                  <TableHead>Held by</TableHead>
+                  <TableHead>Problems</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cards.map((c) => (
+                  <TableRow key={`${c.node}/${c.mapping}`}>
+                    <TableCell>
+                      <span className="font-medium">{c.node}</span> <span className="font-mono text-xs">{c.address}</span>
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        {c.mapping}{c.group ? ` · IOMMU group ${c.group}` : ""}
+                      </div>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{c.model}</TableCell>
+                    <TableCell className="tabular-nums">{c.socket ?? "unknown"}</TableCell>
+                    <TableCell className="font-mono text-xs">{c.switch || "—"}</TableCell>
+                    <TableCell className="text-xs">{c.link || "unknown"}</TableCell>
+                    <TableCell className="text-sm">
+                      {c.holders.length === 0 ? (c.free ? "free" : "—") : c.holders.map((h) => (
+                        <div key={`${h.vmid}-${h.name}`} className="flex items-center gap-2">
+                          {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                          {h.vmid && cardsOf(h.vmid).length > 1 && cardsOf(h.vmid)[0] === c ? (
+                            <Button
+                              variant="outline" size="sm" disabled={sort.isPending} onClick={() => sort.mutate(h.vmid)}
+                              title="Gives a stopped server the same GPUs in the order of this table"
+                              aria-label={`Sort the GPUs of ${h.name}`}
+                            >
+                              Sort GPUs
+                            </Button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </TableCell>
+                    <TableCell className="max-w-md whitespace-normal text-xs text-destructive">
+                      {c.problems.map((p) => <div key={p}>{p}</div>)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 type UnpricedFlavor = { region: string; id: string; name: string; gpuModel?: string; gpuCount?: number; reason?: string }
 
 function GpuTab({ id }: { id: string }) {
@@ -1516,6 +1607,7 @@ function GpuTab({ id }: { id: string }) {
           )}
         </CardContent>
       </Card>
+      <GpuCards id={id} regions={capQ.data ?? []} />
       <Card>
         <CardHeader>
           <CardTitle className="text-eyebrow">Unpriced flavors</CardTitle>

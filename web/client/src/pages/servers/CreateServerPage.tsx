@@ -273,6 +273,7 @@ export default function CreateServerPage() {
   const [subnet, setSubnet] = useState("")
   const [spreadGroup, setSpreadGroup] = useState("")
   const [spreadStrict, setSpreadStrict] = useState(false)
+  const [gpuSameSocket, setGpuSameSocket] = useState(false)
   const [metadata, setMetadata] = useState<Record<string, string>>({})
   const [keyName, setKeyName] = useState("") // "" = no key pair
   const [loginMethod, setLoginMethod] = useState<"key" | "password">("key")
@@ -319,7 +320,9 @@ export default function CreateServerPage() {
   const selectedGpu = gpuFromFlavor(selectedFlavor?.data?.extra_specs)
   const gpuCapacityVisible = project?.gpuCapacityVisible === true
   const computeQuotaViolations = serverQuotaViolations(projectQuota.data, selectedFlavor)
-  const capacityViolations = gpuCapacityViolations(gpuCapacity.data, selectedFlavor)
+  // One GPU is on one socket whatever the host is, so the choice is only for two or more.
+  const sameSocket = gpuSameSocket && (selectedGpu?.count ?? 0) > 1
+  const capacityViolations = gpuCapacityViolations(gpuCapacity.data, selectedFlavor, sameSocket)
   // Shown together under the flavor step — both are "this flavor won't fit" reasons.
   const flavorGateViolations = [...computeQuotaViolations, ...capacityViolations]
   const volumeRequests = selectedFlavor && selectedImage
@@ -380,6 +383,7 @@ export default function CreateServerPage() {
         ...(features.has("spreadGroups") && spreadGroup.trim()
           ? { spreadGroup: spreadGroup.trim(), spreadStrict }
           : {}),
+        ...(sameSocket ? { gpuSameSocket: true } : {}),
         ...(Object.values(metadata).some(Boolean)
           ? { metadata: Object.fromEntries(Object.entries(metadata).filter(([, v]) => v)) }
           : {}),
@@ -471,7 +475,7 @@ export default function CreateServerPage() {
       const latestViolations = [
         ...serverQuotaViolations(latestQuota.data, selectedFlavor),
         ...volumeBatchQuotaViolations(latestQuota.data, volumeRequests),
-        ...gpuCapacityViolations(latestCapacity, selectedFlavor),
+        ...gpuCapacityViolations(latestCapacity, selectedFlavor, sameSocket),
       ]
       if (latestViolations.length > 0) {
         throw new Error(latestViolations.map((violation) => violation.message).join(" "))
@@ -1175,6 +1179,19 @@ export default function CreateServerPage() {
                     />
                     <p className="text-xs text-muted-foreground">
                       Passed to cloud-init on first boot — e.g. create users, install packages, run scripts.
+                    </p>
+                  </div>
+                )}
+
+                {(selectedGpu?.count ?? 0) > 1 && (
+                  <div className="grid max-w-md gap-2">
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox checked={gpuSameSocket} onCheckedChange={(v) => setGpuSameSocket(v === true)} />
+                      Only create the server if all its GPUs share one CPU socket
+                    </label>
+                    <p className="text-xs text-muted-foreground">
+                      GPUs on two sockets of a host exchange data more slowly. Without this, the server gets the closest free
+                      GPUs, and its page shows which ones share a socket.
                     </p>
                   </div>
                 )}

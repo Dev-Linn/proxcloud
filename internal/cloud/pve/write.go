@@ -49,7 +49,9 @@ type CreateServerReq struct {
 	SSHKeys       string   // authorized_keys content (cloud-init)
 	Password      string   // cloud-init user password
 	RootDiskGiB   int      // ≥ template disk; 0 = flavor DiskGb
-	GPUMappingIDs []string // reserved cluster PCI mappings for Spec.GPUModel (nil = no GPU)
+	GPUMappingIDs []string // reserved cluster PCI mappings for Spec.GPUModel, in guest order (nil = no GPU)
+	// GPU is data.server.gpu of the server's row (GPURow), nil = no GPU.
+	GPU map[string]any
 	// SecurityGroups are firewall group ids the VM references (ServerSecurityGroups
 	// resolves them; the platform always passes at least the project default).
 	SecurityGroups []string
@@ -209,6 +211,12 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	}
 	if req.Bridge != "" {
 		params["net0"] = "virtio,bridge=" + req.Bridge + ",firewall=1"
+	}
+	// An image made from a server with GPUs has them in its config: a server gets the cards placed for it, or none.
+	for _, k := range inheritedDevices(cloned) {
+		if _, set := params[k]; !set {
+			drop = append(drop, k)
+		}
 	}
 	cfgUPID, err := s.C.SetVMConfig(ctx, node, vmid, params, drop...)
 	if err == nil {
@@ -459,12 +467,16 @@ func (s *Service) readBackServer(ctx context.Context, node string, vmid int, req
 		r.Name = req.Name
 	}
 	now := nowUTC()
+	data := ServerData(r, s.ServerAddresses(ctx, r), nil)
+	if req.GPU != nil {
+		data["server"].(map[string]any)["gpu"] = req.GPU
+	}
 	return &cloud.CloudResource{
 		ExternalID: strconv.Itoa(vmid),
 		ProjectID:  req.ProjectID,
 		Region:     req.Region,
 		Type:       cloud.TypeServer,
-		Data:       ServerData(r, s.ServerAddresses(ctx, r), nil),
+		Data:       data,
 		CreatedAt:  &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
 	}, nil
@@ -791,8 +803,9 @@ func CarryServerFault(stored, fresh map[string]any) {
 }
 
 // ResizeServer applies a new flavor: graceful stop when running, set cores/memory + flavor tag, grow the root disk when the
-// new flavor's is larger, start again if it was running.
-func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string, spec ServerSpec, headroomPct float64) error {
+// new flavor's is larger, start again if it was running. A flavor with another GPU model or count is refused before
+// anything changes: a resize moves no cards. aliasOf names a mapping's GPU model (nil: only the server's tag is known).
+func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string, spec ServerSpec, headroomPct float64, aliasOf GPUAliasFunc) error {
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 	if s.HolderOperations != nil {
@@ -810,6 +823,17 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	}
 	if vm == nil {
 		return fmt.Errorf("pve: vm %s not found", externalID)
+	}
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	gpus := GPUSpecsFromConfig(cfg, aliasOf)
+	if gpus == nil {
+		gpus = GPUSpecsFromTags(cfg.Str("tags"))
+	}
+	if model, count := cloud.GPUFromFlavor(gpus); count != spec.GPUCount || model != cloud.NormalizeGPUAlias(spec.GPUModel) {
+		return conflictf("A resize cannot change the GPUs of a server. Choose a flavor with the same GPU model and count, or create a new server")
 	}
 	// Grow first: an unverified/full storage must not stop the VM or change its
 	// flavor. ExtendVolume joins this holder session and preserves R1 intent and
@@ -860,7 +884,7 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		}
 	}
 	// Swap the flavor tag in place; other tags survive.
-	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return err
 	}

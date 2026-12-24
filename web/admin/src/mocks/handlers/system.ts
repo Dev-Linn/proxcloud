@@ -77,6 +77,7 @@ on("DELETE /admin/service/:id", ({ params }) => {
 })
 
 on("GET /admin/service/:id/gpu-info", ({ params }) => ({ data: db.gpuInfoByService[params.id] ?? [] }))
+on("POST /admin/service/:id/server/:vmid/sort-gpus", () => ({ data: { sorted: true } }))
 on("GET /admin/service/:id/firewall-size", () => ({ data: { lines: 1240, warnAbove: 5000 } }))
 
 // Per-service catalog reads: Proxmox templates rendered image-like + the flavor catalog.

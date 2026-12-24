@@ -104,6 +104,15 @@ minute, before it answers that the server is busy.
 On the server's **Network** tab, attach a public IP from a public network the project may use, then reboot:
 the guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
 
+## Servers with several GPUs
+
+A server gets the free GPUs that sit closest together, in the order of their places in the host. If the free ones are on two CPU sockets, the server is created on both, and its page shows which GPUs share a socket, for example "On 2 CPU sockets: GPUs 0-2 | GPU 3". To refuse that, check **Only create the server if all its GPUs share one CPU socket** in the create wizard (`gpuSameSocket: true` in the API, which then answers `409`).
+
+- Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the server, so that CUDA numbers the GPUs as the server's page does.
+- **Resize** keeps the GPUs. It only goes to a flavor with the same GPU model and count.
+- A stopped server keeps its GPUs and is billed for them. Delete it to give them back.
+- A rollback or a restore is refused while another server uses a GPU that this one had then. A server whose restore failed keeps its GPUs for the next one, until you delete it.
+
 ## Spread groups
 
 Give servers the same spread group in the create wizard to place them on different nodes where possible.

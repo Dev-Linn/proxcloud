@@ -958,3 +958,54 @@ func TestPVEDetectResponseShape(t *testing.T) {
 		t.Fatalf("detect answer: %s", raw)
 	}
 }
+
+// The operator's table: where each card is, who has it, what is wrong with it, and the mappings that lead to no card.
+func TestGPURegion(t *testing.T) {
+	node := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("check-node") != "":
+			node[r.URL.Query().Get("check-node")] = "asked"
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpu2","checks":[{"severity":"error","message":"'iommugroup' does not match"}]}]}`))
+		case r.URL.Path == "/api2/json/cluster/mapping/pci":
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"gpu2","map":["node=n1,path=0000:17:00.0,id=10de:2204,iommugroup=2"]},
+				{"id":"gpu1","map":["node=n1,path=0000:16:00.0,id=10de:2204,iommugroup=1,description=proxcloud socket=0 link=5.0x16 at=pci0000:15/0000:15:01.0/0000:16:00.0"]}]}`))
+		case r.URL.Path == "/api2/json/cluster/resources":
+			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":101,"node":"n1","name":"train"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{"hostpci0":"mapping=gpu1,pcie=1"}}`))
+		}
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpus := map[string]any{}
+	for _, id := range []string{"gpu1", "gpu2", "gpu3"} {
+		gpus[id] = map[string]any{"alias": "NVIDIA_3090"}
+	}
+	h := &Handler{}
+	h.SetGPUHolds(func(context.Context, *externalservice.ExternalService) ([]pve.GPUHold, error) {
+		return []pve.GPUHold{{Node: "n1", MappingIDs: []string{"gpu2"}}}, nil
+	})
+	out := h.gpuRegion(context.Background(), ps, &externalservice.ExternalService{Config: map[string]any{"gpus": gpus}})
+	if len(out.Cards) != 2 || len(out.Gpus) != 1 || out.Gpus[0] != (GPUModelCapacity{Name: "nvidia-3090", Total: 2, InUse: 2}) || len(node) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	if len(out.Problems) != 1 || !strings.Contains(out.Problems[0], "gpu3") {
+		t.Errorf("a mapping that is not there: %q", out.Problems)
+	}
+	raw, _ := json.Marshal(out.Cards)
+	var cards []GPUCardView
+	_ = json.Unmarshal(raw, &cards)
+	bad, good := cards[0], cards[1] // the unknown place first
+	if good.Address != "0000:16:00.0" || good.Socket == nil || *good.Socket != 0 || good.Link != "5.0 GT/s x16" || len(good.Problems) != 0 ||
+		len(good.Holders) != 1 || good.Holders[0] != (GPUCardHolder{VMID: 101, Name: "train"}) {
+		t.Errorf("%+v", good)
+	}
+	if bad.Socket != nil || bad.Holders[0].VMID != 0 || len(bad.Problems) != 2 || !strings.Contains(bad.Problems[0], "gpu-scan.py") || !strings.Contains(bad.Problems[1], "iommugroup") {
+		t.Errorf("%+v", bad)
+	}
+}

@@ -33,7 +33,7 @@ func TestPickNode(t *testing.T) {
 		t.Fatalf("allowed: got %q err %v", got, err)
 	}
 	// GPU filter: only nodes with free slots
-	got, err = PickNode(nodes, vms, SchedReq{VCPUs: 1, RAMMb: 1024, GPUs: 1, GPUFree: map[string]int{"pve1": 1}})
+	got, err = PickNode(nodes, vms, SchedReq{VCPUs: 1, RAMMb: 1024, GPUSets: map[string]GPUSet{"pve1": {}}})
 	if err != nil || got != "pve1" {
 		t.Fatalf("gpu: got %q err %v", got, err)
 	}

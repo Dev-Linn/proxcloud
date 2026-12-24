@@ -293,7 +293,7 @@ not after leaving a moving mark or stopping a server.
 |---|---|
 | `ExtendVolume`, `diskSizeBytes`, `volumeTargetBytes` | Required provider headroom; bounded positive integer GiB target and exact live byte size. Current=1 config agrees with current=0 and has no pending edits/lock. Missing, malformed or overflowing sizes refuse409, never zero/full-target guesses. |
 | `checkVolumeGrowth` | Same provider token reads the disk's storage definition and node capacity. Active images storage, present bounded total/used metrics and only `target-current` bytes through `StorageHasRoom`; shared/thin storage keeps the existing conservative headroom policy. No cached size, read replica, root fallback or tenant headroom override. |
-| `ResizeServer` | Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
+| `ResizeServer` | A flavor with another GPU model or count is refused before anything changes. Root growth joins the project holder session and uses `ExtendVolume` before power/flavor writes. A smaller/equal flavor retains the live disk; growth failure propagates instead of silently changing the flavor. |
 | `RebuildServer` | Holds the project holder lease for the whole run, so a server delete (`RetireServer`) waits. After the donor clone the config is read again: a different SMBIOS UUID or `pc-c-` stamp is 409 before any stop, detach or disk move on that vmid; only the donor is destroyed. |
 | `CheckRetypeVolumeSnapshots`, `checkRetypeSnapshots` | API checks before `MarkMoving`; service repeats under `beginHolders` before the move intent/POST. Ignore only the `current` pseudo-entry, reject ANY real VM snapshot. Null/malformed/permission-failed inventory is unknown409, not snapshot-free evidence. |
 
@@ -901,7 +901,13 @@ sequenceDiagram
   H->>H: local template or local profile storage: pin to the template node (409 when the profile is not active there)
   H->>PVE: nodes, cluster resources (vm)
   H->>R: the provider's queued creates (pveServerBuild) whose VM is not listed yet: counted on their node
-  H->>H: PickNode (capacity, allowed nodes, free GPUs, profile storage free >= disk + headroom)
+  opt GPU flavor, under the same place lock
+    H->>R: GPUHolds: the mappings of servers being built
+    H->>PVE: PCI mappings, then the configs of the VMs on nodes with cards
+    H->>H: GPUCards.Sets: the closest free cards per node (409 when gpuSameSocket and none share a socket)
+  end
+  H->>H: PickNode (capacity, allowed nodes, a set of GPUs, profile storage free >= disk + headroom)
+  H->>R: pvePlaced: node and GPU mappings on the reservation (503 when it is gone)
   H->>PS: ServerSecurityGroups (ensure default group)
   H->>R: one transaction: row in BUILD (externalId pc-build-…), job pve.server.create/v1, its record (pveServerBuild)
   H-->>SPA: 202 the row (the idempotency record keeps its id and the job's)

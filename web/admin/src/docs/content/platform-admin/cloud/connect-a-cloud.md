@@ -157,9 +157,31 @@ Always run **Test** after you change the source. A misconfigured source doesn't 
 
 ## GPU capacity and quotas
 
-GPUs are exposed through Proxmox PCI resource mappings. List each mapping under the `gpus` block with its model alias, e.g. `nvidia-a6000`. That alias is the shared vocabulary for pricing rules (`gpu_model`), flavors (System → Flavors (Proxmox)), this capacity view and project quotas.
+GPUs are exposed through Proxmox PCI resource mappings, one mapping per card. List each mapping under the `gpus` block with its model alias, e.g. `nvidia-a6000`. That alias is the shared vocabulary for pricing rules (`gpu_model`), flavors (System → Flavors (Proxmox)), this capacity view and project quotas.
 
-The provider's **GPU** tab shows capacity per model: the devices in the mappings for that alias, and how many of them are attached to VMs. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard shows the same capacity as a per-model usage bar.
+The provider's **GPU** tab shows capacity per model: the cards in the mappings for that alias, and how many of them are not free: a server has them, the scan refused them, or their node does not answer. The same tab lists **unpriced flavors**, meaning flavors that match no enabled public price rule and would therefore bill zero. The dashboard shows the same capacity as a per-model usage bar.
+
+### Where the cards sit
+
+A server with several GPUs is fastest when they share a CPU socket, and slowest when the guest sees cards of two sockets in a mixed order. ProxCloud picks the closest free cards and gives them to the server in the order of their places. For that it needs to know where each card is, which the Proxmox API does not say. Run the scan that ships with the installer as root on every node with GPUs:
+
+```bash
+scp installer/playbooks/files/gpu-scan.py root@<node>:
+ssh root@<node> python3 gpu-scan.py            # read only: the cards, their problems, and what would be written
+ssh root@<node> python3 gpu-scan.py --apply    # writes the result into the description of the cards' mappings
+```
+
+Run it once, and again after you add, move or remove a card, change its mapping, or change NUMA or IOMMU settings in the firmware. It only writes the `proxcloud …` part of the description: your own text stays, and no mapping is made or removed. For a card without a mapping it prints the command that makes one.
+
+- **It refuses a card** whose IOMMU group also holds another device of the host (a PCI bridge does not count), and one that a VM uses that ProxCloud did not make. ProxCloud then gives that card to no server. Mend the cause and scan again.
+- **A card listed in `gpus` belongs to ProxCloud.** Do not give it to a VM by hand: the portal's token does not see VMs outside its pools, and would hand the card out a second time.
+- **Two cards in one IOMMU group** only go to one server together. A flavor with one GPU does not get either of them, and the table says so on both.
+- **One mapping with several devices of a node** counts as one card, because Proxmox picks the device when the server starts. Make one mapping per card and put these into `gpus` in place of the old one. Leave the old mapping in Proxmox until no server uses it: such a server does not start without it, and all cards of the mapping stay taken as long as it is there. Its GPUs are still billed and counted in the quota: ProxCloud takes the number from the VM's `g-<model>x<n>` tag, so leave that tag as it is.
+- **A node that was not scanned** keeps working: its cards are used in the order of their PCI addresses. Servers that ask for one socket (`gpuSameSocket`) are refused there.
+
+The **GPU cards** table on the provider's GPU tab lists every card: its node and address, CPU socket, PCIe switch, link, who holds it and what is wrong with it. The link is the most that the card and its slot both take. Two equal cards can differ in it several times over, and ProxCloud does not choose by it.
+
+Servers that exist keep their cards in the order they have. **Sort GPUs** in that table gives a stopped server the same cards in the order of the table. Ask its owner first: programs in the guest may name GPUs by number.
 
 ### Per-project GPU quota
 

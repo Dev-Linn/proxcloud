@@ -106,7 +106,7 @@ var adminPlatformTools = []toolDef{
 	},
 	{
 		name:   "get_gpu_capacity",
-		desc:   "Cluster-wide GPU capacity per model from the provider's PVE resource mappings, per region: [{region, gpus: [{name, total, inUse}]}]. Model names are the shared alias vocabulary (nvidia-a6000, nvidia-pro-6000, ...).",
+		desc:   "Cluster-wide GPU capacity per model from the provider's PVE resource mappings, per region, and every card: [{region, gpus: [{name, total, inUse}], cards: [{node, address, mapping, model, socket (null = unknown), switch, group (IOMMU), link, free, holders: [{vmid, name}], problems}], problems}]. Model names are the shared alias vocabulary (nvidia-a6000, nvidia-pro-6000, ...).",
 		method: "GET",
 		path:   "/api/v1/admin/service/{id}/gpu-info",
 		params: []param{{name: "id", typ: "string", desc: "Cloud provider id.", required: true, in: "path"}},

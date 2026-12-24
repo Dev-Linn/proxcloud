@@ -21,7 +21,9 @@ export type Project = {
 export type GpuCapacityUsage = {
   visible: boolean
   region?: string
-  capacity: Array<{ model: string; available: number; total: number }>
+  // maxPerServer: the most one new server can get, since free GPUs can be on several hosts. maxOnOneSocket: the same when
+  // they must share a CPU socket (gpuSameSocket).
+  capacity: Array<{ model: string; available: number; total: number; maxPerServer?: number; maxOnOneSocket?: number }>
   warnings: string[]
 }
 

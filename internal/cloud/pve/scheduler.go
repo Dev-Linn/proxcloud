@@ -2,8 +2,9 @@ package pve
 
 // scheduler.go — node placement, a pure function over one /cluster/resources +
 // /nodes snapshot (+ the storage-profile state per node). Filters: node online, allowed
-// (template/profile locality), free GPU slots, CPU capacity under the overcommit ceiling,
-// RAM for the flavor, free space on the profile's storage. Rank: most free RAM wins. One
+// (template/profile locality), a free set of GPUs, CPU capacity under the overcommit ceiling,
+// RAM for the flavor, free space on the profile's storage. Rank: fewest members of the spread
+// group, for a GPU request the cheapest set of cards (gputopology.go), then most free RAM. One
 // node = degenerate correct.
 //
 // Memory per node is CommittedMem: the larger of the configured memory of the running VMs the token sees and the
@@ -13,6 +14,7 @@ package pve
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -24,10 +26,9 @@ type SchedReq struct {
 	// AllowedNodes restricts placement (storage-profile locality / GPU hosts).
 	// nil = all nodes.
 	AllowedNodes map[string]bool
-	// GPUFree maps node → free passthrough slots for the requested GPU model.
-	// nil = no GPU demand.
-	GPUFree map[string]int
-	GPUs    int
+	// GPUSets maps node → the best set of cards for the request there (GPUCards.Sets). A node missing from it is
+	// skipped, and among the rest the cheapest set wins, after the spread count. nil = no GPU demand.
+	GPUSets map[string]GPUSet
 	// Storage maps node → live state of the storage the disk would land on there (the
 	// profile's storage). A node missing from it is skipped. nil = no free-space filter.
 	Storage map[string]StorageNodeState
@@ -115,7 +116,7 @@ func PickNode(nodes []Node, vms []ClusterResource, req SchedReq) (string, error)
 		if req.AllowedNodes != nil && !req.AllowedNodes[n.Node] {
 			continue
 		}
-		if req.GPUs > 0 && req.GPUFree[n.Node] < req.GPUs {
+		if _, ok := req.GPUSets[n.Node]; req.GPUSets != nil && !ok {
 			continue
 		}
 		if req.SpreadStrict && members[n.Node] > 0 {
@@ -139,6 +140,10 @@ func PickNode(nodes []Node, vms []ClusterResource, req SchedReq) (string, error)
 	sort.Slice(cands, func(i, j int) bool {
 		if mi, mj := members[cands[i].name], members[cands[j].name]; mi != mj {
 			return mi < mj
+		}
+		ci, cj := req.GPUSets[cands[i].name].Cost, req.GPUSets[cands[j].name].Cost
+		if c := slices.Compare(ci[:], cj[:]); c != 0 {
+			return c < 0
 		}
 		if cands[i].freeMem != cands[j].freeMem {
 			return cands[i].freeMem > cands[j].freeMem

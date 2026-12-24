@@ -54,6 +54,29 @@ export function serverFlavor(r: CloudResource): string {
   return spec ? `${name} · ${spec}` : name
 }
 
+// The GPUs of a server and which of them share a CPU socket (data.server.gpu). groups has one list per socket with the
+// numbers the GPUs have in the guest; null: the host does not say where they are.
+type ServerGpu = { model?: string; count?: number; groups?: number[][] | null }
+export function serverGpu(r: CloudResource): { label: string; place: string } | undefined {
+  const gpu = r.data?.server?.gpu as ServerGpu | undefined
+  if (!gpu?.count) return undefined
+  const label = `${gpu.count} × ${gpu.model}`
+  if (gpu.count < 2) return { label, place: "" }
+  if (!gpu.groups) return { label, place: "Which of them share a CPU socket is not known." }
+  if (gpu.groups.length === 1) return { label, place: "All share one CPU socket." }
+  const list = (g: number[]) => {
+    const parts: string[] = []
+    for (let i = 0; i < g.length; ) {
+      let end = i
+      while (g[end + 1] === g[end] + 1) end++
+      parts.push(end > i ? `${g[i]}-${g[end]}` : `${g[i]}`)
+      i = end + 1
+    }
+    return `${g.length > 1 ? "GPUs" : "GPU"} ${parts.join(", ")}`
+  }
+  return { label, place: `On ${gpu.groups.length} CPU sockets: ${gpu.groups.map(list).join(" | ")}.` }
+}
+
 // What the API says a resource costs a month at the project's price plans: `pricePlan` on a resource
 // read, and each entry of the price preview. Undefined when billing is off, no plan applies or nothing
 // rates it: the console then shows no price instead of a zero.

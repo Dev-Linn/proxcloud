@@ -37,6 +37,8 @@ const flavorGpu = {
   extra_specs: { "pci_passthrough:alias": "nvidia-a10:1" },
 }
 
+const flavorGpu4 = { ...flavorGpu, id: "flv-gpu-a100-4", name: "g4.a100", extra_specs: { "pci_passthrough:alias": "nvidia-a100-80gb:4" } }
+
 export const quotaUsage = {
   serviceId: "svc-proxmox-1",
   region: "RegionOne",
@@ -81,7 +83,7 @@ export const quotaUsage = {
   warnings: [],
 }
 
-export const flavors = [flavorSmall, flavorMedium, flavorLarge, flavorGpu].map((f) => ({
+export const flavors = [flavorSmall, flavorMedium, flavorLarge, flavorGpu, flavorGpu4].map((f) => ({
   externalId: f.id,
   data: f,
 }))
@@ -93,7 +95,7 @@ export const flavorCategories = [
     orderNumber: 1,
     flavors: [{ flavorName: "m1.small" }, { flavorName: "m1.medium" }, { flavorName: "m1.large" }],
   },
-  { id: "fc-gpu", name: "GPU accelerated", orderNumber: 2, flavors: [{ flavorName: "g1.a10" }] },
+  { id: "fc-gpu", name: "GPU accelerated", orderNumber: 2, flavors: [{ flavorName: "g1.a10" }, { flavorName: "g4.a100" }] },
 ]
 
 export const publicImages = [

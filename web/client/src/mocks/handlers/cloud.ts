@@ -42,7 +42,7 @@ on("GET /project/:pid/gpu-capacity", ({ opts }) => ({
     // have no limit (region availability tiles), incl. a sold-out model.
     capacity: [
       { model: "nvidia-a10", available: 3, total: 4 },
-      { model: "nvidia-a100-80gb", available: 7, total: 16 },
+      { model: "nvidia-a100-80gb", available: 7, total: 16, maxPerServer: 4, maxOnOneSocket: 3 },
       { model: "nvidia-l40s", available: 0, total: 24 },
     ],
     warnings: [],
@@ -84,6 +84,9 @@ on("POST /pricing/:pid/service/:serviceId/types", ({ opts }) => ({
 
 on("GET /project/:pid/cloud/:resourceId", ({ params }) => {
   const r = db.cloud.find((x) => x.id === params.resourceId)
+  // __mockServerGpu: a spec's stand-in for data.server.gpu.
+  const cards = (globalThis as { __mockServerGpu?: unknown }).__mockServerGpu
+  if (cards && r?.type === "SERVER") return { data: { ...r, data: { ...r.data, server: { ...r.data?.server, gpu: cards } } } }
   // A server read carries its monthly price, as the API attaches it.
   const flavor = r?.type === "SERVER" ? r.data?.server?.flavor : undefined
   if (!r || !flavor) return { data: r }

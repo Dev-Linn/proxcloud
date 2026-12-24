@@ -75,6 +75,15 @@ func TestRestoreGPUDemand(t *testing.T) {
 	if !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Fatalf("a card coming back must be checked: %v", err)
 	}
+	// One of its two cards came through a mapping that gpus no longer has.
+	twoGPUs := pve.VMConfig{"hostpci0": "mapping=map1,pcie=1", "hostpci1": "mapping=old,pcie=1", "tags": "g-nvidia-p40x2"}
+	he = nil
+	if err := h.enforcePVEGPURestore(context.Background(), proj, es, oneGPU, twoGPUs); !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
+		t.Fatalf("the second card coming back must be checked: %v", err)
+	}
+	if err := h.enforcePVEGPURestore(context.Background(), proj, es, twoGPUs, twoGPUs); err != nil {
+		t.Fatalf("the server's own two cards: %v", err)
+	}
 }
 
 func TestCheckPVEQuota(t *testing.T) {

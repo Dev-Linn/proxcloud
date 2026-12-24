@@ -207,7 +207,7 @@ func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.Exte
 			out = append(out, vm)
 		}
 		for _, r := range held {
-			if r.Node != "" && !queued[r.ID] {
+			if r.Node != "" && r.VMID == 0 && !queued[r.ID] {
 				out = append(out, pve.ClusterResource{Type: "qemu", Node: r.Node, Pool: es.PoolFor(r.ProjectID), MaxCPU: float64(r.VCPUs), MaxMem: int64(r.RAMMb) << 20})
 			}
 		}
@@ -216,7 +216,8 @@ func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.Exte
 }
 
 // pendingServerData is the row of a server that does not exist yet: what was asked for, in the server's shape. It
-// names no vCPUs, memory or GPUs: what it will take is held by its reservation, not by its row.
+// names no vCPUs, memory or GPUs in its flavor: what it will take is held by its reservation, not by its row. gpu says
+// which of the cards it was given share a socket.
 func pendingServerData(req pve.CreateServerReq, status, fault string) map[string]any {
 	srv := map[string]any{
 		"name": req.Name, "status": status, "addresses": map[string]any{},
@@ -224,6 +225,9 @@ func pendingServerData(req pve.CreateServerReq, status, fault string) map[string
 	}
 	if req.ImageSlug != "" {
 		srv["image"] = map[string]any{"id": req.ImageSlug}
+	}
+	if req.GPU != nil {
+		srv["gpu"] = req.GPU
 	}
 	if fault != "" {
 		srv["fault"] = map[string]any{"message": fault}

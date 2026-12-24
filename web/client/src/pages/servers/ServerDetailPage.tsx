@@ -42,13 +42,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
+import { sameGpus } from "@/lib/quota"
 import { useCloudFeatures, useCloudList, useCloudResource, useCloudScope, useFirewallNotEnforcing, useProjectId, usePublicNetworks } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
 import { ServerProtection } from "./ServerProtection"
 import { ServerDeleteVolumes } from "./ServersPage"
 import {
-  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverName,
-  serverStatus, type PricePreview, type ServerAddress,
+  HOURS_PER_MONTH, monthlyPrice, projectImages, serverAddresses, serverBuilding, serverFault, serverFlavorParts, serverGpu,
+  serverName, serverStatus, type PricePreview, type ServerAddress,
 } from "./serverFields"
 
 const ACTION_LABELS: Record<string, string> = {
@@ -61,7 +62,7 @@ type FormDialog = "rename" | "resize" | "rebuild" | "password" | "delete" | null
 
 type Flavor = {
   externalId?: string
-  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number }
+  data?: { id?: string; name?: string; vcpus?: number; ram?: number; disk?: number; extra_specs?: Record<string, unknown> }
 }
 type TemplateImage = Record<string, any>
 
@@ -196,6 +197,8 @@ export function ServerDetailPage() {
   const ext = server.externalId ?? ""
   const name = serverName(server)
   const flavor = serverFlavorParts(server)
+  const flavorSpecs = (s.flavor as { extra_specs?: Record<string, unknown> } | undefined)?.extra_specs
+  const gpu = serverGpu(server)
   const imageName = ((s.image as { name?: string; id?: string } | undefined)?.name ??
     (s.image as { id?: string } | undefined)?.id ??
     "") as string
@@ -412,6 +415,14 @@ export function ServerDetailPage() {
                   {flavor.name || "—"}
                   {flavor.spec ? <span className="text-muted-foreground"> · {flavor.spec}</span> : null}
                 </DetailItem>
+                {gpu ? (
+                  <DetailItem label="GPUs">
+                    {gpu.label}
+                    <span className="block text-xs text-muted-foreground">
+                      {gpu.place} A stopped server keeps its GPUs and is billed for them.
+                    </span>
+                  </DetailItem>
+                ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
                 <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
@@ -556,7 +567,8 @@ export function ServerDetailPage() {
           <DialogHeader>
             <DialogTitle>Resize server</DialogTitle>
             <DialogDescription>
-              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink.
+              Pick a new flavor. A running server restarts to apply it. A disk can grow but never shrink. A resize keeps the
+              server's GPUs, so only flavors with the same GPUs are listed.
             </DialogDescription>
           </DialogHeader>
           {flavors.isLoading ? (
@@ -568,7 +580,7 @@ export function ServerDetailPage() {
               </SelectTrigger>
               <SelectContent>
                 {(flavors.data ?? [])
-                  .filter((f) => !!f.externalId)
+                  .filter((f) => !!f.externalId && sameGpus(f.data?.extra_specs, flavorSpecs))
                   .map((f) => (
                     <SelectItem key={f.externalId} value={f.externalId!}>
                       {f.data?.name ?? f.externalId} · {f.data?.vcpus ?? "?"} vCPU ·{" "}

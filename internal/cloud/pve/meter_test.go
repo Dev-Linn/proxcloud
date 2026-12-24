@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -104,6 +105,43 @@ func TestGPUSpecsFromConfig(t *testing.T) {
 	}
 }
 
+// A mapping that gpus no longer has still gives its server a card: the tag says how many the server was made with.
+func TestGPUCountOfAMappingOutsideGPUs(t *testing.T) {
+	aliasOf := func(id string) string {
+		return map[string]string{"gpu1": "nvidia-p40", "gpu2": "nvidia-p40", "a60": "intel-a60", "a40": "nvidia-a40"}[id]
+	}
+	for name, tt := range map[string]struct {
+		tags string
+		devs []string
+		want string
+	}{
+		"one in gpus, one outside":     {"g-nvidia-p40x2", []string{"mapping=gpu1,pcie=1", "mapping=old,pcie=1"}, "nvidia-p40:2"},
+		"the tag spelled otherwise":    {"g-nvidia_p40x2", []string{"mapping=old", "mapping=gpu1"}, "nvidia-p40:2"},
+		"all outside":                  {"g-nvidia-p40x2", []string{"mapping=old", "mapping=old"}, "nvidia-p40:2"},
+		"a card taken out by hand":     {"g-nvidia-p40x4", []string{"mapping=gpu1", "mapping=old"}, "nvidia-p40:2"},
+		"a network card beside them":   {"g-nvidia-p40x2", []string{"mapping=gpu1", "mapping=nic", "mapping=gpu2"}, "nvidia-p40:2"},
+		"a card added by hand":         {"g-nvidia-p40x1", []string{"mapping=gpu1", "mapping=gpu2"}, "nvidia-p40:2"},
+		"the model renamed since":      {"g-p40x2", []string{"mapping=gpu1", "mapping=gpu2", "mapping=nic"}, "nvidia-p40:2"},
+		"renamed, one outside":         {"g-a40x2", []string{"mapping=a40", "mapping=old"}, "nvidia-a40:2"},
+		"renamed, the first outside":   {"g-a40x2", []string{"mapping=old", "mapping=a40"}, "nvidia-a40:2"},
+		"another model added by hand":  {"g-nvidia-p40x3", []string{"mapping=a60", "mapping=gpu1", "mapping=old"}, "intel-a60:1,nvidia-p40:2"},
+		"a network card, no GPU":       {"fl-small", []string{"mapping=nic"}, ""},
+		"a card that the config lacks": {"g-nvidia-p40x2", nil, ""}, // ServerData and ResizeServer go by the tag alone
+	} {
+		cfg := VMConfig{"tags": tt.tags}
+		for i, d := range tt.devs {
+			cfg[fmt.Sprintf("hostpci%d", i)] = d
+		}
+		specs := GPUSpecsFromConfig(cfg, aliasOf)
+		if got, _ := specs["pci_passthrough:alias"].(string); got != tt.want {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+		if _, count := cloud.GPUFromFlavor(specs); count != len(GPUCards(nil).OfVM("n1", cfg, aliasOf)) {
+			t.Errorf("%s: the row shows another count than the %d billed", name, count)
+		}
+	}
+}
+
 // The sampler pays for one /cluster/resources page: a stamped VM costs no call at all, and what only
 // a full pass knows (agent IPs, the hostpci GPU count) survives from the cached row.
 func TestSampledServerProvider(t *testing.T) {
@@ -119,7 +157,7 @@ func TestSampledServerProvider(t *testing.T) {
 	specs := map[string]any{"pci_passthrough:alias": "nvidia-p40:2"}
 	cached := map[string]*cloud.CloudResource{
 		"101": {Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101", "server": map[string]any{
-			"addresses": addrs, "flavor": map[string]any{"extra_specs": specs},
+			"addresses": addrs, "flavor": map[string]any{"extra_specs": specs}, "gpu": map[string]any{"count": float64(2)},
 		}}},
 		"105": {Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000105", "server": map[string]any{"status": "PAUSED"}}},
 	}
@@ -143,6 +181,9 @@ func TestSampledServerProvider(t *testing.T) {
 	}
 	if got := srv["flavor"].(map[string]any)["extra_specs"].(map[string]any); got["pci_passthrough:alias"] != "nvidia-p40:2" {
 		t.Fatalf("GPU specs lost: %+v", got)
+	}
+	if srv["gpu"] == nil {
+		t.Fatalf("the place of its GPUs lost: %+v", srv)
 	}
 	if b.Data[dataIdentity] != "m-55" {
 		t.Fatalf("unstamped row identity: %+v", b.Data)

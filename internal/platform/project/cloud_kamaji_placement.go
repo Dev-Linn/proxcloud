@@ -949,38 +949,50 @@ func (h *Handler) kamajiLiveClusters(ctx context.Context, es *externalservice.Ex
 // autoscaled groups (config.reservedPlatformMemory). Whoever holds it reads the provider again, for what a run holds.
 // acquired is false when another holder kept it busy. Without a lock store (tools, tests) nothing is locked.
 func (h *Handler) PlaceLock(ctx context.Context, computeID string) (release func(), acquired bool, err error) {
+	_, release, acquired, err = h.placeLockWork(ctx, computeID)
+	return release, acquired, err
+}
+
+// placeLockWork is PlaceLock with a context for the work, which ends when the lock is lost (lock.ShedLock.HoldWork).
+func (h *Handler) placeLockWork(ctx context.Context, computeID string) (work context.Context, release func(), acquired bool, err error) {
 	if h.sdnLock == nil {
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
-	return h.sdnLock.Hold(ctx, "k8s-place-"+computeID, placeLockLease, placeLockWait)
+	return h.sdnLock.HoldWork(ctx, "k8s-place-"+computeID, placeLockLease, placeLockWait)
 }
 
 // kamajiPlaceLock is PlaceLock for a request. For a cluster it also covers the quota: the sibling clusters' values are
 // read under it, so a check counts what the request before it asked for.
 func (h *Handler) kamajiPlaceLock(ctx context.Context, computeID string) (func(), error) {
-	release, ok, err := h.PlaceLock(ctx, computeID)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change is being placed on this provider. Try again in a moment.")
-	}
-	return release, nil
+	_, release, err := h.placeLockRequest(ctx, computeID)
+	return release, err
 }
 
-// placeLockFresh is kamajiPlaceLock with the memory a platform run holds on the provider read again into ps.
-func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (func(), error) {
-	release, err := h.kamajiPlaceLock(ctx, es.ID)
-	if err != nil || h.esSvc == nil {
-		return release, err
+func (h *Handler) placeLockRequest(ctx context.Context, computeID string) (context.Context, func(), error) {
+	work, release, ok, err := h.placeLockWork(ctx, computeID)
+	if err != nil {
+		return nil, nil, err
 	}
-	now, err := h.esSvc.Get(ctx, es.ID)
+	if !ok {
+		return nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Another change is being placed on this provider. Try again in a moment.")
+	}
+	return work, release, nil
+}
+
+// placeLockFresh is kamajiPlaceLock with the memory a platform run holds on the provider read again into ps. What is done
+// under the lock goes by work, which ends when the lock is lost.
+func (h *Handler) placeLockFresh(ctx context.Context, es *externalservice.ExternalService, ps *pve.Service) (work context.Context, release func(), err error) {
+	work, release, err = h.placeLockRequest(ctx, es.ID)
+	if err != nil || h.esSvc == nil {
+		return work, release, err
+	}
+	now, err := h.esSvc.Get(work, es.ID)
 	if err != nil {
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	ps.ReservedPlatformMemory = now.PVEConfig().ReservedPlatformMemory
-	return release, nil
+	return work, release, nil
 }
 
 // kamajiLive answers how many machines each node group runs per node, may be scaled to and has not Ready, from one list of

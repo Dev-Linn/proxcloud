@@ -863,6 +863,42 @@ func (h *Handler) proxmoxMigrateServer(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{"target": req.Target})
 }
 
+// proxmoxSortGPUs gives a stopped server its GPUs in the order of their places (pve.Service.SortGPUs):
+// POST /service/{id}/server/{vmid}/sort-gpus. sorted is false when they were in order already. Operator only: a tenant may
+// have chosen devices by number in the guest.
+func (h *Handler) proxmoxSortGPUs(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	es, ok := h.loadServiceOr(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	vmid, err := strconv.Atoi(chi.URLParam(r, "vmid"))
+	if err != nil || !es.IsProxmox() || h.pveFor == nil {
+		httpx.WriteError(w, httpx.BadRequest("Sorting GPUs needs a Proxmox VE provider and a numeric vmid"))
+		return
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
+		return
+	}
+	sorted, err := ps.SortGPUs(r.Context(), vmid, es.PVEGPUAliasOf)
+	var refused *pve.ConflictError
+	var missing *pve.NotFoundError
+	switch {
+	case errors.As(err, &refused):
+		httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict, refused.Msg))
+	case errors.As(err, &missing):
+		httpx.WriteError(w, httpx.NotFound(missing.Msg))
+	case err != nil:
+		httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
+	default:
+		httpx.OK(w, map[string]any{"sorted": sorted})
+	}
+}
+
 // proxmoxDetectStorage is the admin "Re-detect capabilities" action: detect every cluster
 // storage now and persist config.capabilities. The answer is what was stored plus proposedProfiles,
 // the storage profiles pve.ProposeProfiles suggests for those storages under the provider's class overrides; nothing of the proposal is

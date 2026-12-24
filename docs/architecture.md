@@ -471,7 +471,7 @@ flowchart LR
   templates, volumes, GPU slots, console). Networks (`network.go`) are SDN vnets
   with cluster firewall isolation; security groups are cluster firewall groups
   (`firewallsvc.go`); `PickNode` places VMs by capacity, the nodes where the
-  storage profile is active, free space on that storage and free GPU slots;
+  storage profile is active, free space on that storage and a free set of GPUs;
   `capability.go` detects what each storage supports.
 - **Sync providers + `providers.Reconcile`** — the PVE sync providers
   (`pve/syncprovider.go`, `NetworkSyncProvider`, `SecurityGroupSyncProvider`) map

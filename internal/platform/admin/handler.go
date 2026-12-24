@@ -75,6 +75,8 @@ type Handler struct {
 	esSvc         *externalservice.Service                                        // cloud-admin: load+decrypt externalService for live cloud reads
 	defaultRegion string                                                          // fallback region (cfg.DefaultRegion)
 	pveFor        func(es *externalservice.ExternalService) (*pve.Service, error) // SetProxmox; nil in tests → pve reads degrade to empty
+	// gpuHolds answers the GPUs of the servers being built (SetGPUHolds; nil: only those of finished servers show).
+	gpuHolds      func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)
 	adminIssuer   string
 	adminClientID string
 	activation    *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
@@ -181,6 +183,11 @@ func (h *Handler) SetForecaster(f billing.Forecaster) { h.forecaster = f }
 // SetProxmox wires the pve service factory for the cloud-admin live reads.
 func (h *Handler) SetProxmox(f func(es *externalservice.ExternalService) (*pve.Service, error)) {
 	h.pveFor = f
+}
+
+// SetGPUHolds wires the GPUs of the servers being built into gpu-info.
+func (h *Handler) SetGPUHolds(f func(ctx context.Context, es *externalservice.ExternalService) ([]pve.GPUHold, error)) {
+	h.gpuHolds = f
 }
 
 func (h *Handler) SetKamaji(f func(es *externalservice.ExternalService) (*kamaji.Service, error)) {

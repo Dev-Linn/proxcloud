@@ -9,6 +9,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -66,11 +67,16 @@ func (h *Handler) pveSnapshotAction(w http.ResponseWriter, r *http.Request, u *u
 			h.fail(w, upstreamErr(computeBackend, cerr))
 			return true
 		}
+		request := pgdoc.NewID()
 		err = ps.RollbackServerSnapshot(ctx, proj.ID, cr.ExternalID, name, func(storage string) bool {
 			return caps[storage].Type == "zfspool" || caps[storage].Type == "zfs"
 		}, func(ctx context.Context, cur, target pve.VMConfig) error {
-			return h.pveRollbackQuota(ctx, proj, es, cur, target)
+			if err := h.pveRollbackQuota(ctx, proj, es, cur, target); err != nil {
+				return err
+			}
+			return h.holdGPUsBack(ctx, ps, proj, es, cr, target, request)
 		})
+		h.settleGPUHold(ctx, ps, proj, es, cr, request)
 	case "DELETE_SNAPSHOT":
 		err = ps.DeleteServerSnapshot(ctx, proj.ID, cr.ExternalID, name)
 	}
