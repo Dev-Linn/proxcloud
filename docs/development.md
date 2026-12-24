@@ -6,9 +6,9 @@ Getting a ProxCloud backend and its SPAs running on your machine.
 
 - **Docker** (with Compose) — the easiest way to run the whole stack, and
   required for the integration suite (testcontainers).
-- **Go 1.26.0 minimum; Go 1.27.5 build/test target** — the backend's
-  [root module](../go.mod) intentionally declares `go 1.26.0` for the updated
-  dependency graph (`golang.org/x/crypto v0.58.0` requires Go 1.26.0). CI and
+- **Go 1.27.3 minimum; Go 1.27.5 build/test target** — the backend's
+  [root module](../go.mod) intentionally declares `go 1.27.3` for its
+  dependency graph (`github.com/sigstore/sigstore-go v1.4.2` requires Go 1.27.3). CI and
   release builders select exact **Go 1.27.5**, the latest supported stable release
   at selection time. This is a source policy, not a claim of executed tests:
   fresh compiler, unit/integration, six-root-binary and separate external envd

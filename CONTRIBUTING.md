@@ -8,7 +8,7 @@ By participating you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## Prerequisites
 
-- **Go 1.26.0 or newer** for the backend (the `go.mod` minimum). CI and the image
+- **Go 1.27.3 or newer** for the backend (the `go.mod` minimum). CI and the image
   builders use exactly Go 1.27.5; see the
   [supported Go build baseline](docs/supported-go-build-baseline.md).
 - **Node.js 24** and npm — matches hosted frontend CI for both React consoles.

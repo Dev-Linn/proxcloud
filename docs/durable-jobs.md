@@ -233,7 +233,7 @@ acceptance is not an off-site backup or synchronous-replication durability promi
 
 ## Reproducible tests (only disposable local PostgreSQL)
 
-Use a local Go toolchain that satisfies the `go.mod` minimum (1.26.0 or newer;
+Use a local Go toolchain that satisfies the `go.mod` minimum (1.27.3 or newer;
 CI uses exactly 1.27.5). `GOTOOLCHAIN=local` makes an older toolchain fail
 instead of silently downloading another one.
 

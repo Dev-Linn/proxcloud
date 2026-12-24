@@ -25,17 +25,18 @@ installs Git and CA certificates explicitly for its pinned clone. All six stage
 assertions stay enabled. Actual Alpine builds, static payloads and fresh base/final
 image scans must pass; this is not a waiver for builder vulnerabilities.
 
-The [root module](../go.mod) intentionally raises its minimum to **`go 1.26.0`**.
-The updated dependency graph selects **`golang.org/x/crypto v0.58.0`**, which
-requires Go 1.26.0. The minimum is dependency-driven, not copied from the compiler
-patch. That directive sets the module language/minimum Go version; it does not
-identify the compiler used to produce a binary or the version of the linked
-standard library/runtime. No `toolchain` directive is added. Dependency versions
-and checksums are a separate part of the upgrade and need their own complete
-module-graph and checksum validation.
+The [root module](../go.mod) intentionally raises its minimum to **`go 1.27.3`**.
+The dependency graph selects **`github.com/sigstore/sigstore-go v1.4.2`** and
+**`github.com/sigstore/rekor-tiles/v2 v2.4.11`**, which require Go 1.27.3. The
+minimum is dependency-driven, not copied from the compiler patch. That directive
+sets the module language/minimum Go version; it does not identify the compiler used
+to produce a binary or the version of the linked standard library/runtime. The
+`toolchain go1.27.5` directive names the compiler that an older Go command downloads
+when its settings allow it. Dependency versions and checksums are a separate part of
+the upgrade and need their own complete module-graph and checksum validation.
 
 Source builders and consumers of the Go module must account for the raised
-minimum; Go 1.25 is no longer an eligible source-build toolchain. The selected
+minimum; Go 1.26 is no longer an eligible source-build toolchain. The selected
 release/CI target is exact Go 1.27.5, not every compiler above the minimum. API and
 SPA clients do not acquire a Go toolchain requirement from this source change.
 Runtime behavior, published artifacts and deployed standard libraries change only
@@ -79,7 +80,7 @@ policy change.
 ## What the static tests prove
 
 [The baseline unit tests](../internal/config/go_build_baseline_test.go) keep the
-exact compiler **1.27.5** and separate module minimum **1.26.0** explicit. The
+exact compiler **1.27.5** and separate module minimum **1.27.3** explicit. The
 version-policy test validates both with standard-library `go/version`, checks
 that the minimum does not exceed the compiler and rejects conflating the minimum
 with the exact compiler patch.
@@ -117,7 +118,7 @@ Before reporting compiler validation complete:
    host Docker socket. Use `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOSUMDB=off`,
    read-only module mode and isolated writable scratch/caches to prevent implicit
    substitutions or downloads. Confirm the complete dependency graph and
-   checksums without rewriting the intentional `go 1.26.0` directive.
+   checksums without rewriting the intentional `go 1.27.3` directive.
 2. Compile all six root outputs with the selected Go 1.27.5 compiler, preserving
    each existing Linux/CGO/architecture choice. Record source identity, output
    hash, size, target platform and `go version -m` compiler stamp for each file.
