@@ -441,6 +441,9 @@ jobs:
       # No network, key or e2b package: the checks of compat.py against a model, and the cleanup of import_digest.py.
       - name: Self-test the E2B compatibility scripts
         run: python3 -m unittest discover -s test/e2b-compat -p 'test_*.py' -v
+      # The model that test/agents plays to real coding agents. The agents themselves need gVisor and run by hand.
+      - name: Self-test the scripted model
+        run: python3 -m unittest discover -s test/agents -p 'test_*.py' -v
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.

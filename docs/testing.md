@@ -121,6 +121,49 @@ cleanup refusal; they do not prove Ubuntu installer boot, reboot, Goss checks or
 private ISO cleanup on a live Kubernetes-template build. Keep real PVE builds on
 trusted self-hosted workflows, never public-PR runners with infrastructure secrets.
 
+## Coding agents in gVisor
+
+`test/agents` answers one question: does a real session of Claude Code, Codex, opencode, the DeepSeek harness (dsh) and
+its terminal interface (dsh-tui) work in gVisor as our sandboxes run it? It runs each agent in runc and in runsc side by
+side and prints a table. It is run by hand, in no CI job: it needs root and gVisor. CI only tests the scripted model
+(`python3 -m unittest discover -s test/agents`).
+
+```sh
+sudo bash test/agents/run.sh --out /tmp/agents              # about 10 minutes, on a machine for tests
+sudo bash test/agents/run.sh --out /tmp/agents --rounds 20  # each repair 20 times
+bash test/agents/run.sh --out /tmp/agents --runc-only       # no root and no gVisor: checks the test itself
+```
+
+It wants an x86_64 Linux machine with systemd, Docker, python3 and Internet, and a checkout of this repository. No model
+and no key are involved: `fakemodel.py` answers the Anthropic Messages, OpenAI Responses and OpenAI Chat Completions APIs
+and plays fixed stories (repair a failing test in a small Node, Python or Go project, ask the human, install packages, run
+a long command). An answer starts with `STORY-OK` only if the agent sent back what its tools really gave.
+
+**What it changes on the machine**, and takes back at the end: the runsc package that the product pins, unpacked in
+`/opt/proxcloud-test-agents`; one more entry under `runtimes` in `/etc/docker/daemon.json`, with a reload of Docker and no
+restart; `vm.max_map_count` as on a sandbox machine; one image and its containers. Docker's build cache stays.
+`--keep` leaves everything for a look inside, and `run.sh --undo` removes it later.
+
+**The same as a sandbox:** the version and checksum of runsc are read from the sandbox chart, `platform=systrap` and
+`allow-suid=true` as `node-setup` writes them, everything else runsc's default; the `base` template image by its digest; no
+seccomp profile, the default capabilities, CPU and memory requests equal to limits (2 CPUs, 4 GiB), user `user` with sudo,
+no mount, no disk limit.
+**Not the same:** Docker instead of Kubernetes with containerd's own runsc shim, `tini` as the first process instead of
+`sandbox-init`, Docker's bridge without the Cilium rules, and the newest Node 24 beside the base's Node 22.
+
+**The agents** are the newest releases of their publishers from npm, unmodified. dsh-tui names the harness versions that
+it accepts, so it gets the newest of those. `CLAUDE_VERSION=2.1.358` and the like (`CODEX_`, `OPENCODE_`, `DSH_`, `DSH_TUI_`)
+pin one. Codex, dsh, opencode and dsh-tui are open source (Apache-2.0 and MIT). Claude Code is not: whoever runs the test
+installs it from Anthropic under
+[Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance), so the image is built where the test runs and
+must not be pushed to a registry.
+
+**Reading the result.** `table.txt` has the table, `results.json` the same for a program, `requests.jsonl` what the model
+was asked, and `runc/` and `runsc/` the raw output of every turn, the screens of the terminal interfaces and the checks.
+A cell that fails in both columns is a fault of the agent or of the test, one that fails under runsc alone is gVisor.
+`no (*)` is a limit that the publisher documents. The memory is what is in use without the page cache; under runsc it
+includes gVisor itself. The script ends with exit code 1 when a cell says `FAIL`.
+
 ## Adding a test
 
 - **Unit test:** add `X_test.go` next to the code, no build tag, package `X`.
