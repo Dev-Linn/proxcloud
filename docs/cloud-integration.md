@@ -500,10 +500,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 
 ### Server seeds
 
-A server with user-data, instance metadata or a provider `vendorData` gets a NoCloud seed from the
-platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
-drive. PVE's drive cannot carry them: its only input is cicustom snippets, and the API cannot upload a
-snippet.
+A server with a create password, user-data, instance metadata or a provider `vendorData` gets a NoCloud seed
+from the platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
+drive. PVE's drive sets a password but does not allow it over SSH, and it cannot carry the other three: its only
+input for them is cicustom snippets, and the API cannot upload a snippet.
 
 | Vnet | Seed | Why |
 |---|---|---|
@@ -529,7 +529,9 @@ Both carry the same files. `meta-data` holds the instance id, hostname and tenan
 (`cloud-init query ds.meta_data.meta`), so a tenant key can never set `instance-id`, `dsmode` or
 `seedfrom`. `user-data` is the tenant's, passed through. `vendor-data` is the platform's cloud-config
 (a bcrypt hash of the create password, SSH keys) joined with the operator's: a tenant's user-data wins on
-the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP.
+the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP. Its DNS servers are the
+VM's cloud-init `nameserver`, which a clone takes over from its template, in the order set there, else the node's; with
+DHCP on the first NIC always the node's.
 
 - **Token.** Per VM, 256 bits, only its hash is stored (`pveServerSeed`). It is the only credential of
   `GET /api/v1/nocloud/{token}/{meta-data,user-data,vendor-data,network-config}`. Deleting the server or

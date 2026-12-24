@@ -287,9 +287,9 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 			return fmt.Errorf("server seed attachment identity changed; operator reconciliation required")
 		}
 	}
-	dns, err := ps.C.NodeDNS(ctx, s.Node)
+	dns, err := ps.C.SeedDNS(ctx, s.Node, cfg)
 	if err != nil {
-		slog.Warn("seed: node DNS", "node", s.Node, "err", err) // the guest can still reach things by IP
+		slog.Warn("seed: DNS servers", "node", s.Node, "err", err) // the guest can still reach things by IP
 	}
 	if s.NetworkConfig, err = pve.RenderNetworkConfig(cfg, dns); err != nil {
 		return err
