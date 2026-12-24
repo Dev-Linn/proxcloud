@@ -134,7 +134,7 @@ ACLs:
 | Path | Role | Propagate | Note |
 |---|---|---|---|
 | `/` | `ProxCloudPlatform` | **0** | only `Sys.*` matter here. Without propagation they do not reach `/nodes` (no node network or power rights; `/nodes` gets read-only `PVEAuditor` below). |
-| `/nodes` | `PVEAuditor` | 1 | read-only `Sys.Audit` per node: node firewall options (the nftables preflight), node networks (the management-bridge guard), the task logs of all users (the metering task poller; without it only the token's own tasks are visible), the incident observer's proof that it sees every node (with `Sys.Audit` on `/` for `/cluster/status`; it needs nothing on `/access`) |
+| `/nodes` | `PVEAuditor` | 1 | read-only `Sys.Audit` per node: node firewall options (the nftables preflight), node networks (the management-bridge guard), node DNS servers (what servers on a network without DHCP are given; the row `tenant-dns` of Test connection), the task logs of all users (the metering task poller; without it only the token's own tasks are visible), the incident observer's proof that it sees every node (with `Sys.Audit` on `/` for `/cluster/status`; it needs nothing on `/access`) |
 | `/pool` | `ProxCloudPlatform` | 1 | covers every `pc-*` pool created later, and `pc-templates` |
 | `/pool/proxcloud-system` | `NoAccess` | 1 | the more specific path wins, and `NoAccess` cancels all other roles |
 | `/sdn` | `ProxCloudPlatform` | 1 | zones, vnets, controllers, apply |

@@ -819,6 +819,7 @@ several findings puts one on each line of `message`. Rows after `connect` or
 | `cidr-pool` | Stored provider: `cidrPool` is an IPv4 range of /24 or larger; `warn` when it overlaps a management network of the nodes, or when a node's networks could not be read (that node was not compared) | `fail` |
 | `storage-profile` | Stored provider: a default storage profile is configured and exists | `fail` |
 | `frr` | Stored provider with an EVPN zone: `frr-pythontools` is installed on every online node | `warn` |
+| `tenant-dns` | Stored provider whose tenant networks have no DHCP (absent otherwise): no DNS server of an online node, which servers and load balancers there are given, is in a management network of the nodes, `blockedCidrs`, `sandboxCidrs` or `cidrPool`. The message names the DNS server, the node and the network. `warn` too when a node has no IPv4 DNS server, or when its DNS servers or a node's networks could not be read. `ok` does not mean that the DNS servers answer: nothing is asked. A `nameserver` set on an OS template is not read ([DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)) | `warn` |
 
 The rows from `version` down exist only in `checks`: they never turn the default
 call into a `400` and never add to `warnings`.
@@ -1538,7 +1539,7 @@ does not block go-live.
   a read-only caller, every row as an item with the row's id (`ok` is `done`,
   `warn` is `attention`, `fail` is `todo`); the nodes with an active `import`
   store; the published OS images; and the imported templates by lifecycle
-  state. `zone`, `cidr-pool`, `frr`, `public-networks` and `store-reach` go to
+  state. `zone`, `cidr-pool`, `frr`, `public-networks`, `store-reach` and `tenant-dns` go to
   `network`, `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`,
   every other row to `connect`. A row that asks what a database item asks
   takes that item's place and id: `zone` the item `zone`, `cidr-pool` the item `cidrPool`,

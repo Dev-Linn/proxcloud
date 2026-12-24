@@ -113,6 +113,7 @@ var checkSteps = map[string]struct{ step, replaces string }{
 	"frr":             {stepNetwork, ""},
 	"public-networks": {stepNetwork, ""},
 	"store-reach":     {stepNetwork, ""},
+	"tenant-dns":      {stepNetwork, ""},
 	"storage-profile": {stepStorage, "defaultProfile"},
 	"import-store":    {stepStorage, ""},
 	"boot-iso":        {stepStorage, ""},
