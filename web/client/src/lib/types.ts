@@ -459,6 +459,8 @@ export type CloudFunction = {
   secretsSetAt?: Record<string, string>
   /** Credentials of the private registry the image is pulled from. The password is write-only: never returned. */
   registryAuth?: { server: string; username: string; setAt?: string }
+  /** The tag the function follows: it is deployed again when the tag names another image. A rollback pauses it. */
+  imageFollow?: { tag: string; paused: boolean }
   minInstances: number
   idleSeconds: number
   /** The most instances the function is scaled to on load. */

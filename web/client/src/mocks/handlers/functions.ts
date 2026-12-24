@@ -5,6 +5,7 @@
 // Scale: a function with "busy" in its name has load for every instance it may run, so it runs
 // maxInstances of them; any other runs one.
 // prj-aurora previews a location that runs functions; every other project one that does not.
+// Following a tag (imageFollow) is kept and paused by a rollback; no tag ever moves here.
 // The mock keeps no secret value and no registry password: only names and when each was set.
 import { ApiError } from "@/lib/api"
 import { registryHost, serverHost } from "@/lib/format"
@@ -25,7 +26,7 @@ type Fn = Omit<CloudFunction, "registryAuth" | "status"> & Pick<FunctionDeployme
 type Snapshot = Pick<FunctionDeployment, "image" | "port" | "cpuMillis" | "memoryMi" | "env" | "secretNames" | "registryAuth">
 type SecretChanges = Record<string, string | null> | null
 type RegistryAuthReq = { server?: string; username?: string; password?: string } | null
-type Body = Partial<CloudFunction> & { secrets?: SecretChanges; registryAuth?: RegistryAuthReq } & Record<string, unknown>
+type Body = Omit<Partial<CloudFunction>, "imageFollow" | "registryAuth"> & { secrets?: SecretChanges; registryAuth?: RegistryAuthReq; imageFollow?: { tag?: string; paused?: boolean } | null } & Record<string, unknown>
 
 const snapshotKeys = ["image", "port", "cpuMillis", "memoryMi", "env"] as const
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("")
@@ -112,6 +113,21 @@ function checkSecrets(s: Snapshot) {
     if (name in (s.env ?? {})) throw new ApiError(400, 400, `${name} is both an environment variable and a secret`)
   }
 }
+// The choice a PATCH leaves: while a tag is followed it decides the image, and it is read without
+// credentials. Only the image that serves can be followed.
+function follow(f: Fn, b: Body, deploys: boolean) {
+  const next = b.imageFollow === undefined ? f.imageFollow : b.imageFollow === null ? undefined : { tag: b.imageFollow.tag ?? "", paused: !!b.imageFollow.paused }
+  if (next && !/^\w[\w.-]{0,127}$/.test(next.tag)) throw new ApiError(400, 400, "imageFollow.tag must be a tag of the image's repository: letters, digits, '_', '.' and '-', at most 128")
+  if (!next || next.paused) return next
+  if (b.image !== undefined && b.image !== f.image) throw new ApiError(400, 400, "image: this is not the image the function has now, and a followed tag decides the image. To deploy it, leave out the tag to follow, or send imageFollow null or paused with it, and follow a tag once it serves")
+  if (f.registryAuth || b.registryAuth) throw new ApiError(400, 400, "imageFollow: tags are read without credentials, so a function with registry credentials cannot follow one. Deploy it without them first, or stop following")
+  if (b.imageFollow === undefined) return next
+  if (f.deploying) throw new ApiError(409, 409, "a deployment of this function is already in progress")
+  if (!f.currentDeployment) throw new ApiError(409, 409, "imageFollow: the function has no working deployment yet. A tag can be followed once one serves")
+  if (!/^(docker\.io|ghcr\.io|quay\.io)\//.test(f.image)) throw new ApiError(400, 400, "imageFollow: a tag can be followed for an image that names docker.io, ghcr.io, quay.io as its registry (docker.io/library/nginx, not nginx)")
+  if (deploys && (f.imageFollow?.paused !== false || f.imageFollow.tag !== next.tag)) throw new ApiError(400, 400, "imageFollow: following a tag starts in a request of its own, without a change that deploys")
+  return next
+}
 const nextSeq = (f: Fn) => Math.max(0, ...deployments.filter((d) => d.functionId === f.id).map((d) => d.seq)) + 1
 function deploy(f: Fn, s: Snapshot, rollbackOf?: number, setAt?: Record<string, string>) {
   if (f.deploying) throw new ApiError(409, 409, "a deployment of this function is already in progress")
@@ -151,6 +167,7 @@ function settle(f: Fn) {
   d.imageDigest = d.image.split("@")[1] ?? `sha256:${hex(64)}`
   Object.assign(f, snapshot(d), { currentDeployment: { id: d.id, seq: d.seq, image: d.image, deployedAt: d.finishedAt }, instances: f.suspended ? 0 : running(f), updatedAt: d.finishedAt })
   if (setAt) f.secretsSetAt = d.secretNames ? setAt : undefined
+  if (d.rollbackOf && f.imageFollow) f.imageFollow.paused = true
 }
 
 on("GET /project/:pid/functions", ({ params }) => {
@@ -193,12 +210,14 @@ on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
   checkOffered(b)
   if (b.name !== undefined && b.name !== f.name) throw new ApiError(400, 400, "a function cannot be renamed")
   if (b.image !== undefined) checkImage(b.image)
-  const given = snapshotKeys.filter((k) => b[k] !== undefined)
+  // A value the function has already is no change, and deploys nothing.
+  const given = snapshotKeys.filter((k) => b[k] !== undefined && JSON.stringify(b[k]) !== JSON.stringify(f[k]))
   const scale = { maxInstances: b.maxInstances ?? f.maxInstances, concurrency: b.concurrency ?? f.concurrency }
   checkScale(scale)
   const sec = mergeSecrets(f, b.secrets)
   // registryAuth: an object sets or replaces (always a rollout), null removes, absent keeps.
   const reg = b.registryAuth !== undefined && !!(b.registryAuth || f.registryAuth)
+  const followed = follow(f, b, given.length > 0 || !!sec || reg)
   if (given.length || sec || reg) {
     const s = { ...snapshot(f), ...Object.fromEntries(given.map((k) => [k, b[k]])), ...sec?.snap } as Snapshot
     checkSecrets(s)
@@ -208,6 +227,7 @@ on("PATCH /project/:pid/functions/:fn", ({ params, opts }) => {
     f.wrongPassword = !!b.registryAuth?.password?.includes("wrong")
     deploy(f, s, undefined, sec?.setAt)
   }
+  f.imageFollow = followed
   f.minInstances = b.minInstances ?? f.minInstances
   f.idleSeconds = b.idleSeconds ?? f.idleSeconds
   f.maxInstances = scale.maxInstances

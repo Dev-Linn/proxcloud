@@ -44,6 +44,21 @@ A tag can move: `hello:1` today is not always `hello:1` tomorrow.
 - A function deployed **by digest** always runs exactly that image.
 - A **rollback** always deploys the image that the earlier deployment actually ran, by its digest, also where that deployment named a tag. The **Deployments** list shows that digest.
 
+## Following a tag
+
+A function can deploy new images by itself: push to the tag, and the function runs the new image. Open **Details and deployments** → **Deployments**, enter the tag and switch on **Deploy new images of a tag**.
+
+- **When.** The platform looks at the tag every 30 seconds. When the function does not run the image it names, the function is deployed with that image as a normal deployment, by its digest. A function is not deployed this way within 5 minutes of its last deployment, so a tag that moves often does not deploy every push.
+- **If the new image does not start**, the function stays on its current one and shows **last deploy failed**. The same image is tried three more times, after about 10, 20 and 40 minutes. After that the platform waits until the tag names another image.
+- **Which images.** Public ones on Docker Hub, GitHub's and Quay's registries, and the image must name the registry: `docker.io/library/nginx`, not `nginx`; `ghcr.io/…`; `quay.io/…`. A function with **Private registry** credentials cannot follow a tag, because tags are read without a login.
+- **The tag must exist.** The platform does not check it when you switch this on. If nothing happens after a push, check the spelling, and that the image can be pulled without a login.
+- **Who decides what runs.** Whoever can push to the image's repository decides what your function runs, with its secrets. Switch this on only for a repository you control.
+- **The tag decides the image.** While it is followed, **Deploy new version** changes everything but the image and its credentials. Switch it off to deploy an image of your choice. A script that updates the function through the API leaves `image` out: the function's image is now a digest, and the tag you created it with counts as another image.
+- **A rollback switches it off**, so that the tag does not undo it. Switch it on again when the tag names an image that works: the function is then deployed with it.
+- **It is billed like any deployment.** Each one starts an instance, also of a function that was idle, and that instance stops after the idle wait.
+
+A function that was deployed by tag is deployed once more after you switch this on, even when the image is the same. Before, each start pulled the tag it was deployed by; from then on only the tag you follow decides what runs.
+
 ## Statuses
 
 | Status | Meaning |

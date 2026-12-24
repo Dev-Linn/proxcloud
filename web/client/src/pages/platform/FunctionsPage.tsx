@@ -225,6 +225,52 @@ function RegistryEditor({
   )
 }
 
+// The registries whose tags can be followed, as an image has to name them. The API holds the same list.
+const FOLLOW_RE = /^(docker\.io|ghcr\.io|quay\.io)\//
+const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
+const imageTag = (image: string) => /:([^:/]+)$/.exec(image.split("@")[0])?.[1] ?? ""
+const followedTag = (f?: CloudFunction) => (f?.imageFollow && !f.imageFollow.paused ? f.imageFollow.tag : undefined)
+
+// The switch that lets a tag deploy the function by itself. Off keeps the tag (paused), so that it
+// is one click to go back to it. Keyed by the image: a tag typed for one image is not offered for another.
+function FollowTag({ pid, f, onChanged }: { pid: string; f: CloudFunction; onChanged: () => void }) {
+  const [typed, setTyped] = useState<string>()
+  const followed = followedTag(f)
+  const on = followed !== undefined
+  const tag = followed ?? typed ?? f.imageFollow?.tag ?? imageTag(f.image)
+  const save = useMutation({
+    // On sends the image shown here too: the API refuses it when another one serves by now.
+    mutationFn: (next: boolean) =>
+      apiFetch(`/project/${pid}/functions/${f.id}`, { method: "PATCH", body: { ...(next ? { image: f.image } : {}), imageFollow: { tag, paused: !next } } }),
+    onSuccess: (_r, next) => {
+      toast.success(next ? `Following the tag ${tag}` : "No longer following the tag")
+      onChanged()
+    },
+    onError: (e: Error) => {
+      toast.error(e.message)
+      onChanged()
+    },
+  })
+  // Why it cannot be switched on. Switching off always works.
+  const why = on ? "" : f.registryAuth ? "Not for an image with registry credentials: tags are read without them."
+    : !FOLLOW_RE.test(f.image) ? "Only for a public image that names docker.io, ghcr.io or quay.io as its registry, for example docker.io/library/nginx."
+    : f.status === "DEPLOYING" ? "Wait for the deployment in progress."
+    : !f.currentDeployment ? "The function needs a working deployment first." : ""
+  const noTag = !on && !TAG_RE.test(tag) ? "Enter the tag to follow, for example main: letters, digits, '_', '.' and '-'." : ""
+  return (
+    <div className="grid gap-2 border p-3">
+      <div className="flex items-center justify-between gap-3">
+        <Label htmlFor="fn-follow">Deploy new images of a tag</Label>
+        <Switch id="fn-follow" checked={on} disabled={save.isPending || !!why || !!noTag} onCheckedChange={(next) => save.mutate(next)} aria-describedby="fn-follow-hint" />
+      </div>
+      <Input className="font-mono text-sm" value={tag} onChange={(e) => setTyped(e.target.value.trim())} readOnly={on} disabled={!!why} placeholder="main" aria-label="Tag to follow" autoComplete="off" />
+      <p id="fn-follow-hint" className="text-xs text-muted-foreground">
+        {why || noTag || "The function is deployed with the image the tag names, by digest: within about a minute, again whenever the tag moves, and at most every 5 minutes. Whoever can push to the image's repository then decides what runs here, with this function's secrets. Each of these deployments starts an instance, which is billed. A rollback switches this off, so that the tag does not undo it."}
+      </p>
+    </div>
+  )
+}
+
 // What a customer should know before relying on a function: who reaches it, who pays, what a
 // tag, the certificate, a cookie and a secret mean here.
 function Notes({ limits }: { limits: FunctionLimits }) {
@@ -237,7 +283,7 @@ function Notes({ limits }: { limits: FunctionLimits }) {
           ["Who can call it", "The URL is internal: it answers on the platform's network, not on the public internet. There is no login in front of it. Whoever can reach that address and knows the URL can call the function, and the six characters after the name are not a secret. If callers must prove who they are, check a header or a token in the function itself. On most installations a sandbox or another function cannot call it."],
           ["Callers cost you", "Every request keeps the function awake, and under load it runs up to its maximum instances. Whoever sends the requests, this project pays for the instances that run. A new function runs one instance at most: raise the maximum only when you need it."],
           ["What is billed", "Each instance, per minute, while it runs: every running period is rounded up to whole minutes. That includes the idle wait before the function stops, the start of an instance that went on to serve, and the larger of the two sizes while a deployment replaces one with the other. Nothing is billed while the function is idle or suspended. A start that never becomes ready (the image cannot be pulled, there is no room, the program crashes at start) is stopped within about two minutes and bills nothing."],
-          ["Image tags", "A tag can move. A function deployed by tag pulls the tag again whenever an instance starts, so a later instance can run another image than the first one. Deploy by digest (repository@sha256:…) to run exactly one image. A rollback always deploys the image that deployment ran, by its digest."],
+          ["Image tags", "A tag can move. A function deployed by tag pulls the tag again whenever an instance starts, so a later instance can run another image than the first one. Deploy by digest (repository@sha256:…) to run exactly one image. A function can also follow a tag of a public image and is then deployed by itself, by digest, when the tag moves. A rollback always deploys the image that deployment ran, by its digest."],
           ["The certificate", "The URL is served with the platform's own certificate. Where your operator did not install a publicly trusted one, a client must trust the platform's certificate authority before it can call the function. Ask your operator for it."],
           ["Cookies", `Every function of every project is served under ${parent}. Never set a cookie with that parent as its Domain: every other function would receive it. Leave the Domain attribute out, so a cookie stays with your function's own host.`],
           ["Secrets and logs", "A function can read its secrets, so it can print them, and what it prints is in its logs. Every member who can view this project's resources can read the logs, read-only members too. On the platform's cluster a secret is kept as a plain Kubernetes Secret. Where functions of several projects run on the same machines, a break-out of the sandbox runtime on a machine could read the secrets of the functions running there."],
@@ -498,6 +544,8 @@ function FunctionDialog({
   const [draft, setDraft] = useState(NO_DRAFT)
   const [registry, setRegistry] = useState<RegistryChange>()
 
+  // While a tag is followed, it decides the image: the API takes no other one, and no credentials.
+  const followed = followedTag(fn)
   const portN = Number(port), memN = Number(mem), idleN = Number(idle), maxN = Number(maxInst), concN = Number(conc)
   const envMap = parseEnv(env)
   const clash = secretClash(secretsAfter(fn?.secretNames, secrets), envMap)
@@ -525,6 +573,7 @@ function FunctionDialog({
       // null removes the stored credentials; left out, they are kept.
       if (registry !== undefined) changed.registryAuth = registry && registryBody(registry)
       if (!fn) return apiFetch(`/project/${pid}/functions`, { method: "POST", body: { name, ...body, ...changed } })
+      if (followed !== undefined) delete body.image
       const was: Record<string, unknown> = { ...fn, env: fn.env ?? {} }
       for (const k of Object.keys(body)) {
         if (JSON.stringify(body[k]) === JSON.stringify(was[k])) delete body[k]
@@ -562,13 +611,15 @@ function FunctionDialog({
           )}
           <div className="grid gap-2">
             <Label htmlFor="fn-image">Image</Label>
-            <Input id="fn-image" className="font-mono text-sm" value={image} onChange={(e) => setImage(e.target.value)} placeholder="registry.example.com/acme/hello@sha256:…" aria-describedby="fn-image-hint" aria-invalid={!!img && !imageOk} />
+            <Input id="fn-image" className="font-mono text-sm" value={image} onChange={(e) => setImage(e.target.value)} disabled={followed !== undefined} placeholder="registry.example.com/acme/hello@sha256:…" aria-describedby="fn-image-hint" aria-invalid={!!img && !imageOk} />
             <p id="fn-image-hint" className={!img || imageOk ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
-              {!img || imageOk
+              {followed !== undefined
+                ? `The function follows the tag ${followed}, which decides its image. To deploy another image, first switch that off under Details and deployments.`
+                : !img || imageOk
                 ? "Any image the platform's machines can pull. A tag can move: a later instance may then run another image than the first. Use a digest to run exactly one image."
                 : "The registry must be named by a DNS name: not an IP address, not localhost, and no spaces in the reference."}
             </p>
-            <RegistryEditor image={image} stored={fn?.registryAuth} change={registry} onChange={setRegistry} />
+            {followed === undefined && <RegistryEditor image={image} stored={fn?.registryAuth} change={registry} onChange={setRegistry} />}
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div className="grid gap-2">
@@ -727,7 +778,7 @@ function DetailDialog({
 
   return (
     <Dialog open={!!fn} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{f?.name}</DialogTitle>
           <DialogDescription className="font-mono text-xs">{f?.url}</DialogDescription>
@@ -765,6 +816,9 @@ function DetailDialog({
                   {maxFor > 1 && <span className="text-muted-foreground"> · up to {maxFor}, one for every {f.concurrency} requests in flight</span>}
                 </Field>
                 <Field label="Image"><span className="font-mono text-xs">{f.image}</span></Field>
+                <Field label="Followed tag">
+                  {f.imageFollow ? <><span className="font-mono text-xs">{f.imageFollow.tag}</span>{f.imageFollow.paused && <span className="text-muted-foreground"> · paused</span>}</> : "—"}
+                </Field>
                 <Field label="Private registry">
                   {f.registryAuth ? <><span className="font-mono text-xs">{f.registryAuth.server}</span> · {f.registryAuth.username}<span className="text-muted-foreground"> · password set {timeAgo(f.registryAuth.setAt)}</span></> : "—"}
                 </Field>
@@ -795,6 +849,7 @@ function DetailDialog({
               </div>
             </TabsContent>
             <TabsContent value="deployments" className="grid gap-2">
+              <FollowTag key={f.image} pid={pid} f={f} onChanged={changed} />
               {deployments.error ? (
                 <p className="text-sm text-destructive" role="alert">{(deployments.error as Error).message}</p>
               ) : deployments.isLoading ? (

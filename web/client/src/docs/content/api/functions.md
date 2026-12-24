@@ -59,6 +59,7 @@ Where functions are not offered, every route that creates or changes something a
   "secretNames": ["DB_PASSWORD"],
   "secretsSetAt": { "DB_PASSWORD": "2026-11-14T09:00:00Z" },
   "registryAuth": { "server": "registry.example.com", "username": "bot", "setAt": "2026-11-14T09:00:00Z" },
+  "imageFollow": { "tag": "main", "paused": true },
   "minInstances": 0,
   "idleSeconds": 300,
   "maxInstances": 1,
@@ -101,15 +102,32 @@ A request body that cannot be read is refused without being echoed, because it m
 
 The credentials must be for the registry of the image. A request that changes the image to another registry must replace or remove them in the same request, or it is refused. The platform does not verify the credentials: a deployment that cannot pull fails, and says so with a fixed sentence.
 
+### Following a tag
+
+`imageFollow` is `{ "tag", "paused" }`: the tag of the image's repository that the function follows. The function object has it once a tag was chosen. Only an update takes it.
+
+```json
+{ "imageFollow": { "tag": "main" } }
+```
+
+The platform deploys the function with the image the tag names, by digest: within about a minute, and not within 5 minutes of its last deployment. It does so again whenever the tag names another image. A function that was deployed by tag is deployed once more even when the image is the same: from then on only the followed tag decides what runs. `paused: true`, sent with the tag, switches that off and keeps the tag. `null` ends it. Leaving the field out keeps the choice. A rollback that succeeds sets `paused`. The request itself deploys nothing.
+
+- The image must be public and name `docker.io`, `ghcr.io` or `quay.io` as its registry, for example `docker.io/library/nginx`. Otherwise the request is refused with **400**. The tag is not looked up: one that does not exist, or needs a login, changes nothing.
+- A tag is followed for the image that serves. While a deployment is in progress, and before a first one has worked, choosing or resuming answers **409**. Send it without a change that deploys, or it is refused with **400**. You may send `image` with it to say which image you mean: if the function has another one by now, the answer is **400**.
+- Sent alone, pausing and `null` are accepted at any time, also during a deployment and while the function is suspended. A deployment that has begun goes on.
+- Sent together with other changes, they are refused with them, for example with **409** during a deployment: the tag is then still followed. An error does not always mean that they were refused: when it came after the change was recorded, for example because the deployment could not be started, they stay in force, and the status code does not tell. So to stop a tag at once, send the pause or `null` in a request of its own, and then the other change. After an error, read the function: its `imageFollow` is what is in force.
+- While a tag is followed, a request with another `image` or with `registryAuth` is refused with **400**, unless it also sends `imageFollow` as `null` or paused. After the first deployment by the tag the function's image is `<repository>@sha256:…`, so the `repository:tag` it was created with counts as another image: leave `image` out of your updates.
+- Whoever can push to the repository decides what the function runs, with its secrets.
+
 ## Create
 
 `POST /project/{id}/functions` takes `name` and `image`, and optionally `port` (8080), `cpuMillis` (250), `memoryMi` (256), `env`, `secrets`, `registryAuth`, `idleSeconds`, `minInstances` (0), `maxInstances` (1) and `concurrency`. A number that is left out gets its default. A number sent as `0` is refused with its range, not read as the default (`minInstances` takes `0`). It answers the function object with `status` `DEPLOYING`; poll the function until the status changes. Every few seconds is often enough: the platform looks at a rollout every 2 seconds. A deployment that cannot start is `FAILED` after about two minutes; until then `reason` says what it is waiting for.
 
 ## Update
 
-`PATCH /project/{id}/functions/{fn}` takes the same fields except `name`. Send only what changes. `env` replaces the whole map; `secrets` is merged.
+`PATCH /project/{id}/functions/{fn}` takes the same fields except `name`, and `imageFollow` (see **Following a tag** above). Send only what changes. `env` replaces the whole map; `secrets` is merged.
 
-A change of `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `secrets` or `registryAuth` rolls out a new deployment. If it does not become ready, the function stays on its current deployment and `lastError` says why. `idleSeconds`, `minInstances`, `maxInstances` and `concurrency` apply without a deployment.
+A change of `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `secrets` or `registryAuth` rolls out a new deployment. If it does not become ready, the function stays on its current deployment and `lastError` says why. `idleSeconds`, `minInstances`, `maxInstances`, `concurrency` and `imageFollow` apply without a deployment.
 
 ## Deployments and rollback
 
@@ -154,11 +172,11 @@ All functions of all projects share one parent domain. Do not set cookies with t
 
 | HTTP | When |
 |---|---|
-| 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image |
+| 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image, a tag that cannot be followed |
 | 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit`: public endpoints are not offered yet |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
-| 409 | The name is already used in the project; a deployment of the function is already in progress |
+| 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked |
 | 429 | The project has as many functions as it may have, or its function limits are used up |
 | 503 | Functions are not configured; a secret or a registry password cannot be stored because the platform has no key for it (nothing is stored); the cluster cannot be reached |
 

@@ -14,8 +14,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-// Only this fixture writes an opt-in. The HTTP handlers have no tag controls
-// yet, and no registry lookup or automatic rollout is involved.
+// The choice itself is the route's (cloud_function_follow_route_integration_test.go);
+// no registry lookup or automatic rollout is involved here.
 func TestFunctionRollbackPausesImageFollow(t *testing.T) {
 	e := newFnEnv(t)
 	id := e.ready(`{"name":"api","image":"ghcr.io/example/fixture:one"}`)
@@ -36,9 +36,6 @@ func TestFunctionRollbackPausesImageFollow(t *testing.T) {
 	}
 	if choice() != nil {
 		t.Fatal("a legacy create must not opt in")
-	}
-	if code, _ := e.raw("owner-p", "PATCH", path, `{"imageFollow":{"tag":"release"}}`); code != 400 {
-		t.Fatal("the internal field became a public control")
 	}
 	setChoice := func(tag string) {
 		t.Helper()
@@ -85,9 +82,10 @@ func TestFunctionRollbackPausesImageFollow(t *testing.T) {
 	if got := choice(); got["tag"] != "next" || got["paused"] == true {
 		t.Fatal("duplicate settlement changed a subsequent choice")
 	}
+	// The function shows the choice, never its revision; a deployment has neither.
 	for _, endpoint := range []string{path, path + "/deployments"} {
-		if code, body := e.raw("owner-p", "GET", endpoint, ""); code != 200 || strings.Contains(body, `"imageFollow"`) {
-			t.Fatal("internal follow state in a route response or route failed")
+		if code, body := e.raw("owner-p", "GET", endpoint, ""); code != 200 || strings.Contains(body, "rev-next") || strings.Contains(body, `"imageFollow"`) != (endpoint == path) {
+			t.Fatal("the choice is not the function's alone, its revision is in an answer, or the route failed")
 		}
 	}
 	if _, ok := e.row(id).Data["imageFollow"]; ok {

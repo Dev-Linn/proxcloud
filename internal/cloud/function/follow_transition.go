@@ -19,12 +19,11 @@ type TagFollowTarget struct {
 	Paused              bool
 	ServingDeploymentID string
 	DeploySeq           int    // newest attempt, including a failed rollout that left the same image serving
-	ImageDigest         string // recorded for the serving deployment
 	DeployingID         string // nonempty while a rollout holds the claim
 }
 
 func (t TagFollowTarget) followState() TagFollowState {
-	return TagFollowState{Image: t.Spec.Image, ImageDigest: t.ImageDigest, Follow: t.Follow, Paused: t.Paused}
+	return TagFollowState{Image: t.Spec.Image, Follow: t.Follow, Paused: t.Paused}
 }
 
 // PauseOnRollback is for the target after adopting a successful rollback. A
@@ -65,7 +64,7 @@ func (sync TagSync) PlanFollowRollout(ctx context.Context, target TagFollowTarge
 // Apply returns the spec to roll out, or the current spec unchanged. A caller
 // must check and claim against the same current state atomically. The returned
 // spec is a candidate, not a serving-state update; adopt it only after a
-// successful rollout. Neither the serving digest nor follow settings change.
+// successful rollout. The follow settings do not change.
 func (p TagFollowProposal) Apply(current TagFollowTarget) (Spec, bool) {
 	if p.image == "" || !current.eligible() || !reflect.DeepEqual(current, p.observed) {
 		return current.Spec, false

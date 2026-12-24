@@ -538,7 +538,8 @@ var clientFunctionTools = []toolDef{
 		strict: true,
 		params: []param{
 			projectID, functionID,
-			{name: "image", typ: "string", desc: "Container image reference. An image in another registry than the stored registry credentials are for is refused: send registryAuth for that registry, or removeRegistryAuth, with it.", in: "body"},
+			{name: "image", typ: "string", desc: "Container image reference. An image in another registry than the stored registry credentials are for is refused: send registryAuth for that registry, or removeRegistryAuth, with it. So is any other image while the function follows a tag: send imageFollow with paused true with it.", in: "body"},
+			{name: "imageFollow", typ: "object", desc: "Follow a tag of the image's repository: {tag: string, paused: boolean}. The function is deployed with the image the tag names, by digest, soon after the choice and whenever the tag moves, at most every 5 minutes. paused true switches that off and keeps the tag: to stop at once, send it in a call of its own, because with another change it is refused when that change is. Only for an image that names docker.io, ghcr.io or quay.io as its registry and is public. Start following in a call of its own, without a change that deploys. Whoever can push to that repository then decides what the function runs, with its secrets. A rollback pauses it. The call itself deploys nothing.", in: "body"},
 			registryAuthParam, removeRegistryAuthParam,
 			{name: "port", typ: "integer", desc: "Port the container listens on for HTTP.", in: "body"},
 			{name: "cpuMillis", typ: "integer", desc: "CPU of one instance in millicores: 250, 500, 1000 or 2000, up to the location's limit.", in: "body"},

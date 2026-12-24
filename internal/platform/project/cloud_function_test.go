@@ -496,6 +496,11 @@ func TestFunctionBodyKeys(t *testing.T) {
 			t.Errorf("%s: %v, want %q", body, err, want)
 		}
 	}
+	// A followed tag is an update's alone: a create has nothing that serves yet.
+	followed := map[string]json.RawMessage{"imageFollow": json.RawMessage(`{"tag":"main"}`)}
+	if create, update := checkKeys([]byte(`{"imageFollow":{"tag":"main"}}`), followed, functionKeys), checkKeys([]byte(`{"imageFollow":{"tag":"main"}}`), followed, updateKeys); create == nil || update != nil {
+		t.Errorf("imageFollow: create %v, update %v", create, update)
+	}
 	for body, refused := range map[string]bool{`{"deploymentId":"d1","registryAuth":null}`: false, `{"deploymentId":"d1","image":"nginx:2"}`: true} {
 		var given map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(body), &given)

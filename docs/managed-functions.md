@@ -127,7 +127,7 @@ reads, `project:cloud_resource:manage` for everything else. No new permission.
 | `GET /functions` | The project's functions, with the live number of ready instances |
 | `POST /functions` | Create and deploy |
 | `GET /functions/{fn}` | One, with what an unfinished rollout or start is waiting for (`reason`) |
-| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `network`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment |
+| `PATCH /functions/{fn}` | Change it. `image`, `port`, `cpuMillis`, `memoryMi`, `env`, `command`, `args`, `network`, `secrets`, `registryAuth`: a new deployment. `minInstances`, `maxInstances`, `idleSeconds`, `concurrency`, `exposure`, `auth`, `publicRateLimit`: no deployment. `imageFollow` `{tag, paused}` or `null`: no deployment by itself, the job starts one soon after the choice and whenever the tag moves ([Functions that follow a tag](#functions-that-follow-a-tag)) |
 | `DELETE /functions/{fn}` | Stop it and remove it (`202`) |
 | `GET /functions/{fn}/deployments` | Its deployments, newest first. Ten are kept, and the one that serves |
 | `POST /functions/{fn}/rollback` | `{deploymentId, registryAuth?}`: roll back to a deployment that once served |
@@ -481,21 +481,49 @@ offers functions and of a project that cannot be billed, and raises a function b
 
 ### Functions that follow a tag
 
-**State: not offered yet.** The job runs, but no route takes the choice (a `PATCH` with `imageFollow` answers
-`400`), so no function follows a tag and a run is one query to the database: no registry is asked.
+A member chooses the tag with `PATCH /functions/{fn}` `{"imageFollow": {"tag": "main"}}`, or with the switch in the
+console (Details and deployments, tab Deployments). `"paused": true` with the tag pauses it, `null` ends it, and a key
+that is left out changes nothing. The function shows `imageFollow {tag, paused}`. No function follows a tag until
+somebody chooses one, and while none does a run is one query to the database: no registry is asked.
 
-**`functionFollow`**, every 30 seconds, reads the tag of each function that follows one. When the tag points at
-another digest than the one deployed, the function is rolled out to `<repository>@<digest>` as a normal deployment:
-the old one serves until the new one is ready, and a function at zero instances is warmed with one.
+- **For the image that serves.** A create does not take the key (`400`). Choosing a tag answers `409` while a deployment
+  is in progress and before a first deployment has worked, and `400` in an update that also deploys something: following
+  starts in a request of its own. `image` may come with it to say which image is meant: another one than the function has
+  now is refused (`400`), which is how the console makes sure that nobody changed it meanwhile.
+- **Pausing and ending, in a request with nothing else, are taken at any time**, also during a deployment, while the
+  function is suspended and with the usage gate shut. They deploy nothing, also where the first deployment failed. A
+  deployment that has begun goes on. Together with other changes they are refused with them, for example with `409` during a
+  deployment: nothing is stored, and the tag is still followed. An error does not always mean that they
+  were refused: when it came after the change was recorded, for example because the deployment could not be started (it is
+  in the function's deployments, `FAILED`), they stay in force. The status code does not tell this: the cluster's refusal
+  can be a `400`, `429` or `503` as well. To stop a tag at once, send the
+  pause or `null` alone, then the other change.
+- **The registry has to be named**: `docker.io`, `ghcr.io` or `quay.io`, in small letters, as the first part of the image
+  (`docker.io/library/nginx`, not `nginx`), else `400`. The tag itself is not read when it is chosen: one that does not
+  exist, or cannot be read without a login, changes nothing and says nothing.
+- **While a tag is followed, it alone decides the image.** An update with another `image` answers `400` unless it pauses
+  or ends the following in the same request, and so does one that gives the function `registryAuth`. Once the job has
+  deployed, the image is `<repository>@sha256:...`, so the `repository:tag` the function was created with is another
+  image too: a script that updates such a function leaves `image` out. Everything else changes as before.
+- **Whoever can push to the repository decides what runs**, with the function's secrets. The console says so at the
+  switch.
+- **Audit**: each choice that is stored is the event `CLOUD_RESOURCE_ACTION` with the verb `SET_IMAGE_FOLLOW` and the choice. The job's
+  own deployments have no member and write no audit event; they are in the function's deployments and in the portal's log.
 
+**`functionFollow`**, every 30 seconds, reads the tag of each function that follows one. When the function's image is
+not the digest the tag points at, the function is rolled out to `<repository>@<digest>` as a normal deployment: the old
+one serves until the new one is ready, and a function at zero instances is warmed with one.
+
+- **A function deployed by tag is deployed once more after the choice**, by digest, also when the image is the same. Until
+  then each start pulls the tag it was deployed by, which need not be the followed one; from then on only the followed
+  tag decides.
 - **Where it connects.** To `registry-1.docker.io` and `auth.docker.io`, `ghcr.io`, and `quay.io`, over HTTPS on port
   443, from the API replicas, directly: `HTTPS_PROXY` is not used. Nothing else: a redirect is not followed and the
   token server a registry names in a challenge is not asked. An image on any other host is not followed.
 - **Without credentials.** Tags are read with the anonymous token anybody gets, so only public images can be
   followed. A function with `registryAuth` never is, and its password is not used for it.
 - **The digest is the tag's own.** For a multi-platform image that is the index, and each machine pulls its platform
-  from it. The digest the instances report is the platform's; it is not compared with once the function is deployed
-  by digest.
+  from it. The digest the instances report is the platform's; it is not compared with.
 - **A read that fails changes nothing**: a registry that is down, a tag that is gone, an answer that is too slow (10
   seconds), too large or not an image manifest. The next run reads again.
 - **Bounds.** A run looks at 100 functions and reads 20 images per registry, for 20 seconds, and the next run goes on
@@ -612,7 +640,8 @@ Nine tools of the tenant toolset reach the nine routes above: `list_functions`, 
 `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`,
 `function_action` (suspend, resume) and `get_function_logs`. They go through the same routes with the caller's
 own credential, so the same permissions, gates and quota apply. No tool takes a GPU, a source to build from or a
-hostname. `create_function` and `update_function` take `exposure`, `auth`, `publicRateLimit` and `network`. While
+hostname. `create_function` and `update_function` take `exposure`, `auth`, `publicRateLimit` and `network`, and
+`update_function` takes `imageFollow`: it can pause following a tag, not end it, because a tool cannot send `null`. While
 public endpoints are not offered (the default), the route refuses `exposure: "public"` and a non-null
 `publicRateLimit`; no tool mints a caller token, so none can return one. A secret value and a registry password given to a tool land in the agent's
 conversation. The tool dispatch writes no log line of a call; the request it makes is logged like any API

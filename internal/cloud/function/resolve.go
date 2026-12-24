@@ -1,6 +1,6 @@
 package function
 
-// resolve.go is the registry client behind image.follow: it reads the manifest digest of a public tag. The repository
+// resolve.go is the registry client behind imageFollow: it reads the manifest digest of a public tag. The repository
 // and the tag are a customer's words, so this is a security boundary:
 //
 //   - it connects only to the endpoints of publicRegistries. A repository picks one of them by its host and adds a

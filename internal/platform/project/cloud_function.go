@@ -6,7 +6,7 @@ package project
 //	POST   /api/v1/project/{id}/functions                    create (and deploy)
 //	GET    /api/v1/project/{id}/functions                    list
 //	GET    /api/v1/project/{id}/functions/{fn}               one, with the rollout reason
-//	PATCH  /api/v1/project/{id}/functions/{fn}               change it; image, size, env, secrets, registryAuth, port, command: a new deployment
+//	PATCH  /api/v1/project/{id}/functions/{fn}               change it; image, size, env, secrets, registryAuth, port, command: a new deployment; imageFollow (cloud_function_follow.go): deployments by the job
 //	DELETE /api/v1/project/{id}/functions/{fn}
 //	GET    /api/v1/project/{id}/functions/{fn}/deployments   newest first
 //	POST   /api/v1/project/{id}/functions/{fn}/rollback      {deploymentId, registryAuth?}
@@ -148,8 +148,8 @@ type functionDoc struct {
 	Region    string `json:"region"`
 	Host      string `json:"host"` // <name>-<6 hex>.<domain>
 	function.Spec
-	// Follow is a function-level preference, never part of a deployment's
-	// snapshot, a request body or the billed row. Absence means opted out.
+	// ImageFollow is a function-level preference, never part of a deployment's
+	// snapshot or the billed row. Absence means opted out.
 	ImageFollow *functionImageFollow `json:"imageFollow,omitempty"`
 	// Secrets are the secret values that are serving, by name; Spec.SecretNames and Spec.SecretsVersion describe
 	// them. PendingSecrets is the whole set a rollout in progress switches to, when it changes them: adopted with its
@@ -480,6 +480,8 @@ type functionView struct {
 	// TokenSetAt says when the caller token of the public endpoint was minted; absent while it has none. Neither the
 	// token nor its hash is ever shown.
 	TokenSetAt *time.Time `json:"tokenSetAt,omitempty"`
+	// ImageFollow is the tag the function follows; absent while it never followed one, or stopped.
+	ImageFollow *imageFollowView `json:"imageFollow,omitempty"`
 	// CurrentDeployment is the deployment that is serving; absent until the first one succeeds.
 	CurrentDeployment *functionDeploymentRef `json:"currentDeployment,omitempty"`
 	LastActiveAt      *time.Time             `json:"lastActiveAt,omitempty"`
@@ -528,7 +530,7 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 	v := functionView{
 		ID: fn.ID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
-		LastActiveAt: fn.LastActiveAt, CreatedAt: fn.CreatedAt, UpdatedAt: fn.UpdatedAt,
+		ImageFollow: fn.ImageFollow.view(), LastActiveAt: fn.LastActiveAt, CreatedAt: fn.CreatedAt, UpdatedAt: fn.UpdatedAt,
 	}
 	v.Env = c.env(fn.Env)
 	v.MaxInstances, v.Concurrency = max(v.MaxInstances, 1), cmp.Or(v.Concurrency, function.DefaultConcurrency)
@@ -821,15 +823,17 @@ func embeddedNames(typ reflect.Type) (names []string) {
 var newFunctionHost = function.NewHost
 
 // functionKeys are the keys a create and an update take: those of function.Spec (registryAuth among them) and
-// secrets. rollbackKeys are a rollback's, bodyKeys those of either, each once. pathEmbeds are the names of embedded
-// structs that Go 1.26's decoder puts at the start of a type error's path, before the key.
+// secrets. updateKeys adds what only an update takes. rollbackKeys are a rollback's, bodyKeys those of any, each once.
+// pathEmbeds are the names of embedded structs that Go 1.26's decoder puts at the start of a type error's path, before
+// the key.
 //
 // ponytail: read off a stand-in struct{ function.Spec }, the handlers' request structs being anonymous: a struct one
 // of them embeds later is not followed and gets the fixed words on Go 1.26.
 var (
 	functionKeys = append(jsonKeys(reflect.TypeFor[function.Spec]()), "secrets")
+	updateKeys   = slices.Concat(functionKeys, []string{"imageFollow"})
 	rollbackKeys = []string{"deploymentId", "registryAuth"}
-	bodyKeys     = slices.Compact(slices.Sorted(slices.Values(slices.Concat(functionKeys, rollbackKeys))))
+	bodyKeys     = slices.Compact(slices.Sorted(slices.Values(slices.Concat(updateKeys, rollbackKeys))))
 	pathEmbeds   = embeddedNames(reflect.TypeFor[struct{ function.Spec }]())
 )
 
@@ -1126,6 +1130,9 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 //
 // registryAuth is one thing: an object sets or replaces the credentials (with the password, every time), null
 // removes them, absent keeps them.
+//
+// imageFollow {tag, paused} is the tag the function follows from now on, null none, absent keeps the choice: applied
+// without a deployment, the job starts one when the tag names another image (cloud_function_follow.go).
 func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.functionCaller(w, r, rbac.ProjectCloudResourceManage)
 	if !ok {
@@ -1142,7 +1149,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, badFunctionBody(body, err))
 		return
 	}
-	if err := cmp.Or(notOffered(given), checkKeys(body, given, functionKeys)); err != nil {
+	if err := cmp.Or(notOffered(given), checkKeys(body, given, updateKeys)); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -1226,8 +1233,11 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	stored.MaxCPUMillis, stored.MaxMemoryMi = max(stored.MaxCPUMillis, fn.CPUMillis), max(stored.MaxMemoryMi, fn.MemoryMi)
 	err := spec.Validate(stored)
 	// A function that never had a working deployment (its first one failed) is deployed again even with nothing
-	// changed: it has nothing to roll back to and no other way to be retried.
-	deploy := err != nil || !sameSnapshot(spec.Snapshot, fn.Snapshot) || (fn.CurrentDeploymentID == "" && fn.DeployingID == "")
+	// changed: it has nothing to roll back to and no other way to be retried. Not by imageFollow alone, which deploys
+	// nothing, and with which a pause must not depend on what a deployment needs.
+	rawFollow, followGiven := given["imageFollow"]
+	retry := fn.CurrentDeploymentID == "" && fn.DeployingID == "" && !(followGiven && len(given) == 1)
+	deploy := err != nil || !sameSnapshot(spec.Snapshot, fn.Snapshot) || retry
 	if deploy {
 		err = spec.Validate(fc) // a rollout is held to the limits of today
 	}
@@ -1242,6 +1252,17 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))
+		return
+	}
+	follow := fn.ImageFollow
+	if followGiven {
+		if follow, err = followRequest(rawFollow); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	if err := followRefused(fn, &spec, follow, followGiven); err != nil {
+		h.functionFail(w, err)
 		return
 	}
 	network := !spec.Network.Same(fn.Network)
@@ -1266,7 +1287,12 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := h.reserveFunction(tc, c, fn, hold); err != nil {
 			return err
 		}
-		if !scale && !public {
+		if followGiven || registryGiven || spec.Image != fn.Image {
+			if err := h.recheckFollow(tc, fn, follow, followGiven); err != nil {
+				return err
+			}
+		}
+		if !scale && !public && !followGiven {
 			return nil
 		}
 		set, unset := pgdoc.M{"updatedAt": now}, []string(nil)
@@ -1284,8 +1310,20 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 				unset = append(unset, "publicRateLimit")
 			}
 		}
+		if follow != nil && followGiven {
+			set["imageFollow"] = follow
+		} else if followGiven {
+			unset = append(unset, "imageFollow")
+		}
 		_, err := h.fns.SetByID(tc, fn.ID, set, unset)
 		return err
+	}
+	// The choice is on record from the moment settle is committed, so it is audited then, whatever becomes of the rest.
+	followed := func() {
+		if followGiven {
+			fn.ImageFollow, fn.UpdatedAt = follow, &now
+			h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_IMAGE_FOLLOW", map[string]any{"imageFollow": follow.view()})
+		}
 	}
 	verb := "UPDATE"
 	// What adds usage passes the usage gate: a deployment, and a floor or a cap that is raised.
@@ -1317,6 +1355,9 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := h.startDeployment(ctx, c.fs, fn, spec.Snapshot, 0, sealed, password, settle); err != nil {
+			if errors.As(err, new(claimedError)) {
+				followed()
+			}
 			h.functionFail(w, err)
 			return
 		}
@@ -1330,6 +1371,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		h.functionFail(w, err)
 		return
 	}
+	followed()
 	if scale {
 		fn.MinInstances, fn.IdleSeconds, fn.MaxInstances, fn.Concurrency, fn.UpdatedAt = spec.MinInstances, spec.IdleSeconds, spec.MaxInstances, spec.Concurrency, &now
 		// A raised maxInstances must find room in the namespace's own quota, which is written from the project's.
@@ -1346,7 +1388,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_EXPOSURE")
 	}
-	if deploy || scale || !public {
+	if deploy || scale || !public && !followGiven {
 		h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", verb)
 	}
 	httpx.OK(w, h.functionLive(ctx, c, fn))

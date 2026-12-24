@@ -3,6 +3,7 @@ package function
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,20 +11,18 @@ import (
 	distref "github.com/distribution/reference"
 )
 
-// ImageFollow is the opt-in choice for image.follow. The tag is a name within
+// ImageFollow is the opt-in choice for imageFollow. The tag is a name within
 // the image's repository, never a second image reference.
 type ImageFollow struct {
 	Tag string `json:"tag"`
 }
 
 // TagFollowState is input to one sync, not part of an immutable Snapshot.
-// Image is the serving snapshot's image; ImageDigest is the manifest digest
-// recorded for that deployment, if known. A nil Follow leaves any image alone.
+// Image is the serving snapshot's image. A nil Follow leaves any image alone.
 type TagFollowState struct {
-	Image       string
-	ImageDigest string
-	Follow      *ImageFollow
-	Paused      bool
+	Image  string
+	Follow *ImageFollow
+	Paused bool
 }
 
 // PauseOnRollback keeps the choice but stops following until explicitly resumed.
@@ -56,7 +55,40 @@ func (sync TagSync) allowed(host string) bool {
 	return false
 }
 
-var manifestDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	manifestDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	followTagRe      = regexp.MustCompile(`^(?:` + distref.TagRegexp.String() + `)$`)
+)
+
+// CheckFollowTag refuses what is no tag. The message is the caller's to read.
+func CheckFollowTag(tag string) error {
+	if !followTagRe.MatchString(tag) {
+		return errors.New("imageFollow.tag must be a tag of the image's repository: letters, digits, '_', '.' and '-', at most 128")
+	}
+	return nil
+}
+
+// CheckFollowImage refuses an image whose repository has no tag that can be followed. The message is the caller's to
+// read.
+func CheckFollowImage(image string) error {
+	_, err := TagSync{}.repository(image)
+	return err
+}
+
+// repository is image, parsed, when a tag of its repository can be followed.
+func (sync TagSync) repository(image string) (distref.Named, error) {
+	// Require an explicit host, even for Docker Hub. Check before normalizing
+	// so neither a short name nor an alias can opt into the allow-list.
+	host, _, ok := strings.Cut(image, "/")
+	if !ok || !sync.allowed(host) {
+		return nil, fmt.Errorf("imageFollow: a tag can be followed for an image that names %s as its registry (docker.io/library/nginx, not nginx)", strings.Join(FollowRegistries, ", "))
+	}
+	named, err := distref.ParseNormalizedNamed(image)
+	if err != nil || distref.Domain(named) != host {
+		return nil, errors.New("imageFollow: the function's image is no valid image reference")
+	}
+	return named, nil
+}
 
 // Reconcile returns a proposed digest-pinned image, or "" for no change.
 // Only a successful rollout should change the serving state: a rejected
@@ -65,31 +97,16 @@ func (sync TagSync) Reconcile(ctx context.Context, s TagFollowState) (string, er
 	if s.Follow == nil || s.Paused {
 		return "", nil
 	}
-	// Require an explicit host, even for Docker Hub. Check before normalizing
-	// so neither a short name nor an alias can opt into the allow-list.
-	host, _, ok := strings.Cut(s.Image, "/")
-	if !ok || !sync.allowed(host) {
-		return "", errors.New("image.follow requires an allowed registry host")
+	named, err := sync.repository(s.Image)
+	if err != nil {
+		return "", err
 	}
-	named, err := distref.ParseNormalizedNamed(s.Image)
-	if err != nil || distref.Domain(named) != host {
-		return "", errors.New("invalid image for image.follow")
+	if err := CheckFollowTag(s.Follow.Tag); err != nil {
+		return "", err
 	}
 	repo := distref.TrimNamed(named)
-	if _, err := distref.WithTag(repo, s.Follow.Tag); err != nil {
-		return "", errors.New("invalid image.follow tag")
-	}
-	// A pin can name a multi-platform index while the runtime reports the
-	// selected platform's manifest. Compare the pin first to avoid churn.
-	current := s.ImageDigest
-	if pin, ok := named.(distref.Canonical); ok {
-		current = pin.Digest().String()
-	}
-	if current != "" && !manifestDigestRe.MatchString(current) {
-		return "", errors.New("invalid current manifest digest")
-	}
 	if sync.Resolver == nil {
-		return "", errors.New("image.follow has no digest resolver")
+		return "", errors.New("imageFollow has no digest resolver")
 	}
 	digest, err := sync.Resolver.Resolve(ctx, repo.Name(), s.Follow.Tag)
 	if err != nil {
@@ -98,7 +115,10 @@ func (sync TagSync) Reconcile(ctx context.Context, s TagFollowState) (string, er
 	if !manifestDigestRe.MatchString(digest) {
 		return "", errors.New("invalid resolved manifest digest")
 	}
-	if digest == current {
+	// Only a pin is what it was. An image by tag is pulled again at each start,
+	// by a tag that need not be the followed one: it is pinned once, also where
+	// both tags name the same digest now.
+	if pin, ok := named.(distref.Canonical); ok && pin.Digest().String() == digest {
 		return "", nil
 	}
 	return repo.Name() + "@" + digest, nil

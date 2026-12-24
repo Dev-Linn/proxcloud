@@ -41,7 +41,7 @@ func TestFunctionFollowServingProjection(t *testing.T) {
 	}
 	state, ok := stored.tagFollowTarget(&dep)
 	if !ok || state.Spec.ProjectID != fn.ProjectID || state.ServiceID != fn.ServiceID || state.FunctionID != fn.ID ||
-		state.Follow == nil || state.Follow.Tag != "main" || state.FollowRevision != "r1" || state.ServingDeploymentID != dep.ID || state.DeploySeq != fn.DeploySeq || state.ImageDigest != dep.ImageDigest {
+		state.Follow == nil || state.Follow.Tag != "main" || state.FollowRevision != "r1" || state.ServingDeploymentID != dep.ID || state.DeploySeq != fn.DeploySeq {
 		t.Fatal("wrong planner input from serving records")
 	}
 	resolver := &followTestResolver{}

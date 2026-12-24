@@ -26,7 +26,7 @@ func TestTagSyncOptInAndRollback(t *testing.T) {
 	const repo = "ghcr.io/acme/api"
 	r := &fakeDigestResolver{digest: next}
 	sync := TagSync{Resolver: r}
-	state := TagFollowState{Image: repo + ":main", ImageDigest: old}
+	state := TagFollowState{Image: repo + ":main"}
 	check := func(want string, calls int) {
 		t.Helper()
 		got, err := sync.Reconcile(t.Context(), state)
@@ -43,8 +43,7 @@ func TestTagSyncOptInAndRollback(t *testing.T) {
 	// A proposal is not a deployment. A refusal must not consume the change.
 	check(repo+"@"+next, 2)
 	state.Image = repo + "@" + next
-	// Even if the runtime reports a different platform-specific digest,
-	// repeated observations of the deployed index are stable.
+	// Repeated observations of the deployed index are stable.
 	check("", 3)
 	check("", 4)
 	state.Image = repo + "@" + old
@@ -72,7 +71,7 @@ func TestTagSyncRepositories(t *testing.T) {
 		if err != nil || got != tc.repo+"@"+digest || r.repo != tc.repo || r.tag != "Release_2.0" || r.calls != 1 {
 			t.Fatalf("%s: got (%q, %v), resolver %+v", tc.image, got, err, r)
 		}
-		s.ImageDigest = digest
+		s.Image = got
 		if got, err := sync.Reconcile(t.Context(), s); got != "" || err != nil || r.calls != 2 {
 			t.Fatalf("%s: unchanged digest: got (%q, %v), reads %d", tc.image, got, err, r.calls)
 		}
@@ -104,10 +103,6 @@ func TestTagSyncRefusesBeforeRead(t *testing.T) {
 	if got, err := (TagSync{}).Reconcile(t.Context(), s); got != "" || err == nil {
 		t.Fatalf("missing resolver: got (%q, %v)", got, err)
 	}
-	s.ImageDigest = "sha256:bad"
-	if got, err := sync.Reconcile(t.Context(), s); got != "" || err == nil || r.calls != 0 {
-		t.Fatalf("invalid current digest: got (%q, %v), reads %d", got, err, r.calls)
-	}
 	sync.AllowedHosts = []string{}
 	refuse(image, "main")
 	sync.AllowedHosts = []string{"quay.io", "other.example"}
@@ -118,7 +113,7 @@ func TestTagSyncRefusesBeforeRead(t *testing.T) {
 func TestTagSyncReadFailureChangesNothing(t *testing.T) {
 	old := "sha256:" + strings.Repeat("0", 64)
 	next := "sha256:" + strings.Repeat("1", 64)
-	state := TagFollowState{Image: "ghcr.io/org/app:main", ImageDigest: old, Follow: &ImageFollow{Tag: "main"}}
+	state := TagFollowState{Image: "ghcr.io/org/app@" + old, Follow: &ImageFollow{Tag: "main"}}
 	readErr := errors.New("manifest unavailable")
 	for _, tc := range []struct {
 		digest string
@@ -136,6 +131,26 @@ func TestTagSyncReadFailureChangesNothing(t *testing.T) {
 		r.digest, r.err = next, nil
 		if got, err := sync.Reconcile(t.Context(), state); err != nil || got != "ghcr.io/org/app@"+next || r.calls != 2 || r.tag != "main" {
 			t.Fatalf("after bad read: got (%q, %v), resolver %+v", got, err, r)
+		}
+	}
+}
+
+// What a member may choose is what the job would read: the same rules, and words that say what to do.
+func TestCheckFollow(t *testing.T) {
+	for image, ok := range map[string]bool{
+		"ghcr.io/acme/api:1": true, "docker.io/nginx": true, "quay.io/org/nested/app@sha256:" + strings.Repeat("a", 64): true,
+		"nginx:1": false, "acme/api": false, "registry.example.com/acme/api:1": false, "GHCR.io/acme/api": false, "ghcr.io.example.com/a": false, "ghcr.io/": false,
+	} {
+		if err := CheckFollowImage(image); (err == nil) != ok || (err != nil && !strings.HasPrefix(err.Error(), "imageFollow")) {
+			t.Errorf("%s: %v, want ok %t", image, err, ok)
+		}
+	}
+	for tag, ok := range map[string]bool{
+		"main": true, "Release_2.0-rc.1": true, strings.Repeat("x", 128): true,
+		"": false, "a:b": false, "a/b": false, ".a": false, "main\n": false, "main ": false, "@sha256": false, strings.Repeat("x", 129): false,
+	} {
+		if err := CheckFollowTag(tag); (err == nil) != ok {
+			t.Errorf("%q: %v, want ok %t", tag, err, ok)
 		}
 	}
 }

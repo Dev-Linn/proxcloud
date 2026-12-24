@@ -133,19 +133,18 @@ func TestRegistryResolverReadsTheTag(t *testing.T) {
 	}
 }
 
-// With the planner: the pin of a multi-platform tag is the digest of its index, and it stays put although the
-// instances report the manifest of their platform.
+// With the planner: the pin of a multi-platform tag is the digest of its index, and it stays put.
 func TestRegistryResolverPinsTheIndex(t *testing.T) {
 	reg := newTestRegistry(t)
 	sync := TagSync{Resolver: reg.resolver}
-	state := TagFollowState{Image: resolveRepo + ":main", ImageDigest: "sha256:" + strings.Repeat("d", 64), Follow: &ImageFollow{Tag: "main"}}
+	state := TagFollowState{Image: resolveRepo + ":main", Follow: &ImageFollow{Tag: "main"}}
 	pin, err := sync.Reconcile(t.Context(), state)
 	if err != nil || pin != resolveRepo+"@"+resolveDigest {
 		t.Fatalf("got (%q, %v)", pin, err)
 	}
 	state.Image = pin
 	if again, err := sync.Reconcile(t.Context(), state); err != nil || again != "" {
-		t.Fatalf("the platform's digest moved the pin: (%q, %v)", again, err)
+		t.Fatalf("the pin moved: (%q, %v)", again, err)
 	}
 }
 

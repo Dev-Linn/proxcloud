@@ -62,6 +62,11 @@ func rolloutTime(d time.Duration, instances int) time.Duration {
 	return d * time.Duration(max(1, instances))
 }
 
+// claimedError is the error of a deployment that was claimed and recorded, and then could not be started.
+type claimedError struct{ error }
+
+func (e claimedError) Unwrap() error { return e.error }
+
 // fnClaimFields are what a function holds only while a rollout is in progress.
 var fnClaimFields = []string{"deployingId", "pendingSecrets", "pendingRegistryPassword"}
 
@@ -82,6 +87,8 @@ func snapshotFields(s function.Snapshot) pgdoc.M {
 //
 // before, when given, runs inside the transaction of the claim and ahead of it: the caller's quota check and what it
 // writes with the rollout. Its error ends the deployment with nothing claimed and nothing recorded.
+//
+// An error after the claim was committed is a claimedError: what before wrote stands.
 func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot, rollbackOf int, secrets map[string]fnSecret, registryPassword *fnSecret, before func(tc context.Context) error) error {
 	// Nothing is claimed for a snapshot whose values do not open: its apply could only fail, and so could the restore
 	// of what was serving.
@@ -179,7 +186,7 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 		dep.refused = errors.Is(err, function.ErrEgressForbidden)
 		h.closeDeployment(cleanup, fs, dep, depFailed, "the rollout could not be started")
 		fn.DeployingID, fn.PendingSecrets, fn.PendingRegistryPassword = "", nil, nil
-		return err
+		return claimedError{err}
 	}
 	h.pruneDeployments(ctx, fn)
 	// The period and the bound are read here, not in the poller: tests change them while earlier pollers still run.

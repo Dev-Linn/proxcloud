@@ -280,6 +280,7 @@ func TestClientFunctionTools(t *testing.T) {
 		// the rules stay, which is what the parameter's description says.
 		{"update_function", with(fn, "network", map[string]any{}), sent{"PATCH", fnURI, map[string]any{"network": map[string]any{}}}},
 		{"update_function", with(fn, "network", nil, "port", float64(9000)), sent{"PATCH", fnURI, map[string]any{"port": float64(9000)}}},
+		{"update_function", with(fn, "imageFollow", map[string]any{"tag": "main"}), sent{"PATCH", fnURI, map[string]any{"imageFollow": map[string]any{"tag": "main"}}}},
 		{"delete_function", fn, sent{"DELETE", fnURI, nil}},
 		{"list_function_deployments", fn, sent{"GET", fnURI + "/deployments", nil}},
 		{"rollback_function", with(fn, "deploymentId", "d1"), sent{"POST", fnURI + "/rollback", map[string]any{"deploymentId": "d1"}}},

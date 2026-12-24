@@ -331,6 +331,169 @@ test("private registry credentials are entered once and shown without the passwo
   await hidden()
 })
 
+// Tried again: a poll that lands while the menu is open closes it.
+const opener = (page: Page) => (name: string, item: string) => expect(async () => {
+  await page.getByRole("button", { name: `Actions for ${name}`, exact: true }).click({ timeout: 2_000 })
+  await page.getByRole("menuitem", { name: item, exact: true }).click({ timeout: 2_000 })
+}).toPass()
+// What somebody else does to the project's functions meanwhile, past this page. "?other" tells the calls apart.
+const other = (page: Page, method: string, sub: string, body?: unknown) => page.evaluate(async ([api, method, sub, body]) =>
+  (await import(api as string)).apiFetch(`/project/prj-aurora/functions${sub}?other`, { method, body }), ["/src/lib/api.ts", method, sub, body])
+const settled = async (page: Page) => { for (let i = 0; i < 2; i++) await other(page, "GET", "") }
+
+test("a function follows a tag of a public image until it is switched off or rolled back", async ({ page }) => {
+  test.slow() // three rollouts
+  await page.goto(path)
+  const open = opener(page)
+  // Not for a registry the platform does not read tags from.
+  await open("hello-api", "Details and deployments")
+  let detail = page.getByRole("dialog", { name: "hello-api", exact: true })
+  await detail.getByRole("tab", { name: "Deployments", exact: true }).click()
+  await expect(detail.getByRole("switch", { name: "Deploy new images of a tag", exact: true })).toBeDisabled()
+  await expect(detail.getByText("Only for a public image that names docker.io, ghcr.io or quay.io", { exact: false })).toBeVisible()
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  await page.getByRole("button", { name: "New function", exact: true }).click()
+  const form = page.getByRole("dialog", { name: "New function", exact: true })
+  await form.getByLabel("Name", { exact: true }).fill("echo")
+  await form.getByLabel("Image", { exact: true }).fill("ghcr.io/acme/echo:main")
+  await form.getByRole("button", { name: "Create function", exact: true }).click()
+  await expect(page.getByRole("row").filter({ hasText: "echo-" }).getByText("ready", { exact: true })).toBeVisible({ timeout: 15_000 })
+
+  await open("echo", "Details and deployments")
+  detail = page.getByRole("dialog", { name: "echo", exact: true })
+  const follow = detail.getByRole("switch", { name: "Deploy new images of a tag", exact: true })
+  const tag = detail.getByLabel("Tag to follow", { exact: true })
+  const deployments = detail.getByRole("tab", { name: "Deployments", exact: true })
+  await deployments.click()
+  await expect(tag).toHaveValue("main") // the tag it was deployed by
+  await tag.fill("not a tag")
+  await expect(follow).toBeDisabled()
+  await tag.fill("stable")
+  await follow.click()
+  await expect(follow).toBeChecked()
+  await expect(tag).not.toBeEditable()
+  await expect(detail.getByRole("listitem")).toHaveCount(1) // the choice deploys nothing by itself
+  await detail.getByRole("tab", { name: "Overview", exact: true }).click()
+  await expect(detail.getByText("stable", { exact: true })).toBeVisible()
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  // The tag decides the image: a new version changes the rest only.
+  await open("echo", "Deploy new version")
+  const deploy = page.getByRole("dialog", { name: "Deploy new version of echo", exact: true })
+  await expect(deploy.getByLabel("Image", { exact: true })).toBeDisabled()
+  await expect(deploy.getByText("The function follows the tag stable", { exact: false })).toBeVisible()
+  await expect(deploy.getByLabel("Registry username", { exact: true })).toHaveCount(0)
+  await deploy.getByLabel("Port", { exact: true }).fill("9090")
+  await deploy.getByRole("button", { name: "Deploy", exact: true }).click()
+  await expect(deploy).not.toBeVisible()
+
+  // A rollback switches it off, and the tag is still there to go back to.
+  await expect(page.getByRole("row").filter({ hasText: "echo-" }).getByText("#2 ·")).toBeVisible({ timeout: 15_000 })
+  await open("echo", "Details and deployments")
+  await deployments.click()
+  await detail.getByRole("button", { name: "Roll back to deployment 1", exact: true }).click({ timeout: 15_000 })
+  await expect(follow).not.toBeChecked({ timeout: 15_000 })
+  await expect(tag).toHaveValue("stable")
+  await expect(follow).toBeEnabled({ timeout: 15_000 })
+  await follow.click()
+  await expect(follow).toBeChecked()
+  await follow.click()
+  await expect(follow).not.toBeChecked()
+})
+
+test("the switch to follow a tag says why it is off", async ({ page }) => {
+  test.slow()
+  await page.goto(path)
+  await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible() // the mock answers from here on
+  const open = opener(page)
+  const shown = async (name: string) => {
+    await open(name, "Details and deployments")
+    const detail = page.getByRole("dialog", { name, exact: true })
+    await detail.getByRole("tab", { name: "Deployments", exact: true }).click()
+    return { detail, follow: detail.getByRole("switch", { name: "Deploy new images of a tag", exact: true }), tag: detail.getByLabel("Tag to follow", { exact: true }) }
+  }
+  await other(page, "POST", "", { name: "login", image: "ghcr.io/acme/private:1", registryAuth: { username: "bot", password: "pw" } })
+  await other(page, "POST", "", { name: "pinned", image: `ghcr.io/acme/pinned@sha256:${"c".repeat(64)}` })
+  await settled(page)
+  const login = await shown("login")
+  await expect(login.detail.getByText("Not for an image with registry credentials", { exact: false })).toBeVisible()
+  await expect(login.follow).toBeDisabled()
+  await login.detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  // An image by digest names no tag: it has to be entered.
+  const pinned = await shown("pinned")
+  await expect(pinned.tag).toHaveValue("")
+  await expect(pinned.detail.getByText("Enter the tag to follow", { exact: false })).toBeVisible()
+  await expect(pinned.follow).toBeDisabled()
+  await pinned.tag.fill("main")
+  await expect(pinned.detail.getByText("Enter the tag to follow", { exact: false })).toHaveCount(0)
+  await expect(pinned.follow).toBeEnabled()
+  await pinned.detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  await other(page, "POST", "", { name: "broken", image: "ghcr.io/acme/fail:1" })
+  const broken = await shown("broken")
+  await expect(broken.detail.getByText("Wait for the deployment in progress.", { exact: true })).toBeVisible()
+  await expect(broken.follow).toBeDisabled()
+  await expect(broken.detail.getByText("The function needs a working deployment first.", { exact: true })).toBeVisible({ timeout: 20_000 })
+  await expect(broken.follow).toBeDisabled()
+})
+
+test("a followed tag is of the image that was shown, and a new version leaves the image alone", async ({ page }) => {
+  test.slow()
+  await page.goto(path)
+  await expect(page.getByRole("row").filter({ hasText: "hello-api" })).toBeVisible() // the mock answers from here on
+  const open = opener(page)
+  const { id } = await other(page, "POST", "", { name: "echo", image: "ghcr.io/acme/echo:main" })
+  await settled(page)
+  await open("echo", "Details and deployments")
+  const detail = page.getByRole("dialog", { name: "echo", exact: true })
+  const follow = detail.getByRole("switch", { name: "Deploy new images of a tag", exact: true })
+  const tag = detail.getByLabel("Tag to follow", { exact: true })
+  await detail.getByRole("tab", { name: "Deployments", exact: true }).click()
+  await tag.fill("stable")
+  await expect(follow).toBeEnabled()
+
+  // Somebody deploys another repository, and this page reads nothing new until it is asked to follow the tag.
+  await page.evaluate(async () => {
+    let hold = true
+    Object.assign(globalThis, { __mockLatency: (call: string) => {
+      if (call.includes("?other")) return 0
+      if (call.startsWith("PATCH ")) hold = false
+      return hold ? 600_000 : undefined
+    } })
+    await new Promise((r) => setTimeout(r, 5_500)) // what is under way is answered, and the next polls hang: only a new read shows more
+  })
+  await other(page, "PATCH", `/${id}`, { image: "quay.io/acme/other:v2" })
+  await settled(page)
+  await follow.click()
+  await expect(page.getByText("this is not the image the function has now", { exact: false })).toBeVisible()
+  await expect(tag).toHaveValue("v2") // the new image's, not the one typed for the old
+  await expect(follow).not.toBeChecked()
+  await expect(follow).toBeEnabled()
+  await follow.click()
+  await expect(follow).toBeChecked()
+  await expect(detail.getByRole("listitem")).toHaveCount(2) // the image it has is no new deployment
+  await detail.getByRole("button", { name: "Close", exact: true }).first().click()
+
+  // The followed tag moves while the form of a new version is open: the form does not send the image it opened with.
+  await open("echo", "Deploy new version")
+  const deploy = page.getByRole("dialog", { name: "Deploy new version of echo", exact: true })
+  const image = `quay.io/acme/other@sha256:${"d".repeat(64)}`
+  await expect(deploy.getByLabel("Image", { exact: true })).toBeDisabled()
+  await other(page, "PATCH", `/${id}`, { image, imageFollow: { tag: "v2", paused: true } })
+  await settled(page)
+  await other(page, "PATCH", `/${id}`, { imageFollow: { tag: "v2" } })
+  // The page behind the form shows the third deployment once it has read it.
+  await expect(page.getByRole("row", { includeHidden: true }).filter({ hasText: "echo-" }).getByText("#3 ·")).toBeVisible({ timeout: 15_000 })
+  await expect(deploy.getByLabel("Image", { exact: true })).toBeDisabled()
+  await deploy.getByLabel("Port", { exact: true }).fill("9090")
+  await deploy.getByRole("button", { name: "Deploy", exact: true }).click()
+  await expect(deploy).not.toBeVisible()
+  await settled(page)
+  expect(await other(page, "GET", `/${id}`)).toMatchObject({ image, port: 9090, imageFollow: { tag: "v2", paused: false } })
+})
+
 test("suspends, resumes and deletes a function", async ({ page }) => {
   await page.goto(path)
   const row = page.getByRole("row").filter({ hasText: "hello-api" })

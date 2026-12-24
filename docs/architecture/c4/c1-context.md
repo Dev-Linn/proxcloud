@@ -66,7 +66,7 @@ flowchart LR
   dns -->|"hostnames and TLS"| pc
   reg -->|"images and charts"| pc
   pc -->|"once a day: random id, version, install method"| upd
-  pc -.->|"digest of a followed tag, anonymous (functions, not offered yet)"| pubreg
+  pc -.->|"digest of a followed tag, anonymous (functions)"| pubreg
 ```
 
 ## Actors
@@ -102,5 +102,5 @@ flowchart LR
 | DNS TXT verification | Per-org SSO uses `_proxcloud-challenge.<domain>`. New tenant zones independently require scoped `_proxcloud-ownership.<zone>` proof through fixed public TCP recursors (operator-only literal-IP trust overrides for controlled labs). No tenant-selected resolver or create-first self-vouch; conventional DNS trust, not DNSSEC. | Implemented |
 | Container registry (ghcr.io) | CI has publication paths for five app images, built-in sandbox images and independently tagged Helm charts. Current public dev images do not imply any versioned chart/release or built-in image pin is available. The installer may mirror sandbox artifacts into its private registry; verify exact pins before deployment. | Implemented workflows; first versioned publication pending |
 | Update receiver | A service of the project, `updates.mutex.solutions`, that its apps share. Its code is private and not in this repository. `publish-update.yml` tells it the version of a stable release, with GitHub's identity token. A release asks it once a day for the newest version, with a random installation id, the version and the install method; the project counts installations by it. A copy of the counted requests goes to PostHog (US cloud) under a hash of the id. On by default, not before 24 hours after the first start, and off by a switch. What it gets, does and keeps: [update-check.md](../../update-check.md). | Implemented here (`internal/updatecheck`); the service is a separate project |
-| Public image registries (docker.io, ghcr.io, quay.io) | The job `functionFollow` reads the manifest digest of the tags that functions follow, with an anonymous token, from these three registries' fixed addresses only. | Implemented, not offered yet: no route lets a function follow a tag, and nothing is read until one does |
+| Public image registries (docker.io, ghcr.io, quay.io) | The job `functionFollow` reads the manifest digest of the tags that functions follow, with an anonymous token, from these three registries' fixed addresses only. | Implemented. Nothing is read until a member lets a function follow a tag |
 | VM template pipelines | OS cloud-image/Packer builds and Kubernetes node image-builder publish templates into PVE, not a public VM-file download service. Debian/Ubuntu build+smoke canaries passed; the new static NoCloud Kubernetes ISO path has only synthetic/config validation so far. | Implemented; Kubernetes runtime acceptance pending |

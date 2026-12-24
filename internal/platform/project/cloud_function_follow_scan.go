@@ -1,7 +1,7 @@
 package project
 
-// cloud_function_follow_scan.go is the job behind image.follow: every 30 s it reads the tags that functions follow and
-// starts a rollout of each function whose tag moved. Nothing can opt a function in yet, so today a run is one query.
+// cloud_function_follow_scan.go is the job behind imageFollow: every 30 s it reads the tags that functions follow and
+// starts a rollout of each function whose tag moved. Where no function follows a tag a run is one query.
 
 import (
 	"context"

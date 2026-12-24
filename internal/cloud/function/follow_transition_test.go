@@ -27,7 +27,6 @@ func followRolloutTarget() TagFollowTarget {
 			Exposure: ExposurePublic, Auth: AuthToken, PublicRateLimit: &sandbox.RateLimit{RPS: 12, Burst: 18},
 		},
 		Follow: &ImageFollow{Tag: "release"}, ServingDeploymentID: "serving-1", DeploySeq: 1,
-		ImageDigest: "sha256:" + strings.Repeat("a", 64),
 	}
 }
 
@@ -61,7 +60,7 @@ func TestTagFollowRolloutChangesOnlyImage(t *testing.T) {
 		t.Fatal("validating one candidate could mutate the serving state or another candidate")
 	}
 	// A claim blocks replay while pending; the new serving pin blocks it after
-	// adoption, even if the runtime reports a different platform digest.
+	// adoption.
 	current.DeployingID = "rollout-2"
 	assertNoFollowRollout(t, proposal, current)
 	current.DeployingID, current.ServingDeploymentID, current.Spec = "", "rollout-2", got
@@ -85,7 +84,6 @@ func TestTagFollowRolloutRejectsStaleObservation(t *testing.T) {
 		{"image", func(t *TagFollowTarget) { t.Spec.Image = followRolloutRepo + ":other" }},
 		{"tag", func(t *TagFollowTarget) { t.Follow.Tag = "canary" }},
 		{"opt out", func(t *TagFollowTarget) { t.Follow = nil }},
-		{"serving digest", func(t *TagFollowTarget) { t.ImageDigest = "sha256:" + strings.Repeat("c", 64) }},
 		{"serving deployment with identical spec", func(t *TagFollowTarget) { t.ServingDeploymentID = "serving-2" }},
 		{"paused", func(t *TagFollowTarget) { t.Paused = true }},
 		{"rollout claimed", func(t *TagFollowTarget) { t.DeployingID = "deploying-2" }},
@@ -141,7 +139,7 @@ func TestTagFollowRolloutPausesAfterRollback(t *testing.T) {
 	}
 	// A successful rollback adopts the historical pin, then pauses following.
 	current.ServingDeploymentID = "rollback-3"
-	current.Spec.Image = followRolloutRepo + "@" + current.ImageDigest
+	current.Spec.Image = followRolloutRepo + "@sha256:" + strings.Repeat("a", 64)
 	paused := current.PauseOnRollback()
 	want := current
 	want.Paused = true
@@ -183,7 +181,7 @@ func TestTagFollowRolloutNoProposal(t *testing.T) {
 		{name: "nonpublic host", mutate: func(t *TagFollowTarget) { t.Spec.Image = "registry.example.test/acme/api:release" }, hosts: []string{"registry.example.test"}, wantErr: true},
 		{name: "failed lookup with a digest", digest: next, lookupErr: lookupErr, wantErr: true, wantReads: 1},
 		{name: "invalid resolved digest", digest: "sha256:bad", wantErr: true, wantReads: 1},
-		{name: "unchanged runtime digest", digest: followRolloutTarget().ImageDigest, wantReads: 1},
+		{name: "pinned to the digest of the tag", mutate: func(t *TagFollowTarget) { t.Spec.Image = followRolloutRepo + "@" + next }, digest: next, wantReads: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := followRolloutTarget()

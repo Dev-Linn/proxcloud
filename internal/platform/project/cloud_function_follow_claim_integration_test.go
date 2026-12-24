@@ -197,7 +197,7 @@ func TestFunctionFollowClaimRechecksState(t *testing.T) {
 		})
 	}
 	t.Run("deployment changed", func(t *testing.T) {
-		if ok, err := e.h.fnDeps.SetByID(e.ctx, dep.ID, pgdoc.M{"imageDigest": "sha256:" + strings.Repeat("d", 64)}, nil); err != nil || !ok {
+		if ok, err := e.h.fnDeps.SetByID(e.ctx, dep.ID, pgdoc.M{"port": dep.Port + 1}, nil); err != nil || !ok {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -208,7 +208,12 @@ func TestFunctionFollowClaimRechecksState(t *testing.T) {
 		refuse(t, e.ctx, errFollowStale)
 	})
 	t.Run("failed interim deployment", func(t *testing.T) {
-		if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+id, `{"image":"bad:1"}`); code != 200 || !e.settle(id, true) {
+		e.cluster.refused = map[string]bool{id: true}
+		if code, _ := e.call("owner-p", "PATCH", "/project/p/functions/"+id, `{"env":{"MODE":"bad"}}`); code != 200 {
+			t.Fatal("fixture rollout did not start")
+		}
+		e.cluster.refused = nil
+		if !e.settle(id, true) {
 			t.Fatal("fixture rollout did not settle")
 		}
 		if current := e.fn(id); current.CurrentDeploymentID != dep.ID || current.DeploySeq != fn.DeploySeq+1 || current.LastError == "" {
