@@ -116,7 +116,8 @@ func TestServicesGatewayPreviewValues(t *testing.T) {
 // From the chart of every previous BOM to the chart in the tree, with the values a run writes, the ConfigMap changes and
 // the Deployment changes in the annotation that rolls its pods and, from 0.3.3, in how a pod stops (a preStop sleep and
 // the grace period), and nothing else: the Services with the site's address,
-// the certificates and the issuers stay as they are.
+// the certificates and the issuers stay as they are. A previous BOM that pins the version in the tree (0.17.0-rc.1)
+// changes nothing.
 func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	helm := helmBin(t)
 	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
@@ -126,7 +127,11 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	is := byKindName(t, helm, "../../deploy/charts/proxcloud-services-gateway", c.Name, c.Namespace, values)
+	const local = "../../deploy/charts/proxcloud-services-gateway"
+	meta, err := os.ReadFile(local + "/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	prev, err := Previous()
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +143,13 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 				continue
 			}
 			seen[o.Chart.Version] = true
-			was := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values)
+			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
+			if strings.Contains(string(meta), "\nversion: "+o.Chart.Version+"\n") {
+				if diff := differing(was, is); len(diff) != 0 || len(is) != len(was) {
+					t.Errorf("chart %s as published and in the tree differ in %v (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))
+				}
+				continue
+			}
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
 			if diff := differing(was, is); !slices.Equal(diff, []string{config, deployment}) || len(is) != len(was) {
 				t.Fatalf("chart %s to the tree changes %v, want the config and the pods' annotation alone (%d and %d objects)", o.Chart.Version, diff, len(was), len(is))

@@ -614,7 +614,7 @@ What each number of replicas survives ([numbers and where they were measured](ma
 
 | | One replica | Three replicas |
 |---|---|---|
-| Upgrade of a managed-services platform with three members of etcd | An open connection is closed once. On test sites no new request failed; where the `kamaji` machines were short of processor time, up to all of them for 24 to 31 seconds, once | None failed; where the machines were short of processor time, a few for 17 seconds on one site of four |
+| Upgrade of a managed-services platform with three members of etcd | An open connection is closed once. On test sites no new request failed; where the `kamaji` machines were short of processor time, up to all of them for 24 to 40 seconds, once, in three of thirteen upgrades | None failed; where the machines were short of processor time, a few for up to 17 seconds in two of thirteen |
 | The same with one member of etcd | About 10 to 16 seconds, for some clusters minutes | Not offered there |
 | Platform update or new Kubernetes version of the cluster | Requests can fail for some seconds | The same |
 | The machine that runs the API server stops | Away until Kubernetes starts it on another machine, or the machine is back | The others answer, when they are on other machines and two members of etcd run |

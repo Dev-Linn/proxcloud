@@ -1,7 +1,7 @@
 ### Upgrade notes
 
 - **What the platform upgrade from 0.16.x stops for customers.** No machine is replaced. The upgrade from
-  0.16.1 ran twelve times to the end on test sites of three Proxmox nodes, themselves VMs, under constant load. No written record was missing or
+  0.16.1 ran twenty-two times to the end on test sites of three Proxmox nodes, themselves VMs, under constant load. No written record was missing or
   changed. What sandboxes and functions notice was not measured.
 
   | Service | One replica or several |
@@ -15,7 +15,7 @@
   | Sandboxes and functions | Running ones stay. A connection that is still open two minutes after its `sandbox-proxy` was replaced is cut. On the platform cluster DNS lookups fail on a machine while Cilium restarts there |
 
 - **Look at the processor use of the `kamaji` machines first.** The upgrade took about 15 minutes. On sites whose `kamaji` machines used about 70
-  percent of their 2 cores in normal work it took 23 to 45, and new requests to APIs with one replica failed or waited for 24 to 31 seconds, once.
+  percent of their 2 cores in normal work it took 20 to 45, and in three of thirteen upgrades new requests to APIs with one replica failed or waited for 24 to 40 seconds, once.
   A machine with all cores in use did not recover by itself
   ([figures and what to do](docs/managed-services.md#what-stops-and-for-how-long)).
 - **Upgrade the platform soon after the portal.** Until then

@@ -1074,8 +1074,8 @@ alone, and from 0.2.2, 0.2.3 and
 **The move to chart 0.2.7.** 0.2.7 changes the proxy image and nothing else ([§4.4](#44-wake-and-the-tokens-a-tenant-needs)
 says what the new proxy does). The apply of a BOM that pins it replaces `sandbox-proxy` one replica at a time with the
 drain above: a stream through a replaced replica that is still open about 125 s after its delete is cut once.
-`node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOM of `main` pins 0.2.7, `pending`
-until the tag `proxcloud-sandbox-v0.2.7` publishes it. From 0.2.5 the move also changes the warming deny-all policy
+`node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOM of the candidate
+0.17.0-rc.1 pins 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
 (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
 a cluster.
 
