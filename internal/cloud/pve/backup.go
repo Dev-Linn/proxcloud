@@ -41,6 +41,10 @@ type ServerBackup struct {
 // backupStamp is the prefix of an archive's notes. The trailing space ends the project id.
 func backupStamp(projectID string) string { return "proxcloud project=" + projectID + " " }
 
+// backupService follows the stamp and names the provider: on a store that two clusters share, both have a server 101.
+// Archives made before v0.17.1 do not have it.
+const backupService = "service="
+
 // backupDenied names the privilege when PVE refused one: the operator can act on that, a bare 403 tells nobody anything.
 func backupDenied(err error, store string) error {
 	if IsForbidden(err) {
@@ -82,12 +86,15 @@ func parseVMConf(raw string) VMConfig {
 	return cfg
 }
 
-// ownedBackups keeps the archives stamped for projectID, newest first.
-func ownedBackups(rows []StorageContent, projectID string) []ServerBackup {
+// ownedBackups keeps the archives stamped for projectID, newest first, without those another provider made. One that
+// names no provider is kept: on a store of one cluster it is this one's.
+func ownedBackups(rows []StorageContent, projectID, serviceID string) []ServerBackup {
 	stamp := backupStamp(projectID)
 	out := []ServerBackup{}
 	for _, r := range rows {
-		if strings.HasPrefix(r.Notes, stamp) {
+		rest, ok := strings.CutPrefix(r.Notes, stamp)
+		by, named := strings.CutPrefix(rest, backupService)
+		if by, _, _ = strings.Cut(by, " "); ok && (!named || by == serviceID) {
 			out = append(out, ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size})
 		}
 	}
@@ -105,7 +112,7 @@ func (s *Service) ListServerBackups(ctx context.Context, projectID, externalID, 
 	if err != nil {
 		return nil, err
 	}
-	return ownedBackups(rows, projectID), nil
+	return ownedBackups(rows, projectID, s.ServiceID), nil
 }
 
 // CreateServerBackup archives a pool VM to the store and waits for it. A store that is not shared would
@@ -149,7 +156,7 @@ func (s *Service) createServerBackup(ctx context.Context, projectID, externalID,
 	if !StorageHasRoom(nodeStorage, int64(diskGbOf(cfg))<<30, headroomPct) {
 		return conflictf("Backup storage %s has no room for server %s right now. Try again later", store, vm.Name)
 	}
-	up, err := s.C.Vzdump(ctx, vm.Node, vm.VMID, store, backupStamp(projectID)+"server={{guestname}}")
+	up, err := s.C.Vzdump(ctx, vm.Node, vm.VMID, store, backupStamp(projectID)+backupService+s.ServiceID+" server={{guestname}}")
 	if err != nil {
 		return backupDenied(err, store)
 	}
@@ -636,7 +643,7 @@ func (s *Service) DeleteProjectBackups(ctx context.Context, projectID, store str
 	if err != nil {
 		return err
 	}
-	for _, b := range ownedBackups(rows, projectID) {
+	for _, b := range ownedBackups(rows, projectID, s.ServiceID) {
 		if err := s.deleteArchive(ctx, nodes[i].Node, store, b.ID); err != nil {
 			return fmt.Errorf("pve teardown: backup %s: %w", b.ID, err)
 		}

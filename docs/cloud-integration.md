@@ -465,7 +465,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; so does
   an id that is not a number, also one that reads like a Proxmox lock message (before v0.15.0 that was 409 "busy"). A
   server of the project that cannot be used for another reason keeps its own answer. `serverId` is a JSON string:
-  the id of the server's row, or its VM number written as one (`"113"`). An attach, a volume create and an image
+  the id of the server's row, or its VM number written as one (`"113"`; in a project on several Proxmox providers see
+  "Naming a server" in `docs/api.md`). An attach, a volume create and an image
   made from a server refuse any other type, `null` included, with 400 `serverId must be a string`, and change
   nothing (before v0.15.0 such a value was read as no server named: the attach went to the volume's own server and
   the volume create made a standalone volume). A volume create reads its `type`, `name` and `availabilityZone` as
@@ -683,8 +684,13 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
   actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
-  cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
+  cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
+  (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
+  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
+  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
+  portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a

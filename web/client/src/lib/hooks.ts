@@ -48,6 +48,19 @@ export function useCloudScope(pid: string): CloudScope | undefined {
   return { serviceId: loc.serviceId, region: loc.region }
 }
 
+// The scope of one provider's location (a row's serviceId); the project's default one when it is not known.
+export function useServiceScope(pid: string, serviceId?: string): CloudScope | undefined {
+  const fallback = useCloudScope(pid)
+  const own = useLocations(pid).data?.find((location) => !!serviceId && location.serviceId === serviceId)
+  return own?.serviceId && own.region ? { serviceId: own.serviceId, region: own.region } : fallback
+}
+
+// Every Proxmox cluster numbers its VMs from 100, so a VM number (externalId, vmid) only means something between rows
+// of one provider. A row without a serviceId counts as any provider's.
+export function sameService(a?: { serviceId?: string }, b?: { serviceId?: string }): boolean {
+  return !a?.serviceId || !b?.serviceId || a.serviceId === b.serviceId
+}
+
 // Live quota usage for the selected compute service/region. The response can
 // be partial (with warnings), so callers should render each metric defensively.
 export function useProjectQuota(pid: string, scope: CloudScope | undefined) {

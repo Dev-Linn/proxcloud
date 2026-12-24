@@ -517,6 +517,21 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
+one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
+or image create, `ATTACH`, `DETACH`), send the `id` of its row:
+
+- A volume or image create with it runs in that server's location, whatever `x-service-id` or `?serviceId=` says.
+- `ATTACH` and `DETACH` run in the volume's location. A server of another location answers `409`
+  (`Server db-1 is in another location (Singapore 2). Choose one in Singapore 1`). So does the row id of a network
+  or security group of another location, where a server, load balancer, cluster or rule names one.
+- `serverId` also takes the VM number as a string (`"101"`). In a project with several Proxmox locations the
+  request must then name the location of the server with `x-service-id` or `?serviceId=`, for `ATTACH` and
+  `DETACH` the volume's own. Without it the answer is `400`, or `503` while the project's other location cannot be
+  read. With one Proxmox location nothing is asked.
+- The members of a load balancer are VM numbers of the load balancer's own location. The `imageId` of one of the
+  project's own images is a number too: of the location a new server is made in, or of the server that is rebuilt.
+
 **Reading one resource.** `GET /api/v1/project/{id}/cloud/{resourceId}` (the MCP tool
 `get_cloud_resource`) refreshes four types from their provider before it answers: a server
 (Proxmox), a bucket, a Kubernetes cluster and a managed database (`DATABASE_CLUSTER`). For

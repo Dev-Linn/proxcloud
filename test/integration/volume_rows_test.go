@@ -145,6 +145,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]any{})
 		case path == "/cluster/nextid":
 			data("200")
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "template":
+			data(upid)
 		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "clone":
 			f.vms[200] = map[string]string{"scsi0": "local-zfs:vm-200-disk-0,size=20G"}
 			data(upid)

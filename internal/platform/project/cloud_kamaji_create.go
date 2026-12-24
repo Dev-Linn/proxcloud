@@ -790,6 +790,9 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 	if err != nil || cr == nil || cr.ProjectID != proj.ID || cr.Type != cloud.TypeNetwork {
 		return "", "", httpx.BadRequest("Select one of this project's networks for the worker nodes")
 	}
+	if herr := h.otherLocationErr(ctx, proj, compute, cr); herr != nil {
+		return "", "", herr
+	}
 	n, _ := cr.Data["network"].(map[string]any)
 	return strAny(n["vnet"]), strAny(n["zone"]), nil
 }

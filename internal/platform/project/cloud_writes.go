@@ -533,6 +533,11 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A volume or an image of a server is made on that server's provider, whatever service the request names: its quota
+	// and its volume types count, and another Proxmox has another server under the same VM number.
+	if id := h.serviceOfNamedServer(r.Context(), proj, head); id != "" {
+		svcID = id
+	}
 	// sandbox: SANDBOX creates go through the sandbox service (a Sandbox CR on the sandbox cluster).
 	if es, err := h.esSvc.Get(r.Context(), svcID); err == nil && es != nil && es.IsSandbox() {
 		var req providers.CreateRequest

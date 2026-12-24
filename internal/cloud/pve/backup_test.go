@@ -216,13 +216,51 @@ func TestBackupOwnership(t *testing.T) {
 	}
 }
 
+// On a store that two clusters share, both have a server 101 of the same project. Each one's archives name its provider,
+// and neither lists, restores or deletes the other's. An archive from before the name is listed as it was.
+func TestBackupsOfTheOtherClusterOnASharedStore(t *testing.T) {
+	ctx := context.Background()
+	shared := func(t *testing.T) *backupCluster {
+		b := newBackupCluster(t)
+		b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content") {
+				return false
+			}
+			fmt.Fprint(w, `{"data":[
+				{"volid":"nas-backup:backup/old","ctime":10,"size":5,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas-backup:backup/new","ctime":20,"size":6,"notes":"proxcloud project=p1 service=svc server=web"},
+				{"volid":"nas-backup:backup/theirs","ctime":30,"size":7,"notes":"proxcloud project=p1 service=svc2 server=web"}]}`)
+			return true
+		}
+		return b
+	}
+	b := shared(t)
+	got, err := b.s.ListServerBackups(ctx, "p1", "101", "nas-backup")
+	if err != nil || len(got) != 2 || got[0].ID != "nas-backup:backup/new" || got[1].ID != "nas-backup:backup/old" {
+		t.Fatalf("list: %+v %v, want this cluster's archive and the one that names none", got, err)
+	}
+	var notFound *NotFoundError
+	if _, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", "nas-backup:backup/theirs", heldVolumes); !errors.As(err, &notFound) || b.stopped != 0 {
+		t.Fatalf("restore of the other cluster's archive: %v, %d stops", err, b.stopped)
+	}
+	for name, remove := range map[string]func(*Service) error{
+		"server":  func(s *Service) error { return s.DeleteServerBackups(ctx, "p1", "101", "nas-backup") },
+		"project": func(s *Service) error { return s.DeleteProjectBackups(ctx, "p1", "nas-backup") },
+	} {
+		b := shared(t) // a delete of theirs finds no route and fails
+		if err := remove(b.s); err != nil || len(b.deleted) != 2 {
+			t.Fatalf("delete with the %s: %v, gone %v, want this cluster's two", name, err, b.deleted)
+		}
+	}
+}
+
 func TestCreateServerBackup(t *testing.T) {
 	b := newBackupCluster(t)
 	ctx := context.Background()
 	if err := b.s.CreateServerBackup(ctx, "p1", "101", "nas-backup", goodStore, 10); err != nil {
 		t.Fatal(err)
 	}
-	if b.vzdump.Get("notes-template") != "proxcloud project=p1 server={{guestname}}" || b.vzdump.Get("storage") != "nas-backup" || b.vzdump.Get("vmid") != "101" {
+	if b.vzdump.Get("notes-template") != "proxcloud project=p1 service=svc server={{guestname}}" || b.vzdump.Get("storage") != "nas-backup" || b.vzdump.Get("vmid") != "101" {
 		t.Fatalf("%v", b.vzdump)
 	}
 	if b.vzdump.Get("remove") != "0" || b.vzdump.Has("prune-backups") {

@@ -16,6 +16,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -247,7 +248,10 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	// A server must sit on one of the project's vnets: the template's own NIC is an
 	// admin bridge with no anti-spoof set, so ipfilter would leave it dead (and
 	// without ipfilter it would be an open L2 foothold).
-	bridge := h.pveResolveBridge(ctx, es, proj, data)
+	bridge, herr := h.pveResolveBridge(ctx, es, proj, data)
+	if herr != nil {
+		return nil, nil, nil, herr
+	}
 	if bridge == "" {
 		return nil, nil, nil, httpx.BadRequest("Select one of this project's networks for the server")
 	}
@@ -758,8 +762,9 @@ func pveCapacityDisk(cfg pve.VMConfig, classOf func(storage string) string) *pve
 }
 
 // pveResolveBridge maps the wizard's first network interface (the row's external id, the vnet;
-// the API also takes the cache id) to the project's vnet ("" = not one of its networks).
-func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.ExternalService, proj *Project, data map[string]any) string {
+// the API also takes the cache id) to the project's vnet ("" = not one of its networks). The row of a network on
+// another provider is refused (otherLocationErr).
+func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.ExternalService, proj *Project, data map[string]any) (string, *httpx.HTTPError) {
 	var netID string
 	if ifs, ok := data["networkInterfaces"].([]any); ok && len(ifs) > 0 {
 		if m, ok := ifs[0].(map[string]any); ok {
@@ -772,19 +777,22 @@ func (h *Handler) pveResolveBridge(ctx context.Context, es *externalservice.Exte
 		}
 	}
 	if netID == "" {
-		return ""
+		return "", nil
 	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, netID)
 	if err != nil || cr == nil {
 		cr, err = h.cloud.FindByID(ctx, netID)
 	}
 	if err != nil || cr == nil || cr.ProjectID != proj.ID || cr.Type != cloud.TypeNetwork {
-		return ""
+		return "", nil
+	}
+	if herr := h.otherLocationErr(ctx, proj, es, cr); herr != nil {
+		return "", herr
 	}
 	if net, ok := cr.Data["network"].(map[string]any); ok {
-		return strAny(net["vnet"])
+		return strAny(net["vnet"]), nil
 	}
-	return ""
+	return "", nil
 }
 
 // pveWantedSubnet is the subnet the wizard picked for the first NIC ("" = the network's first one).
@@ -1722,7 +1730,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, zerr)
 		return
 	}
-	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	serverExt, herr := h.pveServerRef(r, proj, es, serverRef)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -1839,17 +1847,110 @@ func displayName(v any, what string) (string, *httpx.HTTPError) {
 	return name, nil
 }
 
-// pveServerRef is the vmid of the server a request names by its row's id (of this project) or by its vmid. The row of a
-// server still being created, or whose create failed, answers its 409 (pendingServerErr): it has no VM yet.
-func (h *Handler) pveServerRef(ctx context.Context, proj *Project, ref string) (string, *httpx.HTTPError) {
-	cr, err := h.cloud.FindByID(ctx, ref)
-	if err != nil || cr == nil || cr.Type != cloud.TypeServer || cr.ProjectID != proj.ID {
-		return ref, nil
+// pveServerRef is the vmid on es of the server a request names by its row's id (of this project) or by its vmid. Every
+// Proxmox cluster numbers its VMs from 100, so the row of a server on another provider is refused (otherLocationErr),
+// and so is a vmid whose provider is not known (ambiguousVMID). The row of a server still being created, or whose
+// create failed, answers its 409 (pendingServerErr): it has no VM yet.
+func (h *Handler) pveServerRef(r *http.Request, proj *Project, es *externalservice.ExternalService, ref string) (string, *httpx.HTTPError) {
+	ctx := r.Context()
+	cr := h.projectRow(ctx, proj, cloud.TypeServer, ref)
+	if cr == nil {
+		return ref, h.ambiguousVMID(r, proj, es, ref)
+	}
+	if cr.ServiceID == "" { // stored without a provider: it says no more than its number
+		if herr := h.ambiguousVMID(r, proj, es, cr.ExternalID); herr != nil {
+			return "", herr
+		}
+	}
+	if herr := h.otherLocationErr(ctx, proj, es, cr); herr != nil {
+		return "", herr
 	}
 	if cr.PendingCreate() {
 		return "", pendingServerErr(cr, false)
 	}
 	return cr.ExternalID, nil
+}
+
+// projectRow is the row ref names by its id when it is one of this type and project, nil otherwise.
+func (h *Handler) projectRow(ctx context.Context, proj *Project, typ, ref string) *cloud.CloudResource {
+	cr, err := h.cloud.FindByID(ctx, ref)
+	if err != nil || cr == nil || cr.Type != typ || cr.ProjectID != proj.ID {
+		return nil
+	}
+	return cr
+}
+
+// serviceOfNamedServer is the provider of the server that a VOLUME or IMAGE create names by its row's id, "" when it
+// names none that way (or the project is not attached to that provider: pveServerRef then refuses it).
+func (h *Handler) serviceOfNamedServer(ctx context.Context, proj *Project, body []byte) string {
+	var req providers.CreateRequest
+	if json.Unmarshal(body, &req) != nil || (req.Type != cloud.TypeVolume && req.Type != cloud.TypeImage) || strAny(req.Data["url"]) != "" {
+		return ""
+	}
+	ref := strAny(req.Data["serverId"])
+	if ref == "" {
+		return ""
+	}
+	if cr := h.projectRow(ctx, proj, cloud.TypeServer, ref); cr != nil && proj.HasService(cr.ServiceID) {
+		return cr.ServiceID
+	}
+	return ""
+}
+
+// otherLocationErr refuses a row of another provider than es, whose external id means nothing on es, or another
+// resource. A row stored without a provider passes.
+func (h *Handler) otherLocationErr(ctx context.Context, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource) *httpx.HTTPError {
+	if cr.ServiceID == "" || cr.ServiceID == es.ID {
+		return nil
+	}
+	what, key := "Server", "server"
+	switch cr.Type {
+	case cloud.TypeNetwork:
+		what, key = "Network", "network"
+	case cloud.TypeSecurityGroup:
+		what, key = "Security group", "securityGroup"
+	}
+	data, _ := cr.Data[key].(map[string]any)
+	theirs := cr.Region
+	if other, err := h.esSvc.Get(ctx, cr.ServiceID); err == nil && other != nil {
+		theirs = h.pveLocationName(proj, other)
+	}
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("%s %s is in another location (%s). Choose one in %s",
+		what, cmp.Or(strAny(data["name"]), cr.ExternalID), theirs, h.pveLocationName(proj, es)))
+}
+
+// pveLocationName is the name customers see for a provider's location.
+func (h *Handler) pveLocationName(proj *Project, es *externalservice.ExternalService) string {
+	region := h.pveRegion(proj, es)
+	regions, _ := es.Config["regions"].(map[string]any)
+	cfg, _ := regions[region].(map[string]any)
+	return cmp.Or(strAny(cfg["displayName"]), region)
+}
+
+// ambiguousVMID refuses a bare VM number in a project with several Proxmox providers, unless the request names es as
+// its service: the same number is another server on the other one. With one provider every number is fine. A provider that
+// cannot be read may be a Proxmox, so it is a 503; one that was removed is not (ErrNotFound).
+func (h *Handler) ambiguousVMID(r *http.Request, proj *Project, es *externalservice.ExternalService, ref string) *httpx.HTTPError {
+	if _, err := strconv.Atoi(ref); err != nil || cmp.Or(r.Header.Get("x-service-id"), r.URL.Query().Get("serviceId")) == es.ID {
+		return nil
+	}
+	for _, id := range proj.ServiceIDs() {
+		if kind := proj.ServiceProvider(id); id == es.ID || (kind != "" && kind != "proxmox") {
+			continue
+		}
+		other, err := h.esSvc.Get(r.Context(), id)
+		if errors.Is(err, externalservice.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The locations of this project cannot be read right now. Try again in a moment")
+		}
+		if other.IsProxmox() {
+			return httpx.BadRequest("This project is in more than one location, and serverId does not say which one the server is in. " +
+				"Send the id of the server, or name the location with x-service-id: the server's, or for ATTACH and DETACH the volume's")
+		}
+	}
+	return nil
 }
 
 // serverIDOf reads the server a request names: "" when it has no serverId.
@@ -2176,6 +2277,17 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		aerr = ps.ExtendVolume(ctx, proj.ID, vmid, cr.ExternalID, size, es.PVEStorageHeadroomPct())
 	case "DETACH":
+		// The volume's row says which server has it. A server the request names must be of the same cluster.
+		if ref := strAny(data["serverId"]); ref != "" {
+			herr := h.ambiguousVMID(r, proj, es, ref)
+			if srv := h.projectRow(ctx, proj, cloud.TypeServer, ref); srv != nil {
+				herr = h.otherLocationErr(ctx, proj, es, srv)
+			}
+			if herr != nil {
+				h.fail(w, herr)
+				return true
+			}
+		}
 		aerr = ps.DetachVolume(ctx, proj.ID, vmid, cr.ExternalID)
 	case "ATTACH":
 		target, terr := serverIDOf(data)
@@ -2190,7 +2302,7 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		if target != "" {
 			var herr *httpx.HTTPError
-			if target, herr = h.pveServerRef(ctx, proj, target); herr != nil {
+			if target, herr = h.pveServerRef(r, proj, es, target); herr != nil {
 				h.fail(w, herr)
 				return true
 			}
@@ -2208,7 +2320,8 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		for _, vm := range vms {
 			ext := strconv.Itoa(vm.VMID)
 			id := ""
-			if scr, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext); scr != nil {
+			// A row of another project is what is left of a server that had the number before: an attach by its id is a 404.
+			if scr, _ := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext); scr != nil && scr.Type == cloud.TypeServer && scr.ProjectID == proj.ID {
 				id = scr.ID
 			}
 			out = append(out, map[string]any{"id": id, "externalId": ext, "name": vm.Name, "node": vm.Node})
@@ -2379,7 +2492,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 		h.fail(w, herr)
 		return
 	}
-	serverExt, herr := h.pveServerRef(ctx, proj, serverRef)
+	serverExt, herr := h.pveServerRef(r, proj, es, serverRef)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -2474,7 +2587,11 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			groupID = strAny(data["securityGroupName"])
 		}
 		// Accept the cache id too.
-		if g, err := h.cloud.FindByID(ctx, groupID); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+		if g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, groupID); g != nil {
+			if herr := h.otherLocationErr(ctx, proj, es, g); herr != nil {
+				h.fail(w, herr)
+				return true
+			}
 			groupID = g.ExternalID
 		}
 		// The console names the group by its display name.
@@ -2522,7 +2639,10 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		if herr := h.sgRemoteGroupByRow(ctx, proj, es, &rule); herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 1, func() error {
 			return ps.SGAddRule(ctx, proj.ID, cr.ExternalID, rule)
 		})
@@ -2557,7 +2677,10 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, herr)
 			return true
 		}
-		h.sgRemoteGroupByRow(ctx, proj, &rule)
+		if herr := h.sgRemoteGroupByRow(ctx, proj, es, &rule); herr != nil {
+			h.fail(w, herr)
+			return true
+		}
 		refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroupRules", cr.ExternalID, 0, func() error {
 			return ps.SGReplaceRule(ctx, proj.ID, cr.ExternalID, ruleID, rule)
 		})
@@ -2611,19 +2734,23 @@ var sgGroupRef = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // sgRemoteGroupByRow lets remoteGroupId be the id of the group's row, as ADD_SECURITY_GROUP takes it: the rule then
 // names the group that row stands for. Whether the group is the project's is decided against Proxmox when the rule
-// is written (pve.SGAddRule), not here.
-func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, rule *pve.FirewallRule) {
+// is written (pve.SGAddRule), not here; the row of a group on another provider is refused (otherLocationErr).
+func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, es *externalservice.ExternalService, rule *pve.FirewallRule) *httpx.HTTPError {
 	remote := &rule.Source
 	if rule.Type == "out" {
 		remote = &rule.Dest
 	}
 	ref := pve.RemoteGroupOf(*remote)
 	if ref == "" {
-		return
+		return nil
 	}
-	if g, err := h.cloud.FindByID(ctx, ref); err == nil && g != nil && g.Type == cloud.TypeSecurityGroup && g.ProjectID == proj.ID {
+	if g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, ref); g != nil {
+		if herr := h.otherLocationErr(ctx, proj, es, g); herr != nil {
+			return herr
+		}
 		*remote = pve.RemoteGroupRef(g.ExternalID)
 	}
+	return nil
 }
 
 // sgProtocols are the protocols a rule takes, each with its number; a rule may give the name or the number (as
