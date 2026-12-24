@@ -10,8 +10,15 @@ of chosen databases — useful, but not a platform-grade restore path.
 Two things this CR gives us for free:
   * spec.schedule.onDemand — changing the string triggers an extra backup, so
     "back up now" needs no second CR and no imperative call.
-  * spec.schedule.immediate — take one right after creation, so a PITR baseline
-    exists before the first cron tick rather than a day later.
+  * spec.schedule.immediate — take one right after creation, so a restore has
+    something to land on before the first cron tick rather than a day later.
+
+THE OBJECT IS NAMED AFTER ITS SCHEDULE AND ITS STORE (mariadbBackupName in
+_backup.tpl): the operator's webhook refuses a change of either on an existing
+one, and a refused change holds every later change of the database. A changed
+schedule is a new object, which takes a backup at once; ArgoCD prunes the old
+one. The files in the store stay, the folder is the same. Retention, runAt and
+everything else below change in place.
 
 S3 SHAPE IS DIFFERENT HERE: spec.storage.s3.endpoint is HOST:PORT with NO
 scheme, and TLS is decided by spec.storage.s3.tls.enabled — passing an
@@ -22,7 +29,7 @@ backupHostPort / backupTLS helpers.
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: PhysicalBackup
 metadata:
-  name: {{ $name }}-backup
+  name: {{ include "database-cluster.mariadbBackupName" . }}
   labels:
     {{- include "database-cluster.labels" . | nindent 4 }}
   annotations:
@@ -55,24 +62,5 @@ spec:
     {{- end }}
     suspend: false
   storage:
-    s3:
-      bucket: {{ .Values.backup.s3.bucket | quote }}
-      endpoint: {{ include "database-cluster.backupHostPort" . | quote }}
-      prefix: {{ printf "%s/%s" (.Values.backup.s3.prefix | default "proxcloud") $name | quote }}
-      {{- with .Values.backup.s3.region }}
-      region: {{ . | quote }}
-      {{- end }}
-      accessKeyIdSecretKeyRef:
-        name: {{ .Values.backup.s3.credsSecret }}
-        key: AWS_ACCESS_KEY_ID
-      secretAccessKeySecretKeyRef:
-        name: {{ .Values.backup.s3.credsSecret }}
-        key: AWS_SECRET_ACCESS_KEY
-      tls:
-        enabled: {{ include "database-cluster.backupTLS" . }}
-        {{- with .Values.backup.s3.caCertSecret }}
-        caSecretKeyRef:
-          name: {{ . }}
-          key: ca.crt
-        {{- end }}
+    {{- include "database-cluster.mariadbBackupStorage" . | nindent 4 }}
 {{- end }}

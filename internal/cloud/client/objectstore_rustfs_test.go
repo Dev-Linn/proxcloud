@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -635,5 +637,36 @@ func TestListProjectBackupFiles(t *testing.T) {
 	}
 	if _, err := ListProjectBackupFiles(t.Context(), cfg, "cnpg-backups", project, ""); err == nil {
 		t.Error("the whole bucket was listed")
+	}
+}
+
+// A store behind a private CA gets a transport of its own for each listing, which must not leave its connection open.
+func TestListFolderClosesItsConnection(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<ListBucketResult></ListBucketResult>"))
+	}))
+	var opened, closed atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			opened.Add(1)
+		case http.StateClosed:
+			closed.Add(1)
+		}
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	cfg := ObjectStoreConfig{S3Endpoint: srv.URL, ProjectAccessKey: "a", ProjectSecretKey: "s", CABundle: ca}
+	for range 3 {
+		if _, err := ListFolder(t.Context(), cfg, true, "b", "p/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); closed.Load() < 3 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if opened.Load() != 3 || closed.Load() != 3 {
+		t.Errorf("%d connections opened, %d closed", opened.Load(), closed.Load())
 	}
 }

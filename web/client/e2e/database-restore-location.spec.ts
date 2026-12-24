@@ -30,7 +30,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
     const service = { provider: "dbaas", status: "PRIVATE", databaseBackupConfigured: true }
     const eastService = {
       ...service, id: east.serviceId, databaseEngines: {
-        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"], closed: true }, ferretdb: { versions: ["2.5"] },
+        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"] }, ferretdb: { versions: ["2.5"], closed: true },
         unknown: { versions: ["17"] },
         postgresql: { ...(scenario === "out-of-support" ? { retiredVersions: ["14"] } : {}), versions: scenario === "retired-version" ? ["18"] : scenario === "bad-catalog" ? "17" : scenario === "bad-major" ? ["17.1"] : ["18", "17"], default: "18" },
       },
@@ -392,14 +392,31 @@ for (const [scenario, name] of [["mysql", "pc-d-00000002-running"], ["mysql", "p
   })
 }
 
-for (const [engine, version] of [["mariadb", "11.8"], ["ferretdb", "2.5"]] as const) {
-  test(`the ${engine} backup link keeps the originating location`, async ({ page }) => {
-    const { submit, dialog } = await open(page, engine)
-    // MariaDB lands on a backup, and is off sale here, which a restore does not mind; FerretDB replays the archive.
-    await expect(dialog).toContainText(engine === "mariadb" ? "Leave empty to restore the newest backup" : "Leave empty to recover everything")
-    await submit.click()
-    await expect(dialog).toHaveCount(0)
-    expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine, version, restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])
+test("the ferretdb backup link keeps the originating location", async ({ page }) => {
+  // It is off sale here, which a restore does not mind.
+  const { submit, dialog } = await open(page, "ferretdb")
+  await expect(dialog).toContainText("Leave empty to recover everything")
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine: "ferretdb", version: "2.5", restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])
+})
+
+// The new database would be billed and never start, so no way into the form leads to one.
+test("the create form offers no MariaDB source", async ({ page }) => {
+  const { dialog, location, source } = await open(page, "mariadb", "")
+  await location.click()
+  await page.getByRole("option", { name: east.region }).click()
+  await dialog.getByRole("button", { name: "MariaDB" }).click()
+  await expect(dialog.getByRole("button", { name: "MariaDB" })).toHaveAttribute("aria-pressed", "true")
+  await expect(source).toHaveCount(0)
+})
+
+for (const search of ["?restore=pc-d-00000002", historyLink]) {
+  test(`a link to a MariaDB backup starts no restore: ${search}`, async ({ page }) => {
+    const { dialog, submit } = await open(page, "mariadb", search)
+    await expect(dialog.getByRole("alert")).toContainText("Restore unavailable")
+    await expect(submit).toBeDisabled()
+    expect(await writes(page)).toEqual([])
   })
 }
 

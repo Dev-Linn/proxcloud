@@ -71,7 +71,8 @@ func restoreLocation(r *http.Request, proj *Project, es *externalservice.Externa
 
 // checkRestore proves the restore source belongs to THIS project and location and matches the
 // engine and version being created. Cross-project recovery would be a data breach with a friendly
-// UI, and a cross-engine or cross-version one is a corrupt datadir.
+// UI, and a cross-engine or cross-version one is a corrupt datadir. For MariaDB it also writes the file the restore will
+// read into spec.RestoreFrom, with its time.
 func (h *Handler) checkRestore(r *http.Request, proj *Project, es *externalservice.ExternalService, ds *dbaas.Service, region string, spec dbaas.DatabaseSpec) error {
 	if proj.ID != spec.ProjectID || !restoreLocation(r, proj, es, region, ds.Config().Region) {
 		return httpx.BadRequest("restore: select the source database's service and region")
@@ -92,6 +93,13 @@ func (h *Handler) checkRestore(r *http.Request, proj *Project, es *externalservi
 	}
 	if !ok {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: source database, its backup settings or the chosen backup changed; refresh and review the source")
+	}
+	if spec.Engine == dbaas.EngineMariaDB {
+		name, at, err := ds.MariaDBRestorePoint(r.Context(), proj.ID, *spec.RestoreFrom)
+		if err != nil {
+			return err
+		}
+		spec.RestoreFrom.BackupName, spec.RestoreFrom.TargetTime = name, at
 	}
 	return nil
 }

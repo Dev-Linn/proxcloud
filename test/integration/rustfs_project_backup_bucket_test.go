@@ -177,6 +177,19 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 	if _, err := s3A.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucketA, Key: &mpKey}); err != nil {
 		t.Fatalf("HeadObject on the multipart object: %v", err)
 	}
+	// The portal lists one database's folder with the root key. The bucket is versioned: a deleted object is not listed.
+	listing := cfg
+	listing.ProjectAccessKey, listing.ProjectSecretKey = rootAK, rootSK
+	if got, err := client.ListFolder(ctx, listing, true, bucketA, "pc-d-00000001/"); err != nil || len(got) != 1 || got[0].Key != mpKey || got[0].Size != int64(len(part)) || got[0].Modified.IsZero() {
+		t.Fatalf("ListFolder = %v (%v), want the multipart object only", got, err)
+	}
+	if got, err := client.ListFolder(ctx, listing, true, "cnpg-backups-gone", "pc-d-00000001/"); err != nil || len(got) != 0 {
+		t.Fatalf("ListFolder in a bucket that does not exist = %v (%v), want none", got, err)
+	}
+	listing.ProjectSecretKey = "wrong-secret-0123456789"
+	if _, err := client.ListFolder(ctx, listing, true, bucketA, "pc-d-00000001/"); err == nil {
+		t.Fatal("ListFolder with a wrong key said nothing")
+	}
 	// The other engines' tools send these beside HeadBucket, PUT, multipart, HEAD, GET and DELETE of an object.
 	// Seen from xbcloud and mariadb-operator's backup binary against this RustFS image: xbcloud lists with the V1 API,
 	// mariadb-operator with V2, a delimiter and the owner, and it reads parts of an object. Read from the sources, not

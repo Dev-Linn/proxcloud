@@ -132,7 +132,10 @@ func (k *dbKube) GetService(_ context.Context, _, name string) (map[string]any, 
 func (k *dbKube) ListPods(context.Context, string, string) ([]map[string]any, error) {
 	return nil, nil
 }
-func (k *dbKube) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+func (k *dbKube) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+	if plural != "clusters" {
+		return nil, nil
+	}
 	return nil, errors.New("the Clusters cannot be read") // best effort: no row may be lost for it
 }
 

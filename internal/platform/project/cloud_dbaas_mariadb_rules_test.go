@@ -20,9 +20,9 @@ func TestDbaasMariaDBRefusals(t *testing.T) {
 		data   map[string]any
 		text   string
 	}{
-		{"SCALE_REPLICAS", map[string]any{"replicas": float64(1)}, "Restore a backup of it into a new database"},
+		{"SCALE_REPLICAS", map[string]any{"replicas": float64(1)}, "copy the data into it with a dump"},
 		{"UPGRADE", map[string]any{"version": "fixture"}, "stays on its version"},
-		{"MANAGE_ACCESS", map[string]any{"databases": []any{}, "users": []any{}, "backupFirst": true}, "Take a backup, wait until it is completed"},
+		{"MANAGE_ACCESS", map[string]any{"databases": []any{}, "users": []any{}, "backupFirst": true}, "Make a dump first, or take a backup and wait until it is completed"},
 	} {
 		h, a, p, es, cr := readInvariantFixture(dbaas.EngineMariaDB, 3, false)
 		markDatabaseApplied(a.app)

@@ -223,6 +223,18 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		from.OSBase = base
 		spec.RestoreFrom = &from
 	}
+	// The platform's store is asked to make the project's backup user here, before anything is written: a store that is
+	// away then leaves nothing behind.
+	var backupAccess, backupSecret string
+	if s.cfg.BacksUp(spec.Engine) {
+		var err error
+		if backupAccess, backupSecret, err = s.backupKeys(ctx, spec.ProjectID); err != nil {
+			if spec.RestoreFrom != nil {
+				return nil, restoreStoreAway().WithCause(err)
+			}
+			return nil, err
+		}
+	}
 	ns := NamespaceFor(spec.ProjectID)
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
 		return nil, fmt.Errorf("dbaas: ensure namespace: %w", err)
@@ -255,7 +267,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	// silently, from the moment the database comes up. A restoring database also reads the
 	// object store during BOOTSTRAP, so this has to land before the Application does.
 	if s.cfg.BacksUp(spec.Engine) {
-		if err := s.applyBackupSecret(ctx, spec.ProjectID, spec.ID); err != nil {
+		if err := s.writeBackupSecret(ctx, spec.ProjectID, spec.ID, backupAccess, backupSecret); err != nil {
 			return nil, err
 		}
 	}
@@ -826,25 +838,24 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 	// as far as the archive goes.
 	spec.Enabled = true
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
-		if err := holdMariaDBBackup(app, func(values map[string]any) error {
-			if values == nil {
-				return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
-			}
-			// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
-			// customer started seconds earlier.
-			prev, _ := values["backup"].(map[string]any)
-			engine, _ := values["engine"].(string)
-			next := backupValues(s.cfg, engine, dbID, projectID, spec)
-			if runAt, _ := prev["runAt"].(string); runAt != "" {
-				next["runAt"] = runAt
-			}
-			values["backup"] = next
-			s.cfg.setStaging(values)
-			return nil
-		}); err != nil {
+		values := appValues(app)
+		if values == nil {
+			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
+		}
+		// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
+		// customer started seconds earlier.
+		prev, _ := values["backup"].(map[string]any)
+		engine, _ := values["engine"].(string)
+		next := backupValues(s.cfg, engine, dbID, projectID, spec)
+		if err := s.mariaDBBackupHeld(ctx, app, spec.Schedule, s.providerStore(projectID)); err != nil {
 			return err
 		}
-		// Only now: the credentials belong to the store in the values, and a refused change keeps the store it has.
+		if runAt, _ := prev["runAt"].(string); runAt != "" {
+			next["runAt"] = runAt
+		}
+		values["backup"] = next
+		s.cfg.setStaging(values)
+		// Only now: the credentials belong to the store in these values, and a refused change keeps the one it has.
 		return s.applyBackupSecret(ctx, projectID, dbID)
 	})
 }
@@ -907,7 +918,12 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 // the namespace is per project, ids are proxcloud-generated, and nothing outside proxcloud and the
 // operators can write there. Percona names its scheduled runs `cron-<cluster>-…`, so a mysql backup
 // is recognised by the cluster it names (spec.clusterName) as well.
+//
+// MariaDB's come from the store: its operator has no object per run (backups.go).
 func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine string) ([]map[string]any, error) {
+	if engine == EngineMariaDB {
+		return s.listMariaDBBackups(ctx, projectID, dbID)
+	}
 	plural, group, version := BackupCRFor(engine)
 	if plural == "" {
 		return nil, fmt.Errorf("dbaas: engine %q does not support backups", engine)
@@ -983,6 +999,10 @@ func (s *Service) applyBackupSecret(ctx context.Context, projectID, dbID string)
 	if err != nil {
 		return err
 	}
+	return s.writeBackupSecret(ctx, projectID, dbID, access, secret)
+}
+
+func (s *Service) writeBackupSecret(ctx context.Context, projectID, dbID, access, secret string) error {
 	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), BackupSecretName(dbID), map[string]string{
 		BackupCredKeys.CNPGAccess: access,
 		BackupCredKeys.CNPGSecret: secret,

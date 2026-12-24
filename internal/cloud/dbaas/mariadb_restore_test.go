@@ -1,6 +1,9 @@
 package dbaas
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A restore lands on a backup of the source, with one instance and with three.
 func TestChartMariaDBRestore(t *testing.T) {
@@ -61,7 +64,7 @@ func TestChartMariaDBRestore(t *testing.T) {
 			prefix := cfg.Backup.Prefix + "/" + spec.ID
 			backup := byKind["PhysicalBackup"]
 			checkReferences(dig(backup, "spec", "storage", "s3"))
-			if digStr(backup, "metadata", "name") != spec.ID+"-backup" ||
+			if !strings.HasPrefix(digStr(backup, "metadata", "name"), spec.ID+"-b-") ||
 				digStr(backup, "spec", "mariaDbRef", "name") != spec.ID ||
 				digStr(backup, "spec", "storage", "s3", "bucket") != cfg.Backup.Bucket ||
 				digStr(backup, "spec", "storage", "s3", "prefix") != prefix {
@@ -76,7 +79,7 @@ func TestChartMariaDBRestore(t *testing.T) {
 					t.Error("single target must not archive binlogs")
 				}
 			} else if digStr(archive, "metadata", "name") != spec.ID+"-pitr" ||
-				digStr(archive, "spec", "physicalBackupRef", "name") != spec.ID+"-backup" ||
+				digStr(archive, "spec", "physicalBackupRef", "name") != digStr(backup, "metadata", "name") ||
 				digStr(archive, "spec", "storage", "s3", "bucket") != cfg.Backup.Bucket ||
 				digStr(archive, "spec", "storage", "s3", "prefix") != prefix+"-binlog" {
 				t.Errorf("expected the target's own binlog archive under %s-binlog", prefix)

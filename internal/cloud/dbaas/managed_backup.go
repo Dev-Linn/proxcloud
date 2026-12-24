@@ -257,26 +257,31 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 			}
 		}
 		if engine == EngineMariaDB {
-			if err := mariaDBBackupLimits(digStr(backupBlockThere(app), "schedule"), spec.Schedule, days); err != nil {
+			has, err := s.mariaDBSchedule(ctx, app)
+			if err != nil {
+				return err
+			}
+			if err := mariaDBBackupLimits(has, spec.Schedule, days); err != nil {
+				return err
+			}
+			if err := s.mariaDBBackupHeld(ctx, app, spec.Schedule, s.providerStore(projectID)); err != nil {
 				return err
 			}
 		}
-		return holdMariaDBBackup(app, func(values map[string]any) error {
-			// Only these keys belong to a schedule update. Keep runAt, restore,
-			// destination, credentials reference and unrelated chart extensions.
-			delete(block, "schedule")
-			delete(block, "incrementalSchedule") // mysql only, derived from the schedule
-			if spec.Schedule != "" {
-				block["schedule"] = spec.Schedule
-				if incr := IncrementalSchedule(engine, spec.Schedule); incr != "" {
-					block["incrementalSchedule"] = incr
-				}
+		// Only these keys belong to a schedule update. Keep runAt, restore,
+		// destination, credentials reference and unrelated chart extensions.
+		delete(block, "schedule")
+		delete(block, "incrementalSchedule") // mysql only, derived from the schedule
+		if spec.Schedule != "" {
+			block["schedule"] = spec.Schedule
+			if incr := IncrementalSchedule(engine, spec.Schedule); incr != "" {
+				block["incrementalSchedule"] = incr
 			}
-			block["retentionDays"] = days
-			block["keepBackups"] = keepBackups(spec.Schedule, days)
-			s.cfg.setStaging(values)
-			return nil
-		})
+		}
+		block["retentionDays"] = days
+		block["keepBackups"] = keepBackups(spec.Schedule, days)
+		s.cfg.setStaging(appValues(app))
+		return nil
 	}
 	err := s.PatchDatabaseApp(ctx, dbID, patch)
 	if !errors.Is(err, errBackupUnwired) {

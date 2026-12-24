@@ -120,15 +120,23 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			}
 		}
 		if engine == EngineMariaDB {
+			d := data["database"].(map[string]any)
+			if dig(values, "backup", "enabled") == true {
+				d["last_backup"] = s.syncedMariaDBBackup(ctx, p.projectID, id, wiredStore(app), time.Now())
+			}
 			if mariadbs == nil {
 				mariadbs = s.crsByName(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", ns)
 			}
 			if m := mariadbs[id]; m != nil {
-				d := data["database"].(map[string]any)
 				ready, _ := dig(m, "status", "replicas").(float64) // the operator writes the ready ones there, and leaves 0 out
 				d["replicas_ready"] = ready
-				if msg := readyMessage(m); msg != "" && d["status"] != "READY" && d["status_message"] == nil {
-					d["status_message"] = "The database operator says: " + msg
+				if d["status"] != "READY" && d["status_message"] == nil {
+					// The operator only waits for a file that is lost, so that comes before its own words.
+					if msg := s.lostRestoreFile(ctx, p.projectID, m, values, time.Now()); msg != "" {
+						d["status_message"] = msg
+					} else if msg := readyMessage(m); msg != "" {
+						d["status_message"] = "The database operator says: " + msg
+					}
 				}
 			}
 		}
@@ -309,6 +317,15 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		if notice := postgresNotice(app, source.svc.cfg.ChartVersion); notice != "" {
 			d["notice"] = notice
 		}
+	}
+	// A restored MariaDB is its source as of one backup, which MariaDBRestorePoint named. Before that only a time was
+	// written, the one the customer asked for: which backup it led to is not known.
+	if source := digStr(values, "restore", "sourceId"); engine == EngineMariaDB && source != "" {
+		from := map[string]any{"id": source}
+		if at, ok := mariaDBFileTime(digStr(values, "restore", "backupName")); ok {
+			from["backup_at"] = at.Format(time.RFC3339)
+		}
+		d["restored_from"] = from
 	}
 	if sc := digStr(values, "storage", "storageClassName"); sc != "" {
 		d["storage_class"] = sc

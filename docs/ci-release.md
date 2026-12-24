@@ -421,6 +421,27 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
   of `127.0.0.1`). `DRILL_KEEP=1` leaves the stack up (project `proxcloud-sso-drill`), `DRILL_API_BIN` takes a built
   API instead of building one.
 
+### The MariaDB drill
+
+`python3 test/mariadb/drill.py` runs the chart `database-cluster` against the real mariadb-operator with its webhook, the
+Cilium and the operator that the platform BOM pins, and a RustFS store, in kind with three machines whose volumes cannot
+move. No workflow runs it: run it by hand when the chart's MariaDB part or the operator's version changes, and before a lab
+run. It needs Docker, kind, kubectl, helm and curl, about 12 GiB of memory and half an hour. It works in a directory
+of its own below `DRILL_DIR` (or the temporary directory) with a cluster whose name it makes up, and removes only these.
+`test/mariadb/test_drill.py` checks that without a cluster, in the `installer` job.
+
+- **The known defects**, each looked for on chart 0.6.2 and on the chart of the tree. `OPEN` in the script says on which
+  chart a defect is still expected; one that is gone fails the drill as well as a new one, so the change that repairs it
+  takes it out.
+- **A restore of an older backup**, by its time, with the rows counted: into one instance, and from three into three with the
+  rows of each.
+- **The update**: databases made on 0.6.2 take the chart of the tree. One had a schedule change that was refused, one is a
+  restored one, one runs 10.11 with three instances.
+- `drill.py big` measures the staging space of a backup and a restore of data that does not compress, in about 25 minutes,
+  and fails when it is more than half of a 40 GiB system disk; the other half is for the system, its images and logs.
+  5 GiB took 10.9 GiB at most in the backup and 16.7 GiB in the restore.
+- **Not in it**: ArgoCD (helm merges, prunes and stops at a refusal as its sync does), Proxmox storage, a load balancer.
+
 ### The nightly run
 
 `test.yml` runs every night on `main` (`schedule`, 19:41 UTC). GitHub may start a scheduled run

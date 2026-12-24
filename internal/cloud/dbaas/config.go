@@ -319,10 +319,20 @@ func (s DatabaseSpec) Validate(c Config) error {
 		if err := s.RestoreFrom.Validate(); err != nil {
 			return err
 		}
-		// mysql restores by naming a backup OBJECT; the other engines search the object store
+		// mysql restores by naming a backup OBJECT; postgresql and ferretdb search the object store
 		// for the right base backup themselves.
 		if s.Engine == EngineMySQL && s.RestoreFrom.BackupName == "" {
 			return fmt.Errorf("database: restoring %s needs a specific backup to restore from", s.Engine)
+		}
+		if s.Engine == EngineMariaDB && s.RestoreFrom.BackupName != "" {
+			at, ok := mariaDBFileTime(s.RestoreFrom.BackupName)
+			if !ok {
+				return fmt.Errorf("database: backupName %q is not a backup of %s; take the name of a completed one from LIST_BACKUPS", s.RestoreFrom.BackupName, s.Engine)
+			}
+			// Both only as MariaDBRestorePoint writes them: the file, and its second for the operator.
+			if s.RestoreFrom.TargetTime != "" && s.RestoreFrom.TargetTime != at.Format(time.RFC3339) {
+				return fmt.Errorf("database: give either a backup or a time to restore, not both")
+			}
 		}
 		// Percona replays binlogs only from a binlog server (spec.backup.pitr.binlogServer), which the chart does
 		// not render. The operator then ends the restore in Error and leaves the new database running EMPTY.
@@ -497,9 +507,10 @@ type RestoreSource struct {
 	TargetTime string
 	// OSBase is the source's PostgresOSBase. CreateDatabase reads it off the source; customers never send it.
 	OSBase string
-	// BackupName pins WHICH backup to start from. Optional for CNPG and mariadb, which find
-	// the right base backup themselves; REQUIRED for mysql, whose restore CR names a specific
-	// PerconaServerMySQLBackup object rather than searching the object store.
+	// BackupName pins WHICH backup to start from. CNPG finds the right base backup itself. For
+	// mariadb it is optional and names a file in the store; MariaDBRestorePoint sets it, with its
+	// time in TargetTime, which is what the operator reads. REQUIRED for mysql, whose restore CR names a specific PerconaServerMySQLBackup
+	// object rather than searching the object store.
 	BackupName string
 }
 

@@ -1311,10 +1311,10 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | Action | When |
 |---|---|
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
-| `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
-| `SET_BACKUP` (v0.18.0) | another schedule, or the provider's new store, on a MariaDB database whose database chart is older than 0.6.4 ([managed-dbaas.md](managed-dbaas.md#limits-of-mariadb-backups)) |
+| `RESTART`, `RESIZE`, `SET_PARAMETERS` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
+| `SET_BACKUP` (v0.18.0) | another schedule for a MariaDB database on a chart older than 0.6.4; the refusal names the one it has, with which the retention can change. Any change of its backups after the provider was given another store ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)) |
 | `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
-| any change (v0.18.0 on every provider, before only with the platform's backup store) | another change of the database was made while this one ran, or ArgoCD wrote its state; read the database again and repeat it |
+| any change (v0.18.0 on every provider, before only with the platform's backup store) | the database changed while this one ran, by another request or, rarely, by ArgoCD writing its state; read the database again and repeat it |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
@@ -1331,6 +1331,14 @@ primary. It answers `{"result": "REBUILDING"}`. The database's row names such in
 `database.stuck_instances: [{"name", "since", "reason", "rebuild"}]`, absent when there is none; the action is for the ones
 with `rebuild: true`
 ([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
+
+From v0.18.0 the backups of a MariaDB database are read from the store. `LIST_BACKUPS` answers one entry for each file, with
+`sizeBytes`, and before them the last run while that left none (`phase` `running`, `pending` or `failed`, with `error`). It
+answers `503` when the store does not. The database's row has `database.last_backup` (`{phase, started_at, completed_at,
+error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, without `backup_at` on one made before). A create with `restoreFrom` takes the
+`name` of a file as `backupName`, or a `targetTime`, not both, and refuses one that is not text (`400`). It answers `409` when there is no such backup and
+`503` when the store does not answer, and then nothing was created
+([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
 
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_FIXED_NODES_ANNOUNCE` (v0.18.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers

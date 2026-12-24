@@ -95,4 +95,10 @@ type: application
 # chart bump: a reload for the first two, no restart; the proxies of a mariadb are replaced, as by every bump. It names
 # the images of 0.6.2. A later chart that changes a PostgreSQL image must find the parameters on the Cluster already
 # (_helpers.tpl, database-cluster.cnpgParameters).
-version: 0.6.3
+#
+# 0.6.4 names the PhysicalBackup of a mariadb after its schedule and its store (<id>-b-<hash>, before <id>-backup). The
+# operator's webhook refuses a change of either on an existing object, and ArgoCD never got past such a change: the
+# database stayed out of sync and took no later one. An existing mariadb with backups takes one full backup with the chart
+# bump, under the new name, and keeps its files; its proxies are replaced, as by every bump, and the database does not
+# restart. Every other engine renders what 0.6.3 did. test/mariadb/drill.py runs both charts against the real operator.
+version: 0.6.4

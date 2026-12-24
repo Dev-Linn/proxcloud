@@ -4,10 +4,8 @@
   MariaDB's operator was installed through the API. No database changes or restarts for this.
 - **On a database cluster you run yourself, MariaDB databases take fewer actions from now on.** `SCALE_REPLICAS` and
   `UPGRADE` answer `400`: the first could leave the added instances without the old rows, the second was never
-  run. The way to more instances is a restore into a new database
-  ([details](docs/managed-dbaas.md#what-a-mariadb-database-does-not-take)). A schedule of a database on a chart before 0.6.4 cannot
-  change until you move the database, because the cluster would refuse it and hold every later change. The same goes for a new
-  backup store: keep the old one and its key until such databases have moved. Existing schedules and
+  run. The way to more instances or to another version is a new database and a copy of the data with a dump
+  ([details](docs/managed-dbaas.md#what-a-mariadb-database-does-not-take)). Existing schedules and
   retentions stay as they are, and existing databases on 10.6, 10.11 and 11.4 keep running.
 - **`bump-chart` no longer moves a database to an older chart.** It answers `409`, also when the provider's chart version is a
   range such as `0.6.x`: put one exact version there.
@@ -34,7 +32,7 @@
   PostgreSQL's log archive needs too. A more frequent schedule from before stays until you change it
   ([details](docs/managed-dbaas.md#limits-of-mariadb-backups)).
 - **`MANAGE_ACCESS` with `backupFirst` answers `400` for MariaDB.** The backup ran after the change, when the
-  data of a removed database was gone. The console says to take the backup first.
+  data of a removed database was gone. The console says to make a copy first.
 - **MariaDB 10.6 is out of support** and refused for a new database.
 - `GET /admin/setup/status` has `unpricedDatabaseEngines`.
 
@@ -44,5 +42,4 @@
   store the later one wrote the whole database back as it had read it, an older chart included. It now answers `409`.
 - **A refused backup change leaves the credentials alone.** They were written first, so after a change of the provider's store
   a refused request could stop the backups to the old one.
-- **A MariaDB database keeps its backups when the catalog stops listing its version.** They were refused from that moment, and
-  so was a restore.
+- **A MariaDB database keeps its backups when the catalog stops listing its version.** They were refused from that moment.

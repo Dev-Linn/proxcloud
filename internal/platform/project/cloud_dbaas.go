@@ -541,7 +541,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		// backup applies here — this is the other action that can lose data outright.
 		// Not for mariadb: it ships no log, and its backup would run after the drop.
 		if engine == dbaas.EngineMariaDB && dbaasWantsBackupFirst(data) {
-			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Take a backup, wait until it is completed, then make the change without backupFirst"))
+			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Make a dump first, or take a backup and wait until it is completed, then make the change without backupFirst"))
 			return true
 		}
 		backedUp := false
@@ -942,13 +942,17 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !ok {
 			return spec, fmt.Errorf("restoreFrom must be an object")
 		}
-		if spec.Engine == dbaas.EnginePostgreSQL {
-			// Do not silently turn a malformed recovery target into "latest".
-			if raw, present := obj["targetTime"]; present {
-				if text, ok := raw.(string); !ok || (text != "" && strings.TrimSpace(text) == "") {
-					return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
-				}
-			}
+		// Do not silently turn a malformed recovery target into "latest".
+		malformed := func(key string) bool {
+			raw, present := obj[key]
+			text, ok := raw.(string)
+			return present && (!ok || text != "" && strings.TrimSpace(text) == "")
+		}
+		if (spec.Engine == dbaas.EnginePostgreSQL || spec.Engine == dbaas.EngineMariaDB) && malformed("targetTime") {
+			return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
+		}
+		if spec.Engine == dbaas.EngineMariaDB && malformed("backupName") {
+			return spec, fmt.Errorf("restore: backupName must be the name of a backup from LIST_BACKUPS")
 		}
 		spec.RestoreFrom = &dbaas.RestoreSource{
 			SourceID:   strings.TrimSpace(strAny(obj["sourceDatabaseId"])),

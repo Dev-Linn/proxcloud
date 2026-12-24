@@ -52,11 +52,18 @@ On PostgreSQL with three instances, `SET synchronous_commit = local` in a sessio
 Some things work differently for a MariaDB database:
 
 - **Backups are full copies, and nothing between two of them is saved.** What you write after the last backup is not in any. A new database is backed up every day at 02:00 and keeps backups for 7 days. On most locations a schedule runs once a day at most and backups are kept for 7 days at most. There, **Back up now** takes one backup at a time, and none while three backups from the last 24 hours are there, scheduled ones included. When a request is refused, the page says why and from when on you can try again.
-- **The number of instances cannot be changed.** Take a backup, press **Restore** next to it and choose more instances for the new database. It has a new address, and it lacks what was written after the backup. Move your application, then delete the old database: until then you pay for both.
-- **The version cannot be changed.** To move to another one, copy your data into a new database.
-- **Take a backup before you remove a logical database**, and wait until it is completed. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
+- **You cannot restore a backup yourself for now.** **Restore** is switched off next to a backup and in the form for a new database, because the new database would not start. Your backups are kept as usual. Ask your operator if you need one back, and keep a dump of your own of data you cannot lose.
+- **The number of instances cannot be changed.** Choose it when you create the database. To get more later, create a new database with more instances and copy your data into it with a dump, for example with `mariadb-dump`. It has a new address, and it lacks what is written after the dump. Move your application, then delete the old database: until then you pay for both.
+- **The version cannot be changed.** To move to another one, copy your data into a new database the same way.
+- **Make a copy before you remove a logical database**: a dump, or a backup that is completed before you remove it. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
 
-If your operator no longer offers MariaDB, you cannot create a new empty database. The ones you have go on, with their backups and restores.
+The **Backups** tab lists the backups that are in the store. The name of each has the time (UTC) at which the copy started. A run that is still going, or that failed, stands above them.
+
+- **A new schedule takes one backup at once.** The backups you have stay until they are older than the days you chose.
+- If the console says that the schedule cannot change yet, your operator has to update the database's platform version first. You can still take backups and change how long they are kept.
+- If the list cannot be loaded, the store does not answer at the moment. That does not mean that your backups are gone.
+
+If your operator no longer offers MariaDB, you cannot create a new database of it. The ones you have go on, with their backups.
 
 ## Connections that are silent for long
 

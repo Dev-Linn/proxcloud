@@ -76,7 +76,7 @@ func TestMariaDBBackupChartIsTheCharts(t *testing.T) {
 	version := regexp.MustCompile(`(?m)^version: (\S+)$`).FindStringSubmatch(read("Chart.yaml"))[1]
 	fixed := regexp.MustCompile(`(?m)^  name: \{\{ \$name \}\}-backup$`).MatchString(read("templates/mariadb/backup.yaml"))
 	if held := !chartAtLeast(version, mariaDBBackupChart); held != fixed {
-		t.Errorf("chart %s: the backup object has a fixed name: %t, the portal holds its schedule: %t (mariaDBBackupChart, and the version in holdMariaDBBackup and the docs)", version, fixed, held)
+		t.Errorf("chart %s: the backup object has a fixed name: %t, the portal holds its schedule: %t (mariaDBBackupChart, and the version in mariaDBBackupHeld and the docs)", version, fixed, held)
 	}
 }
 
