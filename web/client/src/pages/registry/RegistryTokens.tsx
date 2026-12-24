@@ -19,6 +19,7 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, timeAgo } from "@/lib/format"
 import type { Registry, RegistryToken } from "@/lib/types"
 import { copy, Snippet } from "@/pages/platform/SandboxApiKeys"
+import { UseInCluster } from "./UseInCluster"
 
 // The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
 // shell's history.
@@ -45,6 +46,8 @@ export function LoadError({ subject, error, retry }: { subject: string; error: E
 }
 
 const LIFETIMES = [["never", "Does not expire"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]] as const
+// Two clusters can have one name, and so their tokens.
+const label = (t: RegistryToken) => (t.name || t.hint) + (t.refId ? ` (${t.refId})` : "")
 const expired = (t: RegistryToken) => !!t.expiresAt && Date.parse(t.expiresAt) <= Date.now()
 
 function CreateDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
@@ -164,7 +167,12 @@ export function RegistryTokens({ pid }: { pid: string }) {
 
   const columns = useMemo<ColumnDef<RegistryToken, any>[]>(
     () => [
-      { id: "name", accessorFn: (t) => t.name, header: sortableHeader("Name"), cell: ({ getValue }) => <span className="font-medium wrap-anywhere">{getValue() || "—"}</span> },
+      { id: "name", accessorFn: (t) => t.name, header: sortableHeader("Name"), cell: ({ getValue, row: { original: t } }) => (
+        <>
+          <span className="font-medium wrap-anywhere">{getValue() || "—"}</span>
+          {t.refId && <span className="block font-mono text-xs text-muted-foreground wrap-anywhere">{t.refId}</span>}
+        </>
+      ) },
       { id: "hint", accessorFn: (t) => t.hint, header: "Token", cell: ({ getValue }) => <span className="font-mono text-xs wrap-anywhere">{getValue()}</span> },
       { id: "access", accessorFn: (t) => (t.push ? "Pull and push" : "Pull only"), header: sortableHeader("Access") },
       { id: "created", accessorFn: (t) => t.createdAt, header: sortableHeader("Created"), cell: ({ getValue }) => <span className="text-muted-foreground">{timeAgo(getValue())}</span> },
@@ -181,7 +189,7 @@ export function RegistryTokens({ pid }: { pid: string }) {
         id: "actions", header: () => null, enableSorting: false, meta: { width: "w-28" },
         cell: ({ row }) => (
           <div className="flex justify-end">
-            <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke access token ${row.original.name || row.original.hint}`}>
+            <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke access token ${label(row.original)}`}>
               <Trash2 aria-hidden="true" /> Revoke
             </Button>
           </div>
@@ -196,9 +204,13 @@ export function RegistryTokens({ pid }: { pid: string }) {
       <div className="flex items-center justify-between gap-4 max-sm:flex-wrap">
         <p className="text-sm text-muted-foreground">
           For docker login, CI and clusters. A token reaches the images of this project only and acts as the member who
-          made it: it stops working when that member leaves the project.
+          made it: it stops working when that member leaves the project. One made with Use in cluster stops when its
+          cluster is deleted.
         </p>
-        <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
+        <div className="flex gap-2 max-sm:flex-wrap">
+          <UseInCluster pid={pid} />
+          <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
+        </div>
       </div>
       {/* The rows that were read stay when a refresh fails. "None" is said only of a list that was read just now. */}
       {tokens.error && <LoadError subject="access tokens" error={tokens.error} retry={() => void tokens.refetch()} />}
@@ -215,7 +227,7 @@ export function RegistryTokens({ pid }: { pid: string }) {
           <DialogHeader>
             <DialogTitle>Revoke access token?</DialogTitle>
             <DialogDescription>
-              {toRevoke ? `"${toRevoke.name || toRevoke.hint}" gets no new login from now on. A login it already has ends within 5 minutes, and a transfer that has begun is finished.` : ""}
+              {toRevoke ? `"${label(toRevoke)}" gets no new login from now on. A login it already has ends within 5 minutes, and a transfer that has begun is finished.` : ""}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

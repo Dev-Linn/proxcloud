@@ -360,6 +360,7 @@ export type RegistryToken = {
   name: string
   hint: string
   push: boolean
+  refId?: string // the id of the cluster it was made for; two clusters can have one name
   createdAt: string
   expiresAt?: string
   lastUsedAt?: string

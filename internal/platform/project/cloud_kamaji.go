@@ -176,7 +176,11 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 		return err
 	}
 	h.kamajiQueueRelease(context.WithoutCancel(ctx), es.ID, proj.ID, cr.ExternalID)
-	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
+	if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
+		return err
+	}
+	h.dropClusterRegistryTokens(ctx, cr)
+	return nil
 }
 
 // kamajiPruneMachineDeployments runs after the values patch of SET_NODE_GROUPS and of UPGRADE: the MachineDeployments

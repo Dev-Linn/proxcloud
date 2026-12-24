@@ -10,7 +10,7 @@ const SECRET = `pcr_${"0a".repeat(20)}`
 
 // failing: the status of a call that is not to be answered. It may hold the call first.
 type Failing = (call: string) => number | undefined | Promise<number | undefined>
-async function open(page: Page, registry: object | undefined, path = "/p/p1/registry", failing: Failing = () => undefined) {
+async function open(page: Page, registry: object | undefined, path = "/p/p1/registry", failing: Failing = () => undefined, others: Record<string, unknown> = {}) {
   const asked: string[] = []
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -30,6 +30,9 @@ async function open(page: Page, registry: object | undefined, path = "/p/p1/regi
     "GET /project/p1/registry/repositories": [],
     "GET /project/p1/registry/tokens": [token],
     "POST /project/p1/registry/tokens": { ...token, token: SECRET },
+    "POST /project/p1/resource": [{ id: "row-1", externalId: "pc-c-1", type: "KUBERNETES_CLUSTER", data: { cluster: { name: "prod" } } }],
+    "POST /project/p1/registry/cluster-access": { namespace: "shop", secretName: "proxcloud-registry", tokenId: "t2", tokenName: "prod / shop" },
+    ...others,
   }
   await page.route(`${API}/**`, async (route) => {
     const call = `${route.request().method()} ${route.request().url().slice(API.length).split("?")[0]}`
@@ -132,4 +135,55 @@ test("a site with a registry: the tokens fit their columns, and a new one is sho
   await page.getByRole("button", { name: "Done" }).click()
   await expect(page.getByRole("dialog")).toHaveCount(0)
   expect(await page.content()).not.toContain(SECRET)
+})
+
+test("use in cluster: the only cluster is chosen, its id and the namespace are sent, and the pod's lines are shown", async ({ page }) => {
+  await open(page, { enabled: true, newMenuItem: false })
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  await expect(page.getByLabel("Cluster", { exact: true })).toHaveText("prod (pc-c-1)")
+  await page.getByLabel("Namespace", { exact: true }).fill(" shop ")
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/registry/cluster-access"))
+  await page.getByRole("button", { name: "Give access" }).click()
+  expect((await sent).postDataJSON()).toEqual({ clusterId: "row-1", namespace: "shop" })
+  const made = page.getByRole("dialog", { name: "The cluster can pull" })
+  await expect(made.getByRole("region", { name: "pod settings" })).toContainText("imagePullSecrets")
+  await expect(made).toContainText('"prod / shop" of pc-c-1')
+})
+
+test("use in cluster: of two clusters with one name, the id tells which gets a login and which loses it", async ({ page }) => {
+  const twin = (n: number) => ({ id: `row-${n}`, externalId: `pc-c-${n}`, type: "KUBERNETES_CLUSTER", data: { cluster: { name: "prod" } } })
+  const token = (n: number) => ({ id: `t-${n}`, name: "prod / shop", hint: "pcr_0a0a…0a0a", push: false, refId: `pc-c-${n}`, createdAt: "2026-01-01T00:00:00Z" })
+  await open(page, { enabled: true, newMenuItem: false }, undefined, undefined, {
+    "POST /project/p1/resource": [twin(1), twin(2)],
+    "GET /project/p1/registry/tokens": [token(1), token(2)],
+    "DELETE /project/p1/registry/tokens/t-2": {},
+  })
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  await page.getByLabel("Cluster", { exact: true }).click()
+  await page.getByRole("option", { name: "prod (pc-c-2)", exact: true }).click()
+  const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/registry/cluster-access"))
+  await page.getByRole("button", { name: "Give access" }).click()
+  expect((await sent).postDataJSON()).toEqual({ clusterId: "row-2", namespace: "default" })
+  await expect(page.getByRole("dialog")).toContainText('"prod / shop" of pc-c-2')
+  await page.getByRole("button", { name: "Done" }).click()
+
+  await expect(page.getByRole("row", { name: /pc-c-/ })).toHaveCount(2)
+  await page.getByRole("button", { name: "Revoke access token prod / shop (pc-c-2)", exact: true }).click()
+  await expect(page.getByRole("dialog")).toContainText('"prod / shop (pc-c-2)"')
+  const gone = page.waitForRequest((r) => r.method() === "DELETE")
+  await page.getByRole("button", { name: "Revoke", exact: true }).click()
+  expect((await gone).url()).toMatch(/\/tokens\/t-2$/)
+})
+
+test("use in cluster: the locations cannot be read, and the dialog stays and lists the clusters", async ({ page }) => {
+  const asked = await open(page, { enabled: true, newMenuItem: false }, undefined, (call) => (call === "GET /project/p1/resource-types" ? 503 : undefined))
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  const locations = asked.filter((c) => c === "GET /project/p1/resource-types").length
+  await page.getByRole("button", { name: "Use in cluster" }).click()
+  await expect(page.getByLabel("Cluster", { exact: true })).toHaveText("prod (pc-c-1)")
+  await page.getByRole("button", { name: "Give access" }).click()
+  await expect(page.getByRole("dialog", { name: "The cluster can pull" })).toBeVisible()
+  expect(asked.filter((c) => c === "GET /project/p1/resource-types")).toHaveLength(locations)
 })

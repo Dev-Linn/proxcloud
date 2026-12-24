@@ -124,6 +124,28 @@ A cluster made before its location had block volumes does not get them by itself
 - A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
 - A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another, and requests to the cluster's API can fail for some seconds.
 
+## Images from your container registry
+
+Where your operator offers the container registry, a cluster can pull your project's private images:
+
+1. Open **Platform → Container registry → Access tokens** and press **Use in cluster**.
+2. Choose the cluster and a namespace. The namespace has to exist.
+3. Add the lines the console shows to every pod that uses such an image. In a Deployment they go under `spec.template`:
+
+```yaml
+spec:
+  imagePullSecrets:
+    - name: proxcloud-registry
+```
+
+The platform writes a login that can only pull into the namespace, as the Secret `proxcloud-registry`. Repeat it for each namespace.
+
+- **The login belongs to the cluster, not to you**: it goes on when you leave the project. Whoever may read Secrets in the namespace can read it, and pull every image of the project with it.
+- **To end it, revoke its access token.** The list names it after the cluster and the namespace, with the cluster's ID below for clusters of the same name. You need the right to manage API credentials to see the list and to revoke. New pulls then fail within 5 minutes; pods that run go on. Deleting the cluster ends it too. Deleting the Secret alone does not.
+- **Pressing it again for a namespace makes a new login and ends the old one.** A copy of the Secret you made in another namespace stops working then. If the console says that the old login could not be ended, press it once more.
+- **A Secret of that name that you made yourself is left as it is**, and the console says so. Rename or delete yours first.
+- If you limited the API with **Allowed API CIDRs**, the platform may not be able to reach the cluster. Then make a token that may only pull yourself and create the Secret with `kubectl create secret docker-registry`.
+
 ## Load balancer addresses
 
 A Service of type `LoadBalancer` gets an address. Which kind depends on the cluster, and the cluster page says it under **Load balancer**:

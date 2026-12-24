@@ -1137,6 +1137,29 @@ too, and leaves out the logins of the platform's own builds. `DELETE` of an unkn
 build the registry yet**: until a provider of the kind `registry` exists and the project is attached to it, no token can
 be made and the token service refuses every login.
 
+Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
+`project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
+of the cluster's cloud resource. The portal makes a pull-only token of the kind `cluster` and writes it into the cluster as the
+Secret `proxcloud-registry` (`kubernetes.io/dockerconfigjson`, for `<registry host>/<project id>` only), which a pod names in
+`imagePullSecrets`. The answer is `{namespace, secretName, tokenId, tokenName}`, never the token. The token is in the list
+above as `<cluster name> / <namespace>`, with the cluster's external id as `refId`, its provider as `serviceId` and the
+`namespace`; `DELETE` ends it. Two clusters can have one name: `refId` tells them apart. It hangs on no member and ends with
+the cluster.
+
+- A second call for the namespace puts a new token into the Secret and revokes the old one. Labels and annotations somebody
+  added to the Secret stay. A copy of the Secret in another namespace ends with the old token.
+- One request per cluster at a time: a second one is refused with `409` while the first runs. Give several namespaces their
+  login one after the other.
+- `404`: a cluster that is not the project's, or a project without a container registry. `400`: not the name of a namespace.
+- `409`, with the reason: the namespace does not exist (the portal makes none), a Secret of that name is there that the portal
+  did not make (it is left as it is), the cluster refused the Secret or does not answer the portal, the Secret was changed at
+  the same moment, the cluster was deleted or the new token revoked meanwhile, a suspended project, a disabled registry. No
+  new token is left behind, with one exception: when the cluster's answer to the write was lost, the new and the old token
+  both work until the next call for the namespace.
+- `503`, with what was done and what was not: a token that should have ended could not be deleted, after three tries. Either
+  the Secret has the new login and the one before still works, or the cluster refused the Secret and the login made for it is
+  still in the list. The next call for the namespace that succeeds ends it, and so does `DELETE`.
+
 The registry's token service is `GET /api/v1/internal/registry/token?service=<registry host>&scope=repository:<project
 id>/<name>:pull,push`, the token authentication of the distribution project, called by the registry's clients and not by
 tenants or operators. The login is in the Basic header; no session is needed. It answers `{token, access_token,

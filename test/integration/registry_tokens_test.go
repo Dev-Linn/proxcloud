@@ -26,6 +26,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -354,7 +355,8 @@ func TestRegistryTokenService(t *testing.T) {
 
 	// A project the registry was never attached to.
 	mustInsert(t, f.db, "project", pgdoc.M{"_id": "pc", "name": "pc", "status": project.StatusEnabled, "memberships": []pgdoc.M{{"sub": sbxB, "role": project.RoleOwner}}})
-	mustInsert(t, f.db, "registry_tokens", pgdoc.M{"_id": hashOf("pcr_" + strings.Repeat("c", 40)), "projectId": "pc", "kind": registry.KindCluster})
+	mustInsert(t, f.db, "registry_tokens", pgdoc.M{"_id": hashOf("pcr_" + strings.Repeat("c", 40)), "projectId": "pc", "kind": registry.KindCluster, "serviceId": "k8s", "refId": "pc-c-pc"})
+	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "c-pc", "serviceId": "k8s", "projectId": "pc", "type": cloud.TypeKubernetesCluster, "externalId": "pc-c-pc"})
 	refuse("a project without the registry", "x", "pcr_"+strings.Repeat("c", 40), regHost, "", http.StatusForbidden, "no container registry")
 }
 

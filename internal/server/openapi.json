@@ -4513,6 +4513,35 @@
     ]
    }
   },
+  "/api/v1/project/{id}/registry/cluster-access": {
+   "post": {
+    "operationId": "postProjectByIdRegistryClusterAccess",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/registry/tokens": {
    "get": {
     "operationId": "getProjectByIdRegistryTokens",

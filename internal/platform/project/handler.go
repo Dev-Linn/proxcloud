@@ -402,6 +402,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/registry/tokens", h.registryTokenList)
 	r.Post("/project/{id}/registry/tokens", h.registryTokenCreate)
 	r.Delete("/project/{id}/registry/tokens/{tokenId}", h.registryTokenDelete)
+	r.Post("/project/{id}/registry/cluster-access", h.registryClusterAccess) // registry_cluster.go
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)

@@ -326,6 +326,19 @@ the download returns `200` with the kubeconfig.
 accept the request even while the control plane is starting. The action returns `200` with `ROTATING` on acceptance,
 including when a rotation is already pending.
 
+### The Secret of the container registry
+
+A customer can give a namespace of a cluster a pull login of the project's container registry (console: **Container
+registry → Access tokens → Use in cluster**; `internal/platform/project/registry_cluster.go`). The portal then writes the
+Secret `proxcloud-registry` into that namespace, over the control plane's address on the services network and with the
+cluster's admin kubeconfig, as it reads StorageClasses. It writes on that request only, touches no other object, and never
+a Secret of that name without the label `app.kubernetes.io/managed-by: proxcloud`.
+
+- An API allowlist that leaves the portal out makes the request fail after 10 seconds, with a message that says so.
+- The nodes pull from the registry's own address: they need to resolve its host name and to reach it on port 443.
+- Deleting the cluster ends the login at once. Deleting the Secret in the cluster does not: the token stays in the project's
+  list until it is revoked, or until the next request for that namespace.
+
 ### Deletion and orphan finalization
 
 Delete removes the Application; the resources finalizer makes ArgoCD cascade the
