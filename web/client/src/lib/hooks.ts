@@ -104,7 +104,11 @@ export function useCloudResource(pid: string, resourceId?: string, pollWhile?: (
     queryKey: ["cloud-resource", pid, resourceId],
     queryFn: () => apiFetch<CloudResource>(`/project/${pid}/cloud/${resourceId}`, { cloud: scope }),
     enabled: !!pid && !!resourceId && !!scope,
-    refetchInterval: (q) => (pollWhile && q.state.data && pollWhile(q.state.data) ? 5000 : false),
+    // A 404 ends it: the resource is gone, and the next failure would hide that behind the data still in the cache.
+    refetchInterval: (q) => {
+      const gone = q.state.error instanceof ApiError && q.state.error.status === 404
+      return pollWhile && q.state.data && pollWhile(q.state.data) && !gone ? 5000 : false
+    },
   })
 }
 

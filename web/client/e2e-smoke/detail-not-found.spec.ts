@@ -55,7 +55,8 @@ async function refreshFailed(page: Page) {
     type Fiber = { memoizedProps?: { client?: any }; child?: Fiber; sibling?: Fiber }
     const find = (f?: Fiber): any => f && (f.memoizedProps?.client?.getQueryCache ? f.memoizedProps.client : find(f.child) ?? find(f.sibling))
     const client = find(root[Object.keys(root).find((k) => k.startsWith("__reactContainer$"))!] as Fiber)
-    return client.getQueryState(["cloud-resource", "p1", "r1"])?.status === "error"
+    const state = client.getQueryState(["cloud-resource", "p1", "r1"])
+    return state?.status === "error" && state.fetchStatus === "idle"
   }, undefined, { timeout: 15_000 })
   // The query tells the page in a timeout of 0 set before this one.
   await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done))))
@@ -104,6 +105,35 @@ for (const [path, name, row, refresh] of [
     })
   }
 }
+
+// 16 seconds hold three turns of the 5 second timer with which the page of a server that is being created asks again.
+test("servers: a server that is gone does not come back when the API fails after that", async ({ page }) => {
+  await page.clock.install()
+  const api = await open(page, "servers/r1", { r1: server("web", "BUILD") })
+  await expect(title(page, "web")).toBeVisible({ timeout: 15_000 })
+  api.fail(404)
+  await page.clock.runFor(16_000)
+  await expect(refusal(page, 404)).toBeVisible()
+  api.fail(500)
+  await page.clock.runFor(16_000)
+  await refreshFailed(page)
+  await expect(title(page, "Server")).toBeVisible()
+  await expect(refusal(page, 404)).toBeVisible()
+})
+
+test("servers: the page of a server that is being created goes on asking after another failure", async ({ page }) => {
+  await page.clock.install()
+  const rows = { r1: server("web", "BUILD") }
+  const api = await open(page, "servers/r1", rows)
+  await expect(title(page, "web")).toBeVisible({ timeout: 15_000 })
+  api.fail(500)
+  await page.clock.runFor(16_000)
+  await refreshFailed(page)
+  rows.r1 = server("web-ready", "ACTIVE")
+  api.fail(0)
+  await page.clock.runFor(16_000)
+  await expect(title(page, "web-ready")).toBeVisible()
+})
 
 // Without a connection the read has not started: no data and no error, which must not read as a resource that is gone.
 test("servers: a page opened without a connection waits for it", async ({ page, context }) => {
