@@ -48,22 +48,24 @@ What our site had before the first command:
   ([DNS and TLS modes](../deploy/compose/README.md#dns-and-tls-modes)).
 - A platform network for managed services: an existing bridge on the node with a VLAN, a /24 with a gateway, and free
   addresses for the seed, the cluster's API, its machines (a range), a load balancer range and the sandbox machines.
-- **DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with
-  `dhcp: false`) a server and a load balancer are given the DNS servers of their Proxmox node. The tenant networks must
-  reach these: ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a
-  VLAN zone the site's router decides, which no check can read. The public network must reach them too: a single load
-  balancer asks from its public address. A loopback address (`127.0.0.1`) does not work, because the server then asks
-  itself. Read them on every node with `pvesh get /nodes/<node>/dns` before the first customer server. When you change
-  a node's DNS, new servers get it. An existing one on PVE's own cloud-init drive gets it at its next cold start and
-  runs cloud-init's first-boot steps again, new SSH host keys among them (read in PVE's source, not tried on a lab).
-  One with a platform seed gets it when that seed is written again, at a rebuild for example. More, and the other way
-  out: [DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
 - A GitHub personal access token (classic) with `read:packages`, for the OS image imports.
 - Room for the **Homelab** preset: the seed, one control plane machine and one machine per group `system`, `kamaji`
   and `dbaas`, each 2 cores and 4 GiB, plus one sandbox machine of 4 cores, 8 GiB and 40 GiB. From v0.17.0 the preset
   gives the control plane machine 6 GiB, which an upgrade of the platform needs, and the `dbaas` machine 4 cores and 8 GiB.
 
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
+
+**DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
+a server and a load balancer are given the DNS servers of their Proxmox node. The tenant networks must reach these:
+ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
+site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
+from its public address. Otherwise names do not resolve and load balancers stay in `BUILD`. A loopback address
+(`127.0.0.1`) does not work, because the server then asks itself. Read them on every node with
+`pvesh get /nodes/<node>/dns` before the first customer server. When you change a node's DNS, new servers get it. An
+existing one on PVE's own cloud-init drive gets it at its next cold start and runs cloud-init's first-boot steps again,
+new SSH host keys among them (read in PVE's source, not tried on a lab). One with a platform seed gets it when that
+seed is written again, at a rebuild for example. More, and the other way out:
+[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
 
 If you use a `simple` tenant zone, set [gateway MAC announcements](cloud-integration.md#gateway-mac-changes-on-simple-zones)
 on every Proxmox node before putting workloads on it.

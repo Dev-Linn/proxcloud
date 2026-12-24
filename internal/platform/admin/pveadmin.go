@@ -416,7 +416,7 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 			if len(others) > 0 {
 				line += "Names can resolve there only through the node's other DNS servers: " + strings.Join(others, ", ") + "."
 			} else {
-				line += "The node has no other DNS server to give."
+				line += "The node has no other IPv4 DNS server to give."
 			}
 			found = append(found, line)
 		case len(others) == 0:

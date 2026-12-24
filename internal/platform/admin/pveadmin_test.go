@@ -818,7 +818,9 @@ func TestPVETenantDNSCheck(t *testing.T) {
 		{"no resolver at all", dns(`{}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server"}, nil},
 
 		{"loopback only", dns(`{"dns1":"127.0.0.1"}`), nil, checkWarn,
-			[]string{"Node pve1 has the loopback DNS server 127.0.0.1", "asks itself, not the node", "has no other DNS server", remedy}, []string{"no IPv4 DNS server", "is inside"}},
+			[]string{"Node pve1 has the loopback DNS server 127.0.0.1", "asks itself, not the node", "has no other IPv4 DNS server", remedy}, []string{"no IPv4 DNS server", "is inside"}},
+		{"loopback next to an IPv6 one", dns(`{"dns1":"127.0.0.1","dns2":"2001:db8::53"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.1", "has no other IPv4 DNS server to give", remedy}, []string{"no other DNS server"}},
 		// A node with a local cache beside an upstream: names can resolve through the upstream, and the row says so.
 		{"loopback next to a reachable one", dns(`{"dns1":"127.0.0.53","dns2":"9.9.9.9"}`), nil, checkWarn,
 			[]string{"loopback DNS server 127.0.0.53", "asks itself, not the node", "only through the node's other DNS servers: 9.9.9.9", remedy}, []string{"is inside"}},
