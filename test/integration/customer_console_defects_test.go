@@ -301,6 +301,39 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 				t.Fatalf("delete: %d %v after %d tries, want 404 and none", code, data, deletes)
 			}
 		})
+		// Proxmox refuses the delete until the server's replication has run, and while it runs: both are a wait, not a
+		// failing backend, and the tenant reads one sentence for both.
+		for name, exit := range map[string]string{
+			"a snapshot that is not replicated yet":           "snapshot 'before-upgrade' needed by replication job '101-0' - run replication first",
+			"a snapshot of a server that is being replicated": "Failed to obtain guest migration lock - replication running?",
+		} {
+			t.Run(name, func(t *testing.T) {
+				deletes := 0
+				f := &consolePVE{routes: map[string]func(http.ResponseWriter, *http.Request){
+					"GET /nodes/pve1/qemu/101/snapshot": func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprint(w, `{"data":[{"name":"before-upgrade","snaptime":1},{"name":"current","parent":"before-upgrade"}]}`)
+					},
+					"DELETE /nodes/pve1/qemu/101/snapshot/before-upgrade": func(w http.ResponseWriter, _ *http.Request) {
+						deletes++
+						fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:"}`)
+					},
+					"GET /nodes/pve1/tasks/UPID:pve1:0:0:0:qmdelsnapshot:101:u:1:/status": func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, exit)
+					},
+					"GET /cluster/replication": func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprint(w, `{"data":[{"id":"101-0","guest":101,"target":"pve2"}]}`)
+					},
+				}}
+				_, ids, call := consoleSite(t, f, pgdoc.M{})
+				code, data := call("/cloud/"+ids["101"]+"/action", `{"action":"DELETE_SNAPSHOT","data":{"name":"before-upgrade"}}`)
+				if code != http.StatusConflict || deletes != 1 {
+					t.Fatalf("delete: %d %v after %d tries, want 409 after 1", code, data, deletes)
+				}
+				if msg := fmt.Sprint(data["message"]); msg != "Snapshot before-upgrade cannot be deleted until the server's next copy to the second node is done. See Protection for its state" {
+					t.Fatalf("refusal: %v", data)
+				}
+			})
+		}
 	})
 
 	// D12: CREATE_BACKUP answered {"id":""}. The answer names the archive vzdump just wrote: the newest of this server

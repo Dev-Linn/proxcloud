@@ -729,7 +729,7 @@ func TestFunctionReconcile(t *testing.T) {
 	if code, _ := e.call("owner-p", "DELETE", "/project/p/functions/"+id, ""); code != 202 {
 		t.Fatal(code)
 	}
-	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.Snapshot, fn.Network); err != function.ErrNotFound || e.cluster.replicas("fn-p", id) != -1 {
+	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.CurrentDeploymentID, fn.Snapshot, fn.Network); err != function.ErrNotFound || e.cluster.replicas("fn-p", id) != -1 {
 		t.Fatalf("apply after delete: %v, replicas %d; want not found and no Deployment", err, e.cluster.replicas("fn-p", id))
 	}
 	// And the backstop, for one that got through anyway (a failed delete, a crash).

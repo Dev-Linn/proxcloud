@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // SeedISOPrefix names a platform-written seed CD on storage.
@@ -661,7 +662,8 @@ func seedUploadTaskID(up UPID) error {
 	return nil
 }
 
-// NodeDNS lists the DNS servers the node resolves through: what PVE's own drive tells a guest.
+// NodeDNS lists the DNS servers the node resolves through: what PVE's own drive tells a guest
+// whose VM sets none.
 func (c *Client) NodeDNS(ctx context.Context, node string) ([]string, error) {
 	var d struct {
 		DNS1 string `json:"dns1"`
@@ -678,6 +680,26 @@ func (c *Client) NodeDNS(ctx context.Context, node string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// GuestDNS lists the DNS servers a server's cloud-init is given: the VM's own nameserver, which a clone takes over from
+// its template, else the node's. In the order set: a guest asks its first DNS server first. Proxmox's own drive splits
+// at spaces only, but the field also takes commas and semicolons, and a seed must not carry "a,b" as one address.
+func (c *Client) GuestDNS(ctx context.Context, node string, cfg VMConfig) ([]string, error) {
+	own := strings.FieldsFunc(cfg.Str("nameserver"), func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' })
+	if len(own) > 0 {
+		return own, nil
+	}
+	return c.NodeDNS(ctx, node)
+}
+
+// SeedDNS lists the DNS servers for a server's seed. With DHCP on the first NIC the VM's own nameserver is left out, so
+// that it does not compete with the lease.
+func (c *Client) SeedDNS(ctx context.Context, node string, cfg VMConfig) ([]string, error) {
+	if addr, _ := ipconfigStatic(cfg.Str("ipconfig0")); addr == "" {
+		return c.NodeDNS(ctx, node)
+	}
+	return c.GuestDNS(ctx, node, cfg)
 }
 
 // UploadISO stores a file on an iso-capable storage (POST .../upload, multipart). Needs

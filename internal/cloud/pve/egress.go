@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 )
 
 // EgressRuleComment marks the direct VM rules the platform writes on a server whose outbound traffic is filtered.
@@ -81,10 +80,7 @@ func (s *Service) EgressResolvers(ctx context.Context, node string, cfg VMConfig
 			}
 		}
 	}
-	if ns := cfg.Str("nameserver"); ns != "" {
-		return ipv4Only(strings.Fields(ns)), nil
-	}
-	dns, err := s.C.NodeDNS(ctx, node)
+	dns, err := s.C.GuestDNS(ctx, node, cfg)
 	if err != nil {
 		return nil, err
 	}

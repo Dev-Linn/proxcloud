@@ -1,0 +1,252 @@
+# The platform bill of materials (docs/adr/0009-managed-services-platform-lifecycle.md): the exact version and digest of
+# everything the managed-services platform runs. It ships inside each ProxCloud release: deploy/embed.go compiles it
+# into the API, internal/platformlife parses and validates it, and GET /api/v1/admin/platform/bom serves it.
+#
+# Rules (platformlife.Validate):
+# - Exact versions only, never a range or `latest`.
+# - Every chart and image has a digest. A bare OCI repo records the chart's manifest digest; an https:// repo records
+#   the `digest` of that version in the repo's index.yaml (the sha256 of the .tgz).
+# - Third-party charts come from our chart mirror, ghcr.io/mutex-solutions/charts-mirror (docs/ci-release.md, "Chart
+#   mirror"; deploy/platform/charts-mirror.yaml names each chart's upstream source). The digest is the manifest digest
+#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.12.4-edge there (upstream publishes them
+#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.12.4-edge without a
+#   value.
+# - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
+#   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither.
+#   Today nothing is pending. A third-party chart the mirror does not serve yet stays pinned to its upstream
+#   https:// repository and its index digest (as `rustfs` does
+#   for the objectstore components until the mirror publishes it); a follow-up pin change moves it to the mirror with the manifest digest of that
+#   run (docs/ci-release.md, "Chart mirror").
+# - CI compares every pin with what the registry serves (.github/scripts/bom_verify.py, docs/ci-release.md); on a
+#   `v*` tag it also refuses `-dev`, `pending` and `0.0.0+` before any image is built.
+#
+# internal/platformlife/bom_test.go keeps installer/playbooks/group_vars/all/versions.yml and the values of stage 40's
+# ArgoCD and cert-manager equal to this file, but the installer's k3s and pc_defaults.services.k8s_version: those two
+# may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.8 (the
+# installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
+schemaVersion: 1
+release: 0.17.1                    # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
+kubernetes:
+  version: 1.36.8
+  nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094, digest: "sha256:38e39e9fa1d4f52d5e7227f7993bc4f1638299546e5d2f623652b5fb86ffee7e"}
+seed:
+  image: {package: proxcloud-vm-ubuntu-2604, tag: ubuntu-2604-os-20261116170652-72f0eaa3d0d4, digest: "sha256:d598846a2422cc84b9334972493a26f3fa62144e0324a062f306db8d5d6ea8db"}
+  k3s:
+    version: v1.36.8+k3s1
+    binary: {url: "https://github.com/k3s-io/k3s/releases/download/v1.36.8%2Bk3s1/k3s", sha256: 6f549a6b19f92a3626de9490ac63ae5286504e42de05aca58de85a7d95ac0ae8}
+    installScript: {url: "https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh", sha256: 46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad}
+images:
+  kubeVip: "ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade"
+  clusterctl: "ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-3@sha256:bd48a4a6954c0f5c9a91a870dcbc021ef4e63b6ddbb0e56f01c2b5fb33601dce"   # carries the provider YAMLs of capi.*
+  capmox: "ghcr.io/mutex-solutions/proxcloud-capmox:v0.9.2-pc.2@sha256:c349eb0ae048229e3b8cf3c4b52177274187be076d725f9a05f00841df4f37c2"   # the image capi.*.infrastructure proxmox:v0.9.2 runs: that version built with go-proxmox v0.12.0 (deploy/capmox)
+  rustfs: "ghcr.io/rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"   # the RustFS server the objectstore components run: the rustfs chart has no digest field, so the image is pinned here
+capi:
+  seed:     {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kubeadm:v1.14.4", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1"}
+  workload: {core: "cluster-api:v1.14.4", bootstrap: "kubeadm:v1.14.4", controlPlane: "kamaji:v0.22.0", infrastructure: "proxmox:v0.9.2", ipam: "in-cluster:v1.1.1", addon: "helm:v0.6.4"}
+tenantCharts:                      # what the providers pin for new tenant clusters and databases
+  kubernetes: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.2.1, digest: sha256:41da1d56e237adf93a64b620a07429531bd4453d444d88368a8bdd479b18cb54}
+  database:   {repo: ghcr.io/mutex-solutions/charts, name: database-cluster, version: 0.6.2, digest: sha256:4c9d533ec0d99d13ae34895b976b794695acf9f91b39c6d22ca09983635377fd}
+# Per component: cluster seed | workload; wave: applied and health-gated in ascending order per cluster (also the
+# upgrade order); install: application (default) | helmchart (the seed's ArgoCD only, the bootstrap exception);
+# group: the workload node group its pods go to ("" = system, "all" = a DaemonSet everywhere); stateful: prune off,
+# never deleted by a run; upgradeFrom: the versions this entry may replace in place (none = fresh install only;
+# for pc-platform only a version TestUpgradeRollsNoMachine passed, internal/platformlife/upgrade_chart_test.go;
+# for sandbox only a version TestSandboxChartMoveReplacesOnlyTheProxy compared, sandbox_functions_test.go;
+# of the third-party charts only those on thirdPartyMoves (plan.go: cert-manager on both clusters, and on the
+# platform cluster cilium, cnpg, barman-cloud, kamaji-crds, kamaji, kamaji-etcd, proxmox-csi, mariadb-operator) may
+# move, and only to a version whose move is listed in thirdPartyReads there (internal/platformlife/upgrade_chart_test.go,
+# TestThirdPartyMoveRenders); kamaji and kamaji-crds have one version, the CRDs in the earlier wave (Validate); a
+# values change in such a move needs a row in thirdPartyDeltas (plan.go); another third-party chart is refused
+# whatever it lists);
+# feature: the component is rendered only for an installation whose settings ask for it. A component marked
+# feature is added to an installed platform as class added when its chart is ours, or has feature objectstore, or
+# is on thirdPartyMoves above; the services-gateway is added with the objectstore feature, and barman-cloud
+# without one (in cnpg's namespace); every other addition is refused.
+# `db-mariadb`: mariadb in spec.databases.engines (an engine's operator runs in group dbaas, in the namespace the
+# database chart's NetworkPolicy lets in: internal/platformlife/databases.go). `sandbox`: spec.sandbox with placement
+# shared; with separate the sandbox cluster's own chart installs the same
+# chart inside pc-sandbox, by tenantCharts.kubernetes). Sandboxes also need pc-platform and tenantCharts.kubernetes
+# at 0.1.18 or newer, the first cluster chart that gives a node group a pool, an address range and DNS servers;
+# separate needs tenantCharts.kubernetes at 0.1.20 or newer, the first that lets Cilium's operator start on the
+# sandbox cluster's tainted system machine. Node autoscaling needs both at 0.2.0 or newer, and in a release
+# images.capmox at v0.9.2-pc.2 or newer (BOM.Validate): the autoscaler deletes machines all the time, and pc.2 is the
+# first build that does not delete a foreign VM which took a deleted machine's number.
+# Functions (spec.sandbox.functions, off unless the settings tick them, placement shared only) need the sandbox chart
+# at 0.2.0 or newer, the first with the function objects; 0.2.1 is the first whose sandbox-proxy drains when it stops;
+# 0.2.2 is the first whose sandbox-proxy holds a request while a function's only instance restarts; 0.2.3 is the first
+# that lets image adoption read the prepull pods with placement shared (a Role and its binding, no other object);
+# 0.2.4 is the first whose runtime kills a timed-out exec (sandbox-init -exec, the node-setup init image alone);
+# 0.2.5 is the first whose sandbox-proxy and runtime are built with Go 1.27.5 and x/net v0.64.0 (the two image lines);
+# 0.2.6 is the first whose warming deny-all Cilium accepts (one empty ingress and egress rule, the policy alone, #857);
+# 0.2.7 is the first whose sandbox-proxy asks again after a 404 that is not the portal's own (the proxy image alone, #1179);
+# values: Helm values the component always gets.
+components:
+  - name: argocd
+    cluster: seed
+    wave: 0
+    install: helmchart
+    namespace: argocd
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: argo-cd, version: 10.14.0, digest: "sha256:c9254e48ee08a246094baedf2df0b2677f0d228bacf8310400d6684deb64bbfb"}
+    values:                        # = valuesContent of installer/playbooks/templates/argocd-helmchart.yml.j2
+      dex: {enabled: false}
+      notifications: {enabled: false}
+      applicationSet: {replicas: 0}        # the chart has no applicationSet.enabled
+      configs: {params: {server.insecure: true}}
+  - name: cert-manager
+    cluster: seed
+    wave: 1
+    namespace: cert-manager
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
+    values: {crds: {enabled: true}}  # = stage 40's Application (installer/playbooks/templates/apps-operators.yml.j2)
+  - name: capi
+    cluster: seed
+    wave: 2
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+  - name: pc-platform              # the workload cluster
+    cluster: seed
+    wave: 3
+    namespace: pc-platform
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxmox-kamaji-cluster, version: 0.2.1, digest: sha256:41da1d56e237adf93a64b620a07429531bd4453d444d88368a8bdd479b18cb54}
+    upgradeFrom: ["0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.19", "0.1.21"]
+    stateful: true
+  - name: cilium
+    cluster: workload
+    wave: 0
+    namespace: kube-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.19.12, digest: "sha256:f0abb789720fe77924a993e60b1cd2e1784c078019c6a8d984f582dd28652f15"}
+    upgradeFrom: ["1.18.16"]
+    group: all
+  - name: cert-manager
+    cluster: workload
+    wave: 1
+    namespace: cert-manager
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
+    upgradeFrom: ["v1.21.3"]
+    group: system
+  - name: metallb
+    cluster: workload
+    wave: 1
+    namespace: metallb-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: metallb, version: 0.16.2, digest: "sha256:b298850f8c54ffaa5902959dade15babc49d730b5431db1067bcab9f53945f77"}
+    group: system                  # the speaker tolerates every group
+  - name: argocd
+    cluster: workload
+    wave: 1
+    namespace: argocd
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: argo-cd, version: 10.14.0, digest: "sha256:c9254e48ee08a246094baedf2df0b2677f0d228bacf8310400d6684deb64bbfb"}
+    group: system
+  - name: cnpg
+    cluster: workload
+    wave: 1
+    namespace: cnpg-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cloudnative-pg, version: 0.29.2, digest: "sha256:142d21201f4de6e7daded11bcd8688589480a2d803a176dd1fd6449760ce1935"}
+    upgradeFrom: ["0.29.1"]
+    group: system
+  - name: barman-cloud
+    cluster: workload
+    wave: 1
+    namespace: cnpg-system
+    # No upgradeFrom, on purpose: the plugin runs as a sidecar in every database with backups, so a new version restarts
+    # them all, and a database with several instances then takes no writes for seconds. A later version needs a way to
+    # move it without that gap first.
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: plugin-barman-cloud, version: 0.8.1, digest: "sha256:7421977ecd9984f2e7a6fb000f27012a776504b328ead1709a9aebc0138c0080"}
+    group: system
+  - name: proxmox-csi
+    cluster: workload
+    wave: 1
+    namespace: csi-proxmox
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: proxmox-csi-plugin, version: 0.5.17, digest: "sha256:a9618044f1fea015f72d1ff82935be45a54ed23dd39cd291e3dd411a367d4239"}
+    upgradeFrom: ["0.5.15"]
+    group: system                  # the node DaemonSet tolerates every group
+    stateful: true
+  - name: capi-tenant
+    cluster: workload
+    wave: 2
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+    group: system
+  - name: kamaji-crds
+    cluster: workload
+    wave: 2
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.12.4-edge, digest: "sha256:5547af2ef4f2f1bfddb9ba20f7a12ada792c4b62b698a4a61078ff6a72de8c7d"}
+    upgradeFrom: ["26.11.2-edge"]
+    group: kamaji
+  - name: kamaji-etcd
+    cluster: workload
+    wave: 2
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-etcd, version: 0.19.0, digest: "sha256:6fbb2fba37f3b99e26418995cc7b68f54c292f6072f629255c92d2b4dbe5cae2"}
+    upgradeFrom: ["0.18.1"]
+    group: kamaji
+    stateful: true
+    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go); image.tag = kamaji_etcd_image of versions.yml
+      # The etcd server: the chart ships 3.6.12, and etcd's RBAC is what separates the tenants. The chart has no digest
+      # field; it writes <repository>:<tag>, so the tag carries the digest. The chart's version label still says 3.6.12.
+      image: {repository: quay.io/coreos/etcd, tag: "v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"}
+      datastore:
+        defragmentation:           # Kamaji's CronJob; the one member answers nobody while it runs, so only when it pays
+          schedule: "0 3 * * 0"
+          timeZone: Etc/UTC
+          # At least 200 MiB to win, and room on the volume (its size is the quota) for the copy etcd writes.
+          rule: "dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9"
+          image: "ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5"
+  - name: objectstore              # tenant RustFS store, only with spec.objectStore (feature objectstore); chart from upstream until the chart mirror serves rustfs, then pin by mirror digest
+    cluster: workload
+    wave: 2
+    namespace: store-tenant
+    chart: {repo: "https://charts.rustfs.com", name: rustfs, version: 1.0.7, digest: "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5"}
+    group: system
+    stateful: true
+    feature: objectstore
+  - name: objectstore-internal     # internal RustFS store for platform backups, only with spec.objectStore (feature objectstore)
+    cluster: workload
+    wave: 2
+    namespace: store-internal
+    chart: {repo: "https://charts.rustfs.com", name: rustfs, version: 1.0.7, digest: "sha256:f4ae63a21922549300fb4ed8a5f60c3068860ab1bb2b26f89e191b898c2dcbe5"}
+    group: system
+    stateful: true
+    feature: objectstore
+  - name: kamaji
+    cluster: workload
+    wave: 3
+    namespace: kamaji-system
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.4-edge, digest: "sha256:6663c158cedfe6ee46677db63ba29845d1ebe70c6397eb1e3b37f83e265faecf"}
+    upgradeFrom: ["26.11.2-edge"]
+    group: kamaji
+    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go)
+      # The chart's own limits (200m, 100Mi) restart the controller in a loop once a tenant cluster exists (#1094).
+      # 1Gi is for 26.11.2-edge, which gets these before the upgrade needs it (kamajiroom.go): it caches every namespace.
+      resources: {limits: {cpu: "1", memory: 1Gi}, requests: {cpu: 100m, memory: 128Mi}}
+      telemetry: {disabled: true}  # the chart reports to telemetry.clastix.io unless told not to
+  - name: platform                 # provider RBAC, tenant AppProjects, locked default project, MetalLB pool, repo entry
+    cluster: workload
+    wave: 3
+    namespace: proxcloud-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-platform, version: 0.1.5, digest: sha256:d78440f8b56bb427deac773db84b4e25c1f7999f6859c354df93b91ff9afa04d}
+    upgradeFrom: ["0.1.2", "0.1.3", "0.1.4"]
+  - name: services-gateway         # path-style S3 gateway for the object store pair, only with spec.objectStore
+    cluster: workload
+    wave: 3
+    namespace: platform-edge
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.3.3, digest: sha256:b7ff32c58c89ff55debcf094ecbd26305ca399e42b5d78e3a6dc6dc7ca61c5e7}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179)
+    upgradeFrom: ["0.3.1", "0.3.2"]
+    group: system
+  - name: mariadb-operator         # the MariaDB operator, only with mariadb in spec.databases.engines (feature db-mariadb); chart from upstream until the chart mirror serves it, then pin by mirror digest
+    cluster: workload
+    wave: 4                        # after cert-manager (its webhook's certificate) and last: one that does not come up holds back no Application of an earlier wave
+    namespace: mariadb-operator    # the database chart's NetworkPolicy lets the operator in by this name
+    chart: {repo: "https://helm.mariadb.com/mariadb-operator", name: mariadb-operator, version: 26.10.2, digest: "sha256:db364a229041e55bcd58e79dbdc723a8ff33e2a512c47551d1502cd7b0c75e07"}
+    group: dbaas
+    feature: db-mariadb
+  - name: sandbox                  # gVisor sandboxes on the node group `sandbox`, only with spec.sandbox, and functions on them with spec.sandbox.functions (docs/managed-services.md)
+    cluster: workload
+    wave: 4
+    namespace: sandbox-system
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.7, digest: sha256:076ea491978ef09bfb1d9b79de0f283d837f8c6d8836c08c57f29bf989774c1c}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"]
+    feature: sandbox

@@ -8,6 +8,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -364,6 +366,167 @@ func TestDbaasScalePlacement(t *testing.T) {
 		} else if tc.code == http.StatusConflict && (got != nil || !strings.Contains(w.Body.String(), "ask your platform operator to move the database")) {
 			t.Errorf("refused with %s, scheduling %v", w.Body, got)
 		}
+	}
+}
+
+// A provider a platform run made has no VerticalPodAutoscaler: turning autoscale on there stopped every later change of the
+// database and was billed. It is refused with the reason, for every engine, and nothing is written. A database that has it
+// on takes every other change and can switch it off. A provider an operator made is as before.
+func TestDbaasAutoscaleOnPlatformProvider(t *testing.T) {
+	on := map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGiB": float64(16), "maxStorageGiB": float64(40)}
+	stored := map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": float64(0)}
+	for engine, can := range dbaas.Capabilities {
+		if !can["SET_AUTOSCALE"] {
+			t.Errorf("%s: autoscale is not an action of the engine", engine)
+		}
+		for _, tc := range []struct {
+			name, action string
+			platform     bool
+			before       any
+			data         map[string]any
+			code         int
+			after        any
+		}{
+			{"on", "SET_AUTOSCALE", true, nil, on, http.StatusBadRequest, nil},
+			{"new ceilings", "SET_AUTOSCALE", true, stored, on, http.StatusBadRequest, stored},
+			{"off", "SET_AUTOSCALE", true, stored, map[string]any{"enabled": false}, http.StatusOK, nil},
+			{"another change", "RESIZE", true, stored, map[string]any{"cpu": float64(3), "memoryGiB": float64(5)}, http.StatusOK, stored},
+			{"operator's provider", "SET_AUTOSCALE", false, nil, on, http.StatusOK,
+				map[string]any{"enabled": true, "maxCpu": float64(8), "maxMemoryGi": float64(16), "maxStorageGi": float64(40)}},
+		} {
+			h, a, p, es, cr := readInvariantFixture(engine, 1, false)
+			if tc.platform {
+				es.Config["platformInstallationId"] = "pi-0123abcd"
+			}
+			if tc.before != nil {
+				readInvariantValues(a.app)["autoscale"] = tc.before
+			}
+			markDatabaseApplied(a.app)
+			w := callReadInvariantAction(t, h, p, es, cr, tc.action, tc.data)
+			if w.Code != tc.code || (a.applies == 1) != (tc.code == http.StatusOK) {
+				t.Errorf("%s, %s: %d %s, %d applies, want %d", engine, tc.name, w.Code, w.Body, a.applies, tc.code)
+			}
+			if got := readInvariantValues(a.app)["autoscale"]; !reflect.DeepEqual(got, tc.after) {
+				t.Errorf("%s, %s: stored %v, want %v", engine, tc.name, got, tc.after)
+			}
+			// The console says the same sentence before the click.
+			note, _ := externalServiceDto(es)["databaseAutoscaleRefusal"].(string)
+			if (note != "") != tc.platform || tc.code == http.StatusBadRequest && !strings.Contains(w.Body.String(), `"message":"`+note+`"`) {
+				t.Errorf("%s, %s: the service list says %q, the answer %s", engine, tc.name, note, w.Body)
+			}
+		}
+	}
+}
+
+// createStopAPI ends a create at its first cluster write: a spec that gets there was accepted.
+type createStopAPI struct {
+	*readInvariantAPI
+	writes int
+}
+
+func (a *createStopAPI) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
+	a.writes++
+	return errors.New("stop")
+}
+
+// A size or an instance count that is not a whole number is a 400 and nothing is applied: 1.5 was cut to 1 and answered
+// 200. 2.0 is the number 2, as in SET_PARAMETERS.
+func TestDbaasSizesAreWholeNumbers(t *testing.T) {
+	limits := dbaas.Limits{MaxCPU: 32, MaxMemoryGiB: 128, MaxStorageGiB: 2048}
+	const cpu, memory, storage = "cpu must be a whole number from 1 to 32", "memoryGiB must be a whole number from 1 to 128", "storageGiB must be a whole number from 1 to 2048"
+	const replicas = "replicas must be a whole number, at least 1"
+	const maxCPU, maxMemory, maxStorage = "maxCpu must be a whole number from 1 to 32", "maxMemoryGiB must be a whole number from 1 to 128", "maxStorageGiB must be a whole number from 0 to 2048"
+	for _, c := range []struct{ action, data, refusal string }{ // refusal "": accepted
+		{"RESIZE", `{"cpu":1.5,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":2.001,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":2,"memoryGiB":1.5}`, memory},
+		{"RESIZE", `{"cpu":32.5,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":"2","memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":-2,"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"memoryGiB":4}`, cpu},
+		{"RESIZE", `{"cpu":3.0,"memoryGiB":5.0}`, ""},
+		{"RESIZE_STORAGE", `{"storageGiB":30.5}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":"30"}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":-30}`, storage},
+		{"RESIZE_STORAGE", `{"storageGiB":30.0}`, ""},
+		{"SCALE_REPLICAS", `{"replicas":2.5}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":"2"}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":-2}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":0}`, replicas},
+		{"SCALE_REPLICAS", `{"replicas":2.0}`, ""},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.5,"maxMemoryGiB":8,"maxStorageGiB":40}`, maxCPU},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8.5,"maxStorageGiB":40}`, maxMemory},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":40.5}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":0.5}`, maxStorage}, // not "off"
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":"40"}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":""}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":false}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-0.5}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":-1}`, maxStorage},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8,"maxStorageGiB":40}`, ""},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4.0,"maxMemoryGiB":8,"maxStorageGiB":0}`, ""},
+		{"SET_AUTOSCALE", `{"enabled":true,"maxCpu":4,"maxMemoryGiB":8}`, ""},                         // no disk ceiling: the disk leg is off
+		{"SET_AUTOSCALE", `{"enabled":false,"maxCpu":1.5,"maxMemoryGiB":"8","maxStorageGiB":-1}`, ""}, // turning it off reads no ceiling
+		{"create", `{"replicas":1,"cpu":1.5,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
+		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4.5,"storageGiB":20}`, "database: " + memory},
+		{"create", `{"replicas":1,"cpu":2,"memoryGiB":4,"storageGiB":20.5}`, "database: " + storage},
+		{"create", `{"replicas":1,"cpu":-2,"memoryGiB":4,"storageGiB":20}`, "database: " + cpu},
+		{"create", `{"replicas":1.5,"cpu":2,"memoryGiB":4,"storageGiB":20}`, replicas},
+		{"create", `{"replicas":0,"cpu":2,"memoryGiB":4,"storageGiB":20}`, replicas},
+		{"create", `{"replicas":1,"cpu":"2","memoryGiB":4,"storageGiB":20}`, "cpu must be a number"},
+		{"create", `{"replicas":1.0,"cpu":2.0,"memoryGiB":4.0,"storageGiB":20.0}`, ""},
+	} {
+		t.Run(c.action+c.data, func(t *testing.T) {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)
+			old, _ := h.dbaasFor(es)
+			cfg := old.Config()
+			cfg.Limits = limits
+			readInvariantValues(a.app)["autoscale"] = map[string]any{"enabled": true, "maxCpu": float64(16)}
+			api := &createStopAPI{readInvariantAPI: a}
+			svc := dbaas.NewWithAPI(api, cfg, es.ID)
+			h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+			var req cloudActionRequest
+			if err := decodeCloudAction(strings.NewReader(`{"data":`+c.data+`}`), cloud.TypeDatabaseCluster, &req); err != nil {
+				t.Fatal(err)
+			}
+			w, accepted := httptest.NewRecorder(), false
+			if c.action == "create" {
+				maps.Copy(req.Data, map[string]any{"name": "fixture", "engine": "postgresql", "version": "fixture"})
+				h.dbaasCreate(w, httptest.NewRequest(http.MethodPost, "/fixture", nil), nil, p, es, providers.CreateRequest{Type: cloud.TypeDatabaseCluster, Data: req.Data})
+				accepted = api.writes == 1
+			} else {
+				w = callReadInvariantAction(t, h, p, es, cr, c.action, req.Data)
+				accepted = w.Code == http.StatusOK && a.applies == 1
+			}
+			if c.refusal == "" {
+				if !accepted {
+					t.Fatalf("%d %s, want it accepted", w.Code, w.Body)
+				}
+				v := readInvariantValues(a.app)
+				var got, want any
+				switch c.action {
+				case "RESIZE":
+					got, want = v["resources"], map[string]any{"cpu": float64(3), "memoryGi": float64(5)}
+				case "RESIZE_STORAGE":
+					got, want = v["storage"].(map[string]any)["sizeGi"], float64(30)
+				case "SCALE_REPLICAS":
+					got, want = v["instances"], float64(2)
+				case "SET_AUTOSCALE":
+					got = v["autoscale"]
+					if req.Data["enabled"] == true {
+						disk, _ := req.Data["maxStorageGiB"].(float64) // absent: 0
+						want = map[string]any{"enabled": true, "maxCpu": float64(4), "maxMemoryGi": float64(8), "maxStorageGi": disk}
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("wrote %v, want %v", got, want)
+				}
+				return
+			}
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"message":"`+c.refusal+`"`) || a.applies+api.writes != 0 {
+				t.Fatalf("%d %s, %d applies, %d create writes, want 400 %q and no write", w.Code, w.Body, a.applies, api.writes, c.refusal)
+			}
+		})
 	}
 }
 

@@ -21,7 +21,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDate, timeAgo } from "@/lib/format"
-import { useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
+import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import { certificatesKey, ExpiryNote, fetchCertificates } from "./CertificatesPage"
 import type { CloudResource } from "@/lib/types"
 
@@ -418,10 +418,12 @@ export function LoadBalancerDetailPage() {
     retry: false,
   })
   const servers = useCloudList(pid, "SERVER")
-  // Only what can be a member: the balancer's own VM never can, nor can another balancer's.
+  // Only what can be a member: the balancer's own VM never can, nor can another balancer's, nor a server of another
+  // location (a member is a VM number of the balancer's own).
+  const serviceId = row.data?.serviceId
   const candidates = useMemo(
-    () => ((servers.data ?? []) as CloudResource[]).filter((s) => !s.data?.server?.loadBalancerId),
-    [servers.data],
+    () => ((servers.data ?? []) as CloudResource[]).filter((s) => !s.data?.server?.loadBalancerId && sameService(s, { serviceId })),
+    [servers.data, serviceId],
   )
   const certs = useQuery({ queryKey: certificatesKey(pid), queryFn: () => fetchCertificates(pid), enabled: !!pid })
   const [listeners, setListeners] = useState<Listener[]>([])

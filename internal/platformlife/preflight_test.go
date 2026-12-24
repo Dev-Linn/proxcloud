@@ -498,6 +498,18 @@ func TestPreflightBootStoreAndAPIRule(t *testing.T) {
 	if c := row("boot-store"); c.Status != CheckWarn || !strings.Contains(c.Message, "1 other VM ids (110)") {
 		t.Errorf("a VM in the template pool that is no template: %+v", c)
 	}
+	// The answer of an LVM-thin store on Proxmox VE 9.3: ctime is a string.
+	t.Run("LVM-thin", func(t *testing.T) {
+		f.extra["/nodes/pve1/storage/local-lvm/content"] = `[
+			{"content":"images","ctime":"1767225600","format":"raw","size":8589934592,"vmid":9100,"volid":"local-lvm:base-9100-disk-0","vtype":"vm-vol"},
+			{"content":"images","ctime":"1767229200","format":"raw","size":4194304,"vmid":101,"volid":"local-lvm:vm-101-cloudinit","vtype":"vm-vol"},
+			{"content":"images","ctime":"1767229201","format":"raw","size":21474836480,"vmid":101,"volid":"local-lvm:vm-101-disk-0","vtype":"vm-vol"},
+			{"content":"images","ctime":"1767232800","format":"raw","size":34359738368,"vmid":106,"volid":"local-lvm:vm-106-disk-0","vtype":"vm-vol"},
+			{"content":"images","ctime":"1767236400","format":"raw","size":1073741824,"vmid":9999,"volid":"local-lvm:vm-9999-pvc-1f","vtype":"vm-vol"}]`
+		if c := row("boot-store"); c.Status != CheckWarn || !strings.Contains(c.Message, "1 other VM ids (101)") {
+			t.Errorf("a foreign disk on an LVM-thin store: %+v", c)
+		}
+	})
 	f.extra["/nodes/pve1/storage/local-lvm/content"] = "!"
 	if c := row("boot-store"); c.Status != CheckWarn || !strings.Contains(c.Message, "could not be listed") {
 		t.Errorf("a list that is refused: %+v", c)

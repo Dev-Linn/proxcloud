@@ -33,6 +33,9 @@ const userManager =
         scope: config.authScope,
         userStore: new WebStorageStateStore({ store: window.sessionStorage }),
         disablePKCE: insecureContext,
+        // Renew 15 s before the token ends: the library's timer adds up to 5 s, which leaves about 10 s for the answer.
+        // Its default of 60 s is the whole life of the operator realm's token: the console then renews every second.
+        accessTokenExpiringNotificationTimeInSeconds: 15,
       })
 
 if (userManager) {

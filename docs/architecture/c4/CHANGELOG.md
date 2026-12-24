@@ -4,6 +4,83 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-24: a platform run raises the memory limit of two Cluster API providers
+
+**What changed**
+- In component "Platform runs", `internal/platformlife/capmox.go` (`providerRoom`) sets the memory limit of the Deployments
+  `capmox-system/capmox-controller-manager` (seed and platform cluster) and `kamaji-system/capi-kamaji-controller-manager`
+  (platform cluster) to 512Mi in stages 7 and 9, when it is lower. The installer does it in stage 50.
+
+**Why**
+- #1094: both providers keep every Secret of their cluster in memory, and upstream's manifests limit them to 128Mi. The
+  limits are in the manifests of the clusterctl image, which are applied once, so neither a chart nor a BOM value reaches an
+  installed platform.
+
+**Diagrams updated:** none; `c2-containers.md` (text on `capmox.yml`).
+
+## 2026-12-24: the customer realm gets the portal's mail server
+
+**What changed**
+- In the Keycloak ProxCloud installs (Compose, the installer, chart with `keycloakx.enabled` and
+  `auth.sso.enabled`), the API writes `smtpServer` and
+  `resetPasswordAllowed` of the customer realm from the portal's mail settings (`internal/platform/sso/realmmail.go`;
+  start, 5-minute reconcile, integration saved or deleted). The switch is `PROXCLOUD_SSO_KC_MANAGE_MAIL`.
+- Trust boundary: the service account `proxcloud-idp-admin` gets `manage-realm` in that realm. The realm job adds it only
+  where ProxCloud runs Keycloak; `files/keycloak-sso.json`, which an operator applies to a Keycloak of their own, does not.
+- New collection `sso_realm_mail`: the mail server ProxCloud wrote last, the password encrypted with the API's key.
+- The realm job no longer sets `resetPasswordAllowed` for the bundled Keycloak, also with `auth.sso.enabled` off, where
+  nothing is synced and the realm keeps the value it has.
+- New flow `proxcloud reset password` in the customer realm, in force where the API sets the mail server: the mail, the
+  account's one-time code when it has one, then the new password.
+
+**Why**
+- #1207: "Forgot password?" was offered and no mail was sent. Keycloak has no narrower role for the mail server. The
+  account could already set every customer's password, so the reach in the customer realm grows little; the operators'
+  realm (`master`) is left out, because `manage-realm` there reaches all of Keycloak. The earlier objection to a realm mail
+  server, the mail link of Keycloak's stock first-login flow, no longer holds: organizations' providers are on
+  `proxcloud first login`, and no first server is set while one is not.
+- Keycloak's own reset flow sets up a new one-time code without asking for the old one. Turned on by an upgrade, it would
+  have made the mailbox enough to get past the second factor.
+
+**Diagrams updated:** c1-context.md (Keycloak to SMTP relay), c2-containers.md (Keycloak row), c3-components.md (Per-org SSO row)
+
+## 2026-12-24: A project whose VMs cannot be proved waits alone in the metering pass
+
+**What changed**
+- The Proxmox state sampler (`internal/cloud/syncjob/pve_meter.go`, `meterSampled`) keeps the projects a pass could not
+  prove in `meterState.unproved` (name, last good sample, last try, cause) and moves the provider's heartbeat when it
+  proved at least one. A pass that proves none is a failed sample of the provider, as before.
+- The staleness policy judges each resource by its project (`cloud.MeterState.ProjectStale`): the provider's heartbeat
+  or the project's own last good sample older than 30 minutes writes the interval off. Alert, audit events and the
+  30 minutes are the same, once for each project (`alertWaits`).
+- A project's VM proof (`internal/cloud/pve/vm_inventory.go`) compares its own pool between two reads of the page, not
+  every VM of the cluster, and the sampler's proof accepts the locks `backup`, `snapshot` and `snapshot-delete`. The
+  full sync and the address release accept no lock and the release still compares every VM. A row retired because another
+  pool's VM holds its number compares that VM too, and reads its config again.
+- The sampler archives the disks of a VM it proved gone or replaced (`retireGoneDisks`, `GoneDisks`).
+- `meterState.unobserved` keeps the stale times that are over. They go to the rating engine as `unobserved` on the billing
+  resource (`pkg/billingapi`): a charge leaves out each unit after the watermark that ended in one.
+- The sampler keeps the heartbeat of a disabled provider (`meterDisabled`): it is billed at its last known state, so its
+  time is neither announced nor kept as written off when it is enabled again.
+- A charge asks for the state at its own time (`ProjectStale` reads `unobserved` too), so one that runs late answers as one
+  on time. A project that is not rated is judged at its stop (`billingjob.billingResources`), as its deletion judged it.
+- A good sample announces a provider outage no failed sample had announced yet (`alertStale`).
+- `GET /admin/service/{id}` answers `meteringWaits`, shown on the provider's page.
+
+**Why**
+- One locked VM or one offline node failed the whole provider's sample, and after 30 minutes stopped the billing of
+  every customer on it. The proof is one project's, so its failure is too.
+
+**Diagrams updated:** `c3-components.md` (rows Proxmox state sampler and Staleness policy).
+
+**Files:** `internal/cloud/meter.go`, `internal/cloud/syncjob/{pve_meter,job}.go`,
+`internal/cloud/pve/{vm_inventory,vm_inventory_data,vm_inventory_ip,syncprovider}.go`,
+`pkg/billingapi/resource.go`, `internal/platform/pricing/{resource,apiadapter,bill_build}.go`,
+`internal/platform/billingjob/billingjob.go`, `internal/platform/admin/{handler,pveadmin}.go`,
+`web/admin/src/pages/system/CloudProviderDetailPage.tsx`,
+`web/admin/src/pages/system/CloudProvidersPage.tsx`, `docs/billing.md`, `docs/vm-inventory-safety.md`,
+`docs/api.md`, `docs/data-model.md`.
+
 ## 2026-12-23: one place picks a customer's tax rates, and a bill keeps them
 
 **What changed**

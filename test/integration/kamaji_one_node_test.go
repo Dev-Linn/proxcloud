@@ -85,8 +85,18 @@ func TestClusterInASimpleZoneStaysOnOneNode(t *testing.T) {
 	r.set("externalService", "k8s", pgdoc.M{"config.cluster": pgdoc.M{"versions": pgdoc.M{
 		"1.35.10": "pve1=9200,pve2=9201,pve3=9202", "1.36.1": "pve1=9200,pve3=9202"}}})
 	code, body = r.call(http.MethodPost, "/project/p1/cloud/"+one+"/action", `{"action":"UPGRADE","data":{"version":"1.36.1"}}`)
-	refused("a version whose image is not on the cluster's node", code, body, http.StatusConflict, "does not have this version's image")
+	refused("a version whose image is not on the cluster's node", code, body, http.StatusConflict, "does not have the group's image")
 	want("after the refusal", oneID, http.StatusOK, "", "pve2:4")
+
+	// Once the node has left the versions, a group there goes on with the image it runs, and a new one is refused.
+	r.set("externalService", "k8s", pgdoc.M{"config.cluster": pgdoc.M{"versions": pgdoc.M{
+		"1.35.10": "pve1=9200,pve3=9202", "1.36.1": "pve1=9200,pve3=9202"}}})
+	code, body = r.edit(one, workers(3))
+	want("fewer workers, the node left the versions", oneID, code, body, "pve2:3")
+	code, body = r.edit(one, workers(4))
+	want("more workers, the node left the versions", oneID, code, body, "pve2:4")
+	code, body = r.edit(one, workers(4)+","+strings.Replace(workers(1), "workers", "batch", 1))
+	refused("a new group, the node left the versions", code, body, http.StatusConflict, "does not have the group's image")
 
 	// The operator's list names the spread cluster alone, and nothing in a zone that connects the nodes.
 	vm := func(id, node string) string {

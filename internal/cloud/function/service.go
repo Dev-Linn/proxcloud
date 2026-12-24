@@ -402,8 +402,11 @@ func markOf(dep map[string]any) mark {
 
 // Status is a function's Deployment as observed on the cluster.
 type Status struct {
-	Desired int // spec.replicas
-	Ready   int // ready instances
+	// DeploymentID is the deployment that was applied last (Function.DeploymentID); empty when the Deployment names
+	// none (an apply of a release before v0.17.1).
+	DeploymentID string `json:"-"`
+	Desired      int    // spec.replicas
+	Ready        int    // ready instances
 	// RolloutDone: every desired instance runs the applied snapshot and is available. Trivially
 	// true at zero instances.
 	RolloutDone bool
@@ -422,6 +425,10 @@ type Status struct {
 	// creationTimestamp). Zero when no instance is starting or the cluster tells no time.
 	StartingSince time.Time `json:"-"`
 }
+
+// Of reports whether RolloutDone and Failed are the outcome of the deployment id: its snapshot is the one applied, and
+// at least one instance is asked for (at zero a rollout is done without anything having run).
+func (s Status) Of(id string) bool { return s.DeploymentID == id && s.Desired > 0 }
 
 // What Status.Reason can be. Fixed words, never a Kubernetes message: those can carry registry
 // credentials, node names, internal addresses or the customer's command line (Status.Detail keeps them for the
@@ -456,9 +463,10 @@ var Reasons = []string{ReasonRollout, ReasonStarting, ReasonUnplaced, ReasonNotC
 // a second or two, until it makes progress: Failed can be stale that long.
 func statusOf(dep map[string]any) Status {
 	st := Status{
-		Desired: intOf(dig(dep, "spec", "replicas")),
-		Ready:   intOf(dig(dep, "status", "readyReplicas")),
-		Reason:  ReasonRollout,
+		DeploymentID: digStr(dep, "metadata", "annotations", AnnotationDeployment),
+		Desired:      intOf(dig(dep, "spec", "replicas")),
+		Ready:        intOf(dig(dep, "status", "readyReplicas")),
+		Reason:       ReasonRollout,
 	}
 	// Until the controller has seen the applied spec, status and conditions describe the old one.
 	if intOf(dig(dep, "status", "observedGeneration")) < intOf(dig(dep, "metadata", "generation")) {

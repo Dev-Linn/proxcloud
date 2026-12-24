@@ -766,8 +766,8 @@ function PublishAllDialog({ line, catalog, onClose }: { line: VMLine; catalog?: 
                   <AlertDescription>
                     {r.nodesMissing.length > 0 && <>Nodes {r.nodesMissing.join(", ")} publish another Kubernetes version and not this one. </>}
                     {down.length > 0 && <>Nodes {down.join(", ")} are down: a copy they hold cannot be read and is not in the line. </>}
-                    A version line that covers fewer nodes moves a cluster's workers off the missing nodes at its next node group change or
-                    upgrade: the workers on a missing node are deleted at once. Copy the line only when that is intended.
+                    A version line that covers fewer nodes moves a cluster's workers off the missing nodes when the cluster is upgraded to
+                    this version. Copy the line only when that is intended.
                   </AlertDescription>
                 </Alert>
               )}

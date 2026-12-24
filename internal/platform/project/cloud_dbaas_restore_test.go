@@ -135,7 +135,7 @@ func TestRestoreRowEngines(t *testing.T) {
 func TestRestoreTargetInput(t *testing.T) {
 	for _, in := range [][3]string{{"postgresql", "17", "targetTime"}, {"mariadb", "11.8", "targetTime"}, {"mariadb", "11.8", "backupName"}} {
 		for _, raw := range []any{nil, true, float64(12), " ", []any{}, map[string]any{}} {
-			data := map[string]any{"name": "restore", "engine": in[0], "version": in[1], "replicas": 1, "cpu": 1, "memoryGiB": 1, "storageGiB": 10, "restoreFrom": map[string]any{"sourceDatabaseId": "pc-d-00000001", in[2]: raw}}
+			data := map[string]any{"name": "restore", "engine": in[0], "version": in[1], "replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(10), "restoreFrom": map[string]any{"sourceDatabaseId": "pc-d-00000001", in[2]: raw}}
 			if _, err := dbaasSpecFromData("p1", data); err == nil || !strings.Contains(err.Error(), in[2]) {
 				t.Errorf("%s: %s %#v was treated as the latest (%v)", in[0], in[2], raw, err)
 			}

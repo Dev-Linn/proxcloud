@@ -1,7 +1,9 @@
 package dbaas
 
 import (
+	"cmp"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"reflect"
@@ -252,6 +254,139 @@ func TestPostgresRestoreKeepsTheSourceBase(t *testing.T) {
 	target.RestoreFrom = &RestoreSource{SourceID: "pc-d-00000001"}
 	if _, err := NewWithAPI(api, cfg, "svc").CreateDatabase(ctx, target); err == nil || len(api.ops) != 0 {
 		t.Errorf("restore from a missing source: %v, wrote %v", err, api.ops)
+	}
+}
+
+// CloudNativePG recovers with the larger max_connections of the base backup and the new Cluster, and PostgreSQL pauses
+// for good at a log record that asks for more. So the copy gets the source's value: the last one set, not the highest
+// one the log may hold. The pause itself needs a real PostgreSQL and is not covered here.
+func TestPostgresRestoreCarriesMaxConnections(t *testing.T) {
+	ctx := t.Context()
+	raised := map[string]string{"max_connections": "110"}
+	for _, tc := range []struct {
+		name, chart, targetTime string
+		sourceChart             string // "" is chart
+		replicas                int    // 0 is 1
+		set                     []map[string]string
+		stored                  any // put into the live values, for what SET_PARAMETERS refuses today
+		want                    any
+	}{
+		{name: "never set", chart: "0.6.0"},
+		{name: "never set older chart", chart: "0.5.3"},
+		{name: "raised", chart: "0.6.0", set: []map[string]string{raised}, want: "110"},
+		{name: "raised older chart", chart: "0.5.3", set: []map[string]string{raised}, want: "110"},
+		{name: "raised to an earlier time", chart: "0.6.0", targetTime: "2026-12-20T09:30:00Z", set: []map[string]string{raised}, want: "110"},
+		{name: "raised then lowered", chart: "0.6.0", set: []map[string]string{{"max_connections": "200"}, raised}, want: "110"},
+		{name: "raised then cleared", chart: "0.6.0", set: []map[string]string{raised, {}}},
+		{name: "the highest value into 1 GiB", chart: "0.6.0", set: []map[string]string{{"max_connections": "5000"}}, want: "5000"},
+		{name: "only settings recovery does not compare", chart: "0.6.0", set: []map[string]string{{"shared_buffers": "1GB", "autovacuum_max_workers": "5"}}},
+		{name: "below the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "50"}}, want: "100"},
+		{name: "below the default cleared and set again", chart: "0.6.0", set: []map[string]string{{"max_connections": "50"}, {}, {"max_connections": "50"}}, want: "100"},
+		{name: "at the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "100"}}, want: "100"},
+		{name: "just above the default", chart: "0.6.0", set: []map[string]string{{"max_connections": "101"}}, want: "101"},
+		{name: "among other settings", chart: "0.6.0", set: []map[string]string{{"max_connections": "110", "shared_buffers": "1GB"}}, want: "110"},
+		{name: "raised on an older chart into three instances", chart: "0.6.0", sourceChart: "0.5.3", replicas: 3, set: []map[string]string{raised}, want: "110"},
+		{name: "stored 200.0", chart: "0.6.0", stored: "200.0", want: "200"},
+		{name: "stored 2e2", chart: "0.6.0", stored: "2e2", want: "200"},
+		{name: "stored 150.5", chart: "0.6.0", stored: "150.5", want: "151"},
+		{name: "stored 50.0", chart: "0.6.0", stored: "50.0", want: "100"},
+		{name: "stored with spaces", chart: "0.6.0", stored: " 200 ", want: "200"},
+		{name: "stored above the limit of the product", chart: "0.6.0", stored: "9000", want: "9000"},
+		{name: "stored abc", chart: "0.6.0", stored: "abc"},
+		{name: "stored empty", chart: "0.6.0", stored: ""},
+		{name: "stored NaN", chart: "0.6.0", stored: "NaN"},
+		{name: "stored above the limit of PostgreSQL", chart: "0.6.0", stored: "262144"},
+		{name: "stored beyond int", chart: "0.6.0", stored: "99999999999999999999"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, cfg := newFakeAPI(), postgresTestConfig(tc.chart)
+			svc := NewWithAPI(api, cfg, "svc")
+			source := testSpec(EnginePostgreSQL, "17")
+			source.ID = "pc-d-00000001"
+			was := postgresTestConfig(cmp.Or(tc.sourceChart, tc.chart))
+			applyLive(t, api, BuildApplication(was, source, "svc", "", BuildValues(was, source)))
+			for _, params := range tc.set {
+				markApplied(api, source.ID)
+				if err := svc.SetParameters(ctx, source.ID, EnginePostgreSQL, params); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.stored != nil {
+				appValues(api.apps[key(cfg.ArgoNamespace, source.ID)])["postgresql"].(map[string]any)["parameters"] = map[string]any{"max_connections": tc.stored}
+			}
+			target := testSpec(EnginePostgreSQL, "17")
+			target.MemoryGiB, target.Replicas = 1, cmp.Or(tc.replicas, 1)
+			// A caller cannot choose the value.
+			target.RestoreFrom = &RestoreSource{SourceID: source.ID, TargetTime: tc.targetTime, MaxConnections: "9"}
+			if _, err := svc.CreateDatabase(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+			values := appValues(api.apps[key(cfg.ArgoNamespace, target.ID)])
+			want := map[string]any{}
+			if was.ChartVersion == "0.6.0" {
+				want["osBase"] = PostgresOSBase
+			}
+			if tc.want != nil {
+				want["parameters"] = map[string]any{"max_connections": tc.want}
+			}
+			if got, _ := values["postgresql"].(map[string]any); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+				t.Errorf("values.postgresql = %v, want %v", got, want)
+			}
+			cluster, _ := postgresCluster(t, values)
+			if got := dig(cluster, "spec", "postgresql", "parameters", "max_connections"); got != tc.want {
+				t.Errorf("the Cluster has max_connections %v, want %v", got, tc.want)
+			}
+			pg, _ := dig(cluster, "spec", "postgresql").(map[string]any)
+			params, _ := pg["parameters"].(map[string]any)
+			// The chart's own, from 0.6.3 on.
+			maps.DeleteFunc(params, func(k string, _ any) bool { return strings.HasPrefix(k, "tcp_keepalives_") })
+			if len(params) == 0 {
+				delete(pg, "parameters")
+			}
+			if tc.want == nil && len(pg) > 0 {
+				t.Errorf("the Cluster has settings nobody chose: %v", pg)
+			}
+			if got := digStr(cluster, "spec", "bootstrap", "recovery", "recoveryTarget", "targetTime"); got != tc.targetTime {
+				t.Errorf("targetTime = %q, want %q", got, tc.targetTime)
+			}
+		})
+	}
+
+	t.Run("source cannot be read", func(t *testing.T) {
+		target := testSpec(EnginePostgreSQL, "17")
+		target.RestoreFrom = &RestoreSource{SourceID: "pc-d-00000001"}
+		// A write would panic.
+		api := &restoreReadAPI{err: errors.New("the API server does not answer")}
+		if _, err := NewWithAPI(api, postgresTestConfig("0.6.0"), "svc").CreateDatabase(ctx, target); !errors.Is(err, api.err) {
+			t.Errorf("restore: %v, want the read error", err)
+		}
+	})
+
+	// MariaDB and MySQL restore no PostgreSQL log, and FerretDB offers no settings.
+	for engine, version := range map[string]string{EngineMariaDB: "11.8", EngineMySQL: "8.4", EngineFerretDB: "2.7"} {
+		t.Run(engine, func(t *testing.T) {
+			api, cfg := newFakeAPI(), postgresTestConfig("0.6.0")
+			source := testSpec(engine, version)
+			source.ID = "pc-d-00000001"
+			values := BuildValues(cfg, source)
+			if values["postgresql"] != nil {
+				t.Errorf("a new database got PostgreSQL settings: %v", values["postgresql"])
+			}
+			values[engine] = map[string]any{"parameters": map[string]any{"max_connections": "300"}}
+			applyLive(t, api, BuildApplication(cfg, source, "svc", "", values))
+			target := testSpec(engine, version)
+			target.RestoreFrom = &RestoreSource{SourceID: source.ID}
+			if engine == EngineMySQL {
+				target.RestoreFrom.BackupName = "chosen"
+			}
+			if _, err := NewWithAPI(api, cfg, "svc").CreateDatabase(ctx, target); err != nil {
+				t.Fatal(err)
+			}
+			got := appValues(api.apps[key(cfg.ArgoNamespace, target.ID)])
+			if got[engine] != nil || got["postgresql"] != nil {
+				t.Errorf("the copy got settings: %v, %v", got[engine], got["postgresql"])
+			}
+		})
 	}
 }
 

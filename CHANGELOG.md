@@ -7,6 +7,555 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-25
+
+The first patch of `v0.17`, on `release/v0.17`, without a release candidate. `docs/releases/v0.17.1.md` lists the upgrade
+steps and what stops meanwhile. **On a site with LVM or LVM-thin stores the upgrade deletes, for good, the disks that deleted
+clusters left behind (#1268): read the first upgrade note about them before the upgrade.**
+
+- Billing: one server that cannot be read no longer stops the billing of a whole provider (#1255), bills in currencies without
+  cents and figures that cannot be read (#1258), and the settings come from the default configuration, whose constraints
+  customers can now meet (#1279).
+- Sign-in: "Forgot password?" sends its mail (#1257), and the operator session is renewed once per token (#1266).
+- Servers and storage: disks on LVM and LVM-thin stores can be read, so those of deleted clusters go (#1268), with one log line
+  each (#1287). A volume, an image or a detach never reaches the server of another Proxmox cluster (#1288). A server uses its
+  template's DNS servers (#1286), and a snapshot delete that waits for replication answers `409` (#1264).
+- Kubernetes and the platform: two Cluster API controllers get more memory (#1277), the Check warns when the `kamaji` machines are
+  short of CPU (#1276), a platform run says what it really did (#1278) and no longer fails on slow image downloads (#1254), and
+  an edit keeps a node group's image (#1291).
+- Databases: sizes are whole numbers (#1262), a restore after a raised `max_connections` finishes (#1274), and autoscale is
+  refused where it cannot work (#1292).
+- Functions and the installer: a rollout is settled only on its own deployment (#1290), and `make remove-node` deletes nothing
+  that it cannot prove a copy of (#1289).
+- Consoles and messages: #1246, #1256, #1270, #1275 and #1281.
+
+The BOM `0.17.1` has the pins of `0.17.0`. From 0.17.0 and 0.17.0-rc.1 the plan has one row, the release, record only. The run
+restarts two Cluster API controllers for a larger memory limit (#1094), and no customer API server, etcd member, database or machine.
+
+The entries under Upgrade notes, Changed and Fixed were written when each change merged. Where one says what the BOM or the
+branch holds, or that a change was not run, that was the state at that merge.
+
+### Upgrade notes
+
+- **The daily update check sends its request from this release on.** `v0.17.0` had the check but no release key, so it sent
+  nothing. The published images of `v0.17.1` have the key, and the project counts installations with it, unless the check is
+  switched off. The first request leaves 24 hours after the first start at the earliest. What is sent and how to turn it
+  off: [update-check.md](docs/update-check.md).
+
+- `POST /api/v1/project/{id}/billing/{billingProfileId}` and `PUT /api/v1/project/{id}/organization` answer
+  `409 This project is being deleted` for a project that is scheduled for deletion, being deleted or deleted (#1246,
+  `docs/api.md`). They answered `400` with other texts. A script that looks for that `400` or its text must look for
+  the `409`.
+
+- **A provider whose billing had stopped because of one project bills the others again** from the first sample after the
+  upgrade. The time it was stopped was written off and is not billed later, as before. A project that still cannot be
+  proved goes on waiting by itself, and gets its own `METERING_STALE` audit event. Nothing to set.
+- **An alert on `alert=pve_metering_stale` can now be about one project**: such a line has the field `project`, and its
+  audit event has `projectId`, `project` and `lastOkAt` in the metadata. An event without them is about the whole
+  provider, as before.
+- **After the API or its scheduler was down for more than 30 minutes, the first sample writes a `METERING_STALE` and a
+  `METERING_RECOVERED` audit event** for each Proxmox provider that is not disabled. The hours that closed from 30
+  minutes after the last good sample until that first sample are not billed. Before, they were billed when no charge had
+  run in them, though nobody had seen the servers.
+
+- `GET /api/v1/project/{id}/billing`, `GET /api/v1/billing-profile`, `GET /api/v1/billing-profile/{billingProfileId}`,
+  `GET /api/v1/admin/billing-profile/{id}` and the MCP tool `get_project_billing` leave out `balance`, `accountCredit`,
+  `promotionalCredit` or `currentMonthUsage` when that figure could not be read. They sent `0` (#1169, `docs/api.md`).
+  Treat a missing field as unknown. A real zero is still `0`. Upgrade the consoles together with the API: older ones
+  still show `$0.00` for some of these figures.
+- **An account credit can have at most 2 decimals** (#890). Granting or editing one with more, or editing the
+  amount of a deposit to more, is refused with `400`. Round the amount in scripts that grant credits. Credits already
+  stored do not change.
+
+- **The customer realm of the Keycloak that ProxCloud installs now follows the portal's mail settings** (#1207): the
+  Compose install, the installer, and the chart with `keycloakx.enabled` and `auth.sso.enabled`. An SMTP integration you
+  already have (or the `PROXCLOUD_MAIL_*` settings) reaches it with the upgrade, without typing the password again, and
+  "Forgot password?" then works. To keep it off, turn "Forgot password" off in Keycloak after the upgrade (Realm settings,
+  Login): it stays off. Without mail settings the link goes from the customers' sign-in page. A mail server you set in
+  Keycloak by hand stays as it is, with its "Forgot password" setting. ProxCloud's service account `proxcloud-idp-admin`
+  gets the role `manage-realm` in the customer realm for this.
+- **The chart with `keycloakx.enabled` and `auth.sso.enabled: false`** (the default of that value) gets no mail server in
+  Keycloak, and "Forgot password?" of an earlier version stays on the sign-in page (#1207). Turn `auth.sso.enabled` on
+  with `keycloakConfigCli.enabled`, or set a mail server in Keycloak, or turn "Forgot password" off there. The steps are in
+  the self-hosting guide, Single Sign-On, Password reset mail. The same holds for a Keycloak of your own: it is not changed.
+- **A password reset by mail asks for the one-time code of an account that has one** (#1207), where ProxCloud sets the mail
+  server. The realm job puts the customer realm on the new flow `proxcloud reset password`; Keycloak's own flow let the
+  person set up a new authenticator with the mail alone. Someone who lost the authenticator asks you to remove it
+  (Keycloak, Users, Credentials). A reset flow you chose yourself in that realm is replaced: choose it again after the
+  upgrade.
+- **If you limit Keycloak's outgoing connections**, as the Single Sign-On guide asks, allow your mail server's address and
+  port (#1207). Otherwise the link is there and no mail arrives.
+
+- **Look at the Check row `kamaji-cpu` before an upgrade from 0.16.x.** When it warns, give the group `kamaji` more machines or more
+  cores first ([how](docs/managed-services.md#how-to-upgrade)).
+
+- **The next upgrade or apply of a platform restarts two controllers once**: the Cluster API provider for Proxmox, on the
+  seed and on the platform cluster, and the one for Kamaji, for a larger memory limit (#1094). Nothing of a customer
+  restarts. For some seconds no machine is made or deleted, and one that is being cloned at that moment can stay stopped: start
+  when no customer cluster is being made or gets nodes ([more](docs/managed-services.md#two-controllers-that-restart-once)). The plan's row `release` says it.
+- **A Helm install stays as it is**: the gateway listener does not turn on by the upgrade (#1163).
+
+- **On a site with several billing configurations, the settings now come from the default one** (refs #891), which the
+  console shows and saves. They came from the first one stored, whatever the console said. This can suspend customers,
+  and change what they are charged: the suspension policy, the units per month (`settings.timeUnitLimits`), the
+  sign-up credits, the activation constraints, the expiry reminders and the promotion codes switch are all affected.
+  Before the upgrade, list the configurations with `GET /api/v1/admin/billing/configuration`. With one entry nothing
+  changes. With more, open **System → Billing configuration** and check that every tab holds what should apply. The base
+  currency does not change: it stays the first configuration's, because the stored prices, credits and bills are in it.
+- **The Payment method and Billing profile validation constraints can now be met** (refs #891). Until now a customer who
+  had to meet one stayed `NEW` until an operator activated the profile. New customers can now become active without you,
+  get the sign-up credits and use resources. A card or a deposit counts only while **Auto-activation enabled** is on. To
+  go on activating every customer by hand, leave it off with **Payment method** at `REQUIRED`. Customers who wait since
+  before the upgrade are not activated by it. Activate them by hand: the **Validations** queue shows them only once they
+  save their billing details again. A deposit or a new card activates them too, where one is asked for.
+- **A list that ignored `limit` and `offset` now answers the page they ask for** (refs #891). A script that sent a
+  `limit` and still counted on every row must leave it out or follow `paging.total`. A value that is not a number is a
+  `400`.
+
+- **Managed databases: a size or an instance count that is not a whole number answers `400`** (#1262,
+  `internal/platform/project/cloud_dbaas.go`). `1.5` was cut to `1` and answered `200`, and a `maxStorageGiB` that is
+  a string (`"40"`, `""`), `false` or a fraction between `-1` and `1` (`0.5`, `-0.5`) turned the disk leg of the
+  autoscale off. A script that sends such a value must send a whole number; `0` still turns the disk leg off. `2.0` is
+  still taken as `2`.
+
+- **On LVM or LVM-thin, the release of a deleted cluster that was stuck on its block volumes goes on after the upgrade
+  and deletes them** (#1268), `Retain` PersistentVolumes included, and its volumes on other stores (ZFS, NFS, Ceph) too:
+  the release stopped at the first volume it could not delete, and now deletes the rest as well. **A disk of such a
+  cluster that somebody attached to another VM by hand is deleted too: attaching it is not enough, copy it.** The
+  release goes by the portal's own list and does not look which VM a disk is attached to. While that VM runs, Proxmox
+  may refuse, which only delays it: the release tries again. If you want to keep data of such a cluster, before the
+  upgrade:
+  1. without the job scheduler (the default), press **Sync** on the page of every project that had a Kubernetes cluster.
+     It brings the two lists of step 2 up to date and releases no cluster; a project that is not enabled is skipped.
+     "Project synced" does not prove it: if the API log then has `syncjob: provider visibility unverified`,
+     `syncjob: build pve client` or `syncjob: reconcile pve` with the project's id, its volume list may be old. Clear
+     the cause that the line names (a server locked by a running backup, for example) and press **Sync** again. Do not
+     start a full provider sync for this: it tries every stuck release again and can delete volumes on the other stores;
+  2. compare `GET /api/v1/admin/cloud-resource?type=VOLUME` with
+     `GET /api/v1/admin/cloud-resource?type=KUBERNETES_CLUSTER`. A volume whose `data.volume.k8sCluster` is not the
+     `externalId` of any cluster belongs to a deleted one. Write down its own `externalId` (`<store>:<disk>`) and
+     `data.volume.availability_zone` (the node). Volumes whose creation was never confirmed, and those of a project that
+     is being deleted or no longer exists, can be missing;
+  3. check the list against the stores: run `pvesm list <store> --vmid 9999` as root, for each store that clusters use,
+     on every node that has it. Every volume of a cluster is there as `vm-9999-pvc-<uuid>`. A disk that the list of step
+     2 does not have was missed there, or is not a customer cluster's: the platform's own volumes have such names too,
+     so do not delete one because of this;
+  4. search the API log for the disks that step 3 leaves open: `syncjob: kamaji orphan sweep` (from a full provider
+     sync), `kamaji: release of a deleted cluster, will retry` (in the first 24 hours after the deletion) or
+     `teardown: kamaji orphan finalize` (from the deletion of a project), with `csigw: delete <volume>` and `ctime` in
+     the error. It names only the first volume that failed: write that one down too. No line does not mean no such
+     cluster: a full sync that never ran wrote none, and it skips a disabled Kubernetes provider;
+  5. copy what you still need off every one of these volumes, on every store, also off one that is attached to another
+     VM. Copy a disk you cannot place, too.
+
+  After the upgrade the release job deletes them in the first 24 hours after the cluster's deletion, later the next
+  full provider sync does, or the deletion of the project. Without the job scheduler, start that sync with `POST
+  /api/v1/admin/job/external-service/sync` and wait for its `202`: a call that is cut off, by a proxy's timeout for
+  example, stops the sync. Then start it a second time: the first sync deletes the disks, and only the second ends their billing. That sync skips a disabled Kubernetes provider until you enable it; the release job and the
+  deletion of a project do not, so disabling the provider does not keep the volumes. The `202` does not say that every
+  cluster was released: one that failed is in the log again, as in step 4. Before each disk it deletes, the API log has
+  a line `csi gateway: deleting a disk of a deleted cluster` (level `INFO`, so not with `logging.level.root` at
+  `WARN` or `ERROR`) with `cluster`, `project` and `volume`; a disk that Proxmox refused has it again at the next try.
+  It is done when `pvesm list` as in step 3 no longer shows the disks you wrote down; one you could not place may be the
+  platform's and stay. The list of step 2 does not prove it: for a project that is being deleted it can be empty while
+  the disks still exist. Read from the code, not run on an installation; the string was seen on LVM-thin, and plain LVM
+  sends it by Proxmox's source.
+- **Bills for clusters' block volumes on LVM or LVM-thin can change with the first provider sync after the upgrade**
+  (#1268), because the portal can compare them with the store again. The volumes of a cluster whose release was stuck
+  were billed until now, except those whose creation or deletion was not finished, and so was a volume whose disk is
+  gone. A missing disk stops being billed at the first sync, and a stuck cluster's volumes at the first sync after their
+  deletion (without the job scheduler, start two full syncs). Nothing is credited. A volume whose creation was never
+  confirmed, but whose disk exists, is billed from its creation, at most from the start of the current billing month. A
+  volume whose recorded size is wrong is billed at the size Proxmox reports from then on. With a monthly price, a larger
+  size is billed for the whole current month, or from the volume's creation if that was in this month. Read from the
+  code, not run on an installation.
+
+- **A restored PostgreSQL database has the source's `max_connections`, but at least 100** (#1274). When the source is
+  set to 100 or lower, or never set it, the copy allows 100, as before. Databases restored before keep what they have.
+  A restore that already hangs does not recover by itself: delete the new database and restore again.
+
+- **DNS servers set on an OS template now reach every server whose cloud-init data the platform writes** (refs #1259), on
+  networks without DHCP: a server with a password, user-data or metadata, and on a provider with `metadata.vendorData`
+  every new server, a load balancer's too. If you set any in Proxmox VE (the template's **Cloud-Init** tab, **DNS
+  servers**), check that your customers' networks reach them: a load balancer that cannot resolve names stays in `BUILD`.
+  The templates ProxCloud builds have none. An existing server keeps its DNS servers until it is rebuilt (which replaces
+  its boot disk), or restarted after a public address was attached or detached. Then it gets those on its own
+  **Cloud-Init** tab, if there are any.
+
+- Do not run `make remove-node` of an earlier version on a site with data: its first run deletes every template of the node,
+  customers' private images too. The new one stops where the old one deleted, so a site with templates that the installer
+  built now moves or deletes them by hand first ([how](docs/install.md#remove-a-node)).
+
+- **Only for projects on two or more Proxmox providers:** a script that names a server by its VM number (`serverId`:
+  `"101"`) without `x-service-id` or `?serviceId=` now gets a `400` from a volume or image create, `ATTACH` and
+  `DETACH`. Send the `id` of the server's row, or name the location. `ATTACH` and `DETACH` with a server of another
+  location answer `409` (`docs/api.md`). Reload console pages that were open during the upgrade: until then they send
+  the number. With one Proxmox provider nothing changes.
+- **Look at the volumes and images of projects that already use two Proxmox providers.** A volume made for a server of
+  one location may be on the server with the same number in the other, and an image may be of that server. This version
+  does not move them. A volume cannot move between clusters: make a new one on the right server and copy the data.
+- **Two Proxmox clusters that share one backup store:** backups made before this version do not say which cluster made
+  them. Both clusters still list them for their server of that number, and deleting either server deletes them. Give
+  each cluster a store, or a Proxmox Backup Server namespace, of its own (`docs/cloud-integration.md`).
+
+- **A function deployment that is in progress during the upgrade can take some minutes longer**: when the API process that
+  watched it ended, the new release applies it once more after 3 minutes, unchanged. No instance of a function restarts
+  because of the upgrade.
+- **A function whose deployment was cut off by a restart before this release can show an image that does not run.** Such
+  a record is not repaired by itself. When a function answers with an older version than it shows, deploy it again with
+  a change, for example another environment variable: an update that changes nothing deploys nothing.
+
+- **A changed node image no longer reaches existing node groups by an edit.** If you changed the image of a version in
+  `config.cluster.versions` and counted on the next node group edit to roll it out: from now on an upgrade of the cluster
+  or a new node group brings it. The same holds for a node you took out of a version's line: an edit no longer moves the
+  workers off it, and the groups that run its template can still get new workers there. Keep the old templates while a
+  group uses them, or its new machines cannot be made ([more](docs/managed-k8s.md#a-node-group-keeps-its-image)). The
+  portal upgrade itself replaces no machine.
+
+- **Autoscale of a managed database can no longer be turned on where a managed-services platform run made the database
+  provider.** `SET_AUTOSCALE` with `enabled: true` answers `400` there, also for new ceilings of a database that has
+  it on and also where you added a VerticalPodAutoscaler to the platform cluster by hand. A database that has
+  autoscale on keeps it, is billed for it and can be stuck: ask its owner to press **Turn off autoscale** on the
+  database's page. Changes that waited, such as a new size, then take effect and can restart the database.
+  [The guide](docs/managed-dbaas.md#vertical-autoscale-opt-in-surcharge-priced) has a command that lists these
+  databases. Providers that you registered yourself are not affected.
+
+### Changed
+
+- **The build carries the BOM of `0.17.0`** (#1253, `deploy/platform/previous/0.17.0.yaml`, sha256
+  `ed917a3afb03882b815365eef8705d04fc29388060b0b3b1af66afd7155a71c3`, the file of the tag byte for byte): a platform
+  that `v0.17.0` installed, or one moved to its BOM, is not refused (`bom_unsupported`) by a later build while the file
+  is carried. Its pins are those of the branch, so from it the plan to a BOM with those pins has one change, the
+  release, record only. The branch and `PortalVersion` move to `0.17.1-dev`. Before the tag, on CI's images of the
+  release commit, four platforms moved from `0.17.0-rc.1` to `0.17.0` and two from `0.16.1`, all to the end.
+
+- **The create forms say what one replica means** (#1179). Beside **High availability** of a Kubernetes cluster and
+  **Replicas** of a database, one line says when a single replica is away: when its platform machine stops, and when a
+  platform upgrade replaces that machine, with the times that were measured and a link to **What stops when**.
+- **What customers notice** of a platform upgrade has a line for load balancers and servers (not touched) and says how
+  long new requests to object storage can fail: 1.8 to 17 seconds in upgrades on test sites (#1179).
+
+- **The guides no longer name the ProxCloud chart version that a release pins as a fixed number** (#1249). Several were
+  out of date, one of them in the operator console's guide to Kubernetes clusters. Where the version matters, they point
+  to `deploy/platform/platform-bom.yaml`, which a running portal also serves at `GET /api/v1/admin/platform/bom`.
+  Versions from which something works ("from chart 0.5.2") and the pins of a named release stay.
+
+### Fixed
+
+- **A new billing profile or organization for a project that is being deleted is refused with `409`, as documented**
+  (#1246, `internal/platform/project/status.go`). It was refused with `400`, while a rename or a member change of the
+  same project got the `409`. The project was not changed before either.
+
+- **One locked VM or offline node no longer stops the billing of every customer of a Proxmox provider**
+  (`internal/cloud/syncjob/pve_meter.go`, `internal/cloud/meter.go`, `internal/platform/billingjob/billingjob.go`). The
+  per-minute sampler took one project it could not prove for a failure of the provider, and after 30 minutes nothing on
+  it was billed. Such a project now waits alone: it is billed at its last known state for 30 minutes, then its time is
+  written off until its VMs are proved again, and the others are metered and billed. The provider's page in the operator
+  console lists the projects that wait, since when and why (`meteringWaits` of `GET /api/v1/admin/service/{id}`).
+- **A server under a backup or a snapshot is metered and billed** (`internal/cloud/pve/vm_inventory.go`). Its lock alone
+  made the project unproved for as long as the task ran, or for good when a dead task left the lock behind. The other
+  locks (create, clone, restore, rollback, migrate, disk move) still make the project wait.
+- **A VM of another project that changes during a sample no longer fails the proof of this one**, nor does a node that
+  has just gone down (`internal/cloud/pve/vm_inventory.go`).
+- **The disks of a server that is gone are no longer billed while a VM of the project is locked by a backup**
+  (`internal/cloud/pve/syncprovider.go`). Only the full sync retired them, and it reads no locked VM.
+- **Hours that were written off are not billed by a later charge** (`internal/platform/pricing/bill_build.go`). A
+  snapshot found after an outage was charged from the time it was taken, stale hours included, and so was every server
+  when no charge had run in the outage because the API was down.
+- **A disabled Proxmox provider is not announced as stale when it is enabled again**
+  (`internal/cloud/syncjob/pve_meter.go`). It is billed at its last known state while it is disabled, but the first
+  failed sample after that raised `METERING_STALE`, and a charge before the first sample wrote its hour off.
+- **A write-off that ended with the next sample is announced** (`internal/cloud/syncjob/pve_meter.go`). When the 30
+  minutes passed after the last failed sample, a charge could write an hour off and the good sample after it cleared the
+  outage without a `METERING_STALE` event. A provider whose stored settings give no client is announced too.
+- **The last hour of a project that stops while its provider or its own servers cannot be verified is billed by one rule**
+  (`internal/platform/billingjob/billingjob.go`): it is billed when the project was verified within 30 minutes before
+  it stopped. Before, it depended on what the provider said when the hour was charged: an hour nobody saw could be billed,
+  and one that was seen could be lost. A charge that runs late goes by its own hour too.
+
+- **A GPU server that no GPU can be found for says why.** When the provider's API token has no right on `/mapping/pci`,
+  Proxmox leaves the PCI mappings out of its answer without an error, and every create of a GPU server answered "No
+  capacity available". The customer now reads that the GPU model is not set up correctly on this site and whom to ask. The
+  API log names the mappings and the right to grant (`Mapping.Audit` and `Mapping.Use` on `/mapping/pci`), and
+  **Test connection** of the provider warns about it (`gpu-mappings`) when `config.gpus` is set
+  ([Proxmox permissions](docs/proxmox-permissions.md)).
+- **The event on a Kubernetes Service says that the load balancer's image is missing.** It said "Unknown image" when the
+  image of `config.lbImage` was not in the image catalog. The customer now reads that only the operator can add it, and the
+  API log names the image and the setting. A load balancer created by hand answers the same.
+- **A database that waits for room no longer promises that a smaller size helps.** The database nodes may be growing at that
+  moment, or may have no more room where this instance has to run. The text now holds in both cases, and
+  [the guide](docs/managed-dbaas.md#troubleshooting) tells the operator how to see which it is.
+
+- **A manual payment in a currency without cents closes the bill at the amount the bill shows** (#1164,
+  `internal/platform/billing/paybill.go`, `internal/platform/billing/notify.go`). A JPY bill of net 100.05 with 9% tax
+  shows 109, but the mail asked for 109.05, and recording 109 left the bill unpaid. The mail now asks for 109, and
+  recording 109, or no amount, closes the bill. A recorded amount is rounded to the currency's own decimals. A bill
+  that was left unpaid this way shows 0 to pay: record a payment for it without an amount, or leave the 0 in the
+  console's **Record payment** form. That closes the bill and gives no credit
+  (`web/admin/src/pages/clients/RecordPaymentDialog.tsx`). The credit from a payment above what the bill owes does not
+  change, except that a third decimal (KWD) is no longer rounded up into credit.
+- **The billing pages show a dash for a figure that could not be read**, not `$0.00`: the totals above the tabs of the
+  customer's **Billing** page and the operator's billing profile page (#1169, `internal/platform/billing/summary.go`,
+  `web/client/src/pages/billing/BillingLayout.tsx`, `web/admin/src/pages/clients/BillingProfileDetailPage.tsx`).
+- **A credit made from a payment has 2 decimals** (refs #890, `internal/platform/payment/addfunds.go`), also when an
+  operator edited the deposit to more before this version: 10.005 gives a credit of 10.01.
+- **A billing profile stored without a currency takes a credit** in the base currency, before it is activated too. The
+  Admin API and the console answered `501` (refs #890, `internal/platform/adminapi/accountcredits.go`).
+
+- **"Forgot password?" on the customers' sign-in page sends its mail** (#1207), in the Compose install and in the Helm
+  chart with the bundled Keycloak and `auth.sso.enabled`. The customer realm gets the SMTP integration of the operator
+  console when it is saved, changed or removed, and the link is shown only while there is a mail server.
+  **System, Sign-in providers** says when a mail server set in Keycloak by hand keeps the portal's out, or when the
+  portal's could not be written. The Single Sign-On page of the self-hosting guide has a new section, Password reset
+  mail, also for a Keycloak of your own.
+
+- **A platform run no longer fails while the sandbox template images are pulled slowly** (#922). With shared sandboxes, stage
+  `workload-platform` waited for `template-prepull` and failed after 20 minutes, although the cluster went on. The run now goes
+  on when everything else of the sandbox chart is ready. On the first build, and while a new or replaced sandbox machine is not
+  set up yet, it starts these pulls last, so that they do not hold back the chart's own images. The row `pc-platform-sandbox`
+  still names the pod, the image and the reason, also when a pull fails, and the platform shows **Needs attention** until the
+  images are there ([more](docs/managed-services.md#how-long-running-states-look)).
+- **The plan names machines that get another size.** A saved change of the cores, memory or disk of the control plane or of a
+  node group had no row, although the apply replaces those machines one by one. The rows `controlPlane.size` and `size/<group>`
+  now give both sizes and what stops meanwhile.
+
+- **Nothing in a list is drawn over the next column** (#1208). In a window of 1280 pixels a server's flavor and
+  addresses, the version of a Kubernetes cluster with **Upgrade available**, **Needs attention** and other marks ran into
+  the column beside them; they wrap now. The columns with the buttons of certificates, DNS zones, file shares and sandbox
+  API keys, and in the operator console of bills, bank transfers, validations and organization SSO, have room for their buttons,
+  and a long file name of a transfer's proof ends in dots. Their column **Submitted** is called
+  **Reported** now, a word that fits.
+- **"The sign-in rules could not be checked just now" has a button Try again** (#721), and its title no longer says that
+  single sign-on is required.
+- **Texts** (#721). The billing page says that no credit is left, where it said that funds keep resources running. The
+  operator's suspension page says what a suspension stops. The servers guide says how to use an image with a desktop. The
+  MCP tool `create_database` names the fields it requires, and `list_kubernetes_clusters` and
+  `set_kubernetes_node_groups` say when the old workers of a node group that moved are deleted.
+
+- **The Check and the upgrade plan warn when the `kamaji` machines are short of CPU** (`internal/platformlife/kamajicpu.go`): when one used
+  more than half of its cores in the last hour, by the record Proxmox keeps. The new Check row `kamaji-cpu` and the line
+  **Kubernetes clusters** of **What customers notice** name the machines, their use and what to do. Nothing is blocked, and no new
+  permission is needed.
+
+- **Two Cluster API controllers are no longer limited to 128 MiB of memory** (#1094, `internal/platformlife/capmox.go`).
+  The providers for Proxmox and for Kamaji keep every Secret of their cluster in memory and are killed at that limit on
+  a platform with many customers. They get 512 MiB, on new and on installed platforms and by the installer. A larger limit set by hand stays; a run raises one under 512 MiB.
+  The guide lists [what each controller may use](docs/managed-services.md#what-each-controller-may-use) and why the others stay as they are.
+- **Turning on block volumes for customer clusters with Helm takes three values**, and the chart says which (#1163):
+  `api.csiGateway.enabled`, `api.csiGateway.service.loadBalancerIP` and `api.csiGateway.allowedCIDRs`. The URL is made from
+  the address; `api.csiGateway.url` is needed only for a name, a `NodePort` or an address an annotation gives. The notes of
+  `helm install` and `helm upgrade` print the values, and warn when no source is allowed. The Check's row `block-volumes` lists
+  the addresses to allow, now also when the listener is on before the install and when a controller does not call
+  ([more](docs/managed-k8s.md#9-how-a-cluster-lands-on-proxmox)).
+
+- **A saved card, a deposit or an approved validation activates a customer who waited for it**
+  (`internal/platform/billing/activation.go`). Deposits add up to the **Minimum deposit amount**; refunded ones and
+  credits granted by an operator do not count. A new customer who saves the billing details enters the **Validations**
+  queue, and again after a rejection when the details are saved again. The customer's **Billing → Funds** page offers the
+  deposit while the profile waits (`web/client/src/pages/billing/FundsPage.tsx`).
+- **A new profile keeps the currency its billing details gave it** while it waits for its activation
+  (`internal/platform/billing/update.go`). It was dropped, and a deposit or a card was then refused. A customer who was
+  stored that way gets the base currency when the profile is next read (`internal/platform/billing/repo.go`).
+- **Saving the billing details or the default card no longer undoes what happened to the profile meanwhile**
+  (`internal/platform/billing/update.go`, `internal/platform/billing/cards.go`). The save wrote the whole profile back,
+  so an activation or a suspension at the same moment could be lost, and the sign-up credits given twice.
+- **Billing jobs and reads use the default billing configuration** (`internal/platform/billing/repo.go`), and
+  `PUT /api/v1/admin/billing/configuration/invoice-gateway` writes to it.
+- **The offset lists of the API read `limit` and `offset`** and report the page they answer (`pkg/httpx/response.go`,
+  `docs/api.md`). The operator's raw lists and the rules of a price plan are now in the order of their ids, so their
+  rows can stand in another order than before. The billing profile search no longer takes `limit` and `offset` for
+  fields to match.
+- **The mail about a missing card carries the suspension limits of the profile's own policy** when it has one, and none
+  for an exempt profile (`internal/platform/payment/collect.go`).
+- **The promotion codes switch shows on when it was never saved**, as the redeem reads it
+  (`internal/platform/billing/repo.go`). The console showed it off, and any save of the page then stored it off: check
+  the switch if customers cannot redeem codes.
+- **A price plan clone and a rule clone refuse a rule whose time unit or resource type ProxCloud does not know**
+  (`internal/platform/admin/priceplan.go`). Such a rule never bills. The `400` names it, and nothing is written or
+  overwritten. Stored rules do not change.
+- **An unknown PDF template type is a `400`**, not a `500` (`internal/platform/admin/pdftemplate.go`), also when a
+  template without a known type is reverted to its default.
+- **The account activation page of the operator's docs says what the code does**
+  (`web/admin/src/docs/content/platform-admin/account-activation.md`), and the Platform setup page and the quickstart no
+  longer say that a customer needs auto-activation turned on.
+
+- **A change of the machine size on a separate sandbox cluster is waited for** (#1198). For a group of a fixed size the run
+  succeeded at once, with the old machines still there, and nobody heard of a new one that Proxmox refused. The run now
+  waits until ArgoCD has synced the settings and every machine has the new size. A machine that Proxmox refuses ends it
+  (`machine_failed`) with the reason and what to do, as for the platform cluster's own groups. A refusal from an earlier
+  size change that no run reported now ends the next run, an upgrade too: do what the message says, or set the old size
+  back and save, then **Retry**.
+- **The audit log has the load balancer appliances that the platform builds for a cluster** (#1195). Each is a
+  `CLOUD_RESOURCE_CREATE` of the project by the actor `System`. A build that fails is recorded once for each reason
+  ([more](docs/managed-k8s.md)).
+- **A run that waits for a database names it as its owner does.** When the disruption budget of a customer's database keeps a
+  machine from being drained, the message has the customer's name of the database and the project, not only the generated
+  name. The plan's `drain_blocked` says the same, and a machine that is being removed now shows what holds it.
+- **The plan gives the measured effects of another size of the control plane machines.** The row `controlPlane.size` now says
+  how long customers' connections, object storage and webhooks were away on test sites.
+
+- **Managed databases: a fraction in a size is refused, as documented** (#1262,
+  `internal/platform/project/cloud_dbaas.go`). `cpu`, `memoryGiB`, `storageGiB` and `replicas` of a create, `RESIZE`,
+  `RESIZE_STORAGE`, `SCALE_REPLICAS` and the ceilings of `SET_AUTOSCALE` dropped the fraction, so a request for 1.5
+  CPUs made a database with 1 and a success answer. The answer of such a create is now a `400`,
+  `database: cpu must be a whole number from 1 to 32` (an action answers without `database: `), and nothing is
+  changed. *Test.* `TestDbaasSizesAreWholeNumbers` (`internal/platform/project/cloud_dbaas_test.go`) fails without the
+  change. Not verified on a lab.
+
+- **Proxmox: deleting a snapshot of a server that waits for its copy answers `409` and says so** (#1264,
+  `internal/cloud/pve/snapshot.go`, `docs/cloud-integration.md`). On a protected server with replication, Proxmox
+  refuses to delete a snapshot until the copy to the second node has run, and while the copy runs. The answer was `502`
+  "The compute backend is unavailable". Both are now `409` "Snapshot ... cannot be deleted until the server's next copy
+  to the second node is done. See Protection for its state". When the server has no replication job, or one that is
+  being removed (protection was just turned off), the same refusals answer `409` "The server is busy with another
+  operation. Try again in a moment". The snapshot is not changed by a refused delete. This holds for the API, the
+  customer console and the MCP tool `delete_server_snapshot`. The refusal before the first copy was seen on a site; the
+  one while the copy runs is read from Proxmox's source. Both answers are checked against a fake Proxmox API only
+  (`TestDeleteServerSnapshotNeededByReplication`, `TestCustomerConsoleAcceptanceDefects`).
+
+- **The operator console renews its session once per access token, not every second** (#1266,
+  `web/admin/src/lib/auth.tsx`). The operator realm's access tokens live 60 seconds, and the sign-in library renews
+  60 seconds before the end unless told otherwise, so every open tab sent a token request about once a second and used
+  up a refresh token each time. The console now renews 15 seconds before the end. The token's lifetime is unchanged.
+
+- **The content of an LVM-thin store can be read** (#1268, `internal/cloud/pve/storage.go`). Proxmox VE sends the
+  creation time of such a volume as a string, and one such row made the portal refuse the whole list. The platform's
+  Check then warned that the content of the boot store "could not be listed" and did not name the other VMs' disks on
+  it. Everything else that lists a store's content through the same call reads the string too, among it the deletion of
+  a cluster's block volumes, the check of the billed block volumes against the store, the platform's Remove and the
+  deletion of a withdrawn template.
+
+- **A new customer without billing details is no longer told that the project is suspended for an unpaid balance**
+  (#1270, `internal/platform/project/cloud_writes.go`). Every project that was disabled, and not by an operator,
+  refused a create or an action with that text, whatever the cause. It now says that the project is suspended or not
+  active, and to open or reload the project in the console and check Billing for missing billing details, a missing
+  payment method, unpaid bills or a low balance. The status stays `409`, and the text for an operator's suspension
+  stays as it was.
+
+- **A PostgreSQL restore finishes after `max_connections` of the source was raised** (#1274,
+  `internal/cloud/dbaas/service.go`, `internal/cloud/dbaas/values.go`). A restore to the latest state, or to any time
+  after the raise, stayed in progress for good when no base backup had been taken since: PostgreSQL pauses its recovery
+  when the archive asks for more connections than the new database allows, and recovery ran with the value in the base
+  backup. The new database now gets the source's current value, but at least 100. Three cases still stop it: the value
+  was raised and lowered again since the base backup, it is raised while the restore runs, or the backup was taken below
+  100 and the value was cleared since. `docs/managed-dbaas.md` says what to do.
+
+- **Customer console: the page of a deleted server or security group** (#1272) loaded for ever, or kept showing the old
+  data although the API had answered that the resource is gone. It now shows the API's error once the page has asked
+  again, and the page of a server that was being created then stops asking. Two cases can still show the old page: Back
+  within 15 seconds after it was loaded, and Back or a reconnect while the API fails with another error.
+  `web/client/src/pages/servers/ServerDetailPage.tsx`, `web/client/src/pages/network/SecurityGroupDetailPage.tsx`,
+  `web/client/src/lib/hooks.ts`.
+
+- **The API log names each block volume of a deleted cluster before it is deleted** (#1268,
+  `internal/cloud/csigw/cluster.go`): `csi gateway: deleting a disk of a deleted cluster`, with `cluster`, `project`
+  and `volume`. Until now nothing in the log said which disks a release had removed ([more](docs/managed-k8s.md)).
+
+- **A server whose cloud-init data the platform writes gets the DNS servers of its template** (refs #1259,
+  `internal/platform/project/nocloud_pve.go`). On a network without DHCP the platform wrote the node's DNS servers there,
+  while a server on Proxmox VE's own cloud-init drive (no password, user-data or metadata, and no `metadata.vendorData`
+  on the provider) got the template's. With its outbound traffic filtered, such a server could resolve no name when the
+  two differed, because port 53 was open to the template's DNS servers only. The order set on the template is kept.
+  Without DNS servers on the template nothing changes, nor on a network with DHCP.
+
+- **`make remove-node` no longer deletes customers' images** (`installer/playbooks/71-remove-node.yml`). Its first run
+  deleted every template of the node, before it asked whether the node is off: private images, and the only copy of an OS
+  image on shared storage. It now deletes no template. It stops with a list of the servers, containers and templates that
+  it cannot prove to be on another node too, and says what to do with them. Only when Proxmox reports the node as offline
+  does it take the entries of proven copies out of Proxmox and remove the member; `unknown` does not count as off.
+- **`make remove-node` works for a dead node.** It asked the dead node to delete its templates, or took them for running
+  servers, and could not finish.
+
+- **A volume, an image or a detach no longer reaches the server with the same VM number on another Proxmox cluster**
+  (`internal/platform/project/cloud_writes.go`, `internal/platform/project/cloud_writes_pve.go`). Every cluster numbers
+  its VMs from 100. In a project on two of them, a volume created for server 101 of the second, or attached to it, could
+  land on server 101 of the first, and an image of it could be a copy of that server. Other customers' servers were not
+  reachable. A volume and an image are now made where the named server is, and the id of a server's, network's or
+  security group's row in another location is refused with the reason.
+- **The customer console shows a server the volumes and images of its own location**
+  (`web/client/src/pages/storage/VolumesPage.tsx`, `web/client/src/pages/servers/ServerDetailPage.tsx`,
+  `web/client/src/pages/servers/CreateServerPage.tsx`,
+  `web/client/src/pages/network/LoadBalancersPage.tsx`). A server's page showed the disks of the server with the same
+  number in the other location, with a **Detach** button, and offered that location's images for a rebuild. A server's
+  volumes and images, the server names on the **Volumes** page, the servers a load balancer can take as members and the
+  project's own images for a new server now go by the location. The lists of networks, security groups and SSH keys still show
+  every location. The API refuses a network of another location.
+- **A new backup names the Proxmox provider that made it** (`internal/cloud/pve/backup.go`), so on a store that two
+  clusters share, a server no longer lists, restores or deletes such a backup of the other cluster's server with the
+  same number.
+
+- **A restart of the portal in the middle of a function's deployment is no longer reported as a success while the old
+  version serves** (`internal/platform/project/cloud_function_deploy.go`). The portal took the state of any Deployment of
+  the function for the new one's. Now each Deployment carries the id of the deployment it was applied for, and only that
+  one, with an instance asked for, succeeds or fails. A deployment that never reached the cluster is started again once by the
+  deploy sync, also the first one of a new function. If that does not work either, or where functions were switched off or
+  the project can no longer be billed, it is `FAILED`, and the function keeps the version, the secrets and the registry
+  password that served.
+
+- **An edit of one node group no longer replaces the machines of the others** (`internal/platform/project/cloud_kamaji.go`).
+  After the operator had given a Kubernetes version another node image, the next edit of any node group, a new count for
+  one group for example, put every group of the cluster on the new image and replaced all their workers. A group now
+  keeps the image it runs. A new group, another image variant and an upgrade of the cluster take the new image. An
+  image from which no machine came up can still be repaired: correct the version's line and edit the node groups. On a
+  cluster with chart 0.1.13 or later, nodes that are added to a version's image line are still used by the next edit, as
+  long as the line still names every template the group runs. A cluster on an older chart uses them after its platform
+  update or an upgrade.
+
+- **Autoscale of a managed database is refused where it cannot work, with the reason**
+  (`internal/platform/project/cloud_dbaas.go`, `internal/platform/externalservice/dbaas.go`). The platform installs no
+  VerticalPodAutoscaler, which autoscale needs. Turning it on answered with success, then the sync of the database
+  failed, every later change of it waited, and the autoscale fee was billed. The console no longer offers it there and
+  says why (`databaseAutoscaleRefusal` in the project's service list). A database that has it on takes `enabled: false`,
+  which frees it ([the guide](docs/managed-dbaas.md#vertical-autoscale-opt-in-surcharge-priced)). Not verified on a lab.
+
+### Verified on test sites
+
+- **The code of the release commit, before the tag**, as a portal API built from it: seven platforms moved from 0.17.0 to 0.17.1 under
+  load, all to the end, and no customer request failed during the run. 386,299 records in PostgreSQL and S3 were compared
+  afterwards, none missing or changed. After a restore of the portal's database from before the upgrade it was asked for again
+  and went through. CI's images did not exist yet.
+- **The fixes, on builds of the branch.**
+  - #1268: on a real LVM-thin store a deleted cluster had left its two disks behind, one of them with `Retain`. After the portal
+    upgrade both were gone within a minute. Its disk on a directory store had gone at once.
+  - #1274: a restore after `max_connections` was raised hung for 10 minutes without the change, and was ready in 1 minute 47
+    seconds with it.
+  - #1255: a VM locked by a backup is billed on, and one locked by a clone waits alone. #1257: the reset mail is sent. #1254: a
+    platform run with a registry at 20 Mbit/s did not fail.
+  - #1289: on a real cluster of three nodes `make remove-node` named each server, and the one template that was only there, and
+    changed nothing. Seven of nine servers moved while they ran, with the command it prints. Proxmox refused to move two platform
+    machines with cluster volumes on the node's own storage ([what to do](docs/install.md#remove-a-node)). The steps for a dead node
+    worked as printed, and the two members that were left had quorum.
+- **More upgrades from `v0.16.1` to `v0.17.0` under load**, on five more sites of three nested Proxmox VE nodes. In two complete
+  rounds none of 426,906 acknowledged records in PostgreSQL and S3 was missing or changed. Two rounds also restored the portal
+  database from before the upgrade and went on: every record was checked, and none was missing or changed. In two more complete rounds
+  on fresh sites, one of them with an interruption at each step (the portal killed, the run cancelled and started again), every
+  record was there afterwards.
+- **Two power cuts of platform machines with autoscaling on.** All services came back. Without a machine of three, about one in
+  three new connections to a customer API with three replicas waits or fails for about 57 seconds.
+
+### Not verified
+
+- The platform upgrade from 0.17.0 to 0.17.1 had not run on a site when the release commit was prepared.
+- On a site: #1286, #1288 on two real clusters, #1290, #1291 and #1292. They have tests with a fake Proxmox
+  and a fake or real PostgreSQL only. #1268 ran on LVM-thin, not on plain LVM.
+- On a site: a machine that is being cloned while the two Cluster API controllers restart; the activation of customers with a real payment gateway; the group `kamaji`
+  growing and shrinking by itself; and autoscaling of the groups `system` and sandbox.
+- What `v0.17.0` lists as not verified otherwise still holds.
+
+### Known issues
+
+- A single etcd member (`etcdMembers: 1`) stops every customer API when it restarts. The platform upgrade from `v0.17.0` does not
+  restart it, and one from `v0.16.x` does.
+- Hosted control planes request no CPU unless the group `kamaji` autoscales, so a busy `kamaji` machine makes them slow first
+  (#1276). The Check warns, and so does the plan of an upgrade that restarts something there. The fix comes in a later release,
+  after more tests: its first version, cluster chart 0.2.2, is published and pinned by no release, because it took the API of
+  running clusters away for 10 to 56 seconds on three of seven test sites. Cilium and the load balancer speaker of the platform
+  request no CPU either.
+- After a password reset by mail, a person without a one-time code needs only the mailbox to get in.
+- A PostgreSQL restore can still hang in the three cases that the entry of #1274 names.
+- The known issues of `v0.17.0` still hold, but for #922 in a platform run, #1181, #1164 and #1207. `docs/releases/v0.17.1.md`
+  names the ones to look at first.
+
 ## [0.17.0] - 2026-12-24
 
 The minor release after `v0.16.1`. A platform upgrade keeps customer APIs and databases running, existing clusters and
@@ -3246,7 +3795,8 @@ defaults move to `v0.15.2`. No managed chart moves. `docs/releases/v0.15.2.md` l
 ### Added
 
 - **Template updates: a signed VM catalog, read-only** (#974, `internal/templateupdates/catalog_*.go`,
-  [docs/template-updates.md](template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)). The portal reads the
+  [docs/template-updates.md](docs/template-updates.md#2a-the-signed-vm-catalog-and-operator-approval-v0152-v0153)).
+  The portal reads the
   catalog `vm-catalog.yml` publishes on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` and verifies it against the
   Sigstore public-good trusted root embedded at build time, accepting exactly one signer identity
   (`vm-catalog.yml@refs/heads/main` of this repository, GitHub-hosted, first run attempt, one verified tlog entry
@@ -3377,7 +3927,8 @@ lists the upgrade steps and the candidate's limits. Not for a production site.
 ### Added
 
 - **Template updates: a signed VM catalog, read-only** (#974, `internal/templateupdates/catalog_*.go`,
-  [docs/template-updates.md](docs/template-updates.md#2a-the-signed-vm-catalog-read-only-v0152)). The portal reads the
+  [docs/template-updates.md](docs/template-updates.md#2a-the-signed-vm-catalog-and-operator-approval-v0152-v0153)).
+  The portal reads the
   catalog `vm-catalog.yml` publishes on `ghcr.io/mutex-solutions/proxcloud-vm-catalog` and verifies it against the
   Sigstore public-good trusted root embedded at build time, accepting exactly one signer identity
   (`vm-catalog.yml@refs/heads/main` of this repository, GitHub-hosted, first run attempt, one verified tlog entry

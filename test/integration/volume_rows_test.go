@@ -148,6 +148,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data([]any{})
 		case path == "/cluster/nextid":
 			data("200")
+		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "template":
+			data(upid)
 		case r.Method == http.MethodGet && path == "/nodes/pve1/qemu/9000/config":
 			template := 1
 			if f.imageGone && f.lockedClones == 0 {

@@ -142,6 +142,8 @@ export type ProjectService = {
   databaseMaxNewReplicas?: number
   // What several instances of a database do not survive at this location; absent when each has a zone of its own.
   databasePlacementNote?: string
+  // Why autoscale cannot be turned on for a database of this location; absent when it can.
+  databaseAutoscaleRefusal?: string
   // Whether the location has an S3 backup store (the whole backup surface hides otherwise) and
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean

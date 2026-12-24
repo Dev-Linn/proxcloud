@@ -538,6 +538,21 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**Naming a server, with one Proxmox location or several.** Every Proxmox cluster numbers its VMs from 100, so
+one project can have a server 101 in each of its locations. Where a request names a server in `serverId` (a volume
+or image create, `ATTACH`, `DETACH`), send the `id` of its row:
+
+- A volume or image create with it runs in that server's location, whatever `x-service-id` or `?serviceId=` says.
+- `ATTACH` and `DETACH` run in the volume's location. A server of another location answers `409`
+  (`Server db-1 is in another location (Singapore 2). Choose one in Singapore 1`). So does the row id of a network
+  or security group of another location, where a server, load balancer, cluster or rule names one.
+- `serverId` also takes the VM number as a string (`"101"`). In a project with several Proxmox locations the
+  request must then name the location of the server with `x-service-id` or `?serviceId=`, for `ATTACH` and
+  `DETACH` the volume's own. Without it the answer is `400`, or `503` while the project's other location cannot be
+  read. With one Proxmox location nothing is asked.
+- The members of a load balancer are VM numbers of the load balancer's own location. The `imageId` of one of the
+  project's own images is a number too: of the location a new server is made in, or of the server that is rebuilt.
+
 **Reading one resource.** `GET /api/v1/project/{id}/cloud/{resourceId}` (the MCP tool
 `get_cloud_resource`) refreshes four types from their provider before it answers: a server
 (Proxmox), a bucket, a Kubernetes cluster and a managed database (`DATABASE_CLUSTER`). For
@@ -947,6 +962,9 @@ three physical nodes. Each database entry carries `databasePlacementNote` (from 
 instances of one database can share a physical node: one sentence for the customer. Elsewhere the key is absent.
 `databaseMaxNewReplicas` (from v0.17.0) is the most instances a *new* database can have there, when that is less than its
 engine offers. An existing one is not held to it: `SCALE_REPLICAS` moves a postgresql or ferretdb database to the provider's chart where that is needed.
+`databaseAutoscaleRefusal` (from v0.17.1) is one sentence for the customer where autoscale cannot be turned on, as on a
+managed-services platform: `SET_AUTOSCALE` with `enabled: true` answers `400` with the same sentence there, and `enabled: false` still
+turns it off. Elsewhere the key is absent.
 
 **Whether network changes are paused.** A network change ends in an SDN apply, which reloads the network of every
 node and commits every staged SDN edit. The portal refuses it, before it stages anything and once more right before
@@ -1209,7 +1227,12 @@ another Proxmox provider than the named one has the address, or none of several 
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
 It answers `200 {}` only when the project is up. A project it leaves as it is
-answers `409` with the reason in `errors.details`:
+answers `409` with the reason in `errors.details`. A create, and most actions
+that change something, in a DISABLED project answer `409` without that reason.
+Reads, stop, detaching a volume or a public network, and deleting a resource, a
+snapshot, a backup or an object still work; deleting a DNS record or a security
+group rule does not. Call this route to enable the project if nothing holds it,
+or to read why it stays down:
 
 ```json
 {"errors": {"code": 409, "message": "This project is not active yet: …",
@@ -1254,7 +1277,10 @@ codes, their texts and the bounds: [managed-k8s.md](managed-k8s.md#provisioning-
 Managed Kubernetes placement: on a cluster whose chart is 0.1.13 or later, `node_groups[i].placement` (`{"pve1": 2,
 "pve3": 1}`) says how many replicas of the group each Proxmox node runs. It is decided by the server at create,
 `SET_NODE_GROUPS` and `UPGRADE`, and is never read from a request; neither is a node group's `imageId`, which is
-ignored from v0.8.0 (the image comes from the provider's version matrix and the group's `imageVariant`). The node
+ignored from v0.8.0 (the image comes from the provider's version matrix and the group's `imageVariant`). From v0.17.1
+`SET_NODE_GROUPS` leaves a group whose `imageVariant` does not change on the image it runs, also when the provider names
+another one for the version by then; added nodes and the repair of an image that never ran are the exceptions
+([managed-k8s.md](managed-k8s.md#a-node-group-keeps-its-image)). The node
 names are the ones `image_id` already carried. Create, `SET_NODE_GROUPS` and `UPGRADE` can answer `409` when the new
 workers do not fit or the cluster's storage is on no node that holds the image, and `503` when Proxmox cannot be read:
 [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox).
@@ -2237,7 +2263,7 @@ are several, `errors.details.problems`.
   stage: "workload-platform", impact, blocking}` while the run would give the tenants' etcd more members; what stands against it
   (no room, a certificate, a volume left over) is in `blocking` beside it as `etcd.members: ...`. `upgrade.changes` holds
   `{cluster: "pc-platform", name: "etcd.cpu", to: "50m", class: "chart", stage: "workload-platform", impact}` when the move replaces the
-  members for a CPU request alone. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
+  members for a CPU request alone, which no BOM of a release does. `upgrade.changes` holds `{cluster: "pc-platform", name: "controlPlane.memory", from: "4 GiB",
   to: "6 GiB or more", class: "refused", blocking}` while a control plane machine, in the settings or as it runs, has less than an
   upgrade needs; the same text is in `upgrade.blocking` as `controlPlane.memory: ...` and is the reason of the
   `409 upgrade_refused` of a run with `targetBom` ([managed-services.md](managed-services.md#memory-of-the-control-plane)). `changes` holds

@@ -75,8 +75,8 @@ What it does not do:
   Kubernetes provider's versions yourself.
 
 While the version does not cover every node the dialog warns above the line. A line with fewer nodes moves a
-cluster's workers off the missing nodes at its next node group change or upgrade, and the workers on a missing node
-are deleted at once. Copy the line early only when that is what you want.
+cluster's workers off the missing nodes when the cluster is upgraded to this version. Copy the line early
+only when that is what you want.
 
 ## Known issue: Ubuntu 26.04 images exported before the fix
 

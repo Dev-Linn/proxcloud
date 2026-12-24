@@ -452,6 +452,30 @@ POST /api/v1/project/{projectId}/cloud
 | mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. The new database does not start yet ([below](#what-mysql-and-mariadb-still-lack)). Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
 
+A restored postgresql database takes the `max_connections` that the source has when the restore is requested, but at
+least 100, PostgreSQL's default. The other settings start at their defaults. `SET_PARAMETERS` replaces the whole set,
+so when you set them again, include `max_connections`: left out, it returns to the default of 100. Wait until the new
+database is ready before you change its settings. Until then `SET_PARAMETERS` can answer `409` and offer only `{}`: do
+not send it, it removes `max_connections` and the restore can pause. A smaller restored database gets the value too,
+and the portal checks only that it is from 10 to 5000, whatever the size: give the new database enough memory for it.
+
+PostgreSQL's recovery pauses for good, and the new database stays in progress, when the archive says that the source
+allowed more connections than the new database does. **Three cases still do that**:
+
+- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready. If
+  it was raised and the restore is paused, delete the new database and restore again.
+- It was raised and then lowered or cleared again after the base backup that the restore starts from. Delete the new
+  database, set `max_connections` of the source to the highest value it had since that backup, sending the source's other
+  settings with it because `SET_PARAMETERS` replaces the whole set. Wait until that is applied (the source restarts) and
+  restore again, with the same `targetTime` if you had one. Or take a new backup of the source
+  with `CREATE_BACKUP`, wait until it is completed and restore without a `targetTime`: this recovers only the latest
+  state. If the source can do neither, restore to a `targetTime` before the last transaction that the source committed
+  before the raise. Everything committed after `targetTime` is missing from the new database. A time between that
+  transaction and the raise does not work: recovery reads on to the raise and pauses.
+- The base backup was taken while the source was below 100, and `max_connections` was cleared since. The source then has
+  no value to take, and recovery runs with the lower one of the backup. Delete the new database, set `max_connections`
+  of the source to 100, together with its other settings, wait until that is applied and restore again.
+
 Select the source database's **service and region**, whatever the engine.
 The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
 Before creating anything, the portal also reads the source Application on that service. Its chart values must
@@ -773,7 +797,23 @@ MariaDB database carries `replicas_ready` and, while it is not ready, what its o
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 
-`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
+`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — for every engine, on a DB cluster that you set up
+yourself with the prerequisites below.
+
+**Not on a managed-services platform.** A platform run installs no VerticalPodAutoscaler. From v0.17.1 on
+`enabled: true` answers `400` with the reason on a provider that a platform run registered, for every engine, and the
+console says so on the database's page (`databaseAutoscaleRefusal` in the project's service list). It is refused also
+where you added the VPA to the platform cluster by hand, and for new ceilings of a database that has autoscale on.
+Before v0.17.1 it could be turned on: without the VPA the sync of the database's Application then fails on the
+VerticalPodAutoscaler, every later change of the database waits behind it, and the surcharge is billed. Such a
+database takes its changes again once its owner presses **Turn off autoscale** on its page (`enabled: false`). Every
+change that waited, such as a new size, then takes effect and can restart the database. ProxCloud does not turn it off
+by itself. On the platform cluster, this prints the id and the project of each database that has it on:
+
+```bash
+kubectl get applications.argoproj.io -A -l proxcloud.io/project -o jsonpath='{range .items[?(@.spec.source.helm.valuesObject.autoscale.enabled==true)]}{.metadata.name}{"\t"}{.metadata.labels.proxcloud\.io/project}{"\n"}{end}'
+```
+
 Design: **the VPA is the brain, ProxCloud is the hand**. The chart renders a
 VerticalPodAutoscaler in `updateMode: Off` (recommendation only — a VPA that evicts database
 pods on its own schedule is a data-safety hazard); each sync cycle ProxCloud reads the
@@ -903,7 +943,9 @@ From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodD
 waited without limit, because the budget of a single instance allows no eviction; that blocks
 every replacement of the node. Without it the drain evicts the pod and the database restarts on
 another node of the group: it is down for that restart. Databases of more than one instance keep
-their budget. The platform BOM pins 0.5.2: a managed-services platform installed from this release
+their budget. The platform BOM names the chart version (`tenantCharts.database` in
+`deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running portal):
+a managed-services platform installed from this release
 registers its database provider with it, and an upgrade to this BOM writes it on the provider. An
 existing database takes the change with `bump-chart`, once the provider pins
 0.5.2 or later; until then it keeps its budget. On CloudNativePG 1.30.1 the bump of a database of

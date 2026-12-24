@@ -676,7 +676,8 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM names 0.1.5, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them; a managed-services platform installed from this release has them.
+On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -685,8 +686,8 @@ keeps its last state instead of losing the flag.
 
 Replacing a machine needs `delete` on `machines.cluster.x-k8s.io`, and the Machines view reads
 `machinehealthchecks.cluster.x-k8s.io` (`get`, `list`). `deploy/mgmt-cluster/rbac.yaml` and chart
-`proxcloud-platform` 0.1.3 and later grant both. The platform BOM names 0.1.5: a managed-services
-platform installed from this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
+`proxcloud-platform` 0.1.3 and later grant both. A managed-services platform installed from
+this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
 Machines view shows no health check (the rest of the view works). An installer-built site gets them by applying
@@ -755,14 +756,20 @@ In the console the button is **Turn on high availability** on the cluster's page
 
 ### CPU of a hosted control plane
 
-From cluster chart 0.2.2 every container of a hosted control plane requests some CPU: the API server 30m, the controller manager
-10m, the scheduler and the konnectivity server 5m each, 50m for one replica. Before, only control planes on machines that
-[autoscale](managed-services.md#node-autoscaling) requested any (135m, and still more than the chart's default).
+On a managed platform a hosted control plane requests no CPU, unless the `kamaji` machines of the platform [autoscale](managed-services.md#node-autoscaling)
+(then 135m for each replica). A pod without a request gets what the others leave when its machine is busy, so the control planes
+get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
+to 79 seconds while the platform's network agent was replaced beside it.
 
-- **Why.** Without a request a pod gets what the others leave when a machine is busy. On test sites with two cores of 2.0 GHz for each
-  `kamaji` machine, a cluster with one API server was away for up to 79 seconds while the platform's network agent was replaced beside it.
-  How much of that the request takes away is not measured. It gives no more CPU than the machine has:
-  [look at its use before an upgrade](managed-services.md#how-to-upgrade).
+- **What to do.** Give the group `kamaji` more machines or more cores when the Check row `kamaji-cpu` warns
+  ([before an upgrade](managed-services.md#how-to-upgrade)).
+- **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
+  moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
+  failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
+- **The chart source, 0.3.0, has the request too**, and no platform BOM pins it: the API server requests 30m, the controller manager
+  10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers the chart of its
+  checkout, and `make install` moves its own sandbox cluster to that chart. Give an etcd that runs there
+  [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and expect the same failure when a running cluster moves.
 - **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
   0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
   Kamaji and three members of etcd:
@@ -777,10 +784,6 @@ From cluster chart 0.2.2 every container of a hosted control plane requests some
   By memory is as the portal counts it: nine tenths of the machine, 640 MiB for each control plane, and etcd as two of them. For the
   clusters count each replica, and those of the largest cluster twice: an update starts the new pods beside the old ones. Where they do
   not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
-- **An existing cluster gets it with its platform update** (*Apply platform update*, or the operator's **Bump**) and not before: the
-  update replaces the pods of its control plane once ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the
-  platform alone changes no control plane for it. It gives the etcd that the clusters share
-  [a request of its own](managed-services.md#three-members-of-etcd) first.
 
 ### Autoscaling a node group
 
@@ -989,7 +992,8 @@ What follows from keeping the old workers:
 - **Nothing bounds the wait.** When the replacements never become ready (no room on the new nodes, an image that
   does not boot, a worker that does not join), the old workers stay, serve and are billed until someone acts: the
   group's `progress` names what a new machine waits for once that machine exists, and [a worker that does not
-  join](#a-worker-that-does-not-join) or one more edit is the way on. While no new machine exists at all (the sync
+  join](#a-worker-that-does-not-join) or one more edit is the way on. For a wrong image the operator first corrects the
+  version's line, and the next edit takes it ([a node group keeps its image](#a-node-group-keeps-its-image)). While no new machine exists at all (the sync
   controller has not applied the values), the group has no `progress`: every machine it has is ready, and its
   `replicas` equals `count`, because only the old MachineDeployments exist. The cluster's row shows nothing then:
   only a look at the MachineDeployments shows that the move is not done. `replicas` above `count` comes later, when
@@ -1185,10 +1189,37 @@ The placement rule (`kamajiPlaceGroups`, `pve.PlaceReplicas`, `pve.RemoveReplica
    loses: **which machine of that node goes is Cluster API's choice** (the MachineDeployment's deletion order,
    `Random` by default; the chart does not set it). On the lab a scale-down removed the older, original worker
    of the node and kept the one added last. "A running worker never moves" holds per node, not per machine.
-5. **The image string changes** (an UPGRADE to a version published on other nodes, or the operator edited
-   `config.cluster.versions` and the next node group edit picks it up): replicas on nodes that still hold the image
-   stay, a new node starts at 0, and the replicas of a node that no longer holds it are placed as new ones, by rule 2.
+5. **The image string changes** (an UPGRADE to a version published on other nodes, or an edit that gives the group
+   another `imageVariant`): replicas on nodes that still hold the image stay, a new node starts at 0, and the replicas
+   of a node that no longer holds it are placed as new ones, by rule 2. After a change of `config.cluster.versions`
+   alone [a group keeps the image it runs](#a-node-group-keeps-its-image).
 6. **In a `simple` zone all workers go to one Proxmox node** (from v0.17.0), see the next section.
+
+#### A node group keeps its image
+
+After the operator has given a version another image in `config.cluster.versions`, an edit (`SET_NODE_GROUPS`) leaves every
+group on the image it runs, and new workers of the group are cloned from that one too. A new node group, a group whose
+`imageVariant` the edit changes and an `UPGRADE` take the provider's image of that moment. Up to v0.17.0 an edit of one group
+put all groups of the cluster on the new image, which replaced their workers.
+
+- **Nodes that are added to the line** are used by the next edit, on a cluster with chart 0.1.13 or later, when the line still
+  names every template the group runs (`pve1=9210,pve2=9211` becomes `pve1=9210,pve2=9211,pve3=9212`). No worker is
+  replaced for that. A cluster on an older chart uses them after its platform update or an upgrade.
+- **A node that is taken out of the line** still gets new workers of the groups that run its template, as long as the
+  template is there.
+- **A wrong image is repaired by an edit.** When an upgrade or a create went to an image from which no machine came up, correct
+  the line and edit the node groups (the same counts will do): a group moves to the corrected line when at least one of its
+  templates has made a machine and none of them joined. The line must still name every template from which a machine did join,
+  so no worker that ever joined is replaced. On a chart before 0.1.13 this works only while no machine joined from any
+  template of the group's image. When the Machines cannot be read, the groups keep their image and the API log says so
+  (`kamaji: Machines not read, the node groups keep their images`).
+- **Keep the old templates** while a group uses them.
+  [Delete](template-updates.md#delete-a-withdrawn-template) refuses to remove a template that a node group names. When one
+  was removed in Proxmox by hand, its node gets no new worker of the group on chart 0.1.13 or later. Not checked are a larger
+  flavor for the same workers and, on an older chart, more workers: such an edit is accepted and its new machines cannot be
+  cloned, while the old workers stay. The way out is an upgrade, or a new group in place of the old one.
+- **To bring a group to the new image on the same Kubernetes version**, add a node group, move the workload to it and remove
+  the old group.
 
 #### One Proxmox node in a `simple` zone
 
@@ -1200,11 +1231,12 @@ therefore reads the zone of the cluster's network when a request asks for room, 
   autoscales at its maximum. When there is none it answers 409.
 - **More workers, a new node group or a higher maximum** go to the node that has the cluster's workers. When that node has no
   room, or not the image, the edit answers 409. A node group with another name is made again, so it goes to that node too.
-- **An upgrade, or an edit after a change of the provider's versions**, whose image is not on that node answers 409 (from
-  v0.18.0; before, the workers moved to the nodes that have the image, which could be several). Publish a version on every
-  node that held the one before. After a node is taken out of the provider's versions, every node group edit (fewer workers
-  too) and every upgrade of the clusters on it is refused. ProxCloud moves no cluster to another node: to retire a node, its
-  clusters have to be made new on another one first.
+- **An upgrade, a new node group or another `imageVariant`** whose image is not on that node answers 409 (an upgrade and
+  another variant from v0.18.0; before, the workers moved to the nodes that have the image, which could be several). Publish
+  a version, and each variant of it, on every node that held the one before. After a node is taken out of the provider's
+  versions, these are refused for the clusters on it. Other edits go on while the template is on the node:
+  [a group keeps its image](#a-node-group-keeps-its-image). ProxCloud moves no cluster to another node: to
+  retire a node, its clusters have to be made new on another one first.
 - **A larger flavor of a group that autoscales** places its maximum again, on that node (from v0.18.0; before, on any).
   While it is checked the room at the old size still counts, so it can be refused where it would just fit: lower the
   maximum first.
@@ -1242,7 +1274,7 @@ Refusals are all or nothing and happen before anything is reserved, minted or wr
 | `409 Node group "G": only K of N new workers fit for its maximum of M (flavor F: X vCPU, Y MB, Z GiB disk). The room for the maximum is held from the start. Lower the maximum, choose a smaller flavor, or contact the operator.` | The nodes have no room for the maximum of a group that autoscales |
 | `409 Node group "G": this version's image is not on the Proxmox nodes of K of its workers. Moving them needs N free worker addresses and the cluster has M. Every group counts at its maximum, and so do the nodes the workers leave. Reduce the groups and their maxima first, wait until a move that is under way has ended, or ask the operator to put the image on those nodes.` | A group that autoscales would move, or moves already, and the cluster's 16 worker addresses do not hold every group at its maximum beside the most the old nodes may still have |
 | `409 Node group "G": no node that holds this version's image has the cluster's storage. Contact the operator.` | The cluster's storage is active on none of the image's nodes |
-| `409 Node group "G": no node still holds this version's image. Contact the operator.` | The template of the image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set) |
+| `409 Node group "G": no node still holds the group's image. Contact the operator.` | The template of the group's image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set). For a new group correct `config.cluster.versions`. A group that runs [keeps its image](#a-node-group-keeps-its-image): upgrade the cluster, or add a new group in its place |
 | `409 The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. …` | A create in a `simple` zone |
 | `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage: more workers, a larger flavor of a group that autoscales, or an upgrade |
 | `409 The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. It cannot get more workers. …` | More workers, a new group or a higher maximum for a cluster in a `simple` zone that is on several nodes |
@@ -1260,7 +1292,8 @@ What it does not do:
   replacements are built first, then the old workers are drained and deleted, at the next services sync or read of
   the cluster. Up to v0.14.0 nothing deleted it (ArgoCD does not prune it), and those workers stayed. Room for the
   replacements is checked before the edit is written. Publishing a version on fewer nodes than the current one
-  therefore moves workers at each cluster's next upgrade or node group edit.
+  therefore moves workers at each cluster's upgrade to it. A node group edit does not
+  ([a node group keeps its image](#a-node-group-keeps-its-image)).
 - **Nodes whose storage has another name.** One storage name per cluster: a node where it is not active gets no
   replica.
 - **No capacity check** for a flavor changed in place (every worker of the group is replaced where it is) or for the
@@ -1269,8 +1302,10 @@ What it does not do:
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
   no `machinePlacement` and no check, exactly as before. After the bump its render is the same until its node groups
-  change. The platform BOM pins chart 0.2.1 for tenant clusters, which keeps the placement of 0.1.13: a managed-services platform
-  installed from this release registers its Kubernetes provider with `chartVersion` 0.2.1, and an installer-built
+  change. Later charts keep the placement of 0.1.13. The platform BOM names the chart for tenant clusters
+  (`tenantCharts.kubernetes` in `deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running
+  portal): a managed-services platform installed from this
+  release registers its Kubernetes provider with that version as `chartVersion`, and an installer-built
   site registers the chart's source version. A platform installed from an earlier BOM keeps the `chartVersion` it
   was registered with until the operator sets it on the provider, or until an upgrade to this release's BOM writes
   the new one (an apply on a platform of a BOM this build does not carry is refused, `bom_unsupported`).
@@ -1315,8 +1350,8 @@ connection dropped:
 | 60s, tunnel idle 9 to 53 s before the fault | 10 | 27 to 71 s |
 
 - **What the platform update of an existing cluster restarts for it:** the pods of the hosted control plane, once, which
-  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, which the platform BOM pins, as
-  soon as the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
+  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, as soon as
+  the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
   so new ones have a tunnel before the old ones stop. A platform upgrade that replaced the cluster's API servers has written
   it already; otherwise the update also replaces the agents, once.
 - **How the agents are replaced:** one worker at a time. An agent that is told to stop goes on serving for the 30 seconds
@@ -1437,7 +1472,10 @@ attached).
 - Once a deleted cluster's workers are gone, the release revokes the credential, then deletes every disk the registry
   still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk PVE
   refuses to delete (still in use) keeps the cluster's marker, and the sweep tries again; the cluster's PVE tokens,
-  addresses and dataset are released in the meantime.
+  addresses and dataset are released in the meantime. The release does not look which VM a disk is attached to: one that
+  somebody attached to another VM by hand is deleted too, so copy the data you want to keep. Before each delete the API log
+  has `csi gateway: deleting a disk of a deleted cluster` (level `INFO`, so not with
+  `logging.level.root` at `WARN` or `ERROR`) with `cluster`, `project` and `volume`.
 
 Deployments: the chart's `api.csiGateway` (its own port, a Service with `externalTrafficPolicy: Local`, a certificate from
 a CA made with cert-manager, a NetworkPolicy that admits the port from `allowedCIDRs` only); `make install` in split mode

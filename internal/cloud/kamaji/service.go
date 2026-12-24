@@ -951,6 +951,42 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 	return out, nil
 }
 
+// BuiltTemplates are the node templates the cluster's worker machines were made from, as "<node>=<vmid>", and whether a
+// machine of each ever came up as a node (Cluster API does not take a Machine's nodeRef away again). It is an error when
+// the template of a machine that did cannot be told.
+func (s *Service) BuiltTemplates(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+	ns := NamespaceFor(projectID)
+	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	infra, err := s.api.ListCRs(ctx, infraGroup, infraVersion, "proxmoxmachines", ns, "")
+	if err != nil {
+		return nil, err
+	}
+	pins := map[string]string{}
+	for _, pm := range infra {
+		node := digStr(pm, "spec", "sourceNode")
+		if vmid, ok := intAt(pm, "spec", "templateID"); ok && node != "" {
+			pins[digStr(pm, "metadata", "name")] = fmt.Sprintf("%s=%d", node, vmid)
+		}
+	}
+	out := map[string]bool{}
+	for _, m := range machines {
+		if digStr(m, "metadata", "labels", labelClusterName) != clusterID {
+			continue
+		}
+		pin, up := pins[digStr(m, "spec", "infrastructureRef", "name")], digStr(m, "status", "nodeRef", "name") != ""
+		switch {
+		case pin != "":
+			out[pin] = out[pin] || up
+		case up:
+			return nil, fmt.Errorf("machine %s: the template it was made from is not known", digStr(m, "metadata", "name"))
+		}
+	}
+	return out, nil
+}
+
 // MachineDeployment is one node group object of a cluster as the API server has it now: <cluster>-<group>-<node>.
 type MachineDeployment struct {
 	Name, NodeGroup string

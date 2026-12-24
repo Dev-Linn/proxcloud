@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -228,6 +228,59 @@ const grown = (extra: object = {}) => [
   { provider: "dbaas", databasePlatformVersion: "0.6.2", databaseEngines: { postgresql: { versions: ["17"], replicas: [1, 3, 5] } } },
   { type: "DATABASE_CLUSTER", data: { database: { id: "pc-x-1", name: "orders", engine: "postgresql", version: "17", chart_version: "0.6.2", replicas: 1, status: "READY", sync_status: "Synced", ...extra } as Record<string, unknown> } },
 ] as const
+
+test("autoscale of a database: not offered where it cannot work, and one that has it on can only turn it off", async ({ page }) => {
+  const WHY = "Autoscale is not offered at this location."
+  const message = page.getByTestId("db-autoscale-message"), button = page.getByRole("button", { name: /autoscale/i })
+  const [service, row] = grown({ cpu: 2, memory_gib: 4, storage_gib: 20 })
+  const { sent } = await serve(page, { ...service, databaseAutoscaleRefusal: WHY }, row, () => { row.data.database.autoscale_enabled = 0; return {} })
+  await page.goto("/p/p1/databases/x1")
+  await expect(message).toHaveText(WHY)
+  await expect(button).toHaveCount(0)
+
+  Object.assign(row.data.database, { autoscale_enabled: 1, autoscale_max_cpu: 4, autoscale_max_memory_gib: 8 })
+  await page.reload()
+  await expect(message).toContainText("It is still on for this database")
+  await expect(page.getByRole("button", { name: "Resize", exact: true })).toBeEnabled()
+  await button.click()
+  const dialog = page.getByRole("dialog", { name: "Turn off autoscale" })
+  await expect(dialog.getByRole("switch")).toHaveCount(0)
+  await expect(dialog).toContainText("Changes that waited, such as a new size, take effect now and can restart the database.")
+  expect(sent).toEqual([])
+  await dialog.getByRole("button", { name: "Turn off", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "SET_AUTOSCALE", data: expect.objectContaining({ enabled: false }) }])
+  await expect(message).toHaveText(WHY)
+  await expect(button).toHaveCount(0)
+
+  // Everywhere else the button and its switch are as before.
+  await page.unrouteAll()
+  await serve(page, service, row)
+  await page.reload()
+  await expect(message).toHaveCount(0)
+  await button.click()
+  await expect(page.getByRole("dialog", { name: "Autoscale" }).getByRole("switch", { name: "Enable autoscale" })).toBeEnabled()
+})
+
+test("autoscale of a database: a refusal that arrives while the dialog is open leaves only turning it off", async ({ page }) => {
+  const [service, row] = grown({ cpu: 2, memory_gib: 4, storage_gib: 20, autoscale_enabled: 1, autoscale_max_cpu: 4, autoscale_max_memory_gib: 8 })
+  const { sent } = await serve(page, { ...service, databaseAutoscaleRefusal: "Autoscale is not offered at this location." }, row)
+  let arrive = () => {}
+  const late = new Promise<void>((resolve) => { arrive = resolve })
+  await page.route(`${API}/project/p1/service`, async (route) => { await late; await route.fallback() })
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("button", { name: "Autoscale", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Autoscale", exact: true }).getByRole("switch")).toBeChecked()
+
+  arrive()
+  const dialog = page.getByRole("dialog", { name: "Turn off autoscale" })
+  await expect(dialog.getByRole("switch")).toHaveCount(0)
+  await expect(dialog.getByRole("spinbutton")).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Turn off", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "SET_AUTOSCALE", data: expect.objectContaining({ enabled: false }) }])
+})
+
 const instances = (page: Page) => page.locator("dt", { hasText: /^Instances$/ }).locator("xpath=following-sibling::dd[1]")
 
 test("a database that grows says how many instances are ready, also while its status reads READY", async ({ page }) => {
