@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -20,7 +21,8 @@ import (
 
 // KCAdmin talks to the Keycloak Admin API of the customer realm with the proxcloud-idp-admin
 // service account. Its roles are confined to identity providers and users, plus view-realm; it
-// cannot edit clients, flows or realm settings. The operator console's Create user uses it too.
+// cannot edit clients or flows. In the Keycloak ProxCloud installs it also has manage-realm, for the
+// mail server (realmmail.go). The operator console's Create user uses it too.
 type KCAdmin struct {
 	base, realm, clientID, secret string
 	http                          *http.Client
@@ -166,6 +168,24 @@ func (k *KCAdmin) Realm(ctx context.Context) (map[string]any, error) {
 	var out map[string]any
 	_, err := k.callJSON(ctx, http.MethodGet, "", nil, &out)
 	return out, err
+}
+
+// UpdateRealm changes the given settings of realm, which is what Realm just answered. Needs manage-realm.
+// Keycloak (measured on 26.8.4) leaves the settings a write does not name, but for six it puts back to its
+// defaults: the PAR and CIBA ones without attributes, the two device code ones without their own field. So those
+// go back as they were read. Not the whole realm: that also writes settings it only shows the default of.
+func (k *KCAdmin) UpdateRealm(ctx context.Context, realm, settings map[string]any) error {
+	body := maps.Clone(settings)
+	for _, f := range []string{"attributes", "oauth2DeviceCodeLifespan", "oauth2DevicePollingInterval"} {
+		if v, ok := realm[f]; ok {
+			body[f] = v
+		}
+	}
+	found, err := k.callJSON(ctx, http.MethodPut, "", body, nil)
+	if err == nil && !found {
+		return errors.New("sso: keycloak does not have the realm")
+	}
+	return err
 }
 
 var errFlowListNotFound = errors.New("sso: Keycloak flow-list endpoint not found")

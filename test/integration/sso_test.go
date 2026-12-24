@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -38,6 +39,8 @@ type fakeKeycloak struct {
 	realm     map[string]any // nil: Keycloak answers 404
 	flows     []string
 	flowsDeny bool // the flows answer 403 (no view-realm)
+	realmDeny bool // a write of the realm's settings answers 403 (no manage-realm)
+	realmPuts int  // writes of the realm's settings
 	users     map[string]*fakeKCUser
 	puts      int // instance writes
 }
@@ -61,7 +64,31 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(f.realm)
+			out := maps.Clone(f.realm)
+			if smtp, ok := out["smtpServer"].(map[string]any); ok && smtp["password"] != nil { // masked, as Keycloak does
+				out["smtpServer"] = maps.Clone(smtp)
+				out["smtpServer"].(map[string]any)["password"] = "**********"
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.URL.Path == realm && r.Method == http.MethodPut:
+			if f.realmDeny {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			var set map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&set)
+			f.realmPuts++
+			// The settings not named stay, but for these, which Keycloak puts back to its defaults.
+			if attrs, ok := f.realm["attributes"].(map[string]any); ok && set["attributes"] == nil {
+				maps.Copy(attrs, map[string]any{"parRequestUriLifespan": "60",
+					"cibaBackchannelTokenDeliveryMode": "poll", "cibaExpiresIn": "120", "cibaInterval": "5"})
+			}
+			for k, v := range map[string]any{"oauth2DeviceCodeLifespan": 600.0, "oauth2DevicePollingInterval": 5.0} {
+				if set[k] == nil {
+					set[k] = v
+				}
+			}
+			maps.Copy(f.realm, set)
 		case r.URL.Path == realm+"/authentication/flows":
 			if f.flowsDeny {
 				w.WriteHeader(http.StatusForbidden)

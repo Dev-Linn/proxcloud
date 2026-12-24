@@ -48,6 +48,7 @@ flowchart LR
 
   pc -->|"token validation, JWKS"| kc
   kc -->|"identity brokering"| idp
+  kc -->|"password reset mail"| smtp
   pc -->|"REST :8006, API token"| pve
   pve -->|"vzdump / restore through configured storage"| pbs
   pc -->|"deposits, cards, collect"| stripe
@@ -91,7 +92,7 @@ flowchart LR
 | Tenant IdPs | Per-organization OIDC/SAML IdPs brokered through Keycloak. | Implemented |
 | Stripe | Deposits, saved cards, off-session collect, refunds. | Implemented |
 | Airwallex | Second card gateway, chosen per integration. Deposits and saved cards through the browser Elements SDK, off-session collect, refunds. | Implemented |
-| SMTP relay | Bills, reminders, invites, suspension notices. | Implemented |
+| SMTP relay | Bills, reminders, invites, suspension notices. Keycloak sends its password reset mail through the same relay (with per-org SSO on, the API sets it in the customer realm of the Keycloak ProxCloud installs). | Implemented |
 | S3 store: Ceph RGW | Tenant buckets on sites with Ceph: RGW Admin Ops for per-project users, keys and quotas, S3 for bucket and object operations. | Implemented |
 | S3 store: RustFS | Tenant buckets and internal backups on sites without Ceph. | Implemented |
 | TrueNAS NAS | Capacity storage for Proxmox (NFS, SMB, iSCSI) and tenant file shares created through the TrueNAS WebSocket API. | Implemented (iSCSI not used) |

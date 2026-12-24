@@ -842,6 +842,7 @@ inferred from read/write usage.
 | `pdfTemplate` | runtime | Admin-editable PDF (invoice, statement) templates. |
 | `org_identity_provider` | yes | An organization's SSO identity provider (its Keycloak IdP alias and settings) (`internal/platform/sso`). |
 | `org_sso_domain` | yes | A verified email domain bound to an organization for SSO. |
+| `sso_realm_mail` | yes | One document (`_id` = `customer`): the mail server ProxCloud wrote last to the customer realm of the Keycloak it installs, `{server, before}`, the password encrypted. A server in the realm that differs from it was set by hand (`internal/platform/sso/realmmail.go`). |
 | `cephRgwCredential` | yes | A project's RGW user and S3 key on a Ceph object store: `{serviceId → externalService, rgwUid, accessKey, secretKey (encrypted)}` (`internal/cloud/cephcred`). |
 | `kamajiAutoscale` | (no doc struct) | One document per Kubernetes provider on which a node group was ever set to autoscale: `{id → externalService}`. Written before the first such group, never deleted. Placements and quota checks read the management clusters of these providers only ([managed-k8s.md](managed-k8s.md#autoscaling-a-node-group)). |
 | `pveServerSeed` | yes | A server's cloud-init seed (user-data, metadata, network config; secrets encrypted), served at `/api/v1/nocloud/` (`project/nocloud_pve.go`). |

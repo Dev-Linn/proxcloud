@@ -84,6 +84,8 @@ type Handler struct {
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create
 	// user refuses, the users of an external IdP appear at their first login).
 	keycloak *sso.KCAdmin
+	// integrationsChanged runs after an integration was saved or deleted (SetIntegrationsChanged; may be nil).
+	integrationsChanged func()
 	// kamajiFor builds the Managed-Kubernetes service for a kamaji provider (nil in tests →
 	// the cluster chart-pin endpoints answer 501).
 	kamajiFor func(es *externalservice.ExternalService) (*kamaji.Service, error)
@@ -235,6 +237,9 @@ func (h *Handler) SetProjectCloudOps(ops *ProjectCloudOps) { h.projectCloud = op
 
 // SetKeycloak wires the login management behind admin user create and delete.
 func (h *Handler) SetKeycloak(k *sso.KCAdmin) { h.keycloak = k }
+
+// SetIntegrationsChanged wires what runs after an integration was saved or deleted. It must not block.
+func (h *Handler) SetIntegrationsChanged(f func()) { h.integrationsChanged = f }
 
 // SetInviteToProject wires inviteToProject for the admin user-create
 // projectIds loop (invites are best-effort there — each is caught and logged). nil → skipped.

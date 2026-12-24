@@ -378,7 +378,7 @@ The job `sso-drill` of `test.yml` runs `test/sso-drill/run.sh`: the product's si
 in about 6 minutes. It starts the Compose install itself (`deploy/compose/compose.yaml`, so the Keycloak and realm job
 pins, the realm files, the seed and the API's settings are the product's), with the changes of
 `test/sso-drill/compose.yaml`: Keycloak on `http://localhost:18082` trusting a throwaway CA, the API built from the
-tree, a fake DNS server, and fake identity providers (`fake_idp.py`). The fake answers on Google's host names inside the
+tree, a fake DNS server, a fake mail server, and fake identity providers (`fake_idp.py`). The fake answers on Google's host names inside the
 drill's network, so Keycloak's own Google provider runs unchanged; it also plays an organization's own OIDC issuer on
 http and a private address, which the API accepts only because the drill sets the development switch
 `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP`. `drill.py` then adds two providers of kind Google by hand, as an operator does,
@@ -398,6 +398,7 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 | Another user in the same browser | signed in through Google and asked to sign in again, the login as another user, through Google or with a password, is refused, and the session stays the first user's |
 | An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |
 | Verify email | a provider that does not prove the address (GitHub) is turned off while Verify email is on; Google stays on |
+| Password reset mail | without a mail server the sign-in page has no "Forgot password?"; an SMTP integration reaches the realm, whose other settings all stay as they were, and the reset mail arrives at a fake mail server (`fake_smtp.py`), its link sets a password that signs in; an account with a one-time code is asked for it before the new password, and gets no new code; the realm job run again keeps the server and its password, and puts a realm on Keycloak's own reset flow back on `proxcloud reset password`; the password is in no log and no audit event; a mail server set by hand stays; without the integration both are gone |
 | The realm job | run again, it keeps a hand-made flow and the hand-added providers; killed while it changes a flow in use (it points the providers at Keycloak's stock flow for a moment), the job run again without its import cache makes the flow again and the API's reconcile puts the product's flow back |
 | Races, 50 times each | two tabs with one new identity, two providers with one new address: one account and one link each time. Each loop opens both legs at the same instant and counts the loops in which both reached the account's creation; the check fails if none did, and the outcome checks are first shown to catch an account without its link and an account with two links |
 

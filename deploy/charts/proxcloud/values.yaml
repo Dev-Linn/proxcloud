@@ -140,7 +140,8 @@ api:
 
   # Mail gateway (PROXCLOUD_MAIL_*) — the bootstrap/fallback SMTP gateway. Operators can ALSO
   # configure SMTP under Admin → Integrations → Mail, which is stored in the database and takes
-  # precedence over this env gateway. Leave smtp.host empty to disable the env gateway (a NoopMailer
+  # precedence over this env gateway. With keycloakx.enabled and auth.sso.enabled the customer realm gets
+  # the same mail server, for "Forgot password?". Leave smtp.host empty to disable the env gateway (a NoopMailer
   # then drops email until a gateway is configured). from + smtp.host are both required to enable.
   mail:
     # Sender name in mail templates (PROXCLOUD_MAIL_BUSINESS_NAME). Empty: "ProxCloud".

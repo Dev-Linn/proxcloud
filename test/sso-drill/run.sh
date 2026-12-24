@@ -17,7 +17,7 @@ finish() {
   local status=$?
   if [ "$status" -ne 0 ]; then
     echo "== the drill failed: the last lines of each service"
-    "${compose[@]}" logs --no-color --tail 80 keycloak api fake-idp fake-dns 2>&1 || true
+    "${compose[@]}" logs --no-color --tail 80 keycloak api fake-idp fake-dns fake-smtp 2>&1 || true
   fi
   if [ -z "${DRILL_KEEP:-}" ]; then
     "${compose[@]}" --profile setup down -v --remove-orphans >/dev/null 2>&1 || true
@@ -45,9 +45,9 @@ printf '%s\n' 'subjectAltName=DNS:accounts.google.com,DNS:oauth2.googleapis.com,
   'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid,issuer' > ext.cnf
 openssl x509 -req -in tls.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out tls.crt -days 1 -extfile ext.cnf 2>/dev/null
 openssl genrsa -traditional -out sign.key 2048 2>/dev/null
-mkdir dns && echo '{}' > dns/txt.json
+mkdir dns mail && echo '{}' > dns/txt.json
 chmod 644 ca.pem tls.crt tls.key sign.key dns/txt.json
-chmod 755 dns
+chmod 755 dns mail
 cd "$root"
 
 if [ -n "${DRILL_API_BIN:-}" ]; then
@@ -57,7 +57,7 @@ else
 fi
 chmod 755 "$DRILL_DIR/proxcloud-api"
 
-"${compose[@]}" up -d --wait --wait-timeout 300 postgres keycloak fake-idp fake-dns
+"${compose[@]}" up -d --wait --wait-timeout 300 postgres keycloak fake-idp fake-dns fake-smtp
 echo "== realm job"
 "${compose[@]}" run --rm keycloak-config >"$DRILL_DIR/realm-job.log" 2>&1 || { tail -40 "$DRILL_DIR/realm-job.log"; exit 1; }
 echo "== seed"

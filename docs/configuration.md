@@ -180,6 +180,7 @@ machine only. The root `docker-compose.yml` sets it; nothing else does.
 |---------|-----|------|---------|---------|
 | Keycloak client | `PROXCLOUD_SSO_KC_CLIENT_ID` | — | `proxcloud-idp-admin` | Service-account client the API uses to manage organizations' identity providers. |
 | Client secret | `PROXCLOUD_SSO_KC_CLIENT_SECRET` | `auth.sso.clientSecret` (or `sso-client-secret` in `api.existingSecret`) | — | Its secret. The chart sets the SSO env only with `auth.sso.enabled`. |
+| Realm mail | `PROXCLOUD_SSO_KC_MANAGE_MAIL` | set with `keycloakx.enabled` and `auth.sso.enabled` | `false` | `true` for the Keycloak ProxCloud installs: the API sets the portal's mail server and "Forgot password" in the customer realm ([auth.md](auth.md#per-organization-sso-guard)). Needs `manage-realm`. |
 | Reserved domains | `PROXCLOUD_SSO_RESERVED_DOMAINS` | `auth.sso.reservedDomains` | — | Email domains no organization may claim (comma list); the self URL domains are always reserved. |
 | Internal IdPs | `PROXCLOUD_SSO_ALLOW_INTERNAL_IDP` | `auth.sso.allowInternalIdp` | `false` | Development only: allows a customer IdP on http or a private address. |
 
@@ -315,6 +316,9 @@ console (Admin → Integrations, stored in the database) wins; otherwise the
 `PROXCLOUD_MAIL_*` **environment variables** below (`internal/platform/mail/mail.go`)
 are the fallback. With neither (no integration and `PROXCLOUD_MAIL_SMTP_HOST`
 unset) the service uses a no-op mailer and email side-effects silently do nothing.
+In the Keycloak ProxCloud installs, the customer realm gets the same mail server
+(password reset mails); with the chart this needs `keycloakx.enabled` and
+`auth.sso.enabled`.
 
 | Concern | env | Default | Meaning |
 |---------|-----|---------|---------|

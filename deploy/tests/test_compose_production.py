@@ -60,9 +60,10 @@ GENERATED = {
 }
 
 
-def render_templates(values, templates):
+def render_templates(values, templates, included=()):
     """helm template output per template, from a copy of the chart without its subchart dependencies.
 
+    included: templates that are only there for the others to include.
     That copy renders offline: the templates asked for read only the chart's values and files.
     """
     with tempfile.TemporaryDirectory(prefix="pc-compose-chart-") as tmp:
@@ -71,7 +72,7 @@ def render_templates(values, templates):
         (chart / "Chart.yaml").write_text((CHART / "Chart.yaml").read_text().split("\ndependencies:")[0] + "\n")
         shutil.copy(CHART / "values.yaml", chart)
         shutil.copytree(CHART / "files", chart / "files")
-        for template in ["templates/_helpers.tpl", *templates]:
+        for template in ["templates/_helpers.tpl", *included, *templates]:
             (chart / template).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CHART / template, chart / template)
         values_file = Path(tmp) / "values.json"  # JSON is YAML
@@ -297,6 +298,18 @@ class SignInFlowTests(unittest.TestCase):
                 self.assertEqual(otp["requirement"], "CONDITIONAL")
                 self.assertEqual(self.steps(flows, otp["flowAlias"]), ["conditional-user-configured", "auth-otp-form"])
 
+    def test_a_password_reset_asks_the_accounts_otp(self):
+        for name, realm in self.realms.items():
+            with self.subTest(realm=name):
+                flows = self.flows(realm)
+                # Keycloak's own flow has reset-otp here: whoever reads the mail sets up a new code without the old one.
+                self.assertEqual(self.steps(flows, "proxcloud reset password"),
+                                 ["reset-credentials-choose-user", "reset-credential-email", "conditional-user-configured",
+                                  "auth-otp-form", "reset-password"])
+                self.assertTrue(flows["proxcloud reset password"]["topLevel"])
+                # In force in the Keycloak ProxCloud installs only.
+                self.assertEqual(realm.get("resetCredentialsFlow"), "proxcloud reset password" if name == "clients.json" else None)
+
     def test_the_address_stays_fixed_and_names_are_optional(self):
         for name, realm in self.realms.items():
             with self.subTest(realm=name):
@@ -313,16 +326,35 @@ class SignInFlowTests(unittest.TestCase):
             with self.subTest(realm=name):
                 service = next(u for u in realm["users"] if u.get("serviceAccountClientId") == "proxcloud-idp-admin")
                 self.assertIn("view-realm", service["clientRoles"]["realm-management"])
-                self.assertNotIn("manage-realm", service["clientRoles"]["realm-management"])
+                # The API sets the mail server of the Keycloak ProxCloud installs; the file an operator applies to a
+                # Keycloak of their own gives no right to change the realm.
+                self.assertEqual("manage-realm" in service["clientRoles"]["realm-management"], name == "clients.json")
                 manage = next(r for r in realm["roles"]["client"]["account"] if r["name"] == "manage-account")
                 self.assertEqual(manage["composites"], {"client": {"account": []}})
                 self.assertNotIn("manage-account-links", json.dumps(realm))
-                # No realm mail (it would turn on mail links in every organization's stock flow) and no provider:
-                # the job neither creates nor removes one.
-                for key in ("smtpServer", "identityProviders", "identityProviderMappers"):
+                # No realm mail, no "Forgot password?" (the API sets both, with the portal's mail settings) and no
+                # provider: the job neither creates nor removes one.
+                for key in ("smtpServer", "resetPasswordAllowed", "identityProviders", "identityProviderMappers"):
                     self.assertNotIn(key, realm)
                 idp_admin = next(c for c in realm["clients"] if c["clientId"] == "proxcloud-idp-admin")
                 self.assertIs(idp_admin["directAccessGrantsEnabled"], False)
+
+    def test_the_api_manages_realm_mail_only_where_the_chart_runs_keycloak(self):
+        self.assertIn('\n      PROXCLOUD_SSO_KC_MANAGE_MAIL: "true"\n', (COMPOSE / "compose.yaml").read_text())
+        need_helm(self)
+        realm_file, api_file = "templates/keycloak/config-cli.yaml", "templates/api/deployment.yaml"
+        values = dict(CHART_VALUES, api=dict(CHART_VALUES["api"], encryptionKey="render-only"),
+                      postgresql={"auth": {"password": "render-only"}})
+        for bundled in (True, False):
+            with self.subTest(bundled=bundled):
+                rendered = render_templates(dict(values, keycloakx={"enabled": bundled}), [realm_file, api_file],
+                                            included=["templates/api/secret.yaml", "templates/api/configmap.yaml"])
+                realm, api = rendered[realm_file], rendered[api_file]
+                self.assertEqual("PROXCLOUD_SSO_KC_MANAGE_MAIL" in api, bundled)
+                self.assertEqual('"manage-realm"' in realm, bundled)
+                self.assertEqual('"resetCredentialsFlow": "proxcloud reset password"' in realm, bundled)
+                # A Keycloak of the operator's own keeps what the job set before.
+                self.assertEqual('"resetPasswordAllowed": true' in realm, not bundled)
 
     def test_every_install_path_keeps_flows_and_providers_made_by_hand(self):
         managed = ("IMPORT_MANAGED_AUTHENTICATION_FLOW", "IMPORT_MANAGED_IDENTITY_PROVIDER")

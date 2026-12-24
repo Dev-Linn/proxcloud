@@ -118,6 +118,9 @@ func (h *Handler) integrationCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
+	if h.integrationsChanged != nil {
+		h.integrationsChanged()
+	}
 	// TODO(audit): write an admin audit event when an integration is created.
 	httpx.OK(w, integrationDto(saved))
 }
@@ -177,6 +180,9 @@ func (h *Handler) integrationUpdate(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.ReplaceDoc(r.Context(), integrationCollection, id, existing); httpx.WriteError(w, err) {
 		return
 	}
+	if h.integrationsChanged != nil {
+		h.integrationsChanged()
+	}
 	// UPDATE audit: field-level diff (middleware; the `secret` is skipped by the
 	// sensitive-key filter so credentials never reach the audit log).
 	after, _ := h.repo.FindDoc(r.Context(), integrationCollection, id)
@@ -209,6 +215,9 @@ func (h *Handler) integrationDelete(w http.ResponseWriter, r *http.Request) {
 	// it is used by other resources" when the integration is still referenced (no such registry here).
 	if _, err := h.repo.DeleteDoc(r.Context(), integrationCollection, id); httpx.WriteError(w, err) {
 		return
+	}
+	if h.integrationsChanged != nil {
+		h.integrationsChanged()
 	}
 	// TODO(audit): write an admin audit event when an integration is deleted.
 	httpx.OK(w, "Successful operation")

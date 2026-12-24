@@ -44,7 +44,7 @@ flowchart TB
   api --- workers
   workers -->|"enqueue, lease, retry, finance on primary"| pg
   api -.->|"history/metrics only; configured failure = 503"| reader
-  api -->|"JWKS"| kc
+  api -->|"JWKS, Admin API: identity providers, users, realm mail server"| kc
   api -->|"Applications"| argo
   api -->|"API token"| pve
   api -->|"CSI gateway token of csi@pve, made by the API"| pve
@@ -404,7 +404,7 @@ flowchart LR
 | Scheduler and durable workers | Cron producers require `PROXCLOUD_JOBS_SCHEDULER_ENABLED`; bounded durable workers always start, including with scheduler/debug off. Owner+epoch and DB-time CAS fence native per-profile billing attempts | Inside every API pod | Implemented (engine/billing; mail outbox follow-up) |
 | PostgreSQL | JSONB document store via `internal/pgdoc`; CloudNativePG cluster (default), bundled subchart, or external. A chart hook Job (`seed`) writes the platform and billing configuration into empty tables on install and upgrade | Management cluster | Implemented |
 | Legacy RabbitMQ | Not connected to the API or readiness. Default absent; explicit migration-only retain with Helm keep + Argo prune/delete protection. Drain/reconcile and snapshots required **before** omission; no PVC cleanup | Historical management-cluster resource only | Deprecated, retained for recovery |
-| Keycloak | codecentric keycloakx subchart + keycloak-config-cli realm import, or an external issuer. The API manages per-org identity providers through the Admin API with the `proxcloud-idp-admin` service account (identity providers and users; the rest of the realm, flows included, read only). The realm import creates the public client `proxcloud-mcp` of MCP agents in the customer realm (PKCE required, loopback redirects only, no password grant). With per-org SSO the realm import adds the customer realm's sign-in flows `proxcloud first login` and `proxcloud post login` and never deletes a flow or a provider | Management cluster | Implemented |
+| Keycloak | codecentric keycloakx subchart + keycloak-config-cli realm import, or an external issuer. The API manages per-org identity providers through the Admin API with the `proxcloud-idp-admin` service account (identity providers and users; the rest of the realm, flows included, read only; in the Keycloak ProxCloud installs also the realm settings, to set the portal's mail server and "Forgot password" in the customer realm). The realm import creates the public client `proxcloud-mcp` of MCP agents in the customer realm (PKCE required, loopback redirects only, no password grant). With per-org SSO the realm import adds the customer realm's sign-in flows `proxcloud first login` and `proxcloud post login` and the flow `proxcloud reset password` (a reset by mail asks for the account's one-time code; in force in the bundled Keycloak) and never deletes a flow or a provider | Management cluster | Implemented |
 | Gateway / Ingress | Gateway API `HTTPRoute` or `Ingress` per host (`deploy/charts/proxcloud/templates/gateway`, `api`, `web`) | Management cluster | Implemented |
 | ArgoCD | Reconciles the platform (installer `Application` objects with inline values); receives `Application` objects for managed K8s and DBaaS | Management cluster (deployed by the installer, not the chart) | Implemented |
 | Cluster API + CAPMOX, MetalLB | Services cluster and tenant K8s workers on Proxmox, load-balancer IPs | Management and services clusters | Implemented |

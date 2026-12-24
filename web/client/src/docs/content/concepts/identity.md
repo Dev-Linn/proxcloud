@@ -15,7 +15,7 @@ Both SPAs are public OIDC clients running the authorization-code flow with PKCE.
 
 ## The bundled Keycloak (optional)
 
-Keycloak is off by default. Set `keycloakx.enabled: true` and the chart runs Keycloak — the official image, via [codecentric/keycloakx](https://github.com/codecentric/helm-charts/tree/master/charts/keycloakx) — pointed at a PostgreSQL you provide (the bundled `postgresql`/`cnpg`, or a managed one; set `keycloakx.database.*`). Enable `keycloakConfigCli.enabled: true` (or supply a realm export through `realmImport.json`) to create both realms, the three clients and their redirect URIs (the job also creates `proxcloud-mcp`, the client MCP agents sign in with); set the bootstrap admin in `keycloakx.extraEnv`, and configure SMTP on the realm for verification and password-reset mail. Expose Keycloak yourself via `keycloakx.ingress.*`.
+Keycloak is off by default. Set `keycloakx.enabled: true` and the chart runs Keycloak — the official image, via [codecentric/keycloakx](https://github.com/codecentric/helm-charts/tree/master/charts/keycloakx) — pointed at a PostgreSQL you provide (the bundled `postgresql`/`cnpg`, or a managed one; set `keycloakx.database.*`). Enable `keycloakConfigCli.enabled: true` (or supply a realm export through `realmImport.json`) to create both realms, the three clients and their redirect URIs (the job also creates `proxcloud-mcp`, the client MCP agents sign in with); set the bootstrap admin in `keycloakx.extraEnv`, and see [Password reset mail](/docs/self-hosting/sso#password-reset-mail) for the mail server: with organization SSO on, the customer realm gets the portal's. Expose Keycloak yourself via `keycloakx.ingress.*`.
 
 Because Keycloak fronts identity, its features come along at no extra cost: email verification, password recovery, TOTP two-factor auth, and identity brokering — social logins like Google or GitHub, or federation with LDAP, Active Directory, or SAML. You configure these per realm in the Keycloak admin console.
 
@@ -44,7 +44,7 @@ On an external IdP the chart provisions **nothing** — you set it up yourself, 
 - A **public** OIDC client (authorization code + PKCE) whose client ID matches the configured one, with `redirectUris` covering the app URL plus `/*` and `webOrigins` set to the app origin. The SPAs redirect back to `<app origin>/` exactly, so that URL must be permitted.
 - Tokens that carry the **email** claim.
 - On the end-user side only: self-registration enabled **with email as the username**. ProxCloud finds people by their verified email address (invitations, adding members), so every account needs one.
-- SMTP on the realm, so verification and reset mails actually send.
+- SMTP on the realm, so verification and reset mails actually send ([what to set](/docs/self-hosting/sso#password-reset-mail)).
 
 The client IDs stay configurable through `auth.main.clientId`, `auth.admin.clientId`, and `auth.adminApi.clientId` (defaults `proxcloud-ui`, `proxcloud-admin`, `proxcloud-admin-api`).
 

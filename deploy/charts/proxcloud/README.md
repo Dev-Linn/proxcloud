@@ -282,9 +282,9 @@ agents sign in with (PKCE always, redirects only to `http://127.0.0.1` and
 `http://localhost`, no password grant).
 It never deletes clients it does not manage. With `auth.sso.enabled` it also
 writes the customer realm's sign-in rules from `files/keycloak-sso.json` (the
-flows `proxcloud first login` and `proxcloud post login`, a fixed address,
-optional names) and never deletes an identity provider or an authentication
-flow. `realmImport.json` is the
+flows `proxcloud first login`, `proxcloud post login` and `proxcloud reset
+password`, a fixed address, optional names) and never deletes an identity
+provider or an authentication flow. `realmImport.json` is the
 alternative: your own realm export in a ConfigMap.
 
 With `keycloakx.enabled`, the chart mounts the `proxcloud` login theme
