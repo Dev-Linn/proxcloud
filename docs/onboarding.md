@@ -48,12 +48,16 @@ What our site had before the first command:
   ([DNS and TLS modes](../deploy/compose/README.md#dns-and-tls-modes)).
 - A platform network for managed services: an existing bridge on the node with a VLAN, a /24 with a gateway, and free
   addresses for the seed, the cluster's API, its machines (a range), a load balancer range and the sandbox machines.
-- DNS servers on the node that customer servers can reach. On a tenant network without DHCP (EVPN, VLAN, or a simple
-  zone without DHCP, as ours) a server and a load balancer are given the DNS servers of the Proxmox node. ProxCloud
-  keeps tenant networks out of the nodes' management networks, so with a DNS server there (the site's router, for
-  example) customer servers can resolve no name and load balancers do not finish building. Read them on every node with
-  `pvesh get /nodes/<node>/dns`. What to do about one that tenants cannot reach:
-  [DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
+- **DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with
+  `dhcp: false`) a server and a load balancer are given the DNS servers of their Proxmox node. The tenant networks must
+  reach these: ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a
+  VLAN zone the site's router decides, which no check can read. The public network must reach them too: a single load
+  balancer asks from its public address. A loopback address (`127.0.0.1`) does not work, because the server then asks
+  itself. Read them on every node with `pvesh get /nodes/<node>/dns` before the first customer server. When you change
+  a node's DNS, new servers get it. An existing one on PVE's own cloud-init drive gets it at its next cold start and
+  runs cloud-init's first-boot steps again, new SSH host keys among them (read in PVE's source, not tried on a lab).
+  One with a platform seed gets it when that seed is written again, at a rebuild for example. More, and the other way
+  out: [DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
 - A GitHub personal access token (classic) with `read:packages`, for the OS image imports.
 - Room for the **Homelab** preset: the seed, one control plane machine and one machine per group `system`, `kamaji`
   and `dbaas`, each 2 cores and 4 GiB, plus one sandbox machine of 4 cores, 8 GiB and 40 GiB. From v0.17.0 the preset
@@ -228,7 +232,7 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
      of step 2: **Connect** for `privileges:/mapping/pci` and **Storage** for `csi-vmid`. On another site these
      steps can also warn about a privilege the token lacks on another path (**Connect**), a `cidrPool` that overlaps
      a node's management network, a network store that tenant networks reach (`store-reach`) or, from v0.18.0, DNS
-     servers of a node that customer servers cannot reach (`tenant-dns`; all three **Network**), or an
+     servers of a node that customer servers may not reach (`tenant-dns`; all three **Network**), or an
      import store or Kubernetes boot ISO store that does not fit (`import-store`, `boot-iso`, **Storage**). One item
      of **Storage** that is no warning of the connection test can need attention too: `importStore`, while no store
      takes `import` content. Then no OS image can be imported and **OS templates** cannot read **Done**: the

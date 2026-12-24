@@ -238,11 +238,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	importStorage := ""
 	if es != nil {
 		netCfg := es.PVENetworkConfig()
-		out.Checks = append(out.Checks, zoneCheck(netCfg, zs, zoneErr), cidrPoolCheck(ctx, cc, netCfg.CIDRPool), storageProfileCheck(es))
+		mgmt, complete, mgmtErr := cc.ManagementCIDRs(ctx)
+		out.Checks = append(out.Checks, zoneCheck(netCfg, zs, zoneErr), cidrPoolCheck(netCfg.CIDRPool, mgmt, complete, mgmtErr), storageProfileCheck(es))
 		if z, ok := netCfg.Zones[netCfg.DefaultZone]; netCfg.Isolation == pve.IsolationEVPN || (ok && z.Type() == "evpn") {
 			out.Checks = append(out.Checks, frrCheck(ctx, cc))
 		}
-		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg)...)
+		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg, mgmt, complete, mgmtErr)...)
 		importStorage = es.PVEImportStorage()
 	}
 	if storageErr != nil {
@@ -310,7 +311,8 @@ func zoneCheck(netCfg externalservice.PVENetwork, live []pve.SDNZone, liveErr er
 }
 
 // cidrPoolCheck: tenant CIDRs are carved from the pool. Inside a management network they would shadow the nodes.
-func cidrPoolCheck(ctx context.Context, cc *pve.Client, pool string) PVECheck {
+// mgmt, complete and mgmtErr are what ManagementCIDRs answered.
+func cidrPoolCheck(pool string, mgmt []string, complete bool, mgmtErr error) PVECheck {
 	if pool == "" {
 		return PVECheck{ID: "cidr-pool", Status: checkFail, Message: "No cidrPool is configured (config.network.cidrPool). Network creates answer 503."}
 	}
@@ -318,9 +320,8 @@ func cidrPoolCheck(ctx context.Context, cc *pve.Client, pool string) PVECheck {
 	if err != nil {
 		return PVECheck{ID: "cidr-pool", Status: checkFail, Message: err.Error() + "; it is " + pool + "."}
 	}
-	mgmt, complete, err := cc.ManagementCIDRs(ctx)
-	if err != nil {
-		return PVECheck{ID: "cidr-pool", Status: checkWarn, Message: "Could not read the node networks to compare cidrPool with them: " + err.Error()}
+	if mgmtErr != nil {
+		return PVECheck{ID: "cidr-pool", Status: checkWarn, Message: "Could not read the node networks to compare cidrPool with them: " + mgmtErr.Error()}
 	}
 	for _, m := range mgmt {
 		if mp, err := netip.ParsePrefix(m); err == nil && mp.Overlaps(p) {
@@ -358,10 +359,11 @@ func frrCheck(ctx context.Context, cc *pve.Client) PVECheck {
 }
 
 // tenantDNSCheck: on a network without DHCP a server, a load balancer's included, is given its node's DNS servers
-// (pve.Service.EgressResolvers). One in a network the isolation rules drop tenant traffic to answers none of them. No
-// row where networks have DHCP: servers there ask their gateway. Never a failure: whether names resolve also depends on
-// the site's router and on a nameserver set on the OS template, which this does not read.
-func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork) []PVECheck {
+// (pve.Service.EgressResolvers). One in a network the isolation rules drop tenant traffic to answers none of them, and
+// a loopback address, which Proxmox hands on as it is, makes the server ask itself. No row where networks have DHCP:
+// servers there ask their gateway. Never a failure: whether names resolve also depends on the site's router and on a
+// nameserver set on the OS template, which this does not read.
+func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork, mgmt []string, complete bool, mgmtErr error) []PVECheck {
 	zone, ok := netCfg.Zones[netCfg.DefaultZone]
 	if !ok { // the row zone says so
 		return nil
@@ -382,9 +384,8 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 	if err != nil {
 		return row(checkWarn, "Could not read the nodes, whose DNS servers tenant servers get: "+err.Error())
 	}
-	mgmt, complete, err := cc.ManagementCIDRs(ctx)
-	if err != nil {
-		return row(checkWarn, "Could not read the node networks to compare the nodes' DNS servers with them: "+err.Error())
+	if mgmtErr != nil {
+		return row(checkWarn, "Could not read the node networks to compare the nodes' DNS servers with them: "+mgmtErr.Error())
 	}
 	var found []string
 	usedBy, repair := map[netip.Addr][]string{}, false
@@ -397,14 +398,28 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 			found = append(found, "Could not read the DNS servers of node "+n.Node+", which servers there get: "+err.Error())
 			continue
 		}
-		has4 := false
+		var loopback, others []string
 		for _, d := range dns {
-			if a, err := netip.ParseAddr(d); err == nil && a.Is4() {
-				has4 = true
+			switch a, err := netip.ParseAddr(d); {
+			case err != nil || !a.Is4():
+			case a.IsLoopback():
+				loopback = append(loopback, d)
+			default:
+				others = append(others, d)
 				usedBy[a] = append(usedBy[a], n.Node)
 			}
 		}
-		if !has4 {
+		switch {
+		case len(loopback) > 0:
+			repair = true
+			line := "Node " + n.Node + " has the loopback DNS server " + strings.Join(loopback, ", ") + ". A tenant server or load balancer that is given it asks itself, not the node. "
+			if len(others) > 0 {
+				line += "Names can resolve there only through the node's other DNS servers: " + strings.Join(others, ", ") + "."
+			} else {
+				line += "The node has no other DNS server to give."
+			}
+			found = append(found, line)
+		case len(others) == 0:
 			repair = true
 			found = append(found, "Node "+n.Node+" has no IPv4 DNS server to give to tenant servers, whose networks are IPv4 only.")
 		}
@@ -432,7 +447,10 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 		}
 	}
 	if repair {
-		found = append(found, "Set DNS servers that tenant networks reach, and the public network too (a single load balancer asks from its public address): on the nodes (System > DNS), or on the OS templates (Cloud-Init > DNS servers), which helps new load balancers and new servers without a password, user-data or metadata, and does not clear this warning. Read docs/cloud-integration.md, \"DNS servers of customer servers\", first.")
+		found = append(found, "Set DNS servers that tenant networks reach. The public network must reach them too: a single load balancer asks from its public address. "+
+			"Set them on the nodes (System > DNS) or on the OS templates (Cloud-Init > DNS servers). "+
+			"On the templates they help only new load balancers and servers without a platform seed. This warning then stays. A seed comes with a password, user-data, metadata or the provider's vendorData. "+
+			"Read docs/cloud-integration.md, \"DNS servers of customer servers\", first.")
 	}
 	if !complete {
 		found = append(found, "Could not read the networks of every node; the DNS servers were compared with the networks of the nodes that answered only.")

@@ -583,17 +583,22 @@ No setting of the provider names them. What a server is given depends on its net
 | Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers |
 | Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`), on PVE's own cloud-init drive | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node |
 | The same, with a platform seed (above) | those of its Proxmox node, also when the VM has a `nameserver` |
-| A load balancer's appliance | as a server without DHCP |
+| A load balancer's appliance | as a server without DHCP; with a platform seed when the provider sets `vendorData` |
 
 Kubernetes workers, sandbox machines and the smoke-test VM have DNS settings of their own.
 
 **The nodes' DNS servers must be reachable from tenant networks.** The isolation rules drop what tenant networks send
 to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and simple
-zones). On a VLAN zone the site's router decides. So a node that resolves through a router in its own management
-network gives customer servers a DNS server that does not answer them: they reach the internet by address and resolve
-no name. The public network needs a way to the DNS servers too: a single load balancer asks from its public address, a
-pair's appliances ask through the tenant network at first boot. An appliance that resolves no name cannot install its
-packages, and the load balancer stays in `BUILD`.
+zones). So a node there that resolves through a router in its own management network gives customer servers a DNS
+server that does not answer them: they reach the internet by address and resolve no name. On a VLAN zone the site's
+router decides whether that DNS server answers, and the check below cannot know: it warns either way. The public
+network needs a way to the DNS servers too: a single load balancer asks from its public address, a pair's appliances
+ask through the tenant network at first boot. An appliance that resolves no name cannot install its packages, and the
+load balancer stays in `BUILD`.
+
+**A loopback DNS server on a node** (`127.0.0.1`, a local cache for example) is no use to a customer server. PVE hands
+on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
+it, names can resolve through that one. Read in the code of qemu-server 9.2.26 (PVE 9.3.1); not tried on a guest.
 
 The connection test warns about this (row `tenant-dns` of `?checks=all`, from v0.18.0; in Platform setup it is an item
 of the step **Network**). It compares addresses only: `ok` does not say that the DNS servers answer. What an operator
@@ -609,11 +614,12 @@ can do today:
     address is attached or detached.
   - On a server with the outbound filter on `deny`, the next provider sync opens port 53 to the new ones and closes it
     to the old ones, whichever the guest still uses.
-- **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New load
-  balancers and new servers on PVE's own drive get them, and nothing about the nodes changes. Not tried on a lab.
-  - A server with a platform seed (a password, user-data, metadata or a provider `vendorData`) still gets the node's.
+- **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New
+  servers and load balancers on PVE's own drive get them, and nothing about the nodes changes. Not tried on a lab.
+  - One with a platform seed still gets the node's: a server with a password, user-data or metadata, and every server
+    and load balancer when the provider sets `vendorData`.
     With the outbound filter on `deny`, port 53 is then open to the template's DNS servers and closed to the node's, so
-    that server resolves no name when the two differ.
+    it resolves no name when the two differ.
   - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only.
 
 ### Server power actions

@@ -223,13 +223,20 @@ runs the `pvesm set` of 5.4, then the checks run again); the other warnings are 
 `GET $API/admin/setup/status?live=1&serviceId=<id>`: `connect` done, or `attention` from warnings only (with ours,
 `attention` from `privileges:/mapping/pci`).
 
-**DNS servers (you decide).** On a tenant network without DHCP, a customer server and a load balancer are given the DNS
-servers of their Proxmox node, and ProxCloud keeps tenant networks out of the nodes' management networks. **You** run
-`pvesh get /nodes/<node>/dns` on every node. When one is in a management network or in a network you block for tenants
-in 5.6, choose what to do before the first customer server (section
-[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers)): a change of the nodes' DNS is
-yours, not the agent's. From v0.18.0 the checks say it too, once the zone of 5.6 is saved: the row `tenant-dns` of the
-connection test, an item of the step `network`. It came after our run.
+**DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
+a server and a load balancer are given the DNS servers of their Proxmox node. The tenant networks must reach these:
+ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
+site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
+from its public address. A loopback address (`127.0.0.1`) does not work, because the server then asks itself. Read them
+on every node with `pvesh get /nodes/<node>/dns` before the first customer server. When you change a node's DNS, new
+servers get it. An existing one on PVE's own cloud-init drive gets it at its next cold start and runs cloud-init's
+first-boot steps again, new SSH host keys among them (read in PVE's source, not tried on a lab). One with a platform
+seed gets it when that seed is written again, at a rebuild for example. More, and the other way out:
+[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
+
+**You** run that command and choose: a change of the nodes' DNS is yours, not the agent's. From v0.18.0 the agent reads
+the row `tenant-dns` of the checks too, once the zone of 5.6 is saved; it is an item of the step `network`. It came
+after our run.
 
 ### 5.6 Network, storage, OS templates (agent)
 

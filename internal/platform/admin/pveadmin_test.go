@@ -817,6 +817,19 @@ func TestPVETenantDNSCheck(t *testing.T) {
 		{"an empty resolver", dns(`{"dns1":""}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server"}, nil},
 		{"no resolver at all", dns(`{}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server"}, nil},
 
+		{"loopback only", dns(`{"dns1":"127.0.0.1"}`), nil, checkWarn,
+			[]string{"Node pve1 has the loopback DNS server 127.0.0.1", "asks itself, not the node", "has no other DNS server", remedy}, []string{"no IPv4 DNS server", "is inside"}},
+		// A node with a local cache beside an upstream: names can resolve through the upstream, and the row says so.
+		{"loopback next to a reachable one", dns(`{"dns1":"127.0.0.53","dns2":"9.9.9.9"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.53", "asks itself, not the node", "only through the node's other DNS servers: 9.9.9.9", remedy}, []string{"is inside"}},
+		{"loopback next to a blocked one", dns(`{"dns1":"127.0.0.1","dns2":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.1", "other DNS servers: 10.0.0.1", "10.0.0.1 (node pve1) is inside 10.0.0.0/24"}, nil},
+		{"loopback on one node of two", twoNodes("online", `{"data":{"dns1":"9.9.9.9"}}`, `{"data":{"dns1":"127.0.0.1"}}`), nil, checkWarn,
+			[]string{"Node pve2 has the loopback DNS server 127.0.0.1"}, []string{"9.9.9.9", "Node pve1"}},
+		// A provider's vendorData seeds load balancers too, and a seed takes the node's DNS servers whatever the template names.
+		{"the template remedy names its limits", dns(`{"dns1":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"load balancers and servers without a platform seed", "the provider's vendorData", "This warning then stays."}, nil},
+
 		{"nodes with different resolvers", twoNodes("online", `{"data":{"dns1":"9.9.9.9"}}`, `{"data":{"dns1":"10.0.0.1"}}`), nil, checkWarn,
 			[]string{"10.0.0.1 (node pve2) is inside 10.0.0.0/24"}, []string{"9.9.9.9"}},
 		{"nodes with the same resolver are one line", twoNodes("online", `{"data":{"dns1":"10.0.5.1"}}`, `{"data":{"dns1":"10.0.5.1"}}`), nil, checkWarn,
@@ -828,6 +841,8 @@ func TestPVETenantDNSCheck(t *testing.T) {
 			[]string{"Could not read the DNS servers of node pve1", "10.0.5.1 (node pve2) is inside 10.0.5.0/24"}, nil},
 		{"the networks of a node cannot be read", with(twoNodes("online", `{"data":{"dns1":"10.0.5.1"}}`, `{"data":{"dns1":"9.9.9.9"}}`), "/nodes/pve2/network", "!500"), nil, checkWarn,
 			[]string{"Could not read the networks of every node"}, []string{"is inside", remedy}},
+		{"no node network can be read", with(dns(`{"dns1":"9.9.9.9"}`), "/cluster/status", "!500"), nil, checkWarn,
+			[]string{"Could not read the node networks to compare the nodes' DNS servers"}, []string{remedy}},
 		{"the zones cannot be read", map[string]string{"/cluster/sdn/zones": "!403"}, nil, checkWarn, []string{"Could not read the SDN zones"}, nil},
 
 		{"a VLAN zone", dns(`{"dns1":"10.0.0.1"}`), zone(map[string]any{"kind": "vlan", "bridge": "vmbr1"}), checkWarn, []string{"10.0.0.1 (node pve1)"}, nil},
@@ -882,6 +897,15 @@ func TestPVETenantDNSCheck(t *testing.T) {
 			}
 		})
 	}
+	// Not in the table: without the list of nodes the default call is a 400 (firewall-nodes).
+	t.Run("the nodes cannot be read", func(t *testing.T) {
+		es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "isoStorage": "local",
+			"network": map[string]any{"defaultZone": "overlay", "cidrPool": "10.100.0.0/16", "zones": map[string]any{"overlay": map[string]any{"kind": "evpn"}}}}}
+		out, herr := pveConnectionTest(context.Background(), fakeCluster(t, map[string]string{"/nodes": "!500"}), es, true, true)
+		if c := checkRow(out.Checks, "tenant-dns"); herr != nil || c == nil || c.Status != checkWarn || !strings.Contains(c.Message, "Could not read the nodes") {
+			t.Fatalf("row %+v, err %+v", c, herr)
+		}
+	})
 	t.Run("no stored provider", func(t *testing.T) {
 		out, herr := pveConnectionTest(context.Background(), fakeCluster(t, dns(`{"dns1":"10.0.0.1"}`)), nil, true, true)
 		if c := checkRow(out.Checks, "tenant-dns"); herr != nil || c != nil {
