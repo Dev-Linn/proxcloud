@@ -88,7 +88,7 @@ export function ServerDetailPage() {
   // Rebuild / rescue / set password / ports / snapshots show only when the provider serves them.
   const features = useCloudFeatures(pid)
   const qc = useQueryClient()
-  const { data: server, isLoading } = useCloudResource(pid, resourceId, serverBuilding)
+  const { data: server, isLoading, error } = useCloudResource(pid, resourceId, serverBuilding)
   const [pending, setPending] = useState<PendingAction>(null)
   const [dialog, setDialog] = useState<FormDialog>(null)
   const [renameVal, setRenameVal] = useState("")
@@ -175,7 +175,7 @@ export function ServerDetailPage() {
   // Rebuild offers what Create offers: the public catalog and the project's own images.
   const ownImages = projectImages(useCloudList(pid, "IMAGE").data).filter((im) => !!im.id)
 
-  if (isLoading || !server) {
+  if (isLoading || (!server && !error)) {
     return (
       <>
         <PageHeader title="Server" eyebrow="Compute" />
@@ -186,6 +186,18 @@ export function ServerDetailPage() {
           </div>
           <Skeleton className="h-9 w-full max-w-xl" />
           <Skeleton className="h-64" />
+        </div>
+      </>
+    )
+  }
+
+  // Only without data: a refresh that fails must not take a loaded page, and what is typed on it, away.
+  if (!server) {
+    return (
+      <>
+        <PageHeader title="Server" eyebrow="Compute" />
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
+          {(error as Error | null)?.message ?? "Server not found."}
         </div>
       </>
     )

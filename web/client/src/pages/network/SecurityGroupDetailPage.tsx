@@ -160,7 +160,7 @@ export default function SecurityGroupDetailPage() {
   const { resourceId = "" } = useParams()
   const scope = useCloudScope(pid)
   const qc = useQueryClient()
-  const { data: group, isLoading } = useCloudResource(pid, resourceId)
+  const { data: group, isLoading, error } = useCloudResource(pid, resourceId)
   // The project's groups: a rule's remote group by id, and the picker of the form.
   const groups = useCloudList(pid, "SECURITY_GROUP")
   const networks = useCloudList(pid, "NETWORK")
@@ -266,13 +266,25 @@ export default function SecurityGroupDetailPage() {
     },
   })
 
-  if (isLoading || !group) {
+  if (isLoading || (!group && !error)) {
     return (
       <>
         <PageHeader title="Security group" eyebrow="Network" breadcrumb={<SgBreadcrumb pid={pid} />} />
         <div className="grid gap-3">
           <Skeleton className="h-9 w-64" />
           <Skeleton className="h-64" />
+        </div>
+      </>
+    )
+  }
+
+  // Only without data: a refresh that fails must not take a loaded page, and what is typed on it, away.
+  if (!group) {
+    return (
+      <>
+        <PageHeader title="Security group" eyebrow="Network" breadcrumb={<SgBreadcrumb pid={pid} />} />
+        <div className="border bg-card p-6 text-sm text-muted-foreground">
+          {(error as Error | null)?.message ?? "Security group not found."}
         </div>
       </>
     )
