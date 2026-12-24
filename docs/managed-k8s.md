@@ -577,7 +577,8 @@ machine that did not join, and **Replace** per machine ([A worker that does not 
 
 **RBAC.** The sync needs `get` and `list` on `machines.cluster.x-k8s.io` and on `proxmoxmachines` and
 `proxmoxclusters.infrastructure.cluster.x-k8s.io`. `deploy/mgmt-cluster/rbac.yaml` and chart `proxcloud-platform`
-0.1.2 and later grant them (the platform BOM names 0.1.5, so a new managed-services install has them). On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
+0.1.2 and later grant them; a managed-services platform installed from this release has them.
+On an install with the older ClusterRole nothing breaks: the sync leaves `progress` and `attention`
 out (a 403 or 404 on the read), and the Machines dialog answers "The ProxCloud service account cannot read Machines:
 re-apply deploy/mgmt-cluster/rbac.yaml". That advice holds on an installer-built site; on a managed-services platform
 installed from an earlier BOM the `platform` Application reverts a hand-applied ClusterRole (self-heal), and the access
@@ -586,8 +587,8 @@ keeps its last state instead of losing the flag.
 
 Replacing a machine needs `delete` on `machines.cluster.x-k8s.io`, and the Machines view reads
 `machinehealthchecks.cluster.x-k8s.io` (`get`, `list`). `deploy/mgmt-cluster/rbac.yaml` and chart
-`proxcloud-platform` 0.1.3 and later grant both. The platform BOM names 0.1.5: a managed-services
-platform installed from this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
+`proxcloud-platform` 0.1.3 and later grant both. A managed-services platform installed from
+this release has both. **A platform on an earlier BOM (0.8.x) keeps chart 0.1.2** until it is
 upgraded to this release's BOM ([managed-services.md](managed-services.md#upgrade-between-boms)): it has neither, the
 replace action answers `502` there, and the
 Machines view shows no health check (the rest of the view works). An installer-built site gets them by applying
@@ -1122,8 +1123,10 @@ What it does not do:
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
   no `machinePlacement` and no check, exactly as before. After the bump its render is the same until its node groups
-  change. The platform BOM pins chart 0.2.1 for tenant clusters, which keeps the placement of 0.1.13: a managed-services platform
-  installed from this release registers its Kubernetes provider with `chartVersion` 0.2.1, and an installer-built
+  change. Later charts keep the placement of 0.1.13. The platform BOM names the chart for tenant clusters
+  (`tenantCharts.kubernetes` in `deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running
+  portal): a managed-services platform installed from this
+  release registers its Kubernetes provider with that version as `chartVersion`, and an installer-built
   site registers the chart's source version. A platform installed from an earlier BOM keeps the `chartVersion` it
   was registered with until the operator sets it on the provider, or until an upgrade to this release's BOM writes
   the new one (an apply on a platform of a BOM this build does not carry is refused, `bom_unsupported`).
@@ -1168,8 +1171,8 @@ connection dropped:
 | 60s, tunnel idle 9 to 53 s before the fault | 10 | 27 to 71 s |
 
 - **What the platform update of an existing cluster restarts for it:** the pods of the hosted control plane, once, which
-  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, which the platform BOM pins, as
-  soon as the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
+  chart 0.2.0 replaces in any case. The agents get the same value from Kamaji 26.12.4-edge, as soon as
+  the platform runs it. The chart also gives them `--sync-forever=true`: an agent goes on looking for API servers,
   so new ones have a tunnel before the old ones stop. A platform upgrade that replaced the cluster's API servers has written
   it already; otherwise the update also replaces the agents, once.
 - **How the agents are replaced:** one worker at a time. An agent that is told to stop goes on serving for the 30 seconds
@@ -1290,7 +1293,10 @@ attached).
 - Once a deleted cluster's workers are gone, the release revokes the credential, then deletes every disk the registry
   still holds for it, `Retain` PersistentVolumes included: with the cluster gone nothing can mount them. A disk PVE
   refuses to delete (still in use) keeps the cluster's marker, and the sweep tries again; the cluster's PVE tokens,
-  addresses and dataset are released in the meantime.
+  addresses and dataset are released in the meantime. The release does not look which VM a disk is attached to: one that
+  somebody attached to another VM by hand is deleted too, so copy the data you want to keep. Before each delete the API log
+  has `csi gateway: deleting a disk of a deleted cluster` (level `INFO`, so not with
+  `logging.level.root` at `WARN` or `ERROR`) with `cluster`, `project` and `volume`.
 
 Deployments: the chart's `api.csiGateway` (its own port, a Service with `externalTrafficPolicy: Local`, a certificate from
 a CA made with cert-manager, a NetworkPolicy that admits the port from `allowedCIDRs` only); `make install` in split mode

@@ -129,7 +129,7 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.7 (pending until its tag publishes it), and may
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.7, and may
 // move a platform there from 0.1.0, from 0.2.1 (the pin of the candidate 0.13.0-rc.1), from 0.2.2 (the pin of every
 // release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3), from 0.2.4 (the pin of 0.15.0-rc.1), from
 // 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3) and from 0.2.6 (the pin of 0.16.0-rc.1 to 0.16.1) and from nothing else: a new installation and

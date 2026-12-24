@@ -24,8 +24,8 @@ Published charts:
   required) — template it with one of `examples/values-<engine>.yaml`, which is exactly what
   CI does.
 - **`proxcloud-platform`**: ProxCloud's own objects on the managed-services platform
-  ([ADR 0009](../../docs/adr/0009-managed-services-platform-lifecycle.md)); nothing applies it
-  yet. One part per component of the platform BOM that ADR 0009 describes:
+  ([ADR 0009](../../docs/adr/0009-managed-services-platform-lifecycle.md)), which a platform
+  run applies. One part per component of the platform BOM that ADR 0009 describes:
   `clusterctl.enabled` (components `capi` on the seed and `capi-tenant` on the workload
   cluster) renders `clusterctl init` as an ArgoCD Sync hook Job from the
   `proxcloud-clusterctl` image, pinned by digest; `platform.enabled` (component `platform`)
@@ -71,7 +71,7 @@ Published charts:
   Kubernetes version than the cluster's, and `deleteFirstOn` (a list of nodes) renders
   `rollout.strategy.rollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` for those nodes, so
   a machine is deleted before its replacement is cloned where a node has no room for one more.
-  Without the keys the render is what 0.1.14 gave. Published and pinned by the platform BOM.
+  Without the keys the render is what 0.1.14 gave. Published.
   0.1.16 reads `nodeDeletionTimeoutSeconds` (default 1800) and renders it as
   `deletion.nodeDeletionTimeoutSeconds` of the `KubeadmControlPlane`'s machine template (kubeadm
   mode) and of every `MachineDeployment`'s: how long Cluster API keeps trying to delete the Node of
@@ -87,8 +87,7 @@ Published charts:
   and with `default: true` MetalLB serves only class `proxcloud.io/internal`. NGINX Gateway Fabric's
   Service class is never set. Without the block the render is what 0.1.16 gave, so an existing
   cluster bumped to it changes nothing ([managed-k8s.md](../../docs/managed-k8s.md)). Published from
-  its tag; the platform BOM pins it for new tenant clusters (`tenantCharts.kubernetes`), while the platform
-  cluster (`pc-platform`) stays on 0.1.16.
+  its tag.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -202,13 +201,12 @@ Published charts:
   ([managed-k8s.md](../../docs/managed-k8s.md)). One argument of one container is the whole change: no value, no RBAC
   and no NetworkPolicy rule is new, and a cluster without `loadBalancer.secretName` renders what 0.1.18 gave. The
   controller image must be the one of a portal that has the flag (v0.11.1 or later); an older image does not start
-  with it. Published; the platform BOM pins it for the platform cluster (`pc-platform`).
+  with it. Published.
 
   0.1.20 lets the sandbox cluster of placement `separate` start: `ciliumOperatorTolerations` and
   `ciliumOperatorNodeSelector` (where Cilium's operator may run) and `proxmox.metallb.controllerNodeSelector` and
   `proxmox.metallb.controllerTolerations` (where MetalLB's controller may run). All are empty for a tenant cluster,
-  whose render is then what 0.1.19 gave. Published; the platform BOM pins it for new tenant clusters
-  (`tenantCharts.kubernetes`, which also builds `pc-sandbox`).
+  whose render is then what 0.1.19 gave. Published.
 
   0.1.21 syncs the eleven Gateway API schema carrier Secrets (rendered only with NGINX Gateway Fabric) with
   server-side apply, `Prune=false,ServerSideApply=true` on those Secrets alone, and stores the schema in `data`

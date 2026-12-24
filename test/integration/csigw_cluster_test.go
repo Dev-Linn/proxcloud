@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -142,6 +143,10 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 		return v.State
 	}
 
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
 	if err := st.ReleaseCluster(ctx, "c1", gw); err == nil {
 		t.Fatal("a disk PVE refused to delete: want an error, so the sweep retries")
 	}
@@ -151,7 +156,11 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 	if s := state("local-zfs:vm-9999-pvc-a"); s != csigw.StateReady {
 		t.Fatalf("refused delete changed the row: %s", s)
 	}
+	if !strings.Contains(logs.String(), "cluster=c1 project=p1 volume=local-zfs:vm-9999-pvc-") {
+		t.Errorf("no line before the delete that PVE refused: %q", logs.String())
+	}
 
+	logs.Reset()
 	fs.busy = false
 	if err := st.ReleaseCluster(ctx, "c1", gw); err != nil {
 		t.Fatal(err)
@@ -166,6 +175,11 @@ func TestCSIGatewayClusterRelease(t *testing.T) {
 	}
 	if _, ok := fs.disks["local-zfs:vm-9999-pvc-e"]; !ok || len(fs.deletes) != 2 {
 		t.Errorf("deletes %v: want only c1's two disks on the store", fs.deletes)
+	}
+	// One line for each disk the release deletes, none for b, which the store no longer has, and none for e.
+	const line = `level=INFO msg="csi gateway: deleting a disk of a deleted cluster" cluster=c1 project=p1 volume=local-zfs:vm-9999-pvc-`
+	if got := logs.String(); strings.Count(got, line) != 2 || strings.Count(got, line+"a\n") != 1 || strings.Count(got, line+"c\n") != 1 {
+		t.Errorf("the log of the deleted disks: %q", got)
 	}
 
 	if err := st.InsertVolume(ctx, csiVol("c3", "p3", "vm-9999-pvc-f", csigw.StateReady, 1<<30, now)); err != nil {

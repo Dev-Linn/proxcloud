@@ -869,9 +869,9 @@ router must carry and route the VLAN, which no check reads.
 
 - It needs cluster chart `proxmox-kamaji-cluster` 0.1.14 or newer, the first that reads the tag.
   The platform's BOM names the chart: with an older one the Check row `spec` fails and says so,
-  and nothing is rendered untagged. The BOM of this build names 0.1.16, so a new install can
-  tag. An installation on an earlier BOM (0.8.x, chart 0.1.13) is refused a tag; its network is
-  fixed anyway.
+  and nothing is rendered untagged. The BOM of this build names a newer one
+  (`deploy/platform/platform-bom.yaml`), so a new install can tag. An installation on an earlier BOM
+  (0.8.x, chart 0.1.13) is refused a tag; its network is fixed anyway.
 - For a tagged NIC Proxmox checks `SDN.Use` on `/sdn/zones/localnetwork/<bridge>/<tag>` (on
   `/sdn/zones/<zone>/<vnet>/<tag>` when the bridge is a vnet). The identities script grants the
   CAPI token its role on `/sdn/zones` with propagate, which reaches that path; the Check row
@@ -976,8 +976,8 @@ before the first run:
   chart 0.1.12 kube-vip tries to renew its lease for 40 seconds before it gives up the API address
   (lease 60 s, renew deadline 40 s, retry 5 s). Its client cuts every request at 10 seconds, so
   the address is kept when one try in those 40 seconds gets through in under 10: a stall of about
-  half a minute is survived, an etcd whose every write takes over 10 seconds is not. The BOM of
-  this release names 0.1.16, which keeps this; chart 0.1.11 gave up after 10.
+  half a minute is survived, an etcd whose every write takes over 10 seconds is not. Chart
+  0.1.11 gave up after 10.
 - **The MTU of the platform network.** Cilium tunnels pod traffic between the machines at the
   machines' MTU. When the bridge's real path MTU between two nodes is below 1500 (the bridge is
   itself carried by an overlay), set the settings' MTU to it.
@@ -2421,7 +2421,7 @@ row clash is `provider_conflict`. What the portal host must resolve and reach fo
 what the Check rows show when it is missing are in
 [managed-object-storage.md](managed-object-storage.md#network-and-dns).
 
-The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart, 0.3.3,
+The gateway's certificate source is `spec.objectStore.tls.mode` (default `internal`; the gateway chart
 renders the cert-manager objects per mode, and the run reconciles the rest):
 
 - `internal` (default): the chart renders a SelfSigned Issuer `s3-selfsigned`, the CA Certificate `s3-ca` (Secret
@@ -2463,7 +2463,7 @@ system nodes' free space (omitted once the run recorded store inventory), and a 
 outside the host. A BOM that declares no store components still refuses an enabled block; the shipped BOM declares
 them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` chart 1.0.7, with
 `images.rustfs` as the digest-pinned RustFS server image the renderer writes into `image.rustfs.repository` and
-`image.rustfs.tag`, and `services-gateway` on `proxcloud-services-gateway` 0.3.3). The chart mirror manifest
+`image.rustfs.tag`, and `services-gateway` on the `proxcloud-services-gateway` chart). The chart mirror manifest
 (`deploy/platform/charts-mirror.yaml`) lists `rustfs` 1.0.7; once the mirror publishes it, the BOM components move to
 `ghcr.io/mutex-solutions/charts-mirror/rustfs` with the run's manifest digest.
 
@@ -3755,8 +3755,8 @@ its documentation as remembered, and was not checked in its code or on a node.
   pod directly, so this rule is kept until the lab drill traces the path end to end), and the internal store's
   ingress fence admits the `proxcloud.io/platform-role: dbaas` namespaces;
   nothing else widens. The barman-cloud plugin is a BOM component (`barman-cloud`, plugin-barman-cloud in
-  `cnpg-system`) and the BOM pins database chart 0.6.2; from 0.5.3 on its path-style base restore needs the plugin at v0.15.1
-  or later (plugin chart 0.9.0 brings v0.16.0). A provider row's `config.database.backup.platformManaged` is honored
+  `cnpg-system`) and the BOM (`deploy/platform/platform-bom.yaml`) pins the database chart; from chart 0.5.3 on its path-style
+  base restore needs the plugin at v0.15.1 or later (plugin chart 0.9.0 brings v0.16.0). A provider row's `config.database.backup.platformManaged` is honored
   only when the row also carries `config.platformInstallationId`; raw JSON on an operator row cannot opt in. Adopting a row follows the body: new
   admin keys are sealed, and a body without `config.database.backup` (object storage off, or before the credential
   exists) clears the stored block and its secret keys. The Check for an egress fence beside an operator-configured
@@ -6270,9 +6270,8 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   `provisionedBy: installer` is corrected by a PUT that sends `provisionedBy: portal`, the one
   change of that field the API accepts after a run succeeded. Nothing in the installer writes an installation record,
   and a site with an installer-built services cluster is not shown on the page.
-- **The cluster chart's fixes of 0.1.12 reach a new install only.** The BOM names
-  `proxmox-kamaji-cluster` 0.1.16, for the platform cluster (which, with one control plane machine
-  and no VLAN tag, it renders as 0.1.12 to 0.1.15 do, but for the node deletion timeout) and
+- **The cluster chart's fixes of 0.1.12 reach a new install only.** The BOM
+  (`deploy/platform/platform-bom.yaml`) names a later `proxmox-kamaji-cluster`, for the platform cluster and
   for new tenant clusters (whose node group replicas it places by free capacity,
   [managed-k8s.md](managed-k8s.md#9-how-a-cluster-lands-on-proxmox)). A platform cluster built from the BOM that named 0.1.11 has a control
   plane node that registers the API address as its InternalIP (its kubelet has no `node-ip`;

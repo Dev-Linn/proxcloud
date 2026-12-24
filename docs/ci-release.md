@@ -706,13 +706,10 @@ published. App publication tags are narrower (stable/RC, no build metadata), sin
 images use the raw tag and Docker tags cannot contain `+`.
 
 Managed charts use their own metadata versions and reject a mismatching tag.
-`database-cluster` `0.6.2` (three instances confirm a write once a replica has it, and restart through a switchover),
-`proxmox-kamaji-cluster` `0.2.1` for new tenant clusters, the sandbox cluster and the platform cluster (node groups that
-autoscale, and kubeadm's start times for a hosted control plane),
-`proxcloud-platform` `0.1.5` (the machines that answer for the load balancer addresses), `proxcloud-services-gateway`
-`0.3.3` (the uploads of current AWS clients, and transfers finished when a pod is replaced) and `proxcloud-sandbox`
-`0.2.7` (a newer sandbox-proxy),
-all published from their own tags and pinned by digest in the platform BOM, need separate
+`database-cluster`, `proxmox-kamaji-cluster` (new tenant clusters, the sandbox cluster and the platform cluster),
+`proxcloud-platform`, `proxcloud-services-gateway` and `proxcloud-sandbox`,
+all published from their own tags and pinned by version and digest in the platform BOM
+(`deploy/platform/platform-bom.yaml`), need separate
 publication checks/tags; the app tag does not publish them or move existing
 provider pins or managed data. A published chart version is never replaced
 (`.github/scripts/publish_chart.sh`): when the version exists, the job compares the
