@@ -463,7 +463,7 @@ func TestSandboxGroupThroughOneHelper(t *testing.T) {
 	if u := units[5]; u.Machines != 2 {
 		t.Errorf("sandbox@pve3: %+v", u)
 	}
-	if mds := machineDeployments(in.Spec.platformCluster()); !slices.Contains(mds, "pc-platform-sandbox-pve3") || len(mds) != 5 {
+	if mds := machineDeployments(ClusterName, in.Spec.platformCluster().NodeGroups); !slices.Contains(mds, "pc-platform-sandbox-pve3") || len(mds) != 5 {
 		t.Errorf("machine deployments %v", mds)
 	}
 	need, spare := in.PlannedMemoryMiB()

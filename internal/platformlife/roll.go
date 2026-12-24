@@ -330,6 +330,8 @@ type RollSite struct {
 		ByKey(ctx context.Context, serviceID, node, digest string) ([]templateupdates.Receipt, error)
 	}
 	Seed, Workload *kamajik8s.Client
+	// ProjectName is Runner.ProjectName, or nil.
+	ProjectName func(ctx context.Context, id string) string
 }
 
 // RollClients opens the seed's API with the stored credential and the platform cluster's with the kubeconfig Cluster
@@ -489,6 +491,7 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 	if err != nil {
 		block(CodeDrainBlocked, "the PodDisruptionBudgets of the platform cluster could not be read (%s); read the plan again", clip(err.Error()))
 	}
+	apps := customerApplications(ctx, s.Workload)
 	for _, p := range pdbs {
 		allowed, _ := dig(p, "status", "disruptionsAllowed").(float64)
 		pods, _ := dig(p, "status", "expectedPods").(float64)
@@ -496,12 +499,15 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 			continue
 		}
 		ns, name := str(p, "metadata", "namespace"), str(p, "metadata", "name")
-		fix := "give its workload a second replica or delete the budget"
-		if dig(p, "metadata", "labels", "cnpg.io/cluster") != nil || dig(p, "spec", "selector", "matchLabels", "cnpg.io/cluster") != nil {
-			fix = "it is a database's: bump the database's chart to 0.5.2 or newer (docs/managed-dbaas.md, \"Bump a database's chart\"), which sets no budget for one instance"
+		whose, fix := "", "give its workload a second replica or delete the budget"
+		if names := databasesIn(ctx, apps, s.ProjectName, name+"-"); len(names) > 0 {
+			whose = " (" + strings.Join(names, ", ") + ")"
 		}
-		block(CodeDrainBlocked, "PodDisruptionBudget %s/%s allows no disruption, so Cluster API could never drain the machine its pod is on and the roll "+
-			"would wait for ever; %s", ns, name, fix)
+		if dig(p, "metadata", "labels", "cnpg.io/cluster") != nil || dig(p, "spec", "selector", "matchLabels", "cnpg.io/cluster") != nil {
+			fix = "it is a database's: bump the database's chart to 0.5.2 or newer (docs/managed-dbaas.md, \"Chart pin / platform update\"), which sets no budget for one instance"
+		}
+		block(CodeDrainBlocked, "PodDisruptionBudget %s/%s%s allows no disruption, so Cluster API could never drain the machine its pod is on and the roll "+
+			"would wait for ever; %s", ns, name, whose, fix)
 	}
 	if dbs, err := s.Workload.ListCRsAllNamespaces(ctx, "postgresql.cnpg.io", "v1", "clusters", ""); err == nil {
 		out.Databases = 0
@@ -516,7 +522,7 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 
 // rollSite is the site as a run reads it.
 func (x *acq) rollSite(ctx context.Context) RollSite {
-	s := RollSite{Portal: x.portal, CAPI: x.capi, Imports: x.r.Imports}
+	s := RollSite{Portal: x.portal, CAPI: x.capi, Imports: x.r.Imports, ProjectName: x.r.ProjectName}
 	if seed, err := x.seed(); err == nil {
 		s.Seed = seed
 		s.Workload, _ = x.workload(ctx, seed)
@@ -820,10 +826,9 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 		deleting := dig(m, "metadata", "deletionTimestamp") != nil
 		c := conds[str(m, "spec", "infrastructureRef", "name")]
 		var step string
-		switch d := cond(m, "Deleting"); {
+		switch {
 		case deleting:
-			step = strings.TrimSuffix("old machine being removed: "+str(d, "reason")+": "+oneLine(str(d, "message")), ": ")
-			step = strings.TrimSuffix(step, ": ")
+			step = strings.TrimSuffix("old machine being removed: "+deletingStep(m), ": ")
 		case at && phase == "Running":
 			step = "joined at " + target
 		case at && str(c, "status") == "True":
@@ -862,6 +867,6 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 	if owner == nil {
 		counts = ", which the seed does not hold yet"
 	}
-	note = strings.TrimSpace(fmt.Sprintf("%d of %d machines are at %s and Running (%s %s asks for %d%s).%s %s", atTarget, max(want, 0), target, kind, cur.Owner, max(want, 0), counts, neverJoined(machines, infra, vmids), note))
+	note = strings.TrimSpace(fmt.Sprintf("%d of %d machines are at %s and Running (%s %s asks for %d%s).%s %s", atTarget, max(want, 0), target, kind, cur.Owner, max(want, 0), counts, neverJoined(machines, infra, vmids)+x.drainedDatabases(ctx, seed, machines), note))
 	return items, done, note, failed, nil
 }

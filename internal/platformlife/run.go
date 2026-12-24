@@ -228,9 +228,11 @@ type StageReceipt struct {
 	Compared []string `json:"compared,omitempty"`
 	// CAPMOXWokenAt is when this run made CAPMOX look at a ProxmoxCluster an earlier run had left without a condition.
 	CAPMOXWokenAt *time.Time `json:"capmoxWokenAt,omitempty"`
-	// SandboxMachinesAt is when this run first found machines of the separate sandbox cluster that were not Running yet:
-	// from then they have sandboxMachinesStall, once for a run (sandboxCluster).
-	SandboxMachinesAt *time.Time `json:"sandboxMachinesAt,omitempty"`
+	// SandboxMachinesAt is when this run first found machines of the separate sandbox cluster that were not Running yet, or
+	// saw one more replaced by one of another size: from then they have sandboxMachinesStall (sandboxCluster).
+	// SandboxMachinesLeft is how many were left to replace then.
+	SandboxMachinesAt   *time.Time `json:"sandboxMachinesAt,omitempty"`
+	SandboxMachinesLeft int        `json:"sandboxMachinesLeft,omitempty"`
 	// RolloutChecked: this upgrade run compared the cluster chart of the target BOM with the live cluster before its
 	// sync and found no machine to replace (rolloutGate).
 	RolloutChecked bool `json:"rolloutChecked,omitempty"`

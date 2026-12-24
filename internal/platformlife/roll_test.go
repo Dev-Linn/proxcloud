@@ -632,9 +632,10 @@ func TestRollPreChecksInTheRun(t *testing.T) {
 	p, _ = rolling(t)
 	imported(p)
 	validate(p)
-	p.wl.put("/apis/policy/v1/poddisruptionbudgets/db-1", map[string]any{"metadata": map[string]any{"name": "db-1", "namespace": "pc-db-tenant", "labels": map[string]any{"cnpg.io/cluster": "db-1"}},
+	p.customerDatabase("db-1", "orders", "p1")
+	p.wl.put("/apis/policy/v1/poddisruptionbudgets/db-1", map[string]any{"metadata": map[string]any{"name": "db-1", "namespace": "pc-db-p1", "labels": map[string]any{"cnpg.io/cluster": "db-1"}},
 		"status": map[string]any{"disruptionsAllowed": 0, "expectedPods": 1}})
-	if end, st := p.once(), p.stage(StageValidate); end != "fail:"+CodeDrainBlocked || !strings.Contains(st.Message, "PodDisruptionBudget pc-db-tenant/db-1") || !strings.Contains(st.Message, "0.5.2") {
+	if end, st := p.once(), p.stage(StageValidate); end != "fail:"+CodeDrainBlocked || !strings.Contains(st.Message, `PodDisruptionBudget pc-db-p1/db-1 (database "orders" (db-1) of project "Shop" (p1)) allows no disruption`) || !strings.Contains(st.Message, "0.5.2") {
 		t.Fatalf("a budget that allows no disruption: %s %+v", end, st)
 	}
 	// The room is gone at the step.

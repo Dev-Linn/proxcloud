@@ -31,7 +31,6 @@ import (
 	"math/big"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
@@ -543,10 +542,8 @@ func sandboxCertificateProblem(certPEM, domain string) string {
 
 // sandboxCluster builds, with placement separate, the cluster pc-sandbox once the platform cluster's waves are done:
 // its namespace on the platform cluster with the kamaji group's placement, the Secret with its Proxmox token, and its
-// Application on the seed's ArgoCD. Done when every machine of it is Running.
-//
-// ponytail: a machine CAPMOX gave up on is not told apart from one that is still being cloned; the stage ends at its
-// deadline with the count. Read the ProxmoxMachines' conditions here, as stage 7 does, if that proves too blunt.
+// Application on the seed's ArgoCD. Done when ArgoCD has synced these settings and every machine is Running and of the
+// size they ask for; a machine CAPMOX gave up on fails the stage with the reason, as in stage 7 (machineLook).
 func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) error {
 	if x.in.Spec.sandboxMode() != SandboxSeparate {
 		return nil
@@ -601,18 +598,20 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		if err := seed.ApplyApplication(ctx, again); err != nil {
 			return classify(CodeComponentUnhealthy, err)
 		}
+		app = again
+	}
+	// Until ArgoCD has written these settings the machines are the old ones, all Running, and nothing takes their place.
+	if err := x.sandboxSynced(ctx, seed, app); err != nil {
+		return err
+	}
+	if mds, err = sandboxDeployments(ctx, wl); err != nil { // read again: they name the machine templates of these settings only now
+		return err
 	}
 	// The MachineDeployments of nodes that left a group, as in stage 7: nothing else deletes them, and their autoscaler
-	// limits stay. Once ArgoCD has the new settings, or it would make them again. Their machines count below until they are
-	// drained and gone.
-	stays := func(md map[string]any) bool {
-		group := str(md, "metadata", "labels", nodeGroupLabel)
-		return namesNode(groups, group, strings.TrimPrefix(str(md, "metadata", "name"), SandboxClusterName+"-"+group+"-"))
-	}
+	// limits stay. Their machines count below until they are drained and gone.
+	rendered := machineDeployments(SandboxClusterName, groups)
+	stays := func(md map[string]any) bool { return slices.Contains(rendered, str(md, "metadata", "name")) }
 	if slices.ContainsFunc(mds, func(md map[string]any) bool { return !stays(md) }) {
-		if err := x.sandboxSynced(ctx, seed); err != nil {
-			return err
-		}
 		if err := x.check(ctx); err != nil {
 			return err
 		}
@@ -626,25 +625,23 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 		}
 		mds = slices.DeleteFunc(mds, func(md map[string]any) bool { return !stays(md) })
 	}
-	live := groupsOf(SandboxClusterName, mds)
-	machines, err := wl.ListCRs(ctx, capiGroup, capiVersion, "machines", SandboxClusterName, "")
+	machines, vmids, infra, err := machinesOn(ctx, wl, SandboxClusterName, CodeWorkloadUnreachable)
 	if err != nil {
-		return classify(CodeWorkloadUnreachable, err)
+		return err
 	}
-	running := 0
-	total, moving := machinesOf(groups, live, true)
-	for _, m := range machines {
-		if str(m, "status", "phase") == "Running" {
-			running++
-		}
+	look := machineLook{cluster: SandboxClusterName, on: "the platform cluster, with the admin kubeconfig in Secret " + ClusterName + "/" + kubeconfigSecret + " on the seed",
+		token: x.sec.Sandbox.TokenID, groups: groups, rendered: rendered, mds: mds, machines: machines, infra: infra, vmids: vmids, synced: true, ready: true}.read()
+	if look.failed != nil {
+		return look.failed
 	}
-	if running != total || len(machines) != total || len(moving) > 0 {
+	if look.running != look.total || len(machines) != look.total || len(look.moving) > 0 {
 		// The machines are cloned, booted and joined on this stage's time, and what the stage had left when it came
 		// here is a wave's 20 minutes (waveStall) less the last wave: 8.5 minutes went to two machines on the lab
 		// (drill E4-C), and a slower store, a larger image or more machines take longer. They get the time stage
-		// cluster gives the platform's own machines and the shared group's, once for a run, from the first look that
-		// finds one missing.
-		if x.receipt().SandboxMachinesAt == nil {
+		// cluster gives the platform's own machines and the shared group's, from the first look that finds one missing,
+		// and again with each machine replaced by one of another size.
+		r := x.receipt()
+		if had := r.SandboxMachinesLeft; r.SandboxMachinesAt == nil || had == 0 && look.left > 0 || look.left < had {
 			now := time.Now().UTC()
 			d := now.Add(sandboxMachinesStall)
 			if err := x.save(ctx, func(run *Run, _ *Installation, _ *Secrets) {
@@ -652,18 +649,15 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 				if s.Receipt == nil {
 					s.Receipt = &StageReceipt{}
 				}
-				s.Receipt.SandboxMachinesAt, s.LastProgressAt, s.Deadline = &now, &now, &d
+				s.Receipt.SandboxMachinesAt, s.Receipt.SandboxMachinesLeft, s.LastProgressAt, s.Deadline = &now, look.left, &now, &d
 			}); err != nil {
 				return err
 			}
 		}
-		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s", SandboxClusterName, running, total, len(machines), scalingNote(groups, moving))
+		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s%s", SandboxClusterName, look.running, look.total, len(machines), scalingNote(groups, look.moving), clip(look.note))
 	}
 	if st := x.in.Status.Sandbox; st != nil {
 		if next := builtAutoscale(groups, st.Autoscale); !maps.Equal(st.Autoscale, next) {
-			if err := x.sandboxSynced(ctx, seed); err != nil {
-				return err
-			}
 			if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.Autoscale = next }); err != nil {
 				return err
 			}
@@ -691,16 +685,18 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	return sandboxStarting(err)
 }
 
-// sandboxSynced waits until ArgoCD has synced the Application of the separate sandbox cluster as this run wrote it.
-func (x *acq) sandboxSynced(ctx context.Context, seed *kamajik8s.Client) error {
-	live, err := seed.GetApplication(ctx, argoNamespace, SandboxClusterName)
-	if err != nil {
-		return classify(CodeSeedAPIUnreachable, err)
+// sandboxSynced waits until ArgoCD has synced app, the Application of the separate sandbox cluster as this run wrote it.
+func (x *acq) sandboxSynced(ctx context.Context, seed *kamajik8s.Client, app map[string]any) error {
+	a := appOf{c: Component{Name: SandboxClusterName, Chart: Chart{Version: str(app, "spec", "source", "targetRevision")}}, obj: app}
+	live, synced, err := x.applied(ctx, seed, a)
+	if err != nil || synced {
+		return err
 	}
-	if state, detail, ok := appState(live); !ok && !lastSyncIsCurrent(live) && !onlyPruneLeft(live) {
-		return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s with its new settings (%s). %s", SandboxClusterName, state, clip(detail))
+	state, detail, _ := appState(live)
+	if _, err := x.resync(ctx, seed, a, live, false, CodeComponentUnhealthy, detail); err != nil {
+		return err
 	}
-	return nil
+	return waiting(CodeComponentUnhealthy, "Waiting for ArgoCD to sync %s with its new settings (%s). %s", SandboxClusterName, state, clip(detail))
 }
 
 // sandboxMachinesStall is how long stage workload-platform waits for the machines of the separate sandbox cluster to

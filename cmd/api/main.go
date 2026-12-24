@@ -1209,6 +1209,7 @@ func run() error {
 				SDNLock:           sdnLock,
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
+				ProjectName:       adminH.PlatformProjectName,
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {

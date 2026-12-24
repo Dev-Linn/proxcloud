@@ -918,7 +918,19 @@ func (h *Handler) rollSite(ctx context.Context, in *platformlife.Installation, p
 		}
 	}
 	site.Seed, site.Workload = platformlife.RollClients(ctx, in, sec)
+	site.ProjectName = h.PlatformProjectName
 	return site
+}
+
+// PlatformProjectName is a project's name for a message to the operator, "" when it could not be read
+// (platformlife.Runner.ProjectName).
+func (h *Handler) PlatformProjectName(ctx context.Context, id string) string {
+	if h.repo == nil {
+		return ""
+	}
+	doc, _ := h.repo.projectByID(ctx, id)
+	name, _ := doc["name"].(string)
+	return name
 }
 
 // seedBackup is the seed-backup row for the plan and the run start, where a move needs the backup: a warning unless

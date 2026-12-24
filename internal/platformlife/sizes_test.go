@@ -19,7 +19,10 @@ func TestPlanNamesAnotherMachineSize(t *testing.T) {
 		"memory":                            {func(in *Installation) { in.group(groupKamaji).MemoryMiB = 9217 }, map[string][]string{"size/kamaji": {"cores, 9217 MiB, ", "every customer API is away"}}},
 		"memory of a group that also grows": {func(in *Installation) { in.group(groupKamaji).MemoryMiB, in.group(groupKamaji).Count = 9217, 3 }, map[string][]string{"size/kamaji": {"cores, 9217 MiB, ", "every customer API is away"}}},
 		"disk":                              {func(in *Installation) { in.group(GroupSystem).DiskGiB = 99 }, map[string][]string{"size/system": {", 99" + disk, "one by one"}}},
-		"controlplane":                      {func(in *Installation) { in.Spec.Clusters[0].ControlPlane.MemoryMiB = 12288 }, map[string][]string{"controlPlane.size": {"cores, 12 GiB, ", "own API is away for about a minute", "machine_failed"}}},
+		"controlplane":                      {func(in *Installation) { in.Spec.Clusters[0].ControlPlane.MemoryMiB = 12288 }, map[string][]string{"controlPlane.size": {"cores, 12 GiB, ", "own API is away for about a minute", "refused for about 3 to 12 seconds", "machine_failed"}}},
+		"three control plane machines": {func(in *Installation) {
+			in.Spec.Clusters[0].ControlPlane.Cores, in.Status.Clusters[0].ControlPlaneReplicas = 9, 3
+		}, map[string][]string{"controlPlane.size": {"9 cores, ", "one after the other", "about 9 minutes", "Object storage was away for 38 seconds"}}},
 		"in an upgrade": {func(in *Installation) {
 			in.Status.TargetBOM, in.group(GroupDBaaS).Cores = in.Status.BOM, 9
 		}, nil},

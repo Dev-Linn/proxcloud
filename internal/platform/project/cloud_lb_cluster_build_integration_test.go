@@ -464,6 +464,31 @@ func (s *lbBuildSite) reservations() int {
 	return len(rows)
 }
 
+// audited waits for n events of the builds of the cluster's appliances (they are written in the background), and checks
+// that each names the platform as the one who acted, and the balancer, the project and the cluster it acted for.
+func (s *lbBuildSite) audited(n int) (out []audit.AuditEvent) {
+	s.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		out = nil
+		if err := s.db.C("auditEvent").Find(context.Background(), pgdoc.M{"action": "CLOUD_RESOURCE_CREATE"}, &out); err != nil {
+			s.t.Fatal(err)
+		}
+		if len(out) >= n || time.Now().After(deadline) {
+			break
+		}
+	}
+	if len(out) != n {
+		s.t.Fatalf("%d audit events of builds, want %d: %+v", len(out), n, out)
+	}
+	for _, ev := range out {
+		if ev.Actor == nil || ev.Actor.Type != audit.ActorSystem || ev.Actor.ID != "system" || ev.RequestInterface != audit.InterfaceSystemJob || ev.EventContext != audit.ContextProject ||
+			ev.ResourceType != audit.ResourceLoadBalancer || ev.ResourceID != s.ext || ev.ResourceDisplayName != "k8s-"+s.ext[len("lb-"):] || ev.ProjectID != "p1" || ev.ResourceMetadata["clusterId"] != "c1" {
+			s.t.Fatalf("the event of a build: %+v", ev)
+		}
+	}
+	return out
+}
+
 func lbAllReady(ans []lbgw.ServiceStatus) bool {
 	return len(ans) > 0 && !slices.ContainsFunc(ans, func(s lbgw.ServiceStatus) bool { return s.State != lbgw.StateReady || s.Address == "" })
 }
@@ -523,6 +548,14 @@ func TestLBClusterBuildsItsPair(t *testing.T) {
 			}
 			if n := s.reservations(); n != 0 {
 				t.Fatalf("%d quota reservations after the builds", n)
+			}
+			// The audit log has each of them, with the platform as the actor (#1195).
+			built := map[any]bool{}
+			for _, ev := range s.audited(2) {
+				built[ev.ResourceMetadata["serverId"]] = ev.Outcome == audit.OutcomeSuccess
+			}
+			if !built[lb.Appliances[0].ServerID] || !built[lb.Appliances[1].ServerID] {
+				t.Fatalf("the audited appliances %v, the pair %+v", built, lb.Appliances)
 			}
 			if fips, err := s.h.cloud.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeFloatingIP); err != nil || len(fips) != 1 {
 				t.Fatalf("the address's row: %d %v", len(fips), err)
@@ -613,6 +646,16 @@ func TestLBClusterBuildThatFails(t *testing.T) {
 	}
 	if out := logs(); !strings.Contains(out, "an appliance could not be built") || !strings.Contains(out, "storage 'shared' is not online") {
 		t.Fatalf("the operator's log does not say why:\n%s", out)
+	}
+	// One event for the reason, however often the build is tried again: the backend's words are the operator's alone.
+	s.aged()
+	s.until("the second try", []string{"web"}, func([]lbgw.ServiceStatus) bool {
+		at, _ := time.Parse(time.RFC3339, s.row().Cluster.BuildFailedAt)
+		return time.Since(at) < lbClusterBuildRetry/2
+	})
+	s.quiet()
+	if ev := s.audited(1)[0]; ev.Outcome != audit.OutcomeFailure || ev.ErrorMessage != "its virtual machine could not be made" || !strings.Contains(ev.InternalReason, "storage 'shared' is not online") {
+		t.Fatalf("the audit event of a build that failed: %+v", ev)
 	}
 
 	s.f.refuseClones("")

@@ -230,9 +230,13 @@ func (in *Installation) sizeChanges(ctx context.Context, seed *kamajik8s.Client)
 	}
 	c, live := in.Spec.platformCluster(), values(ClusterName)
 	impact := "The apply replaces the control plane machine: a second one joins, then the old one is removed. The platform's own API is away for about a minute: " +
-		"nothing is created, changed or failed over then. Customers' clusters and databases keep running."
+		"nothing is created, changed or failed over then. Customers' clusters and databases keep running. On test sites, in applies that also added kamaji machines, " +
+		"open connections to them were cut and new ones refused for about 3 to 12 seconds, once for 21. Object storage was away for up to 10 seconds, webhooks and the metrics API of " +
+		"customer clusters for 20 to 63 seconds."
 	if len(in.Status.Clusters) > 0 && in.Status.Clusters[0].ControlPlaneReplicas > 1 {
-		impact = "The apply replaces the control plane machines one after the other. The others are expected to keep the platform's own API."
+		impact = "The apply replaces the control plane machines one after the other. The others are expected to keep the platform's own API. Measured once, for three machines: about 9 minutes. " +
+			"Object storage was away for 38 seconds, the API of a customer cluster with one replica refused for 2 seconds, and webhooks and the metrics API of customer clusters were away for " +
+			"about 20 seconds. Databases noticed nothing."
 	}
 	add(PlanChange{Cluster: ClusterName, Name: "controlPlane.size", Stage: stageCluster, Impact: impact}, dig(live, "controlPlane", "kubeadm"),
 		c.ControlPlane.Cores, c.ControlPlane.MemoryMiB, c.ControlPlane.DiskGiB)

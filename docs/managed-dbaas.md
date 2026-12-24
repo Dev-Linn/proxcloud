@@ -741,7 +741,8 @@ while a sync runs.
 
 An upgrade of a managed-services platform that replaces the platform cluster's machines checks
 this before it starts: its plan lists every PodDisruptionBudget on the platform cluster that
-allows no disruption (`drain_blocked`, with namespace and name), and the replacement is refused
+allows no disruption (`drain_blocked`, with namespace and name, the customer's name of the database and
+the project), and the replacement is refused
 until none is left. For a database that is the bump above
 ([managed-services.md](managed-services.md#the-platform-clusters-machines)). The database is then
 down while its machine is replaced; take a backup of it first.
