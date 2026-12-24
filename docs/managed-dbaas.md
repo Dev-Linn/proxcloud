@@ -402,6 +402,30 @@ POST /api/v1/project/{projectId}/cloud
 | mariadb | The same version. Restores the last physical backup taken at or before `targetTime`; omitted, the newest one. Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
 
+A restored postgresql database takes the `max_connections` that the source has when the restore is requested, but at
+least 100, PostgreSQL's default. The other settings start at their defaults. `SET_PARAMETERS` replaces the whole set,
+so when you set them again, include `max_connections`: left out, it returns to the default of 100. Wait until the new
+database is ready before you change its settings. Until then `SET_PARAMETERS` can answer `409` and offer only `{}`: do
+not send it, it removes `max_connections` and the restore can pause. A smaller restored database gets the value too,
+and the portal checks only that it is from 10 to 5000, whatever the size: give the new database enough memory for it.
+
+PostgreSQL's recovery pauses for good, and the new database stays in progress, when the archive says that the source
+allowed more connections than the new database does. **Three cases still do that**:
+
+- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready. If
+  it was raised and the restore is paused, delete the new database and restore again.
+- It was raised and then lowered or cleared again after the base backup that the restore starts from. Delete the new
+  database, set `max_connections` of the source to the highest value it had since that backup, sending the source's other
+  settings with it because `SET_PARAMETERS` replaces the whole set. Wait until that is applied (the source restarts) and
+  restore again, with the same `targetTime` if you had one. Or take a new backup of the source
+  with `CREATE_BACKUP`, wait until it is completed and restore without a `targetTime`: this recovers only the latest
+  state. If the source can do neither, restore to a `targetTime` before the last transaction that the source committed
+  before the raise. Everything committed after `targetTime` is missing from the new database. A time between that
+  transaction and the raise does not work: recovery reads on to the raise and pauses.
+- The base backup was taken while the source was below 100, and `max_connections` was cleared since. The source then has
+  no value to take, and recovery runs with the lower one of the backup. Delete the new database, set `max_connections`
+  of the source to 100, together with its other settings, wait until that is applied and restore again.
+
 Select the source database's **service and region**, whatever the engine.
 The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
 Before creating anything, the portal also reads the source Application on that service. Its chart values must
