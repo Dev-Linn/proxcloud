@@ -80,7 +80,7 @@ func TestSSOPinsProvidersForEverybody(t *testing.T) {
 		cfg := rep["config"].(map[string]any)
 		if rep["firstBrokerLoginFlowAlias"] != "proxcloud first login" || rep["postBrokerLoginFlowAlias"] != "proxcloud post login" ||
 			rep["trustEmail"] != (alias == "google") || rep["linkOnly"] != false || rep["storeToken"] != false || rep["enabled"] != true ||
-			cfg["syncMode"] != "IMPORT" || cfg["loginHint"] != "true" || cfg["clientId"] != "id-"+alias || cfg["clientSecret"] != "**********" {
+			cfg["syncMode"] != "IMPORT" || cfg["loginHint"] != "true" || cfg["showInAccountConsole"] != "WHEN_LINKED" || cfg["clientId"] != "id-"+alias || cfg["clientSecret"] != "**********" {
 			t.Errorf("%s not pinned as it should be: %v", alias, rep)
 		}
 		if claim := cfg["filteredByClaim"] == "true" && cfg["claimFilterName"] == "email_verified" && cfg["claimFilterValue"] == "true"; claim != (alias == "google") {

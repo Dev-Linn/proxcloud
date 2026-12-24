@@ -13,7 +13,7 @@ Register the server, and sign in when your MCP client pops open a browser:
 claude mcp add --transport http proxcloud https://<api-host>/mcp
 ```
 
-The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client asks for an OAuth client id, use `proxcloud-mcp` (no secret); when that id is unknown on your provider's site, ask your provider for one.
+The first call comes back with an authentication challenge. Your MCP client discovers the ProxCloud identity provider, opens the same login page you already know, and finishes by redirecting back to the client — standard OAuth with PKCE. Sign in with your usual portal credentials. If your MCP client asks for an OAuth client id, use `proxcloud-mcp` (no secret); when that id is unknown on your provider's site, ask your provider for one. A provider can refuse sign-ins made with another client id: the answer then says that the token was not issued for this server, and `proxcloud-mcp` or a personal access token works.
 
 ### With a personal access token
 
@@ -42,11 +42,11 @@ The token acts as you. It needs the **full** scope: a read-only token is refused
 - Servers: create a server, power actions (soft/hard reboot, start, stop), back up, restore, snapshot and roll back, see whether the Protected add-on can run and turn it on or off, delete it (its data volumes are kept and still billed unless you ask for them to go too).
 - Volumes: create one on a server or as a standalone volume; detach one from its server and attach it again, to that server or another; delete a detached volume (an attached one must be detached first).
 - Kubernetes: create a cluster, change its node groups, upgrade it, fetch its kubeconfig, delete it.
-- Object storage: list buckets, create and delete empty buckets, create an additional S3 access key.
+- Object storage: list buckets, create and delete empty buckets; list your additional S3 access keys (without their secrets), create one, delete one.
 - Databases: create one, get its connection details, set its databases and users and its settings, take and list backups, delete it.
 - DNS: create, replace and delete records; delete a zone with all its records.
 - Sandboxes: start one, run commands in it, read its output, get its access details, extend its timeout, delete it.
-- Invite a teammate to a project.
+- Invite a teammate to a project; list the pending invitations and withdraw one.
 
 A couple of prompts to try once you're connected:
 

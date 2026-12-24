@@ -319,7 +319,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	tplCfg, terr := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
 	if terr != nil {
-		return nil, nil, nil, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", tpl.Name)).WithCause(terr)
+		return nil, nil, nil, imageUnavailableErr(tpl.Name, terr)
 	}
 	// The boot volume type the user picked, else the flavor's profile, else the provider default.
 	profiles := es.PVEStorageProfiles()
@@ -621,13 +621,13 @@ func (h *Handler) stillWanted(projectID string) func(context.Context) error {
 // pveImageCatalog is the provider's public images: tagged templates read live from the cluster plus
 // config.templates. A cluster that cannot be read leaves only the configured pins.
 func (h *Handler) pveImageCatalog(ctx context.Context, es *externalservice.ExternalService) []externalservice.PVETemplate {
-	var found []pve.DiscoveredTemplate
+	var rows []pve.ClusterResource
 	if ps, err := h.pveFor(es); err == nil {
-		if found, err = ps.C.Templates(ctx); err != nil {
+		if rows, err = ps.C.ClusterResources(ctx, "vm"); err != nil {
 			slog.Warn("template discovery failed", "service", es.ID, "err", err)
 		}
 	}
-	return es.PVEImageCatalog(found)
+	return es.PVEImages(rows)
 }
 
 // pveArchiveStaleRow archives a row still sitting on a vmid PVE just handed out to a new object (the
@@ -653,6 +653,19 @@ func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.Ex
 	for _, t := range h.pveImageCatalog(ctx, es) {
 		if t.Slug == imageID {
 			tpl := t
+			if tpl.Copies == nil {
+				// The catalog knows a pin's own disk only while the cluster lists the template. The quota counts it, so
+				// here its config has to say.
+				ps, err := h.pveFor(es)
+				if err != nil {
+					return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready").WithCause(err)
+				}
+				cfg, err := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
+				if err != nil {
+					return nil, imageUnavailableErr(tpl.Name, err)
+				}
+				tpl.MinDiskGb = max(tpl.MinDiskGb, pve.BootDiskGiB(cfg))
+			}
 			return &tpl, nil
 		}
 	}
@@ -677,6 +690,11 @@ func (h *Handler) pveResolveTemplate(ctx context.Context, es *externalservice.Ex
 		}
 	}
 	return nil, httpx.BadRequest("Unknown image")
+}
+
+// imageUnavailableErr is the answer when the template behind an image cannot be read.
+func imageUnavailableErr(name string, cause error) *httpx.HTTPError {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q is not available right now", name)).WithCause(cause)
 }
 
 // pvePlan is a create's placement input for pve.PickNode.
@@ -1352,17 +1370,17 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		return true
 
 	case "REBUILD":
-		tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
-		if herr != nil {
-			h.fail(w, herr)
-			return true
-		}
 		vm, verr := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 		if verr != nil || vm == nil {
 			h.fail(w, serverLookupErr(verr))
 			return true
 		}
-		if tpl.MinDiskGb > 0 && int64(tpl.MinDiskGb) > vm.MaxDisk>>30 {
+		tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		if tpl.MinDiskGb > gibUp(vm.MaxDisk) { // both rounded up: a server fits the image it was made from
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Image %q needs a disk of at least %d GB", tpl.Name, tpl.MinDiskGb)))
 			return true
 		}

@@ -47,6 +47,10 @@ type lbBuildWire struct {
 	refuse  string // while set, every clone is refused with it
 	booting bool   // while set, a VM that is made has no guest agent yet
 	clones  int
+	lags    bool // while set, the list does not show a VM that was made
+	imageGb int  // the disk of the template
+	// listsImage: the list states the template's disk too, and not only its config.
+	listsImage bool
 	// cloning, while set, runs as a clone is asked for, before the VM is there.
 	cloning func()
 	workers []string // the node of each worker of cluster c1
@@ -63,7 +67,7 @@ type lbBuiltVM struct {
 }
 
 func newLBBuildWire(t *testing.T) *lbBuildWire {
-	f := &lbBuildWire{pairWire: newPairWire(t, ""), vms: map[string]*lbBuiltVM{}, workers: []string{"n1", "n1"}}
+	f := &lbBuildWire{pairWire: newPairWire(t, ""), vms: map[string]*lbBuiltVM{}, workers: []string{"n1", "n1"}, imageGb: 4}
 	clear(f.guests)
 	return f
 }
@@ -119,7 +123,11 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			say([]any{row("n1"), row("n2")})
 		default:
-			rows := []any{map[string]any{"id": "qemu/9000", "type": "qemu", "vmid": 9000, "node": "n1", "pool": "templates", "name": "debian", "template": 1, "status": "stopped"}}
+			image := map[string]any{"id": "qemu/9000", "type": "qemu", "vmid": 9000, "node": "n1", "pool": "templates", "name": "debian", "template": 1, "status": "stopped"}
+			if f.listsImage {
+				image["maxdisk"] = int64(f.imageGb) << 30
+			}
+			rows := []any{image}
 			for i, node := range f.workers {
 				status := "running"
 				if i < f.asleep {
@@ -129,6 +137,9 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"status": status, "tags": "proxcloud;pc-k8s-c1", "maxcpu": 2, "maxmem": int64(8) << 30})
 			}
 			for id, vm := range f.vms {
+				if f.lags {
+					break
+				}
 				f.mu.Lock()
 				status := map[bool]string{true: "stopped", false: "running"}[f.guests[id].stopped]
 				f.mu.Unlock()
@@ -190,7 +201,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say(map[string]any{"poolid": "pc-p1", "members": []any{}})
 		return
 	case "/nodes/n1/qemu/9000/config":
-		say(map[string]any{"name": "debian", "template": 1, "scsi0": "shared:base-9000-disk-0,size=4G", "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"})
+		say(map[string]any{"name": "debian", "template": 1, "scsi0": fmt.Sprintf("shared:base-9000-disk-0,size=%dG", f.imageGb), "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"})
 		return
 	case "/nodes/n1/qemu/9000/clone":
 		if f.refuse != "" {
@@ -203,7 +214,7 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.clones++
 		f.vms[id] = &lbBuiltVM{node: node, pool: r.PostForm.Get("pool"), sets: map[string][]string{},
-			cfg: map[string]string{"name": r.PostForm.Get("name"), "scsi0": "shared:vm-" + id + "-disk-0,size=4G", "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"}}
+			cfg: map[string]string{"name": r.PostForm.Get("name"), "scsi0": fmt.Sprintf("shared:vm-%s-disk-0,size=%dG", id, f.imageGb), "net0": "virtio=BC:24:11:AA:AA:AA,bridge=vmbr0"}}
 		f.mu.Lock()
 		f.guests[id] = &lbGuest{stopped: true, agentDown: f.booting, packages: "installed", haproxy: true} // fresh from its image: no keepalived, no role
 		f.mu.Unlock()
@@ -957,18 +968,21 @@ func TestLBClusterAddressAfterAStop(t *testing.T) {
 // disk counts as large as it is.
 func TestLBClusterDiskQuota(t *testing.T) {
 	for name, c := range map[string]struct {
-		imageGb, limit int
-		says           string
+		imageGb, minDiskGb, limit int
+		says                      string
 	}{
-		"the flavor's disk": {4, 10, "10 in use, 10 requested, limit 10."},
-		"a larger image":    {20, 30, "20 in use, 20 requested, limit 30."},
+		"the flavor's disk":         {4, 4, 10, "10 in use, 10 requested, limit 10."},
+		"a larger minimum":          {4, 20, 30, "20 in use, 20 requested, limit 30."},
+		"a larger image, unsaid":    {20, 0, 30, "20 in use, 20 requested, limit 30."},
+		"a larger image, said less": {20, 5, 30, "20 in use, 20 requested, limit 30."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			s := newLBBuildSite(t, 5, "net-1")
-			if _, err := s.db.Pool.Exec(ctx, `UPDATE "externalService" SET doc = jsonb_set(doc, '{config,templates,debian,minDiskGb}', $1::text::jsonb) WHERE id = 'svc'`, strconv.Itoa(c.imageGb)); err != nil {
+			if _, err := s.db.Pool.Exec(ctx, `UPDATE "externalService" SET doc = jsonb_set(doc, '{config,templates,debian,minDiskGb}', $1::text::jsonb) WHERE id = 'svc'`, strconv.Itoa(c.minDiskGb)); err != nil {
 				t.Fatal(err)
 			}
+			s.f.imageGb = c.imageGb
 			s.quota(pgdoc.M{"diskGb": c.limit, "floatingIps": 5})
 			s.until("one appliance", []string{"web"}, lbAllReady)
 			s.quiet()
@@ -1099,6 +1113,165 @@ func TestLBClusterApplianceThatIsRemovedLater(t *testing.T) {
 	}
 	left("the balancer goes", 0)
 	undo()
+}
+
+// lag makes the list leave out the VMs that are made, as Proxmox does for some seconds after a clone, or shows them.
+func (s *lbBuildSite) lag(on bool) {
+	s.f.vm.Lock()
+	defer s.f.vm.Unlock()
+	s.f.lags = on
+}
+
+// A VM without a row that Proxmox does not list yet is not gone: the delete waits for the list, and takes it.
+func TestLBClusterApplianceWithoutARowNotListedYet(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 1, "net-1")
+	defer s.onInsert("cloudResource", `NEW.doc->>'type' = 'SERVER'`, `RAISE EXCEPTION 'no room for the row'`)()
+	s.lag(true)
+	time.AfterFunc(10*time.Second, func() { s.lag(false) })
+	s.until("the build that fails", []string{"web"}, func([]lbgw.ServiceStatus) bool { lb := s.row(); return lb != nil && lb.Status == lbStatusError })
+	s.quiet()
+	held, err := s.h.publicIPs.ForServer(ctx, "svc", "301")
+	if vms := s.f.built(); err != nil || len(vms) != 0 || s.f.clones != 1 || s.reservations() != 0 || len(held) != 0 {
+		t.Fatalf("after %d clones: VMs %+v, %d reservations, addresses %+v, %v", s.f.clones, vms, s.reservations(), held, err)
+	}
+}
+
+// While Proxmox neither lists such a VM nor says that its id is free, its address and its quota stay held, and the
+// balancer stays as what removes it: the next build of a cluster's, the delete of a person's.
+func TestLBApplianceThatIsNeverListed(t *testing.T) {
+	defer func(d time.Duration) { lbListWait = d }(lbListWait)
+	lbListWait = time.Second
+	ctx := context.Background()
+	stays := func(s *lbBuildSite, id string) {
+		t.Helper()
+		held, err := s.h.publicIPs.ForServer(ctx, "svc", id)
+		if vms := s.f.built(); err != nil || len(vms) != 1 || s.reservations() != 1 || len(held) == 0 {
+			t.Fatalf("VMs %+v, %d reservations, addresses of %s %+v, %v: want one of each", vms, s.reservations(), id, held, err)
+		}
+	}
+	s := newLBBuildSite(t, 1, "net-1")
+	undo := s.onInsert("cloudResource", `NEW.doc->>'type' = 'SERVER'`, `RAISE EXCEPTION 'no room for the row'`)
+	s.lag(true)
+	s.until("the build that fails", []string{"web"}, func([]lbgw.ServiceStatus) bool { lb := s.row(); return lb != nil && lb.Status == lbStatusError })
+	s.quiet()
+	stays(s, "301")
+	s.lag(false)
+	undo()
+	s.aged()
+	s.until("the next build", []string{"web"}, lbAllReady)
+	s.quiet()
+	if vms := s.f.built(); len(vms) != 1 || s.reservations() != 0 || s.f.clones != 2 {
+		t.Fatalf("after %d clones: VMs %+v, %d reservations", s.f.clones, vms, s.reservations())
+	}
+
+	// A person's, as a pair and on one VM. Its message says to delete it: that too waits until the VM can be found.
+	for _, ha := range []bool{true, false} {
+		s := newLBBuildSite(t, 2, "net-1")
+		undo := s.onInsert("cloudResource", `NEW.doc->>'type' = 'SERVER'`, `RAISE EXCEPTION 'no room for the row'`)
+		s.lag(true)
+		es, proj := s.site()
+		w := httptest.NewRecorder()
+		s.h.pveCreateLoadBalancer(w, httptest.NewRequest(http.MethodPost, "/", nil), &user.User{Sub: "u1", FirstName: "Ada"}, proj, es,
+			map[string]any{"name": "web", "flavorId": "lb-small", "networkId": "net-1", "publicNetworkId": "vmbr1", "ha": ha})
+		undo()
+		row := func() *cloud.CloudResource {
+			t.Helper()
+			rows, err := s.h.cloud.FindByServiceProjectAndType(ctx, "svc", "p1", cloud.TypeLoadBalancer)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("ha %v: %d balancers, %v: want the row that removes the VM", ha, len(rows), err)
+			}
+			return &rows[0]
+		}
+		if row(); w.Code < 400 {
+			t.Fatalf("ha %v: a create that fails: %d %s", ha, w.Code, w.Body)
+		}
+		stays(s, "301")
+		for range 2 {
+			var he *httpx.HTTPError
+			if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, row()); !errors.As(err, &he) || he.Status != http.StatusConflict {
+				t.Fatalf("ha %v: a delete while the VM is not listed: %v, want 409", ha, err)
+			}
+			stays(s, "301")
+			if _, err := s.h.pveLBApply(ctx, es, proj, row().ExternalID); err != nil { // a sync's pass changes nothing about it
+				t.Fatal(err)
+			}
+		}
+		s.lag(false)
+		if err := s.h.pveDeleteLoadBalancer(ctx, es, proj, row()); err != nil {
+			t.Fatal(err)
+		}
+		held, err := s.h.publicIPs.ForServer(ctx, "svc", "301")
+		if vms := s.f.built(); err != nil || len(vms) != 0 || s.reservations() != 0 || len(held) != 0 {
+			t.Fatalf("ha %v: after the delete: VMs %+v, %d reservations, addresses %+v, %v", ha, vms, s.reservations(), held, err)
+		}
+	}
+}
+
+// Left is forgotten once the VM is listed or its id is free: from then on a VM the token cannot see, maybe another
+// one with that id, does not hold up a delete.
+func TestLBLeftIsForgotten(t *testing.T) {
+	ctx := context.Background()
+	f := newLBBuildWire(t)
+	f.vms["301"] = &lbBuiltVM{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, id string
+		vms      map[string]pve.ClusterResource
+		unseen   bool
+	}{
+		{"none", "", nil, false},
+		{"held and not listed", "301", nil, true},
+		{"listed", "301", map[string]pve.ClusterResource{"301": {}}, false},
+		{"its id is free", "302", nil, false},
+	} {
+		lb := &loadBalancer{Left: c.id}
+		if got := lbLeftUnseen(ctx, ps, c.vms, lb); got != c.unseen || (lb.Left != "") != c.unseen {
+			t.Errorf("%s: %v, Left %q", c.name, got, lb.Left)
+		}
+	}
+}
+
+// The image list states the disk of a pinned template whose setting does not, so that what a form takes from it as the
+// default and the minimum is what the create accepts.
+func TestPinnedImageStatesTheDiskACreateAccepts(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 5, "net-1")
+	s.f.imageGb, s.f.listsImage = 20, true // the flavor has 10
+	s.quota(pgdoc.M{"diskGb": 20})
+	es, proj := s.site()
+	w := httptest.NewRecorder()
+	s.h.pveBulkAction(w, httptest.NewRequest(http.MethodPost, "/", nil), proj, es, "PUBLIC_IMAGES")
+	var ans struct {
+		Data struct {
+			Result []struct {
+				ID      string `json:"id"`
+				MinDisk int    `json:"min_disk"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ans); err != nil || len(ans.Data.Result) != 1 || ans.Data.Result[0].MinDisk != 20 {
+		t.Fatalf("PUBLIC_IMAGES: %s (%v), want debian with min_disk 20", w.Body, err)
+	}
+	create := func(gib int) error {
+		_, _, release, err := s.h.pvePlanServer(ctx, &user.User{Sub: "u1", FirstName: "Ada"}, proj, es, map[string]any{"name": "web", "flavorId": "lb-small",
+			"imageId": ans.Data.Result[0].ID, "networkIds": []any{"net-1"}, "rootVolume": map[string]any{"sizeGiB": gib}}, &pveAppliance{loadBalancerID: "x"}) // the fake has no security groups
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	if err := create(ans.Data.Result[0].MinDisk); err != nil {
+		t.Fatalf("a create with the minimum the list states: %v", err)
+	}
+	if err := create(19); err == nil || !strings.Contains(err.Error(), "at least 20 GB") {
+		t.Fatalf("a create below it: %v", err)
+	}
 }
 
 // A build whose process stopped is cleaned up after also while there is no place for the next VM: the appliance that

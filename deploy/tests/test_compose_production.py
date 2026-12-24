@@ -315,7 +315,7 @@ class SignInFlowTests(unittest.TestCase):
             with self.subTest(realm=name):
                 self.assertIs(realm["editUsernameAllowed"], False)
                 # Never an empty list: keycloak-config-cli would delete the action it imported before.
-                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False)])
+                self.assertEqual([(a["alias"], a["enabled"]) for a in realm["requiredActions"]], [("UPDATE_EMAIL", False), ("idp_link", False)])  # idp_link: "Link account" in the account console
                 attributes = {a["name"]: a for a in realm["userProfile"]["attributes"]}
                 self.assertNotIn("required", attributes["firstName"])
                 self.assertNotIn("required", attributes["lastName"])
@@ -392,6 +392,11 @@ class MCPClientTests(unittest.TestCase):
         for uri in client["redirectUris"]:
             self.assertRegex(uri, r"^http://(127\.0\.0\.1|localhost)/")
         self.assertNotIn("webOrigins", client)
+        # Its tokens name /mcp as what they are for (internal/platform/mcp, SetRequireAudience).
+        [mapper] = client["protocolMappers"]
+        self.assertEqual(mapper["protocolMapper"], "oidc-audience-mapper")
+        self.assertEqual(mapper["config"]["included.client.audience"], "proxcloud-mcp")
+        self.assertEqual(mapper["config"]["access.token.claim"], "true")
 
     def test_the_realm_file_and_the_compose_realm_carry_it(self):
         sso = json.loads(SSO_FILE.read_text())

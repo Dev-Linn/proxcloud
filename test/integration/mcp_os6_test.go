@@ -51,7 +51,7 @@ func s3KeyMCPFixture(t *testing.T) (*pgdoc.DB, http.Handler, *rgwCalls) {
 	enc := textcrypt.New("test-key")
 	rgwSaw := &rgwCalls{}
 	rgw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut || r.URL.Path != "/admin/user" {
+		if (r.Method != http.MethodPut && r.Method != http.MethodDelete) || r.URL.Path != "/admin/user" {
 			http.Error(w, `{"Code":"MethodNotAllowed"}`, http.StatusMethodNotAllowed)
 			return
 		}
@@ -101,8 +101,8 @@ func s3KeyMCPFixture(t *testing.T) (*pgdoc.DB, http.Handler, *rgwCalls) {
 // The fourth object-store MCP tool creates an additional S3 access key through the project's own route:
 // project:cloud_resource:api_access is the gate (a member without it is refused), the name rules apply, the new
 // key of the RGW user is returned once with its secret, the stored document keeps the secret encrypted and the
-// create is audited. No tool lists keys or reads the secret again.
-func TestMCPCreateS3Key(t *testing.T) {
+// create is audited. list_s3_keys finds the key's id without its secret, and delete_s3_key deletes the key.
+func TestMCPS3Keys(t *testing.T) {
 	ctx := t.Context()
 	db, router, rgwSaw := s3KeyMCPFixture(t)
 
@@ -123,7 +123,7 @@ func TestMCPCreateS3Key(t *testing.T) {
 	if seen := rgwSaw.take(); len(seen) != 1 || seen[0] != "pc-p1-backup-app" {
 		t.Fatalf("RGW users asked for = %v, want the project-prefixed child uid once", seen)
 	}
-	// The stored key keeps the secret encrypted at rest; no tool lists keys or reads a secret again.
+	// The stored key keeps the secret encrypted at rest.
 	keys, err := cephcred.NewKeyRepo(db, textcrypt.New("test-key")).List(ctx, "p1", "s3")
 	if err != nil || len(keys) != 1 || keys[0].SecretKey != "SKNEW" || keys[0].AccessKey != "AKNEW" {
 		t.Fatal("stored key did not round-trip through the encrypted repository")
@@ -138,6 +138,19 @@ func TestMCPCreateS3Key(t *testing.T) {
 	// The create is audited (project-scoped CLOUD_RESOURCE_CREATE, like the console's create).
 	auditRows(t, db, audit.Filter{ProjectID: "p1", Action: "CLOUD_RESOURCE_CREATE"}, 1)
 
+	// list_s3_keys finds the id and never the secret, which the console's own read of the same route still has.
+	list := callBucketMCP(t, router, "fixture-owner", "list_s3_keys", map[string]any{"id": "p1"}, false)
+	if !strings.Contains(list, `"id":"p1_s3_backup-app"`) || !strings.Contains(list, "AKNEW") || strings.Contains(list, "SKNEW") || strings.Contains(list, "secretKey") {
+		t.Fatalf("list_s3_keys = %s, want the key's id and access key without its secret", list)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/project/p1/s3-keys", nil)
+	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "fixture-owner", Issuer: "https://id.example.test/realms/clients"}))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"secretKey":"SKNEW"`) {
+		t.Fatalf("the console's list: %d", w.Code)
+	}
+
 	// A member without project:cloud_resource:api_access is refused by the route, and nothing reaches RGW.
 	if got := callBucketMCP(t, router, "fixture-limited", "create_s3_key", map[string]any{"id": "p1", "name": "backup-app"}, true); !strings.HasPrefix(got, "HTTP 403:") {
 		t.Fatal("member without API access did not receive HTTP 403")
@@ -145,6 +158,31 @@ func TestMCPCreateS3Key(t *testing.T) {
 	if seen := rgwSaw.take(); len(seen) != 0 {
 		t.Fatalf("a refused create reached RGW: %v", seen)
 	}
+	// The delete takes the id the list gave, for a member with API access, and only a key of this project.
+	key := map[string]any{"id": "p1", "keyId": "p1_s3_backup-app"}
+	for _, c := range []struct {
+		who, want string
+		args      map[string]any
+	}{
+		{"fixture-limited", "HTTP 403:", key},
+		{"fixture-owner", "HTTP 404:", map[string]any{"id": "p1", "keyId": "p2_s3_backup-app"}},
+	} {
+		if got := callBucketMCP(t, router, c.who, "delete_s3_key", c.args, true); !strings.HasPrefix(got, c.want) {
+			t.Fatalf("delete_s3_key %v as %s = %s, want %s", c.args, c.who, got, c.want)
+		}
+	}
+	if seen := rgwSaw.take(); len(seen) != 0 {
+		t.Fatalf("a refused delete reached RGW: %v", seen)
+	}
+	callBucketMCP(t, router, "fixture-owner", "delete_s3_key", key, false)
+	if seen := rgwSaw.take(); len(seen) == 0 || seen[len(seen)-1] != "pc-p1-backup-app" {
+		t.Fatalf("RGW users deleted = %v, want the key's", seen)
+	}
+	if list := callBucketMCP(t, router, "fixture-owner", "list_s3_keys", map[string]any{"id": "p1"}, false); strings.Contains(list, "backup-app") {
+		t.Fatalf("after the delete: %s", list)
+	}
+	auditRows(t, db, audit.Filter{ProjectID: "p1", Action: "CLOUD_RESOURCE_DELETE"}, 1)
+
 	// Invalid names are refused before the route; an undeclared argument is refused by name.
 	for _, c := range []struct {
 		name string

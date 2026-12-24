@@ -109,6 +109,9 @@ type loadBalancer struct {
 	// HeldSince is when a pass first found an appliance that could not take a change, RFC 3339; "" when none waits.
 	// The appliances after it in the push order wait with it for lbHoldWindow from then (lbApplyPair).
 	HeldSince string `json:"heldSince,omitempty"`
+	// Left is the VM of a failed build that could not be removed, until Proxmox lists it, where its tag finds it, or its
+	// id is free (lbLeftUnseen). A delete of the balancer waits for that.
+	Left string `json:"left,omitempty"`
 	// settled is the last pair apply's word that no appliance holds a VIP the row no longer lists.
 	settled bool
 	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now: the
@@ -298,6 +301,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 			// It may be up with these addresses, so they stay held. The row stays too: it is how the tenant gets rid
 			// of the VM, whose tag hides it from Servers, and the sync brings it in line if it is healthy after all.
 			lb.ServerID = strconv.Itoa(left.VMID)
+			lb.Left = lb.ServerID
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer could not be built and its VM could not be removed. Delete this load balancer and create it again."
 			if err := h.lbSave(ctx, row, lb); err != nil {
 				slog.Error("load balancer: save row after a failed build", "project", proj.ID, "err", err)
@@ -462,6 +466,16 @@ func lbVMUnseen(ctx context.Context, ps *pve.Service, serverID string) bool {
 	return err != nil || !free
 }
 
+// lbLeftUnseen says that the VM of a failed build (loadBalancer.Left) is still neither listed nor known to be gone, and
+// forgets it once it is one of the two. Only such a VM is known to have been there a moment ago: any other appliance
+// the token cannot see does not hold up a delete.
+func lbLeftUnseen(ctx context.Context, ps *pve.Service, vms map[string]pve.ClusterResource, lb *loadBalancer) bool {
+	if _, listed := vms[lb.Left]; listed || !lbVMUnseen(ctx, ps, lb.Left) {
+		lb.Left = ""
+	}
+	return lb.Left != ""
+}
+
 // lbMemberAddress returns the address of a member's server if it may serve this balancer, "" if not.
 // stamp "" accepts any VM, and is what a new member passes. It also returns the VM's current stamp.
 func (h *Handler) lbMemberAddress(ctx context.Context, es *externalservice.ExternalService, proj *Project, lb *loadBalancer, pool string, vms map[string]pve.ClusterResource, serverID, stamp string) (string, string, error) {
@@ -595,6 +609,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if err != nil {
 		return err // nothing is known, so nothing changes
 	}
+	lbLeftUnseen(ctx, ps, vms, lb)
 	vm, listed := vms[lb.ServerID]
 	if lb.ServerID != "" && !listed && lbVMUnseen(ctx, ps, lb.ServerID) {
 		lb.Status, lb.StatusMessage = lbStatusDown, "The platform cannot see the load balancer's VM, and changes nothing until it can."
@@ -957,6 +972,10 @@ func (h *Handler) lbDestroy(ctx context.Context, ps *pve.Service, es *externalse
 		if err := h.lbDestroyVM(ctx, es, proj, id); err != nil {
 			return err
 		}
+	}
+	if lbLeftUnseen(ctx, ps, vms, lb) { // its address and its quota stay held, and the row stays to delete it by
+		slog.Warn("load balancer: Proxmox does not list the VM of a failed build and does not say that its id is free; the delete waits", "project", proj.ID, "lb", lb.ID, "vm", lb.Left)
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The platform cannot see a VM of this load balancer yet, so it cannot remove it. Try again in a moment. If this stays, ask your operator")
 	}
 	h.lbDropHold(ctx, es, proj, lb.ID)
 	if lb.HA {

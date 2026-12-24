@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -788,6 +789,28 @@ func TestServerCreateJobFailures(t *testing.T) {
 		t.Fatalf("run: %v %v", did, err)
 	}
 	failed(row, reservation, "project_gone", "could not be created")
+
+	// A read of a pinned template that fails after one that did not is no word that the image is gone: the job tries again.
+	site, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := h.pveFor(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := pve.CreateServerReq{TemplateVMID: 9000, TemplateNode: "pve1", TargetNode: "pve1", ImageSlug: "debian"}
+	if herr := h.pveCloneSourceErr(ctx, ps, site, proj1, source); herr != nil {
+		t.Fatalf("the image's own template: %v", herr)
+	}
+	var reads atomic.Int32
+	fake.set(func(f *buildFake) {
+		f.gate = func(r *http.Request) bool { return !strings.HasSuffix(r.URL.Path, "/9000/config") || reads.Add(1) == 1 }
+	})
+	if herr := h.pveCloneSourceErr(ctx, ps, site, proj1, source); herr == nil || herr.Status != http.StatusServiceUnavailable || reads.Load() < 2 {
+		t.Fatalf("after %d reads of the template: %v, want 503", reads.Load(), herr)
+	}
+	fake.set(func(f *buildFake) { f.gate = nil })
 
 	// 5. A job that died without ending its create (its last run's process stopped) is ended by the runner.
 	row, reservation = queueServerJob(ctx, t, h, "p1", "web-3")

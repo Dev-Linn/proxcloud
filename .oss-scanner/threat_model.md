@@ -165,8 +165,9 @@ These are documented, and not findings:
   without it in that setup; only the development Compose file sets it.
 - The development stack: fixed passwords and plain http in `docker-compose.yml`, `deploy/dev/keycloak-realm.json`
   and `.env.example`.
-- Token validation skips the audience check on purpose and binds operator surfaces by `azp` (`docs/auth.md`). Report
-  a way around the `azp` binding or the realm separation, not the relaxed audience by itself.
+- Token validation skips the audience check on purpose and binds operator surfaces by `azp` (`docs/auth.md`). `/mcp`
+  names clients whose customer tokens were not issued for it in the log, and refuses them only with
+  `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true`. Report a way around the `azp` binding or the realm separation, not the relaxed audience by itself.
 - The two-second pod cache of the sandbox proxy and its address reuse question
   (`docs/tenant-authorization-boundaries.md`, "Acceptance limits").
 - Known vulnerable packages in the shipped images and dependencies: the `security-scan` workflow and

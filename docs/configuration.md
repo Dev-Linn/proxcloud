@@ -174,6 +174,11 @@ issuer: every customer account could then act as an operator
 (file: `auth.allow-shared-realm`; no helm value) starts it anyway, for a development
 machine only. The root `docker-compose.yml` sets it; nothing else does.
 
+`PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true` (file: `auth.mcp-require-audience`; helm: through
+`api.extraEnv`) refuses a customer's sign-in token on `/mcp` that was not issued for it: neither
+the audience nor the client is `proxcloud-mcp`. Off by default; such a client is then named in the
+log. How a client is moved: [auth.md](auth.md#tokens-issued-for-mcp).
+
 ### Per-organization SSO
 
 | Concern | env | helm | Default | Meaning |

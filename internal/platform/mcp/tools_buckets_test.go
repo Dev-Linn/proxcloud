@@ -401,10 +401,10 @@ func TestBucketDeleteNonEmptyRefused(t *testing.T) {
 	}
 }
 
-// create_s3_key is the fourth object-store tool: it posts {name} to the project S3-key route, which checks
+// create_s3_key posts {name} to the project S3-key route, which checks
 // project:cloud_resource:api_access, suspension, name rules and ownership. The tool fixes nothing else: no
 // service, region or credentials are arguments. The route answers the new key once, secret included, and the
-// tool returns that answer untouched; it never lists keys or fetches a secret again.
+// tool returns that answer untouched. list_s3_keys lists the keys without their secrets, delete_s3_key deletes one.
 func TestClientCreateS3Key(t *testing.T) {
 	runToolCases(t, clientTools, []toolCase{
 		{"create_s3_key", map[string]any{"id": "p1", "name": "backup-app"},
@@ -425,10 +425,20 @@ func TestClientCreateS3Key(t *testing.T) {
 	if !strings.Contains(def.desc, "secretKey") || !strings.Contains(def.desc, "once") {
 		t.Error("create_s3_key: description must say the secret key is returned once")
 	}
-	// Only the create tool may call an S3 credential route; no tool reads an existing secret.
+	// The list and the delete go to the key routes too, and no tool can be talked into reading an existing secret.
+	runToolCases(t, clientTools, []toolCase{
+		{"list_s3_keys", map[string]any{"id": "p1"}, sent{"GET", "/api/v1/project/p1/s3-keys?secrets=false", nil}},
+		{"list_s3_keys", map[string]any{"id": "p1", "serviceId": "s3", "secrets": true},
+			sent{"GET", "/api/v1/project/p1/s3-keys?secrets=false&serviceId=s3", nil}},
+		{"delete_s3_key", map[string]any{"id": "p1", "keyId": "p1_s3_backup-app"},
+			sent{"DELETE", "/api/v1/project/p1/s3-keys/p1_s3_backup-app", nil}},
+		{"delete_s3_key", map[string]any{"id": "p1", "keyId": "p1_s3_backup-app", "serviceId": "s3"},
+			sent{"DELETE", "/api/v1/project/p1/s3-keys/p1_s3_backup-app?serviceId=s3", nil}},
+	})
 	for _, d := range clientTools {
-		if d.name != "create_s3_key" && (strings.Contains(d.path, "s3-keys") || strings.Contains(d.path, "s3-credentials")) {
-			t.Errorf("%s: only create_s3_key may call the S3 credential routes", d.name)
+		if strings.Contains(d.path, "s3-credentials") || (strings.Contains(d.path, "s3-keys") &&
+			!slices.Contains([]string{"create_s3_key", "list_s3_keys", "delete_s3_key"}, d.name)) {
+			t.Errorf("%s: a tool that may return the secret of an S3 key that exists", d.name)
 		}
 	}
 

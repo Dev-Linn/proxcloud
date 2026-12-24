@@ -15,7 +15,7 @@ var (
 	s3KeyNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$`)
 )
 
-// validateObjectStoreWrite checks the bucket writes and create_s3_key before any request is made.
+// validateObjectStoreWrite checks the bucket and S3 key writes before any request is made.
 func validateObjectStoreWrite(d toolDef, args map[string]any) error {
 	// Unlike legacy strict tools, these mutations reject even null or fixed extra fields: a
 	// null argument is "not set" everywhere else, but here dropping "force" or replacing "type"
@@ -47,7 +47,7 @@ func validateObjectStoreWrite(d toolDef, args map[string]any) error {
 			if !s3KeyNamePattern.MatchString(value) {
 				return fmt.Errorf("argument %q must be a valid S3 access key name: 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit", p.name)
 			}
-		case "id", "resourceId":
+		case "id", "resourceId", "keyId":
 			if value == "." || value == ".." || strings.ContainsAny(value, `/\%`) {
 				return fmt.Errorf("argument %q must be a single resource identifier", p.name)
 			}

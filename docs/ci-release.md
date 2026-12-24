@@ -397,7 +397,9 @@ starts the API (whose reconcile pins them) and signs in with a scripted browser 
 | Another id of the same provider with the address | asked to re-authenticate, that provider is not offered; an identity the account does not hold links nothing and makes no account |
 | No address; Google with `email_verified` false | an error page, no loop, no account |
 | A password account whose address was never proven | Google does not enter it without the password; its holder links Google and the account stays unproven in Keycloak and the API, sees no invitation and cannot accept one |
-| The address stays fixed | a later sign-in with another address, the account REST API, `kc_action=UPDATE_EMAIL` and `UPDATE_PROFILE` change nothing; a link made in the account console changes neither the address nor the proven flag (Keycloak 26.8 still allows that link, see the sign-in providers page) |
+| The address stays fixed | a later sign-in with another address, the account REST API, `kc_action=UPDATE_EMAIL` and `UPDATE_PROFILE` change nothing |
+| Linked accounts | the account console offers no provider to link, its link action (`kc_action=idp_link`) links nothing, and Keycloak's older link addresses (account REST API, `/broker/<alias>/link`) refuse: the row fails while one of them can be reached |
+| The MCP client | a sign-in with `proxcloud-mcp` gives a token with that audience and `/mcp` answers it; the console's token is refused there (the drill sets `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE`) |
 | OTP | asked after a Google sign-in, a wrong code refused; an account without OTP is not asked |
 | Another user in the same browser | signed in through Google and asked to sign in again, the login as another user, through Google or with a password, is refused, and the session stays the first user's |
 | An organization that enforces its own provider | Google with an address of its domain is refused (`sso_required`) and the reconcile removes that account; a squatted address and the organization's first sign-in: no link by mail, only the squatter's password would link; the realm has no mail server |

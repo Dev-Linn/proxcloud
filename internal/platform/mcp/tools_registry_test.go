@@ -223,6 +223,7 @@ var writeTools = map[string]writeToolClass{
 	"delete_integration":                  {destructive: true},
 	// client tools
 	"invite_user_to_project":         {},
+	"delete_project_invite":          {destructive: true},
 	"create_server":                  {},
 	"server_action":                  {},
 	"delete_server":                  {destructive: true},
@@ -241,6 +242,7 @@ var writeTools = map[string]writeToolClass{
 	"create_bucket":                  {},
 	"delete_bucket":                  {destructive: true},
 	"create_s3_key":                  {},
+	"delete_s3_key":                  {destructive: true},
 	"create_kubernetes_cluster":      {},
 	"set_kubernetes_node_groups":     {destructive: true, idempotent: true}, // whole set; left-out group deleted
 	"upgrade_kubernetes_cluster":     {destructive: true},

@@ -600,7 +600,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   the first), `appliances` (each `serverId`, `node`, `privateIp`, `role` as keepalived last said it, `holdsVip`,
   `state`: `up`, `down`, `building` or `gone`, and `reason` when not up) and `replacing` (when a replace started,
   absent when none runs). `status` is `BUILD`, `ACTIVE`, `DEGRADED` (one appliance answers, or both hold the
-  address; `statusMessage` says which), `DOWN` or `ERROR`.
+  address; `statusMessage` says which), `DOWN` or `ERROR`. `left` is the VM of a failed build that could not be
+  removed; a delete of the balancer answers `409` until the platform can see that VM or knows that it is gone.
 - **`UPDATE_CONFIG`** takes `listeners` and `pools`, whole: what the body leaves out is removed. Both kinds of
   balancer take every field below; a field left out or `0` is the balancer's own value, and a body from before
   v0.11.1 (the protocol on the pool only) is read as it was.
@@ -2439,8 +2440,9 @@ toolset:
 - **client tools** (`clients` realm, or a client personal access token) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
   power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
-  databases, DNS records, load balancers (list), floating IPs, sandboxes, invites.
-  See `tools_client.go`.
+  databases, DNS records, S3 keys, load balancers (list), floating IPs, sandboxes, invites.
+  See `tools_client.go`. `list_s3_keys` reads `GET /api/v1/project/{id}/s3-keys?secrets=false`: with that parameter
+  the route leaves `secretKey` out of each key.
 - **admin tools** (`master` realm or an Admin API `pk.sk` key) — the operator
   toolset. See the `tools_admin*.go` files.
 

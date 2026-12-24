@@ -96,7 +96,7 @@ this provider once and recorded apart (`status.objectStoreAttach`), so the other
   denies `s3:CreateBucket` and `s3:DeleteBucket`.
 - **Keys**: per project an IAM user with a generated key pair; extra keys are users with no identity policy,
   granted only by a bucket policy; rotation gives a new secret with the access key unchanged (`create_s3_key`
-  makes a key). The tenant store's root key is never given to a tenant.
+  makes a key, `list_s3_keys` lists the extra keys without their secrets, `delete_s3_key` deletes one). The tenant store's root key is never given to a tenant.
 - **Quotas**: a project quota (sum of bucket quotas, enforced by the API) and a per-bucket HARD quota, bytes only
   (objects are not counted). The store enforces a bucket quota fail-open for a few seconds after a bucket is
   created and it is never a billing guarantee; see `docs/cloud-integration.md`.

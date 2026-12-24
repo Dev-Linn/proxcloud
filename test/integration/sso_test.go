@@ -794,6 +794,20 @@ func TestSSOOrganizationProviderFirstLoginFlow(t *testing.T) {
 		t.Fatalf("not moved: %v", got)
 	}
 
+	// An instance from before the platform hid it from the account console's list of providers to link, and nothing else.
+	if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" {
+		t.Fatalf("a new instance: %v", got)
+	}
+	e.kc.mu.Lock()
+	delete(e.kc.instances[p.Alias]["config"].(map[string]any), "showInAccountConsole")
+	e.kc.mu.Unlock()
+	if err := e.svc.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := instance()["config"].(map[string]any); got["showInAccountConsole"] != "WHEN_LINKED" || got["clientId"] == nil {
+		t.Fatalf("an older instance after the reconcile: %v", got)
+	}
+
 	setFlows() // gone: never back to the stock flow
 	if err := e.svc.Reconcile(ctx); err != nil {
 		t.Fatal(err)

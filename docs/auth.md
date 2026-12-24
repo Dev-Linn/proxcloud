@@ -133,7 +133,9 @@ The MCP endpoint (`internal/platform/mcp/mcp.go`) accepts either scheme:
   `clients` realm → client tools, anything else → `403`. MCP clients obtain the
   token through the standard MCP OAuth flow (see RFC 9728 discovery below). The
   `azp` binding is skipped on `/mcp` and on the tool calls it dispatches (see
-  In-process tool dispatch), because an MCP client is its own OAuth client.
+  In-process tool dispatch), because an MCP client is its own OAuth client. What binds
+  a customer's token to `/mcp` is its audience `proxcloud-mcp`
+  ([Tokens issued for `/mcp`](#tokens-issued-for-mcp)).
 - **Key** — `Authorization: Bearer <pk>.<sk>`, matching
   `^(pk[0-9a-f]{32})\.(sk[0-9a-f]{40})$`. A client personal access token is resolved
   by `Enforce` as its user (next section) and gets the **client** toolset. Otherwise
@@ -622,6 +624,23 @@ advertised: an admin-realm token from an MCP client does not drive the admin
 toolset, because the admin routes still require `azp` = the admin console client
 (`adminContext`) and the Admin API `azp` = the admin-api client, so operators use
 an API key, and a client offered two realms takes the first.
+
+### Tokens issued for `/mcp`
+
+The gate takes a customer's sign-in token as issued for `/mcp` when its `aud` holds
+`proxcloud-mcp` or its `azp` is `proxcloud-mcp` (`bound` in `mcp.go`). The realm job gives
+the client `proxcloud-mcp` an audience mapper, so its tokens hold both; the `azp` alone
+is for a realm where the job has not run since. A personal access token is made for
+agents and always passes. A token of the operator realm is not checked: the admin tools
+need the console client's `azp` anyway.
+
+A token of another client is let in by default, and the client is named in the log once
+per start (`mcp: a client signs customers in with tokens that are not issued for /mcp`).
+With `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true` it is answered `401` with the reason and
+no pointer to the sign-in. The switch is off by default because agents may use clients
+the platform does not know (made by hand, or registered by themselves), and only the
+realm's operator can give those the audience. The steps are in the
+[MCP reference](../web/admin/src/docs/content/reference/mcp-server.md#only-tokens-issued-for-this-server).
 
 ### In-process tool dispatch
 

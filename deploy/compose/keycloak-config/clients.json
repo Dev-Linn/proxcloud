@@ -284,6 +284,18 @@
       "implicitFlowEnabled": false,
       "name": "MCP agents",
       "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "config": {
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "included.client.audience": "proxcloud-mcp"
+          },
+          "name": "proxcloud-mcp audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper"
+        }
+      ],
       "publicClient": true,
       "redirectUris": [
         "http://127.0.0.1/*",
@@ -335,6 +347,15 @@
       "name": "Update Email",
       "priority": 70,
       "providerId": "UPDATE_EMAIL"
+    },
+    {
+      "alias": "idp_link",
+      "config": {},
+      "defaultAction": false,
+      "enabled": false,
+      "name": "Linking Identity Provider",
+      "priority": 120,
+      "providerId": "idp_link"
     }
   ],
   "resetCredentialsFlow": "proxcloud reset password",

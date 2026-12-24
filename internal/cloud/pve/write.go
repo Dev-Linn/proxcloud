@@ -381,7 +381,7 @@ func (s *Service) growRootDisk(ctx context.Context, node string, vmid, gib int) 
 	if err != nil {
 		return err
 	}
-	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+	for _, slot := range bootDiskSlots {
 		if cfg.Str(slot) == "" {
 			continue
 		}
@@ -411,8 +411,8 @@ func (e *VMLeftError) Error() string {
 func (e *VMLeftError) Unwrap() error { return e.Err }
 
 // undoCreate destroys what a failed create made and answers cause, or a VMLeftError unless PVE confirms the VM is gone:
-// its destroy task ended well, or the cluster no longer lists it. Asking the VM itself cannot tell: a token whose rights
-// come from the pool gets 403 for a VM that left it. It has its own clock: the create's may be what ran out.
+// its destroy task ended well, or the cluster does not list it and its id is free. Asking the VM itself cannot tell: a
+// token whose rights come from the pool gets 403 for a VM that left it. It has its own clock: the create's may be what ran out.
 func (s *Service) undoCreate(ctx context.Context, node string, vmid int, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()
@@ -434,6 +434,9 @@ func (s *Service) undoCreate(ctx context.Context, node string, vmid int, cause e
 		if r.Type == "qemu" && r.VMID == vmid {
 			return &VMLeftError{VMID: vmid, Err: cause}
 		}
+	}
+	if free, err := s.C.VMIDFree(ctx, vmid); err != nil || !free { // the list can lag a clone by seconds
+		return &VMLeftError{VMID: vmid, Err: cause}
 	}
 	return cause
 }
@@ -848,7 +851,7 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 			return err
 		}
 		var root VMDisk
-		for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+		for _, slot := range bootDiskSlots {
 			for _, d := range ParseDisks(cfg) {
 				if d.Slot == slot {
 					root = d
@@ -1414,13 +1417,29 @@ func (s *Service) dropLostClone(ctx context.Context, vmid int, up UPID, name str
 	}
 }
 
+// bootDiskSlots are the config keys a boot disk is under, in the order they are looked at.
+var bootDiskSlots = []string{"scsi0", "virtio0", "sata0", "ide0"}
+
+// BootDiskGiB is the size of the boot disk in a VM or template config, rounded up; 0 when the config names none.
+func BootDiskGiB(cfg VMConfig) int {
+	disks := ParseDisks(cfg)
+	for _, slot := range bootDiskSlots {
+		for _, d := range disks {
+			if d.Slot == slot {
+				return d.SizeGiB
+			}
+		}
+	}
+	return 0
+}
+
 // bootDiskSlot finds the VM's boot disk config key (scsi0/virtio0 by convention).
 func (s *Service) bootDiskSlot(ctx context.Context, node string, vmid int) string {
 	cfg, err := s.C.GetVMConfig(ctx, node, vmid)
 	if err != nil {
 		return ""
 	}
-	for _, slot := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
+	for _, slot := range bootDiskSlots {
 		if cfg.Str(slot) != "" {
 			return slot
 		}

@@ -204,11 +204,11 @@ func TestLBMaxConfigIsReachable(t *testing.T) {
 const lbCreatePath = "/api2/json/nodes/pve1/qemu/500"
 
 // lbCreateCluster fakes a create up to the read-back, which fails: the clone and every step before the boot work.
-func lbCreateCluster(t *testing.T, del, resources func(http.ResponseWriter, *http.Request)) *Service {
+func lbCreateCluster(t *testing.T, del, resources, nextid func(http.ResponseWriter, *http.Request)) *Service {
 	t.Helper()
 	task := say(`{"data":"UPID:pve1:0:0:0:qm:500:u:"}`)
 	_, c := fakePVE(t, fakeRoutes{
-		"GET /api2/json/cluster/nextid":                                    say(`{"data":"500"}`),
+		"GET /api2/json/cluster/nextid":                                    nextid,
 		"POST /api2/json/nodes/pve1/qemu/9000/clone":                       task,
 		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qm:500:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
 		"GET " + lbCreatePath + "/config":                                  say(`{"data":{"scsi0":"local-zfs:vm-500-disk-0,size=10G"}}`),
@@ -235,19 +235,29 @@ func TestCreateServerFailedReadBack(t *testing.T) {
 	task := say(`{"data":"UPID:pve1:0:0:0:qm:500:u:"}`)
 	listed := say(`{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1"}]}`)
 	unlisted := say(`{"data":[]}`)
+	free := say(`{"data":"500"}`)
+	held := func(w http.ResponseWriter, r *http.Request) { // free for the clone, and taken by it from then on
+		if r.URL.Query().Get("vmid") == "" {
+			free(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":{"vmid":"VM 500 already exists"}}`))
+	}
 	req := CreateServerReq{ProjectID: "p1", Name: "a", TemplateVMID: 9000, TemplateNode: "pve1", Spec: ServerSpec{Slug: "s", VCPUs: 1, RAMMb: 512}}
 	for _, c := range []struct {
-		name           string
-		del, resources func(http.ResponseWriter, *http.Request)
-		left           bool
+		name                   string
+		del, resources, nextid func(http.ResponseWriter, *http.Request)
+		left                   bool
 	}{
-		{"destroy task ended well", task, listed, false},
-		{"destroy answer lost, cluster no longer lists it", refuse, unlisted, false},
-		{"destroy refused, still listed", refuse, listed, true},
-		{"destroy refused, cluster unreadable", refuse, refuse, true},
+		{"destroy task ended well", task, listed, held, false},
+		{"destroy answer lost, cluster no longer lists it", refuse, unlisted, free, false},
+		{"destroy refused, not listed yet", refuse, unlisted, held, true},
+		{"destroy refused, still listed", refuse, listed, held, true},
+		{"destroy refused, cluster unreadable", refuse, refuse, free, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := lbCreateCluster(t, c.del, c.resources).CreateServer(context.Background(), req)
+			_, err := lbCreateCluster(t, c.del, c.resources, c.nextid).CreateServer(context.Background(), req)
 			var left *VMLeftError
 			if err == nil || !strings.Contains(err.Error(), "read back") || errors.As(err, &left) != c.left {
 				t.Fatalf("err = %v, want a failed read-back with left = %v", err, c.left)

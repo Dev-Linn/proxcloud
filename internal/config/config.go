@@ -103,6 +103,9 @@ type Config struct {
 		// AllowSharedRealm (PROXCLOUD_AUTH_ALLOW_SHARED_REALM) lets the operator realms be the
 		// customer realm. Development only: see Validate.
 		AllowSharedRealm bool
+		// MCPRequireAudience (PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE) refuses a customer's sign-in token on /mcp
+		// whose audience is not proxcloud-mcp. Off, such a token's client is logged.
+		MCPRequireAudience bool
 	}
 	// SSO is per-organization single sign-on. An empty ClientSecret leaves the feature off: it needs
 	// a Keycloak service account in the customer realm to create identity providers.
@@ -306,6 +309,7 @@ func Load() (*Config, error) {
 	c.Auth.Admin = realmEnv(k, "auth.admin.oauth2", "AUTH_ADMIN_OAUTH2")
 	c.Auth.AdminAPI = realmEnv(k, "auth.admin-api.oauth2", "AUTH_ADMIN_API_OAUTH2")
 	c.Auth.AllowSharedRealm = boolEnv("PROXCLOUD_AUTH_ALLOW_SHARED_REALM") || k.Bool("auth.allow-shared-realm")
+	c.Auth.MCPRequireAudience = boolEnv("PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE") || k.Bool("auth.mcp-require-audience")
 
 	c.DefaultRegion = firstNonEmpty(envOr("PROXCLOUD_DEFAULT_REGION", k.String("proxcloud.default-region")), "default")
 

@@ -138,7 +138,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 		case path == "/storage":
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
-			data(map[string]any{"status": "stopped", "name": "srv" + parts[3]})
+			data(map[string]any{"status": "stopped", "name": "srv" + parts[3], "maxdisk": 10239 << 20})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
 			data(upid)
 		case path == "/cluster/replication":
@@ -191,6 +191,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				out = []map[string]any{{"name": "s1", "snaptime": 1}, {"name": "current", "parent": "s1", "description": "You are here!"}}
 			}
 			data(out)
+		case path == "/nodes/pve1/qemu/9000/config": // the template a rebuild names, as large as the servers made from it
+			data(map[string]any{"name": "debian-12", "template": 1, "scsi0": "local-zfs:base-9000-disk-0,size=10239M"})
 		case len(parts) == 5 && parts[2] == "qemu" && parts[4] == "config":
 			id, _ := strconv.Atoi(parts[3])
 			vm, ok := f.vms[id]

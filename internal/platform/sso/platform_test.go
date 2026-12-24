@@ -116,7 +116,7 @@ func TestPinWritesBackAndReportsTheOldValue(t *testing.T) {
 		old[c.Field] = c.OldValue
 	}
 	want := map[string]any{"firstBrokerLoginFlowAlias": stockFirstLogin, "postBrokerLoginFlowAlias": nil, "trustEmail": true,
-		"linkOnly": true, "storeToken": true, "config.syncMode": "FORCE", "config.loginHint": nil}
+		"linkOnly": true, "storeToken": true, "config.syncMode": "FORCE", "config.loginHint": nil, "config.showInAccountConsole": nil}
 	if len(old) != len(want) {
 		t.Fatalf("changes %v, want the fields %v", old, want)
 	}

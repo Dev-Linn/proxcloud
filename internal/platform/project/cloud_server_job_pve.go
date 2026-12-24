@@ -551,6 +551,9 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 		return gone
 	}
 	tpl, herr := h.pveResolveTemplate(ctx, es, proj, req.ImageSlug)
+	if herr != nil && herr.Cause != nil && !pve.IsNotFound(herr.Cause) { // a pin's template could not be read
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(herr.Cause)
+	}
 	if herr != nil {
 		return gone
 	}

@@ -47,7 +47,7 @@ The installer turns this on and generates the secret.
 - the sign-in flows `proxcloud first login` and `proxcloud post login` ([Sign-in providers for everybody](#sign-in-providers-for-everybody)), and the flow `proxcloud reset password` ([Password reset mail](#password-reset-mail)), which is in force only in the Keycloak ProxCloud installs;
 - a fixed address: username editing off and the **Update Email** required action disabled, so a person cannot change the address of their account in Keycloak;
 - first and last name optional, so a provider that sends no name shows no Keycloak page;
-- `manage-account-links` taken out of the account role `manage-account`.
+- `manage-account-links` taken out of the account role `manage-account`, and the required action **Linking Identity Provider** (`idp_link`) disabled, so nobody can link a provider to their account in Keycloak's account console ([below](#sign-in-providers-for-everybody)).
 
 The file sets no mail server and names no identity provider. For the Keycloak ProxCloud installs, the chart and the Compose install add one more role to the service account, `manage-realm`: see [Password reset mail](#password-reset-mail).
 
@@ -234,7 +234,7 @@ Organizations' providers go through `proxcloud first login` too. ProxCloud names
 
 `proxcloud post login` runs after every sign-in through the provider and asks for the account's one-time code when it has one. Without it Keycloak does not ask. On the sign-in that links a provider, an account with a code is asked for it twice.
 
-Keycloak's account console still shows **Linked accounts** and can link another provider to the account that is signed in: in Keycloak 26.8 the role `manage-account`, which every account holds, allows that with or without `manage-account-links`. With sync mode `Import` such a link changes neither the address nor whether it counts as proven, and an account an organization's provider created stays closed to it (below).
+Keycloak's account console links nothing. In Keycloak 26.8 the role `manage-account`, which every account holds, is enough to link another provider there, so two settings close it: the realm job disables the required action **Linking Identity Provider** (`idp_link`), which is what the **Link account** button starts, and ProxCloud sets **Show in Account console** to **When linked** on organizations' providers and on Google, Microsoft and GitHub. **Linked accounts** then lists only the providers an account already has. A provider of another kind that you added yourself keeps its button until you set that field, but the button does nothing. With a Keycloak the realm job does not manage, disable the action yourself: **Authentication > Required actions**. A link somebody made there earlier stays; their account page in the portal lists it.
 
 The job writes its flows again when it applies a changed realm file: to change one, copy it under another name. In the Keycloak ProxCloud installs it then also puts the realm back on `proxcloud reset password`.
 

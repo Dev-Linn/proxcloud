@@ -139,7 +139,7 @@ func TestRepresentationNeverAutoLinks(t *testing.T) {
 		t.Fatal("without the realm job's flow the stock one is named")
 	}
 	cfg := rep["config"].(map[string]string)
-	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "FORCE" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
+	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "FORCE" || cfg["showInAccountConsole"] != "WHEN_LINKED" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
 		t.Fatalf("cfg: %v", cfg)
 	}
 	p.OperatorDisabled = true

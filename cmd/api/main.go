@@ -714,6 +714,7 @@ func run() error {
 	// admin-realm JWTs or `Bearer pk.sk` hmac api keys. Tools dispatch in-process
 	// through the app router (root wired in server.AppRouter).
 	mcpH := mcpsrv.New(log, hmacLookup, cfg.Auth.Main.IssuerURI, cfg.Auth.Admin.IssuerURI, cfg.Self.APIBaseURL)
+	mcpH.SetRequireAudience(cfg.Auth.MCPRequireAudience)
 	metricsRepo := metrics.NewRepo(pg)
 	chargeJob := billingjob.New(billingjob.Deps{
 		DB:               pg,

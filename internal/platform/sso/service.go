@@ -469,7 +469,7 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 	for k, v := range imported {
 		cfg[k] = v
 	}
-	cfg["syncMode"] = "FORCE"
+	cfg["syncMode"], cfg[showInAccount] = "FORCE", whenLinked
 	if p.Protocol == protoSAML {
 		cfg["nameIDPolicyFormat"] = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 		cfg["principalType"] = "SUBJECT"
@@ -937,7 +937,8 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 }
 
 // syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
-// moves an instance still on another flow (made before the realm had it) onto it. Never back.
+// moves an instance still on another flow (made before the realm had it) onto it. Never back. It also takes the
+// instance off the account console's list of providers to link.
 func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
 	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
@@ -947,10 +948,15 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 		return errors.New("instance is missing")
 	}
 	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
-	if rep["enabled"] == p.Active() && !move {
+	cfg := cfgOf(rep)
+	hide := cfg != nil && cfg[showInAccount] != whenLinked
+	if rep["enabled"] == p.Active() && !move && !hide {
 		return nil
 	}
 	rep["enabled"] = p.Active()
+	if hide { // made before the platform set it
+		cfg[showInAccount] = whenLinked
+	}
 	if move {
 		s.log.Info("sso: an organization provider moves to the flow "+flowFirstLogin, "alias", p.Alias, "from", rep["firstBrokerLoginFlowAlias"])
 		rep["firstBrokerLoginFlowAlias"] = flowFirstLogin

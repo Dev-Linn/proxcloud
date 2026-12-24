@@ -78,6 +78,7 @@ services:
       AUTH_ADMIN_OAUTH2_ISSUER_URI: http://localhost:18082/realms/master
       AUTH_ADMIN_API_OAUTH2_ISSUER_URI: http://localhost:18082/realms/master
       PROXCLOUD_SSO_ALLOW_INTERNAL_IDP: "true"
+      PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE: "true"
     volumes:
       - ${DRILL_DIR}/proxcloud-api:/drill/proxcloud-api:ro
     ports:

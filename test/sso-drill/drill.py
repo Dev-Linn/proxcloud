@@ -569,19 +569,50 @@ def address_is_fixed():
 
 
 def console_link():
-    """Keycloak 26.8's account console can still link a provider (manage-account allows it, sso.md "Linked accounts").
-    What the docs promise is checked: such a link changes neither the address nor whether it counts as proven."""
+    """Keycloak lets every account link a provider to itself (manage-account is enough). The product offers it nowhere:
+    the account console lists no provider that is not linked, and the action behind its button does nothing (#923)."""
     email = "pat@" + MAIL
     account = REALM + "/account/"
     browser = Browser()
-    sign_in(browser, None, [], type_password(PASSWORD, email), client="account-console", redirect=account)
+    hops, end = sign_in(browser, None, [], type_password(PASSWORD, email), client="account-console", redirect=account)
+    status, text = raw("GET", account + "linked-accounts?linked=false&first=0&max=100", None,
+                       {"Authorization": "Bearer " + end["access_token"], "Accept": "application/json"})
+    check("the account console offers no provider to link", status == 200 and json.loads(text) == [], "%s %s" % (status, text[:200]))
+    before = ADMIN_API.links(S["pat"])
+    # Keycloak's two older ways to start a link: the account REST API and the broker's link URL, asked as the client
+    # that signed in, with the hash Keycloak wants.
+    status, text = raw("GET", account + "linked-accounts/google2?redirectUri=" + urllib.parse.quote(account, safe=""), None,
+                       {"Authorization": "Bearer " + end["access_token"], "Accept": "application/json"})
+    nonce, session = secrets.token_hex(8), claims_of(end["access_token"])["sid"]
+    proof = hashlib.sha256((nonce + session + "account-console" + "google2").encode()).digest()
+    broker, location, _ = browser.fetch("GET", REALM + "/broker/google2/link?" + urllib.parse.urlencode(
+        {"client_id": "account-console", "redirect_uri": account, "nonce": nonce,
+         "hash": base64.urlsafe_b64encode(proof).rstrip(b"=").decode()}))
+    check("Keycloak's older link addresses are closed", status >= 400 and broker >= 400, "REST %s %s, broker %s %s" % (
+        status, text[:120], broker, location or ""))
     hops, end = sign_in(browser, None, [google("g2-someone", "someone@" + MAIL)], press_button("continue"),
                         client="account-console", redirect=account, extra={"kc_action": "idp_link:google2"})
-    user = ADMIN_API.call("GET", "/users/" + S["pat"])
-    linked = ("google2", "g2-someone") in ADMIN_API.links(S["pat"])
-    check("a link made in the account console changes neither the address nor the proven flag",
-          user["email"] == email and user["emailVerified"] is False,
-          "linked %s, address %s, emailVerified %s" % (linked, user["email"], user["emailVerified"]))
+    check("the account console's link action links nothing", ADMIN_API.links(S["pat"]) == before
+          and not ADMIN_API.linked("google2", "g2-someone"), "%s, links %s" % (end["end"], ADMIN_API.links(S["pat"])))
+
+
+def mcp_audience():
+    """A token of the realm's MCP client is issued for /mcp; the console's is not, and the drill's API requires it."""
+    def initialize(client, redirect):
+        end = sign_in(Browser(), "google", [google("g-ann", "ann@" + MAIL)], client=client, redirect=redirect)[1]
+        audience = claims_of(end["access_token"]).get("aud")
+        status, _ = raw("POST", API[:-len("/api/v1")] + "/mcp", json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode(),
+            {"Authorization": "Bearer " + end["access_token"], "Content-Type": "application/json",
+             "Accept": "application/json, text/event-stream"})
+        return status, [audience] if isinstance(audience, str) else audience or []
+
+    status, audience = initialize("proxcloud-mcp", "http://127.0.0.1:33418/callback")
+    check("a sign-in with proxcloud-mcp gives a token for /mcp", status == 200 and "proxcloud-mcp" in audience,
+          "%s, audience %s" % (status, audience))
+    status, audience = initialize("proxcloud-ui", CALLBACK)
+    check("control: the console's token is refused on /mcp", status == 401 and "proxcloud-mcp" not in audience,
+          "%s, audience %s" % (status, audience))
 
 
 def otp_after_social():
@@ -992,7 +1023,7 @@ def killed_realm_job():
     check("the API's reconcile puts the product's flow back on every provider", restored, "%s -> %s" % (mid, flow_pointers()))
 
 
-SCENARIOS = (pins, new_person, invited_person, second_provider, other_external_id, no_address, unverified_google,
+SCENARIOS = (pins, new_person, mcp_audience, invited_person, second_provider, other_external_id, no_address, unverified_google,
              password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
              verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
 

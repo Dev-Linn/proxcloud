@@ -269,13 +269,25 @@ func (e *ExternalService) PVEImageCatalog(found []pve.DiscoveredTemplate) []PVET
 			if v := str(o["osDistro"]); v != "" {
 				t.OSDistro = v
 			}
-			if v := intOf(o["minDiskGb"]); v > 0 {
-				t.MinDiskGb = v
-			}
+			t.MinDiskGb = max(t.MinDiskGb, intOf(o["minDiskGb"])) // never less than what a clone gets
 		}
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out
+}
+
+// PVEImages is PVEImageCatalog over the cluster's VM rows, for whoever shows or checks an image's minimum disk: a pin's
+// minDiskGb may be left out or too low, and a clone is never smaller than the disk of the template it is made from.
+func (e *ExternalService) PVEImages(rows []pve.ClusterResource) []PVETemplate {
+	out := e.PVEImageCatalog(pve.DiscoverTemplates(rows))
+	for i := range out {
+		for _, r := range rows {
+			if out[i].Copies == nil && r.Type == "qemu" && r.VMID == out[i].VMID && r.Node == out[i].Node {
+				out[i].MinDiskGb = max(out[i].MinDiskGb, int((r.MaxDisk+1<<30-1)>>30))
+			}
+		}
+	}
 	return out
 }
 

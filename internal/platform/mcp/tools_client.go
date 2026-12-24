@@ -54,6 +54,9 @@ func dataParam(desc string, required bool) param {
 	return param{name: "data", typ: "object", desc: desc, required: required, in: "body"}
 }
 
+// inviteProjectID is the project of an invitation, under the name invite_user_to_project has for it.
+var inviteProjectID = param{name: "projectId", typ: "string", desc: "Project id.", required: true, in: "path"}
+
 // serviceIDParam picks the provider a create goes to. Without it the API picks the project's
 // Proxmox provider, which cannot create clusters or databases.
 func serviceIDParam(kind string) param {
@@ -146,6 +149,23 @@ var clientCoreTools = []toolDef{
 		params: []param{
 			{name: "email", typ: "string", desc: "Email address to invite.", required: true, in: "body"},
 			{name: "projectId", typ: "string", desc: "Project id to invite the user into.", required: true, in: "body"},
+		},
+	},
+	{
+		name:   "list_project_invites",
+		desc:   "List a project's pending invitations (id, email, expiresAt, inviteUrl). A project admin sees every one, another member the ones they sent. An id is what delete_project_invite takes.",
+		method: "GET",
+		path:   "/api/v1/project-invites/project/{projectId}",
+		params: []param{inviteProjectID},
+	},
+	{
+		name:   "delete_project_invite",
+		desc:   "Withdraw a pending project invitation: its link stops working. Someone who has accepted already stays a member of the project.",
+		method: "DELETE",
+		path:   "/api/v1/project-invites/project/{projectId}/{inviteId}",
+		params: []param{
+			inviteProjectID,
+			{name: "inviteId", typ: "string", desc: "Invitation id (from list_project_invites or invite_user_to_project).", required: true, in: "path"},
 		},
 	},
 }
@@ -242,6 +262,9 @@ var clientComputeTools = []toolDef{
 		"Server resource id.")),
 }
 
+// s3KeyServiceParam is the object store an S3 key tool works on.
+var s3KeyServiceParam = param{name: "serviceId", typ: "string", desc: "Id of the project's object-storage service (from list_project_services) the key is on. Omit for the project's default object store.", in: "query"}
+
 // Managed services: S3 buckets, Kubernetes clusters, databases, DNS zones.
 var clientManagedTools = []toolDef{
 	{
@@ -285,15 +308,40 @@ var clientManagedTools = []toolDef{
 		},
 	},
 	{
+		name:   "list_s3_keys",
+		desc:   "List the project's additional S3 access keys: [{id, name, rgwUid, accessKey, createdAt}], without the secret keys. A key's id is what delete_s3_key takes. The project's own key pair is not in the list. Requires project API access.",
+		method: "GET",
+		path:   "/api/v1/project/{id}/s3-keys",
+		strict: true,
+		params: []param{
+			projectID,
+			s3KeyServiceParam,
+			{name: "secrets", in: "query", fixed: false},
+		},
+	},
+	{
+		name:     "delete_s3_key",
+		desc:     "Irreversibly delete one additional S3 access key: what uses it loses access at once, and the grants buckets gave it are removed. The buckets and their objects stay. Ask the user to confirm the key and project before deleting. The project's own key pair cannot be deleted. Requires project API access.",
+		method:   "DELETE",
+		path:     "/api/v1/project/{id}/s3-keys/{keyId}",
+		strict:   true,
+		validate: validateObjectStoreWrite,
+		params: []param{
+			projectID,
+			{name: "keyId", typ: "string", desc: "Id of the key (the id from list_s3_keys or create_s3_key).", required: true, in: "path"},
+			s3KeyServiceParam,
+		},
+	},
+	{
 		name:     "create_s3_key",
-		desc:     "Create an additional S3 access key for the project: an access key and secret key pair for the AWS CLI or any S3 client. Ask the user to confirm the project and key name before creating. The key reaches no bucket until a bucket grants it one in the console. Returns the new key {id, name, rgwUid, accessKey, secretKey, createdAt}: the secret key is returned once and lands in this conversation, so handle it like a password; no MCP tool lists existing keys or returns a secret again. Requires project API access.",
+		desc:     "Create an additional S3 access key for the project: an access key and secret key pair for the AWS CLI or any S3 client. Ask the user to confirm the project and key name before creating. The key reaches no bucket until a bucket grants it one in the console. Returns the new key {id, name, rgwUid, accessKey, secretKey, createdAt}: the secret key is returned once and lands in this conversation, so handle it like a password; no MCP tool returns it again. delete_s3_key deletes the key by that id. Requires project API access.",
 		method:   "POST",
 		path:     "/api/v1/project/{id}/s3-keys",
 		strict:   true,
 		validate: validateObjectStoreWrite,
 		params: []param{
 			projectID,
-			{name: "serviceId", typ: "string", desc: "Id of the project's object-storage service (from list_project_services) to create the key on. Omit for the project's default object store.", in: "query"},
+			s3KeyServiceParam,
 			{name: "name", typ: "string", desc: "Key name: 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit. It is part of the key's user id and policy ARNs; use a fresh name for each key.", in: "body", required: true},
 		},
 	},

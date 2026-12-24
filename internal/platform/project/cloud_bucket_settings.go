@@ -418,7 +418,8 @@ func (h *Handler) s3Credentials(w http.ResponseWriter, r *http.Request) {
 }
 
 // s3KeyList handles GET /project/{id}/s3-keys → the project's EXTRA keys (secrets included: the customer
-// owns them, and the gate is project:cloud_resource:api_access, same as s3Credentials).
+// owns them, and the gate is project:cloud_resource:api_access, same as s3Credentials). ?secrets=false leaves the
+// secrets out, for a caller that only needs the ids: the MCP tool list_s3_keys, whose answer lands in a conversation.
 func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -443,6 +444,9 @@ func (h *Handler) s3KeyList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]s3KeyDTO, 0, len(keys))
 	for i := range keys {
+		if r.URL.Query().Get("secrets") == "false" {
+			keys[i].SecretKey = ""
+		}
 		out = append(out, s3KeyDTO{
 			ID: keys[i].ID, Name: keys[i].Name, RGWUID: keys[i].RGWUID,
 			AccessKey: keys[i].AccessKey, SecretKey: keys[i].SecretKey, CreatedAt: keys[i].CreatedAt,

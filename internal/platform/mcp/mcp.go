@@ -10,7 +10,9 @@
 //     tools, admin realm → admin tools. MCP clients obtain the token via the
 //     standard MCP OAuth flow: 401 → RFC 9728 resource metadata (the clients
 //     realm only) → Keycloak (discovery, the public client proxcloud-mcp or
-//     dynamic client registration, PKCE, loopback redirect).
+//     dynamic client registration, PKCE, loopback redirect). A customer's
+//     token is bound to /mcp by the audience proxcloud-mcp; one without it is
+//     refused only with SetRequireAudience, and logged otherwise.
 //   - Key — `Authorization: Bearer <pk>.<sk>`. A client personal access token
 //     (client_api_keys) is resolved by Enforce like a JWT of its user and gets the
 //     client toolset; otherwise the pair is checked against hmac_keys with a
@@ -41,6 +43,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -57,6 +60,9 @@ type Handler struct {
 	adminIssuer string // master realm → admin toolset
 	baseURL     string // public api base URL (resource metadata)
 	root        http.Handler
+
+	requireAudience bool     // SetRequireAudience
+	unbound         sync.Map // the clients whose unbound tokens were logged, by client id
 
 	clientH http.Handler // streamable handler serving the client toolset
 	adminH  http.Handler // streamable handler serving the admin toolset
@@ -110,6 +116,20 @@ func ToolRoutes() []ToolRoute {
 // router is built — Handler is itself mounted on that router).
 func (h *Handler) SetRoot(root http.Handler) { h.root = root }
 
+// clientID is the realm's ready OAuth client of MCP agents (files/keycloak-sso.json), and the audience that binds a
+// customer's token to /mcp: the ready client's tokens carry it, and another client's do once it has an audience mapper.
+const clientID = "proxcloud-mcp"
+
+// SetRequireAudience refuses a customer's sign-in token that was not issued for /mcp. Without it such a token is let
+// in and its client is named in the log once, so that an agent with a client of its own goes on until it is moved.
+func (h *Handler) SetRequireAudience(on bool) { h.requireAudience = on }
+
+// bound reports whether a customer's credential is meant for /mcp. A personal access token always is: it is made for
+// scripts and agents, and its scope says what it may do.
+func bound(rc *httpx.RequestContext) bool {
+	return rc.PAT || rc.Azp == clientID || slices.Contains(rc.Audience, clientID)
+}
+
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/.well-known/oauth-protected-resource", h.resourceMetadata)
 	// RFC 9728 puts the resource's path after the well-known name: a client that builds the URL from /mcp asks here.
@@ -158,6 +178,18 @@ func (h *Handler) gate() http.Handler {
 			case h.adminIssuer:
 				serve(h.adminH, w, r.WithContext(ctx))
 			case h.mainIssuer:
+				if !bound(rc) {
+					if h.requireAudience {
+						w.Header().Set("X-Content-Type-Options", "nosniff")
+						w.Header().Set("WWW-Authenticate", "Bearer")
+						httpx.Err(w, http.StatusUnauthorized, http.StatusUnauthorized, refusedAudience)
+						return
+					}
+					if _, logged := h.unbound.LoadOrStore(rc.Azp, true); !logged {
+						h.log.Warn("mcp: a client signs customers in with tokens that are not issued for /mcp; give it the audience "+clientID+
+							" (docs/auth.md, Tokens issued for /mcp)", "client", rc.Azp)
+					}
+				}
 				serve(h.clientH, w, r.WithContext(ctx))
 			default:
 				httpForbidden(w)
@@ -200,6 +232,8 @@ const (
 		"sign-in rules refuse it, or the API has not reached the identity provider yet."
 	refusedToken = "The token is not accepted: it has expired, it was issued for another site or realm, an " +
 		"organization's sign-in rules refuse it, or the API has not reached the identity provider yet."
+	refusedAudience = "The token was not issued for this server: its audience does not name " + clientID + ". Use " + clientID +
+		" as the OAuth client id, or ask your operator to give your client that audience. A personal access token works too."
 	refusedHeader = "Send the credential in the Authorization header, as Bearer followed by the key or token."
 )
 
@@ -532,7 +566,7 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 	// without stripping it every dispatched GET/PUT/DELETE would be routed as
 	// POST (live-caught: GET list tools 400/405'd). Shadow the key with nil.
 	ctx = context.WithValue(ctx, chi.RouteCtxKey, nil)
-	// The bearer passed the /mcp gate, which accepts any client's token of a known issuer; mark the
+	// The bearer passed the /mcp gate, which also accepts tokens of other clients than the consoles'; mark the
 	// call so the API's azp binding does not refuse that same token on every tool.
 	ctx = auth.WithMCPDispatch(ctx)
 	req, err := http.NewRequestWithContext(ctx, d.method, u, rd)
