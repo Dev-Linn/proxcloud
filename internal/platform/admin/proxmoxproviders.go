@@ -83,10 +83,11 @@ func (h *Handler) peersOf(ctx context.Context, others []externalservice.External
 	return out, nil
 }
 
-// compared runs a save of a Proxmox provider under the lock of all such saves. Its tables are made before: in a
+// compared runs a save of a Proxmox provider, a save of a Kubernetes provider or a delete under the lock of all of them
+// (externalservice.PVEProvidersLock). Its tables are made before: in a
 // transaction a missing one is an error, not an empty one.
 func (h *Handler) compared(ctx context.Context, save func(context.Context) error) error {
-	for _, c := range []string{"pvePublicIp", "auditEvent"} {
+	for _, c := range []string{externalServiceCollection, "pvePublicIp", "auditEvent"} {
 		if err := h.repo.db.C(c).Ensure(ctx); err != nil {
 			return err
 		}
@@ -170,12 +171,14 @@ func (h *Handler) newProxmox(ctx context.Context, doc pgdoc.M, a providerAnswers
 				if es.Config[externalservice.AttachPolicyKey] == nil {
 					es.Config[externalservice.AttachPolicyKey] = false
 				}
-				// The last moment at which a row that names no location can only mean the one there is.
+				// The last moment at which a row that names no location can only mean the one there is, but for a Kubernetes
+				// provider that holds an address of the new one.
+				es.ID, es.Status = str(doc["_id"]), str(doc["status"])
 				var log externalservice.AuditLog
 				if h.audit != nil {
 					log = h.audit.Log
 				}
-				if _, _, err = h.esSvc.FillLocations(ctx, h.defaultRegion, log); err != nil {
+				if _, _, err = h.esSvc.FillLocations(ctx, h.defaultRegion, es, log); err != nil {
 					return err
 				}
 			}

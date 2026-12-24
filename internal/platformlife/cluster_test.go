@@ -1337,7 +1337,7 @@ func TestRegisterObjectStoreUnavailableWaits(t *testing.T) {
 // same name, or two rows with the marker, are a conflict; no row means create.
 func TestAdoptProvider(t *testing.T) {
 	cur, _ := Current()
-	body, _ := ProviderBodies(cur.BOM, RenderInput{ID: inID, Name: "lab", Region: "r1", PVEAPIURL: "https://pve:8006"}, "KUBECONFIG")
+	body, _ := ProviderBodies(cur.BOM, RenderInput{ID: inID, ServiceID: "svc-pve", Name: "lab", Region: "r1", PVEAPIURL: "https://pve:8006"}, "KUBECONFIG")
 	if row, err := AdoptProvider(nil, body); row != nil || err != nil {
 		t.Fatalf("no rows: %v %v", row, err)
 	}
@@ -1353,7 +1353,7 @@ func TestAdoptProvider(t *testing.T) {
 	}
 	mine := map[string]any{"_id": "svc-1", "name": "renamed by the operator", "status": "DISABLED", "secret": map[string]any{"kubeconfig": "sealed"},
 		"config": map[string]any{"provider": "kamaji", ProviderMarker: inID, "attachToNewProjects": true, "argocd": map[string]any{"chartVersion": "0.0.1"},
-			"cluster": map[string]any{"versions": map[string]any{"1.34": "img"}, "pveApiUrl": "https://old:8006"}}}
+			"cluster": map[string]any{"versions": map[string]any{"1.34": "img"}, "pveApiUrl": "https://old:8006", "proxmoxServiceId": "svc-old"}}}
 	other := map[string]any{"_id": "svc-2", "name": "installer Kubernetes", "config": map[string]any{"provider": "kamaji"}}
 	database := map[string]any{"_id": "svc-3", "name": "x", "config": map[string]any{"provider": "dbaas", ProviderMarker: inID}}
 	row, err := AdoptProvider([]map[string]any{other, database, mine}, body)
@@ -1364,7 +1364,7 @@ func TestAdoptProvider(t *testing.T) {
 		str(row, "config", "cluster", "versions", "1.34") != "img" || str(row, "secret", "kubeconfig") != "sealed" {
 		t.Fatalf("keys the stage does not own changed: %v", row)
 	}
-	if str(row, "config", "cluster", "pveApiUrl") != "https://pve:8006" || str(row, "config", "argocd", "chartVersion") != cur.TenantCharts.Kubernetes.Version ||
+	if str(row, "config", "cluster", "pveApiUrl") != "https://pve:8006" || str(row, "config", "cluster", "proxmoxServiceId") != "svc-pve" || str(row, "config", "argocd", "chartVersion") != cur.TenantCharts.Kubernetes.Version ||
 		dig(row, "config", "namespacePlacement") == nil {
 		t.Fatalf("owned keys not rewritten: %v", row["config"])
 	}

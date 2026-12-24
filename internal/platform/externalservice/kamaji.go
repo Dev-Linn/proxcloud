@@ -22,6 +22,7 @@ package externalservice
 //	      "versions":          {"1.35.10": "pve1=9210,pve2=9211"},  // version→template per PVE node
 //	      "imageVariants":     {"nvidia": {"1.35.4": "<node-image-id>"}},  // optional per-version variants
 //	      "pveApiUrl":         "https://192.0.2.11:8006",  // the PVE API as CAPMOX reaches it
+//	      "proxmoxServiceId":  "<service id>",             // the Proxmox provider of the workers (kamaji_compute.go)
 //	      "workerMtu":         1450,                       // EVPN vnets
 //	      "controlPlaneRequests": true                     // new control planes state the CPU and memory they need; written
 //	                                                       // by a platform run whose kamaji group autoscales
@@ -120,7 +121,8 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 
 			ControlPlaneRequests: cl["controlPlaneRequests"] == true, // written by a platform run alone
 
-			ProxmoxServiceID: str(cl["proxmoxServiceId"]),
+			ProxmoxServiceID:       str(cl["proxmoxServiceId"]),
+			PlatformInstallationID: str(e.Config["platformInstallationId"]),
 		},
 		NamespacePlacement: namespacePlacement(e.Config),
 	}
@@ -269,6 +271,9 @@ func KamajiConfigNotes(cfg map[string]any) []string {
 		out = append(out, fmt.Sprintf("config.cluster.nodeStartupTimeoutSeconds and repairMaxUnhealthy are stored but have no effect on cluster chart %s: "+
 			"a cluster gets its health check once it is on chart %s or later (config.argocd.chartVersion for new clusters, the chart bump for an existing one)",
 			v, kamaji.MachineHealthCheckChartVersion))
+	}
+	if str(cl["pveApiUrl"]) != "" && str(cl["proxmoxServiceId"]) == "" {
+		out = append(out, "config.cluster.proxmoxServiceId is not set: a project with several Proxmox providers can create a cluster here only when one of them has config.cluster.pveApiUrl among its addresses. Name the one that holds the worker nodes")
 	}
 	return out
 }

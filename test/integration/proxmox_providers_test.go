@@ -473,7 +473,7 @@ func TestProviderFieldsAndTheirAuditAreOneWrite(t *testing.T) {
 	}
 	audits := audit.NewService(rig.auditRepo, nil)
 	n := 0
-	filled, _, err := rig.esSvc.FillLocations(t.Context(), "r1", func(ctx context.Context, ev audit.AuditEvent) error {
+	filled, _, err := rig.esSvc.FillLocations(t.Context(), "r1", nil, func(ctx context.Context, ev audit.AuditEvent) error {
 		if n++; n == 2 {
 			return fmt.Errorf("no room")
 		}
@@ -531,7 +531,7 @@ func TestASaveKeepsTheFilledFields(t *testing.T) {
 
 	row("k8s", pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"proxmoxServiceId": "old", "pveApiUrl": "https://pve"}})
 	pin := func() any { return cfg("k8s")["cluster"].(map[string]any)["proxmoxServiceId"] }
-	put("k8s", `{"config":{"cluster":{"pveApiUrl":"https://pve2"}}}`, http.StatusOK)
+	put("k8s", `{"config":{"cluster":{"pveApiUrl":"https://pve","dnsZone":"k.example"}}}`, http.StatusOK)
 	if pin() != "old" {
 		t.Errorf("a block without the link took it away: %v", pin())
 	}
@@ -671,13 +671,13 @@ func TestProviderLocationsAreFilled(t *testing.T) {
 		want    map[string]string // row → its location, "" = open
 	}{
 		{"one Proxmox provider", map[string]string{"a": "sg1"},
-			map[string]string{"k8s": "a", "db": "a", "sbx": "a", "store": "a", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
+			map[string]string{"k8s-all": "", "k8s": "a", "db": "a", "sbx": "a", "store": "a", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
 		{"two, one of the region", map[string]string{"a": "sg1", "b": "sg2"},
-			map[string]string{"k8s": "", "db": "a", "sbx": "a", "store": "a", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
+			map[string]string{"k8s-all": "", "k8s": "", "db": "a", "sbx": "a", "store": "a", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
 		{"two of the region", map[string]string{"a": "sg1", "b": "sg1"},
-			map[string]string{"k8s": "", "db": "", "sbx": "", "store": "", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
+			map[string]string{"k8s-all": "", "k8s": "", "db": "", "sbx": "", "store": "", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
 		{"none of the region", map[string]string{"a": "us-east-1", "b": "sg2"},
-			map[string]string{"k8s": "", "db": "", "sbx": "", "store": "", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
+			map[string]string{"k8s-all": "", "k8s": "", "db": "", "sbx": "", "store": "", "store-us": "", "nas": "", "platform-k8s": "a", "platform-db": "a", "named": "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newAttachRig(t)
@@ -695,15 +695,19 @@ func TestProviderLocationsAreFilled(t *testing.T) {
 			row("store", pgdoc.M{"provider": "rustfs", "region": "us-east-1", "regions": sg1})                    // the installer's
 			row("store-us", pgdoc.M{"provider": "ceph-s3", "region": "us-east-1"})                                // its signing region is no location
 			row("nas", pgdoc.M{"provider": "truenas", "region": "elsewhere", "regions": pgdoc.M{"x": pgdoc.M{}}}) // no word of a location
-			row("platform-k8s", pgdoc.M{"provider": "kamaji", "platformInstallationId": "pi", "cluster": pgdoc.M{}})
+			row("platform-k8s", pgdoc.M{"provider": "kamaji", "platformInstallationId": "pi", "cluster": pgdoc.M{"pveApiUrl": "https://pve"}})
+			row("k8s-all", pgdoc.M{"provider": "kamaji", "region": "sg1", "regions": sg1, "cluster": pgdoc.M{}}) // no address of its own: it serves every one
 			row("platform-db", pgdoc.M{"provider": "dbaas", "platformInstallationId": "pi"})
 			row("named", pgdoc.M{"provider": "dbaas", "region": "sg1", "regions": sg1, "proxmoxServiceId": "x"})
 			row("dns", pgdoc.M{"provider": "powerdns", "regions": sg1})
 			written := 0
 			for range 2 {
-				filled, _, err := rig.esSvc.FillLocations(t.Context(), "r1", nil)
+				filled, open, err := rig.esSvc.FillLocations(t.Context(), "r1", nil, nil)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if slices.Contains(open, "k8s-all") {
+					t.Error("a Kubernetes provider that serves every Proxmox provider is called open")
 				}
 				if written > 0 && len(filled) > 0 {
 					t.Errorf("the second start wrote %v", filled)
@@ -730,7 +734,7 @@ func TestProviderLocationsAreFilled(t *testing.T) {
 func TestLocationsAreFilledBeforeASecondCluster(t *testing.T) {
 	rig := newAttachRig(t)
 	a := rig.mustAddPVE(t, pveBody("A", "sg1", newMemberPVE(t, 0, "a1=192.0.2.11").url, nil, nil))
-	mustInsert(t, rig.db, "externalService", pgdoc.M{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{}}})
+	mustInsert(t, rig.db, "externalService", pgdoc.M{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"pveApiUrl": "https://pve"}}})
 	b := rig.mustAddPVE(t, pveBody("B", "sg2", newMemberPVE(t, 0, "b1=192.0.2.21").url, nil, nil))
 	es, err := rig.esSvc.Get(t.Context(), "k8s")
 	if err != nil || es.KamajiConfig().Defaults.ProxmoxServiceID != a {

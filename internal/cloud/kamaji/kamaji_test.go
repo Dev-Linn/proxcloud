@@ -533,6 +533,14 @@ func (f *fakeAPI) ApplySecret(_ context.Context, ns, name string, sd map[string]
 	f.secretObjs[ns+"/"+name] = map[string]any{"metadata": meta}
 	return nil
 }
+func (f *fakeAPI) SecretAnnotations(_ context.Context, ns, name string) (map[string]string, error) {
+	out := map[string]string{}
+	annotations, _ := dig(f.secretObjs[ns+"/"+name], "metadata", "annotations").(map[string]any)
+	for k, v := range annotations {
+		out[k], _ = v.(string)
+	}
+	return out, nil
+}
 func (f *fakeAPI) ListSecrets(_ context.Context, ns, labelSelector string) ([]map[string]any, error) {
 	var out []map[string]any
 	for k, v := range f.secretObjs {

@@ -1170,6 +1170,19 @@ still take an empty `serviceId` for none and use the project's object store, and
 the `dns-ownership` routes, which always need a named service, answer
 `404 DNS service not found on this project`.
 
+`GET /api/v1/project/{id}/resource-types` lists the project's locations, one per service and region, each with the
+`resourceTypes` it can create. The location of a managed Kubernetes service also has `computeServiceId` (from v0.18.0): the
+Proxmox service that gets the workers of a new cluster, whose flavors, quota and networks the create uses. It is absent when a
+create of a `KUBERNETES_CLUSTER` is refused: with `400` when the project has no Proxmox service for the workers (also when the
+Kubernetes service holds an address of a Proxmox that the project does not have), with `409` when
+it has several and nothing says which one ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)).
+
+On a Kubernetes provider (from v0.18.0) `POST /api/v1/admin/service` and `PUT /api/v1/admin/service/{id}` answer `400` when
+`config.cluster.proxmoxServiceId` is anything but `""` or the id of a Proxmox provider. A `PUT` that leaves the key out or sends the
+stored value keeps what is stored, unless it changes `config.cluster.pveApiUrl`: then the key becomes the Proxmox provider that has the
+new address, or `""` when that cannot be told, and the answer has it. `configNotes` of `GET /api/v1/admin/service/{id}` says when
+another Proxmox provider than the named one has the address, or none of several has it.
+
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
 It answers `200 {}` only when the project is up. A project it leaves as it is
@@ -1348,8 +1361,8 @@ nodes; it is false on every `GET` and on a `POST` to a cluster that was already 
 
 `GET /api/v1/admin/service/{id}/block-volumes` (`admin:service:read`, from v0.17.0; not verified on a lab) says whether
 tenant clusters get block volumes and why not, for a Proxmox provider or for a Kubernetes provider (`400` for another
-kind). A Kubernetes provider answers for the Proxmox provider in its `config.cluster.proxmoxServiceId`, or for every
-enabled one, and is `available` when one of them is. It asks Proxmox for the gateway token's rights, at most 10 s per
+kind). A Kubernetes provider answers for the Proxmox provider in its `config.cluster.proxmoxServiceId` and every
+enabled one that lists its `config.cluster.pveApiUrl`, or without the key for every enabled one, and is `available` when one of them is. It asks Proxmox for the gateway token's rights, at most 10 s per
 provider. It does not look at which PVE nodes the stores are on: `kubernetesBlockVolumes` on the project's list does.
 
 ```json
@@ -2486,7 +2499,8 @@ and `done`; a remove runs `remove-cluster`, `remove-seed` and
 run on the platform. Stage 10 (`register`) creates the Kubernetes and Databases
 providers, or adopts the rows that carry `config.platformInstallationId`; on
 an adopted row it rewrites `config.argocd`, `config.namespacePlacement`,
-`config.cluster.pveApiUrl`, `config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
+`config.cluster.pveApiUrl`, `config.cluster.proxmoxServiceId` (from v0.18.0: the installation's own Proxmox provider),
+`config.cluster.controlPlaneRequests` (true while the `kamaji` group autoscales: new
 control planes state the CPU and memory they need; a `PUT /api/v1/admin/service/{id}` does not change it, nor
 `config.reservedPlatformMemory` and `config.sandbox.maxMachines` of the Proxmox provider),
 `config.database.{egressFence,backup,lbAddressPool,storageClasses}`,

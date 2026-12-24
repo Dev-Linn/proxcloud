@@ -297,7 +297,9 @@ func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmi
 			continue
 		}
 		d := es.KamajiConfig().Defaults
-		if d.ProxmoxServiceID != "" && d.ProxmoxServiceID != serviceID {
+		if d.ProxmoxServiceID != "" && d.ProxmoxServiceID != serviceID && !slices.ContainsFunc(services, func(p externalservice.ExternalService) bool {
+			return p.ID == serviceID && p.PVEAnswersAt(d.PVEAPIURL) // the same Proxmox cluster, registered twice
+		}) {
 			continue
 		}
 		for version, image := range d.Versions {

@@ -49,10 +49,16 @@ type quotaKube struct {
 	// listDelay makes ListApplications answer from a snapshot taken when it was called but return it delayed: a
 	// request without the place lock reads before another one wrote its Application and still answers after it did.
 	listDelay time.Duration
+	// records are the annotations of the applied Secrets by name, among them the Proxmox provider of each cluster;
+	// secretsErr makes the read of one fail.
+	records    map[string]map[string]string
+	secretsErr error
+	// secrets are the data of the applied Secrets by name.
+	secrets map[string]map[string]string
 }
 
 func newQuotaKube() *quotaKube {
-	return &quotaKube{apps: map[string]map[string]any{}}
+	return &quotaKube{apps: map[string]map[string]any{}, records: map[string]map[string]string{}, secrets: map[string]map[string]string{}}
 }
 
 func (k *quotaKube) clone(app map[string]any) (map[string]any, bool) {
@@ -133,8 +139,16 @@ func (k *quotaKube) ApplyApplication(_ context.Context, app map[string]any) erro
 func (k *quotaKube) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
 	return nil
 }
-func (k *quotaKube) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
+func (k *quotaKube) ApplySecret(_ context.Context, _, name string, data, _, annotations map[string]string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.records[name], k.secrets[name] = annotations, data
 	return nil
+}
+func (k *quotaKube) SecretAnnotations(_ context.Context, _, name string) (map[string]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.records[name], k.secretsErr
 }
 func (k *quotaKube) DeleteSecret(context.Context, string, string) error { return nil }
 func (k *quotaKube) GetTenantControlPlane(context.Context, string, string) (map[string]any, error) {

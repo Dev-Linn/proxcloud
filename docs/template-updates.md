@@ -921,7 +921,8 @@ read again at each call, and each refusal is a 409 with its own `errors.details.
   task. The portal makes full clones only, so a site that clones through the portal alone has none.
 - **Still cloned from** (`Handler.templateUsers`), for the template's node and VMID on its Proxmox
   provider: a version or an image variant of a Kubernetes provider (`config.cluster.versions`,
-  `imageVariants`) whose `proxmoxServiceId` is that provider or is empty; a node group of a cluster of
+  `imageVariants`) whose `proxmoxServiceId` is that provider or is empty, or whose `pveApiUrl` is an address of
+  that provider; a node group of a cluster of
   such a provider, by the image the provider sync cached from the cluster's live values
   (`cluster.node_groups[].image_id`); a managed-services platform on that provider whose node image is
   that template. A node group keeps the image it was created or last upgraded with when the provider's map

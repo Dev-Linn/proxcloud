@@ -253,6 +253,9 @@ func TestRegisterAddsTheSandboxProvider(t *testing.T) {
 			if err != nil || fw.Server() != server || !strings.Contains(last.Kubeconfig, sandboxFirewallSecret) || strings.Contains(last.Kubeconfig, sandboxPortalSecret) {
 				t.Fatalf("the Proxmox provider's sandbox kubeconfig names %s, want %s (%v)", fw.Server(), server, err)
 			}
+			if str(p.registers[0], "config", "cluster", "proxmoxServiceId") != in.ServiceID {
+				t.Errorf("the Kubernetes provider does not name the Proxmox provider of the installation: %v", dig(p.registers[0], "config", "cluster"))
+			}
 			if len(p.registers) != 3 || str(p.registers[2], "config", "provider") != "sandbox" || p.registers[2]["status"] != "DISABLED" ||
 				str(p.registers[2], "config", "sandbox", "mode") != placement || str(p.registers[2], "config", "sandbox", "proxmoxServiceId") != in.ServiceID {
 				t.Fatalf("registered %d providers; the last: %v", len(p.registers), p.registers[len(p.registers)-1]["config"])

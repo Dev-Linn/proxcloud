@@ -1302,7 +1302,7 @@ func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.Exter
 	if proj.Deleting() {
 		return nil, conflict("The cluster's project is being deleted")
 	}
-	compute, err := h.kamajiCompute(ctx, proj, cfg.Defaults)
+	compute, err := h.kamajiComputeOf(ctx, proj, info.ComputeServiceID, cfg.Defaults)
 	if err != nil {
 		return nil, err
 	}

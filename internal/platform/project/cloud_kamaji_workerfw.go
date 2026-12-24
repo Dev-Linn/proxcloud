@@ -104,7 +104,7 @@ func (h *Handler) workerFirewallTarget(ctx context.Context, ks *kamaji.Service, 
 	if err != nil {
 		return nil, f, nil, err
 	}
-	compute, err := h.kamajiCompute(ctx, proj, cfg.Defaults)
+	compute, err := h.kamajiComputeOf(ctx, proj, info.ComputeServiceID, cfg.Defaults)
 	if err != nil {
 		return nil, f, nil, err
 	}

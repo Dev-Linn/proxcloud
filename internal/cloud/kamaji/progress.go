@@ -621,13 +621,7 @@ func (s *Service) ClusterMachines(ctx context.Context, clusterID string, now tim
 			out.HealthChecks = append(out.HealthChecks, h)
 		}
 	}
-	if secrets, err := s.api.ListSecrets(ctx, ns, ""); err == nil {
-		for _, sec := range secrets {
-			if digStr(sec, "metadata", "name") == CloudSecretName(clusterID) {
-				out.ComputeServiceID = digStr(sec, "metadata", "annotations", annotationComputeService)
-			}
-		}
-	}
+	out.ComputeServiceID, _ = s.computeRecord(ctx, ns, clusterID) // best effort too: only the join errors need it
 	infra, err := s.api.ListCRs(ctx, infraGroup, infraVersion, "proxmoxmachines", ns, "")
 	if err != nil {
 		return nil, err

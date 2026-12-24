@@ -43,7 +43,7 @@ func TestFillProvidersAtTheStart(t *testing.T) {
 	}
 	for _, row := range []pgdoc.M{
 		{"_id": "pve", "name": "pve", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "proxmox"}},
-		{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"rwxGiB": 0}}},
+		{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "kamaji", "cluster": pgdoc.M{"rwxGiB": 0, "pveApiUrl": "https://192.0.2.11:8006"}}},
 	} {
 		if _, err := db.C("externalService").InsertOne(t.Context(), row); err != nil {
 			t.Fatal(err)

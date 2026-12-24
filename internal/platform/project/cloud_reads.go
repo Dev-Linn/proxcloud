@@ -234,6 +234,13 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 			if endpoint, signing := s3LocationEndpoint(es, p, h.defaultRegion, regionName, types, canShowS3); endpoint != "" {
 				location["s3Endpoint"], location["s3Region"] = endpoint, signing
 			}
+			if es.IsKamaji() {
+				// The Proxmox of the workers: sizes, quota and networks of a cluster belong to it. Left out when the
+				// project has none for it, or several and nothing names one: a create is refused then.
+				if compute, err := h.kamajiCompute(r.Context(), p, es.KamajiConfig().Defaults); err == nil {
+					location["computeServiceId"] = compute.ID
+				}
+			}
 			out = append(out, location)
 		}
 	}

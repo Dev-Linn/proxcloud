@@ -390,6 +390,8 @@ func TestKamajiClusterSettingsValidatedOnSave(t *testing.T) {
 		`{"nodeStartupTimeoutSeconds":-5}`: "config.cluster.nodeStartupTimeoutSeconds must be 0",
 		`{"repairMaxUnhealthy":"40%"}`:     "config.cluster.repairMaxUnhealthy must be a whole number",
 		`{"workerFirewall":"yes"}`:         "config.cluster.workerFirewall must be true or false",
+		`{"proxmoxServiceId":5}`:           "config.cluster.proxmoxServiceId must be the id of a Proxmox provider",
+		`{"proxmoxServiceId":null}`:        "config.cluster.proxmoxServiceId must be the id of a Proxmox provider",
 	} {
 		rec := httptest.NewRecorder()
 		h.externalServiceCreate(rec, httptest.NewRequest(http.MethodPost, "/service",

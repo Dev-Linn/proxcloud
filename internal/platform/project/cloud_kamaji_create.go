@@ -41,28 +41,132 @@ func kamajiReservation(clusterID string) string { return kamajiReservationPrefix
 
 const kamajiReservationPrefix = "k8s:"
 
-// kamajiCompute resolves the proxmox provider hosting a project's workers.
+// errKamajiComputeOpen: several Proxmox providers could hold the workers and nothing says which. A guess would mint
+// tokens on one and hand out the API address of the other.
+var errKamajiComputeOpen = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"This project has several Proxmox locations, and the Kubernetes service does not say which one holds its worker nodes. Ask the platform operator to choose one for the Kubernetes service.")
+
+// errKamajiComputeMoved: the operator named another Proxmox provider while a request waited for the place lock of the one
+// before, or the project lost one.
+var errKamajiComputeMoved = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The Proxmox location of the Kubernetes service has just been changed. Try again.")
+
+// errKamajiNoCompute: the project has no Proxmox provider that may hold the workers.
+var errKamajiNoCompute = httpx.BadRequest("This project has no Proxmox service for the worker nodes of the Kubernetes service. Ask the platform operator to give the project one, or to correct the Kubernetes service.")
+
+// kamajiCompute resolves the proxmox provider hosting a project's workers, the first of kamajiComputes. The tokens of a
+// cluster and the Proxmox API address it gets must be of one Proxmox: where the Kubernetes provider holds an address
+// (pveApiUrl) that nobody lists and several could be meant, or one that only a provider outside the project lists, nothing
+// is made. A Kubernetes provider without an address takes the one of the provider chosen, so the first attached is as good
+// as any.
 func (h *Handler) kamajiCompute(ctx context.Context, p *Project, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
-	for _, id := range p.ServiceIDs() {
-		if d.ProxmoxServiceID != "" && id != d.ProxmoxServiceID {
-			continue
-		}
+	all, err := h.kamajiComputes(ctx, p, d)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) > 1 && d.PVEAPIURL != "" && !all[0].PVEAnswersAt(d.PVEAPIURL) {
+		return nil, errKamajiComputeOpen
+	}
+	if other, err := h.esSvc.KamajiAddressElsewhere(ctx, d, all[0]); err != nil {
+		return nil, err
+	} else if other != nil {
+		return nil, errKamajiNoCompute
+	}
+	return all[0], nil
+}
+
+// kamajiHoldCompute takes the place lock of the Proxmox provider that resolve answers, and resolves it once more under the
+// lock: for what a platform run holds on it by now. When that is another provider the lock is of no use, and the request is
+// refused. The caller works on the compute answered here and does not choose again.
+func (h *Handler) kamajiHoldCompute(ctx context.Context, resolve func() (*externalservice.ExternalService, error)) (*externalservice.ExternalService, func(), error) {
+	first, err := resolve()
+	if err != nil {
+		return nil, nil, err
+	}
+	release, err := h.kamajiPlaceLock(ctx, first.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	compute, err := resolve()
+	if err == nil && compute.ID != first.ID {
+		err = errKamajiComputeMoved
+	}
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return compute, release, nil
+}
+
+// kamajiComputes are the project's Proxmox providers that may host the workers, in the order it was attached to them, at
+// least one. The one that the Kubernetes provider names (config.cluster.proxmoxServiceId) is alone, unless another provider
+// lists the Proxmox API address (pveApiUrl) and it does not. Else those that list the address, whatever is named: the same
+// Proxmox cluster may be registered twice, and a project may have only the other registration. Else all, when none is named.
+func (h *Handler) kamajiComputes(ctx context.Context, p *Project, d kamaji.ClusterDefaults) ([]*externalservice.ExternalService, error) {
+	proxmox := func(id string) (*externalservice.ExternalService, error) { // nil when it is none, or gone
 		es, err := h.esSvc.Get(ctx, id)
-		if err == nil && es != nil && es.IsProxmox() {
-			return es, nil
+		if errors.Is(err, externalservice.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err // one that cannot be read is not one that is not there
+		}
+		if !es.IsProxmox() {
+			return nil, nil
+		}
+		return es, nil
+	}
+	var named, all, at []*externalservice.ExternalService
+	if d.ProxmoxServiceID != "" && slices.Contains(p.ServiceIDs(), d.ProxmoxServiceID) {
+		es, err := proxmox(d.ProxmoxServiceID)
+		if err != nil {
+			return nil, err
+		}
+		if es != nil {
+			named = append(named, es)
+			if other, err := h.esSvc.KamajiAddressElsewhere(ctx, d, es); err != nil || other == nil {
+				return named, err
+			}
 		}
 	}
-	return nil, httpx.BadRequest("This project has no Proxmox service for the worker nodes")
+	for _, id := range p.ServiceIDs() {
+		if slices.ContainsFunc(all, func(es *externalservice.ExternalService) bool { return es.ID == id }) {
+			continue
+		}
+		es, err := proxmox(id)
+		if err != nil {
+			return nil, err
+		}
+		if es == nil {
+			continue
+		}
+		all = append(all, es)
+		if es.PVEAnswersAt(d.PVEAPIURL) {
+			at = append(at, es)
+		}
+	}
+	switch {
+	case len(at) > 0:
+		return at, nil
+	case d.ProxmoxServiceID != "":
+		all = named
+	}
+	if len(all) == 0 {
+		return nil, errKamajiNoCompute
+	}
+	return all, nil
 }
 
 // kamajiComputeOf is the Proxmox provider that hosts an existing cluster's workers: the one recorded when it was made
-// (kamaji.ClusterCSI). A project may have two, and kamajiCompute names the first. A cluster without a record (made
-// before there was one) falls back to that.
+// (kamaji.ClusterCSI). A cluster without a record (made before there was one) falls back to kamajiCompute.
 func (h *Handler) kamajiComputeOf(ctx context.Context, p *Project, recorded string, d kamaji.ClusterDefaults) (*externalservice.ExternalService, error) {
 	if recorded == "" {
 		return h.kamajiCompute(ctx, p, d)
 	}
 	es, err := h.esSvc.Get(ctx, recorded)
+	if errors.Is(err, externalservice.ErrNotFound) {
+		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster's workers are recorded on Proxmox provider "+recorded+", which is not registered any more")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +174,16 @@ func (h *Handler) kamajiComputeOf(ctx context.Context, p *Project, recorded stri
 		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster's workers are recorded on "+es.Name+", which is not a Proxmox provider")
 	}
 	return es, nil
+}
+
+// kamajiRecorded reads the Proxmox provider recorded at the create of a cluster, "" when there is no record. A record that
+// cannot be read is an error: taken for none, the change would go to whatever provider the project has.
+func kamajiRecorded(ctx context.Context, ks *kamaji.Service, clusterID string) (string, error) {
+	info, err := ks.ClusterCSI(ctx, clusterID)
+	if err != nil {
+		return "", clusterErr(err)
+	}
+	return info.ComputeServiceID, nil
 }
 
 // kamajiGroupFlavor is the flavor a group may use: an active one, or the retired one it already runs, so that retiring a
@@ -415,8 +529,9 @@ func pveUsageWithGap(u, gap pveQuotaDemand) pveQuotaDemand {
 // kamajiSiblingGap is what the project's other clusters on this provider have asked for and no worker row holds
 // yet: per key, max(0, what a cluster may have (kamajiClusterDemand) less its worker rows). self is the cluster being
 // changed ("" at a create), and is not a sibling: its own request is what the caller checks. A cluster of another project, or
-// on another Proxmox provider of the project, runs in another pool and is no sibling. clusters are the live values of
-// every cluster of the Kubernetes provider (ListClusterValues, ReadLive).
+// on another Proxmox provider of the project, is no sibling. The pool tells the first alone: a project's pool has one name
+// on every Proxmox. The second has its worker rows there and none here; while it has none at all it counts here too.
+// clusters are the live values of every cluster of the Kubernetes provider (ListClusterValues, ReadLive).
 func kamajiSiblingGap(proj *Project, compute *externalservice.ExternalService, clusters []kamaji.ClusterValues, rows []cloud.CloudResource, self string) pveQuotaDemand {
 	var gap pveQuotaDemand
 	pool := compute.PoolFor(proj.ID)
@@ -425,7 +540,13 @@ func kamajiSiblingGap(proj *Project, compute *externalservice.ExternalService, c
 			continue
 		}
 		desired := kamajiClusterDemand(c)
-		recorded := pveUsageOf(kamajiWorkerRows(rows, compute.ID, c.ID, func(string) bool { return false }), compute.ID)
+		workers := kamajiWorkerRows(rows, compute.ID, c.ID, func(string) bool { return false })
+		if len(workers) == 0 && slices.ContainsFunc(rows, func(r cloud.CloudResource) bool {
+			return r.ServiceID != compute.ID && len(kamajiWorkerRows([]cloud.CloudResource{r}, r.ServiceID, c.ID, func(string) bool { return false })) > 0
+		}) {
+			continue
+		}
+		recorded := pveUsageOf(workers, compute.ID)
 		gap = pveUsageWithGap(gap, pveMissing(desired, recorded))
 	}
 	return gap
@@ -464,8 +585,20 @@ func (h *Handler) kamajiReserve(ctx context.Context, projectID, svcID string, ro
 			return out, err
 		}
 		d := es.KamajiConfig().Defaults
-		if d.ProxmoxServiceID != "" && d.ProxmoxServiceID != svcID {
-			continue
+		if d.ProxmoxServiceID != svcID {
+			proj, err := h.svc.GetProjectByID(ctx, projectID)
+			if err != nil {
+				return out, err
+			}
+			// Not the cluster's record: that is a read of its management cluster for each one. Where nothing names the
+			// provider the first one counts, so that a server can be made while the operator has not chosen.
+			computes, err := h.kamajiComputes(ctx, proj, d)
+			if err != nil && !errors.Is(err, errKamajiNoCompute) {
+				return out, err
+			}
+			if err != nil || computes[0].ID != svcID {
+				continue
+			}
 		}
 		if _, read := live[es.ID]; !read {
 			live[es.ID] = h.kamajiValuesByID(ctx, es)
@@ -474,20 +607,6 @@ func (h *Handler) kamajiReserve(ctx context.Context, projectID, svcID string, ro
 		most := kamajiClusterDemand(cluster)
 		if live[es.ID] == nil && !slices.ContainsFunc(groups, autoscales) ||
 			live[es.ID] != nil && !kamaji.Autoscales(cluster.Values) && pveMissing(most, kamajiWorkerValuesDemand(cluster.Values)) == (pveQuotaDemand{}) {
-			continue
-		}
-		if d.ProxmoxServiceID == "" {
-			proj, err := h.svc.GetProjectByID(ctx, projectID)
-			if err != nil {
-				return out, err
-			}
-			compute, err := h.kamajiCompute(ctx, proj, d)
-			if err != nil {
-				return out, err
-			}
-			d.ProxmoxServiceID = compute.ID
-		}
-		if d.ProxmoxServiceID != svcID {
 			continue
 		}
 		if live[es.ID] == nil {
@@ -796,26 +915,18 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 
 // kamajiAdmitCluster fills in the node groups of a cluster about to be made and checks the project's quota for them. What
 // they ask for is held until release, never nil, is called.
-func (h *Handler) kamajiAdmitCluster(ctx context.Context, proj *Project, ks *kamaji.Service, spec *kamaji.ClusterSpec) (release func(), err error) {
+func (h *Handler) kamajiAdmitCluster(ctx context.Context, proj *Project, compute *externalservice.ExternalService, ks *kamaji.Service, spec *kamaji.ClusterSpec) (release func(), err error) {
 	d := ks.Config().Defaults
-	compute, err := h.kamajiCompute(ctx, proj, d)
-	if err != nil {
-		return func() {}, err
-	}
 	if err := h.kamajiHydrateGroups(ctx, compute, d, spec.ID, spec.NodeGroups, nil); err != nil {
 		return func() {}, err
 	}
 	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, &cloud.CloudResource{}, spec.NodeGroups)
 }
 
-// kamajiProvisionCluster resolves the cluster's infrastructure and the secrets it runs under. What it took
+// kamajiProvisionCluster resolves the cluster's infrastructure on compute and the secrets it runs under. What it took
 // (addresses, tokens, dataset) is released again when it fails, and by KamajiReleaseCluster after a delete.
-func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, ks *kamaji.Service, spec *kamaji.ClusterSpec) (sec kamaji.ClusterSecrets, err error) {
+func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, compute *externalservice.ExternalService, ks *kamaji.Service, spec *kamaji.ClusterSpec) (sec kamaji.ClusterSecrets, err error) {
 	d := ks.Config().Defaults
-	compute, err := h.kamajiCompute(ctx, proj, d)
-	if err != nil {
-		return sec, err
-	}
 	sec.ComputeServiceID = compute.ID
 	ps, err := h.pveFor(compute)
 	if err != nil {

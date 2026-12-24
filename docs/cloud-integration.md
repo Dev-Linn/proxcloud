@@ -308,37 +308,45 @@ made outside it are compared. A project that has all three keeps them. A new
 `cidrPool` only counts for networks made after it, so change it on the cluster that
 has none.
 
-**Which cluster the other providers belong to** (`Service.LocationOf`):
+**Which cluster the other providers belong to** (`Service.LocationOf`; for the workers of a
+Kubernetes provider `Handler.kamajiComputes`):
 
 | Provider | Belongs to |
 |---|---|
-| Registered by a managed-services installation | the installation's Proxmox provider, whatever the row says |
-| `kamaji` | `config.cluster.proxmoxServiceId` |
+| Registered by a managed-services installation, but for `kamaji` | the installation's Proxmox provider, whatever the row says |
+| `kamaji` with `config.cluster.pveApiUrl` | `config.cluster.proxmoxServiceId` ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)) |
+| `kamaji` without it | all of them, unless the key names one |
 | `sandbox` | `config.sandbox.proxmoxServiceId` |
 | `dbaas`, `ceph-s3`, `rustfs`, `truenas` | `config.proxmoxServiceId`, the id of a Proxmox provider (`400` for anything else) |
 | `powerdns` | all of them |
 
-A save that does not name the link keeps it; an empty value takes it away. Nobody but
+A save that does not name the link keeps it, but for a Kubernetes provider whose
+`pveApiUrl` the save changes; an empty value takes it away. Nobody but
 a managed-services run sets `config.platformInstallationId`: a create with it is a
 `400`, and an update leaves it as it is. A Proxmox provider that another provider
 names cannot be deleted (`400`, with the names). To delete the only one, save an empty
 value in the providers that name it and delete it before the API starts again: a start
 writes the value into those that have none.
 
-Today one thing reads it for every kind: a new database is held to the storage
+The workers of a Kubernetes provider go by `config.cluster.proxmoxServiceId` and
+`pveApiUrl`, also when an installation registered it; the installation's next run writes its
+own Proxmox provider back ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)).
+Of the other kinds one thing reads the link today: a new database is held to the storage
 profile of its own cluster, and to those of all clusters when its provider names
 none. The API writes a missing value at its start and before a second Proxmox
 provider is stored, never over one that is there, each field together with its
 audit event:
 
-- with **one** Proxmox provider, Kubernetes, database and sandbox providers get it.
+- a **Kubernetes** provider with a `pveApiUrl` gets the installation's, else the one that
+  lists this address, else the only one there is. One without the address is left alone,
+  and no warning names it ([the rules](managed-k8s.md#which-proxmox-a-cluster-is-on));
+- with **one** Proxmox provider, database and sandbox providers get it.
   An object store or a file server gets it when a key of its `regions` is that
   provider's region; `config.region` of a store is its signing region and never
   counts;
-- with **several**, a Kubernetes provider of an installation gets the installation's.
-  The others, but not Kubernetes, get the one Proxmox provider whose region is a key
-  of their `regions`. Everything else stays empty, and a warning at the start names
-  it: set the value yourself.
+- with **several**, these get the one Proxmox provider whose region is a key
+  of their `regions`. What stays empty is named by a warning at the start: set the
+  value yourself.
 
 At the same time a Proxmox provider without a region gets the one in effect written,
 so that another `PROXCLOUD_DEFAULT_REGION` cannot move it. If its projects or
@@ -2269,7 +2277,9 @@ from the Application and the objects it owns. Billing:
 Read, sync and delete work today, and so does **creating a database**: its
 endpoint is a MetalLB address from `config.database.lbAddressPool`, no tenant
 network is involved. **Creating a cluster** resolves the workers' pool, vnet,
-addresses and per-cluster PVE tokens in `project/cloud_kamaji_create.go`. See
+addresses and per-cluster PVE tokens in `project/cloud_kamaji_create.go`, on the Proxmox
+provider that `config.cluster.proxmoxServiceId` names; later changes go by the one
+recorded on the cluster ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)). See
 [C3e](architecture/c4/c3-components.md#c3e-managed-services-and-object-storage).
 
 Operator guides: [managed-k8s.md](managed-k8s.md),

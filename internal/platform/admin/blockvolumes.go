@@ -67,7 +67,7 @@ func (h *Handler) blockVolumesState(ctx context.Context, es *externalservice.Ext
 }
 
 // blockVolumesOf is the answer for es: a Proxmox provider answers for itself, a Kubernetes provider for the Proxmox
-// provider it names, or for every enabled one, and is available when one of them is.
+// provider it names and those that list its Proxmox address, or for every enabled one, and is available when one of them is.
 func (h *Handler) blockVolumesOf(ctx context.Context, es *externalservice.ExternalService) (*blockVolumesView, error) {
 	v := &blockVolumesView{Providers: []blockVolumesProvider{}}
 	if h.gatewayTokens != nil {
@@ -82,8 +82,7 @@ func (h *Handler) blockVolumesOf(ctx context.Context, es *externalservice.Extern
 			return nil, err
 		}
 		for _, p := range all {
-			named := cfg.Defaults.ProxmoxServiceID
-			if p.IsProxmox() && (p.ID == named || named == "" && p.IsNotDisabled()) {
+			if p.MayHoldWorkers(cfg.Defaults) && (p.ID == cfg.Defaults.ProxmoxServiceID || p.IsNotDisabled()) {
 				computes = append(computes, p)
 			}
 		}

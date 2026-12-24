@@ -106,6 +106,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | DNS zone | `config.cluster.dnsZone` | Optional. API FQDN = `<clusterId>.<zone>`. Cluster ids (`pc-c-<8hex>`) never change, and a cluster made before this format keeps the id it has; nothing reads the prefix. |
 | Version → image matrix | `config.cluster.versions` | Curated map `k8s version → node image id`: the only versions offered to customers. Textarea grammar: `1.35.4=<image-id>` per line. |
 | Image variants | `config.cluster.imageVariants` | Alternative node-image builds of the same version, e.g. a GPU build. Grammar: `1.35.4@nvidia=<image-id>`. |
+| Proxmox provider of the workers | `config.cluster.proxmoxServiceId` | The id of one Proxmox provider: new clusters get their workers there. Needed only with `pveApiUrl` and several Proxmox providers. ProxCloud writes it where it is certain; else set it through the API. See [Which Proxmox a cluster is on](#which-proxmox-a-cluster-is-on). |
 | Worker firewall for new clusters | `config.cluster.workerFirewall` | Optional, API only, default `false`. A JSON boolean: the save answers 400 to any other value. `true`: every new cluster's workers go behind the Proxmox VM firewall. **Not verified on a lab**; see [Worker firewall](#worker-firewall). |
 | RWX dataset size | `config.cluster.rwxGiB` | Optional, API or installer (`services.kamaji.rwx_gib`). See [section 9](#9-how-a-cluster-lands-on-proxmox). |
 | Block volumes for tenants | — | Through the CSI gateway only, with no credential in the tenant ([section 9](#9-how-a-cluster-lands-on-proxmox)). `csiSharedStores` and `pveCsiUrl` were removed: the API answers 400 to a `cluster` block that still has one, and the form drops them on save. |
@@ -115,6 +116,91 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Repair guard | `config.cluster.repairMaxUnhealthy` | API only. Machines of a node group that may be without a Node while one is still replaced; absent = 1. A whole number of 1 or more, never a percentage: the save answers 400 to anything else. |
 | Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica, and from cluster chart 0.2.2 5m for the konnectivity server), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
+
+### Which Proxmox a cluster is on
+
+A Kubernetes provider with `config.cluster.pveApiUrl` holds one Proxmox API address, so its clusters have their workers on
+one Proxmox cluster, and `config.cluster.proxmoxServiceId` names it. A provider without that address takes the address of the
+Proxmox provider each cluster is put on, so it may serve several and needs no name. Not run on a lab with two Proxmox clusters.
+
+**New clusters** go on the provider named there. When another Proxmox provider lists `pveApiUrl` in its `apiUrl` or `apiUrls` and
+the named one does not, they go on the one that lists it, and a project without that one gets `400`; the provider's page then
+shows a note. The one exception is the Proxmox provider of the managed-services installation that registered the Kubernetes
+provider. When the key is empty they go on the project's only Proxmox provider, with the same `400` when only a provider outside the
+project lists the address. In a project with several:
+
+- with `pveApiUrl`: on the one that has this address in its `apiUrl` or `apiUrls`. When none has it, a create answers `409` and
+  changes nothing, because a guess gave the cluster tokens of one Proxmox and the address of the other;
+- without `pveApiUrl`: on the first one attached to the project.
+
+**One Proxmox cluster registered twice.** ProxCloud refuses a second registration when it is made
+([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)), but one from before that check stays, and
+`differentCluster: true` lets one through. **Test connection** on the provider says whether you have one. A cluster create does not ask the
+clusters for their nodes. It goes by the addresses the two list:
+
+- both list `pveApiUrl`: a project that has only one of them gets its clusters there, whichever is named; a project with both gets
+  them on the named one;
+- one lists it: a project that has only the other one gets `400` when it creates a cluster, unless the other one is the named one
+  and the installation's;
+- none lists it, for example because it is a name or a forwarded port that only the management cluster uses: a project that does not
+  have the named one gets the same `400`. With managed services installed the first start of v0.18.0 names the installation's. The
+  Kubernetes provider's page shows a note.
+
+In the last two cases add the address to `apiUrls` of the registration that does not list it, in the last one to both unless the
+named one is the installation's. Do it **before the update** to v0.18.0, and no create is refused. Afterwards it works too: a save of
+an address that leads to a cluster registered twice is accepted while one of the provider's stored addresses answers.
+
+A create also answers `409` when the operator names another provider while it waits for its turn; try again.
+
+**Who sets it.** The installer and a managed-services run write it with the provider. For any other Kubernetes provider with
+`pveApiUrl` ProxCloud fills an empty key when the API starts, when a further Proxmox provider is stored, and when the
+Kubernetes provider is created. The first rule that answers counts:
+
+1. the Proxmox provider of the managed-services installation that registered it;
+2. the only Proxmox provider that has `pveApiUrl` among its addresses. One that is `DISABLED` does not count while another one is
+   enabled;
+3. when none has it, a disabled one included, the only Proxmox provider there is.
+
+Equal regions do not count: the installer and the provider form use the same region key by default.
+
+It never replaces a value there. **A save that changes `pveApiUrl`** and not the key has the key decided again, because the old name
+was about the old address: the Proxmox provider that lists the new address, else rules 1 and 3, else empty. The provider form is such
+a save, and so is a block sent back with the key as it was read. To choose the name yourself, send it in a second save, or send
+another one than the stored one together with the address.
+
+A key filled in, changed or emptied by ProxCloud on a stored provider is in the audit log as an `UPDATE` of the provider by the
+system, with the old and the new value of `config.cluster.proxmoxServiceId`; the two are stored together or not at all.
+When no rule answers, nothing is written, the API log has a warning at each start, and the provider's page shows a note. Then set it yourself. A save replaces the whole `cluster` block, so send the stored block with the
+key added:
+
+```bash
+# AUTH='Authorization: Bearer <operator token>', API=<api url>/api/v1, ID=<Kubernetes provider id>, PVE=<Proxmox provider id>
+curl -fsS -H "$AUTH" "$API/admin/service/$ID" \
+  | jq --arg pve "$PVE" '{config: {cluster: (.data.config.cluster + {proxmoxServiceId: $pve})}}' \
+  | curl -fsS -X PUT -H "$AUTH" -H 'Content-Type: application/json' -d @- "$API/admin/service/$ID"
+```
+
+Naming one takes the Kubernetes service away from the projects that have only other Proxmox providers, unless one of them lists
+`pveApiUrl`: a create there answers `400`. For a provider without `pveApiUrl` leave the key empty unless you want that.
+
+Anything that is not the id of a Proxmox provider answers `400`. A save without the key that leaves the address as it is keeps the
+stored value, also one that somebody else stored meanwhile, and so does the provider form, which has no field for it. `""` clears it;
+where a rule above answers it is filled again at the next start of the API. On a provider of a managed-services installation the next run writes the
+installation's Proxmox provider back. A Proxmox provider that is named here cannot be deleted (`400`), also while the Kubernetes
+provider is disabled: delete the Kubernetes provider first, name another one, or save `""` and delete it before the API starts again.
+
+**Existing clusters keep theirs.** The provider is recorded at a cluster's create, on two Secrets of its namespace on the
+management cluster (its cloud secret and its marker). An upgrade, a node group edit, block volumes, the load balancer
+controller and the worker firewall go by that record, whatever the Kubernetes provider names by now and whichever Proxmox
+provider the project got first. One of the two Secrets is enough. While the record cannot be read these answer `502`, and
+`409` when the two do not agree or the recorded provider is not registered any more; nothing is changed. A cluster with no
+record at all follows the rule for new clusters.
+
+**Before you name another one, or change the address,** while clusters exist: some counts go by the key and the address and not by the
+record, so the clusters made before are no longer seen there on their own Proxmox, unless it lists `pveApiUrl`. These are the room
+that autoscaled clusters may still grow into (in the quota of a server or a volume), the workers still to be built when another
+cluster or server is placed, the list of what uses a node image before it is deleted, and the notice about clusters spread over
+nodes that share no network. While the key is empty, that quota room is held on the Proxmox provider a new cluster would go on, or on the first one attached when a create is refused.
 
 ### Values the save refuses
 

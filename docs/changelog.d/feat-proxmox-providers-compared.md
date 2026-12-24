@@ -1,8 +1,8 @@
 ### Upgrade notes
 
 - **A site with one Proxmox provider: nothing to do.** At the first start the API writes, once and with an audit event for
-  each field, the region of a Proxmox provider that names none and the Proxmox provider the Kubernetes, database and
-  sandbox providers belong to. No customer sees a difference.
+  each field, the region of a Proxmox provider that names none and the Proxmox provider the Kubernetes (those with a
+  `pveApiUrl`), database and sandbox providers belong to. No customer sees a difference.
 - **The region of a Proxmox provider can no longer be changed through the API** (`409`). A script that sends another
   `region`, or another key in `regions` or in the switches of `services`, must stop doing so. The names in `regions` can
   still change. `config.provider` can no longer become `proxmox` or stop being it (`400`): add a new provider.

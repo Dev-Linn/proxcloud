@@ -196,6 +196,10 @@ type wfwKube struct {
 	service, pool string
 }
 
+func (k *wfwKube) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
+	return nil, nil // made before the Proxmox provider was recorded
+}
+
 func (k *wfwKube) GetApplication(_ context.Context, _, name string) (map[string]any, error) {
 	if name != "pc-c-a" {
 		return nil, nil

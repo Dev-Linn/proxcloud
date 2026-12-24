@@ -994,7 +994,7 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	bodies := func(id, name, kubeconfig string) (k8s, database map[string]any) {
-		return platformlife.ProviderBodies(cur.BOM, platformlife.RenderInput{ID: id, Name: name, Region: "lab", RegionName: "Lab", PVEAPIURL: "https://10.200.200.2:8006"}, kubeconfig)
+		return platformlife.ProviderBodies(cur.BOM, platformlife.RenderInput{ID: id, ServiceID: "svc-pve", Name: name, Region: "lab", RegionName: "Lab", PVEAPIURL: "https://10.200.200.2:8006"}, kubeconfig)
 	}
 	row := func(id string) pgdoc.M {
 		t.Helper()
@@ -1036,6 +1036,13 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 	if err != nil || again != id || r["name"] != "renamed" || r["status"] != "PRIVATE" || !sealed(r, "kubeconfig-two-0123456789") ||
 		r["config"].(map[string]any)["argocd"].(map[string]any)["chartVersion"] != cur.TenantCharts.Kubernetes.Version {
 		t.Fatalf("adopted row: %q %v %v", again, err, r)
+	}
+
+	// The Proxmox provider of the installation is deleted while the run goes on: the row does not get to name it.
+	k8s, _ = bodies("pi-1", "lab", "kubeconfig-three-0123456789")
+	k8s["config"].(map[string]any)["cluster"].(map[string]any)["proxmoxServiceId"] = "svc-gone"
+	if _, err := h.PlatformRegister(ctx, k8s); !errors.Is(err, platformlife.ErrProviderConflict) || row(id)["config"].(map[string]any)["cluster"].(map[string]any)["proxmoxServiceId"] != "svc-pve" {
+		t.Fatalf("a Proxmox provider that is gone: %v, the row names %v", err, row(id)["config"].(map[string]any)["cluster"])
 	}
 
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-foreign", "name": "lab Databases", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{"provider": "dbaas"}})
@@ -1269,7 +1276,7 @@ func TestPlatformFunctionWakeToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	render := platformlife.RenderInput{ID: "pi-1", Name: "lab", Region: "lab", RegionName: "Lab", PVEAPIURL: "https://10.200.200.2:8006",
+	render := platformlife.RenderInput{ID: "pi-1", ServiceID: "svc-pve", Name: "lab", Region: "lab", RegionName: "Lab", PVEAPIURL: "https://10.200.200.2:8006",
 		Sandbox: &platformlife.RenderSandbox{Mode: platformlife.SandboxShared, Domain: "sbx.example.org", ProxyAddress: "10.200.200.210", NodeRange: "10.200.200.64/28"}}
 	body, err := platformlife.SandboxProviderBody(render, "svc-pve", "kubeconfig-0123456789")
 	if err != nil {

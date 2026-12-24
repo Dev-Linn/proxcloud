@@ -313,9 +313,11 @@ type ClusterDefaults struct {
 	DNSServers []string
 	// NodeGroupMTU is the worker NIC MTU on a tenant vnet (EVPN: the vnet's own, 1450).
 	NodeGroupMTU int
-	// ProxmoxServiceID names the compute provider whose PVE cluster hosts the workers. Empty: the
-	// project's only proxmox service.
+	// ProxmoxServiceID names the compute provider whose PVE cluster hosts the workers of new clusters. Empty: the
+	// project's only proxmox service, or see project.Handler.kamajiCompute. An existing cluster goes by its own record.
 	ProxmoxServiceID string
+	// PlatformInstallationID is the managed-services installation that registered the provider, "" for none.
+	PlatformInstallationID string
 	// NodeStartupTimeoutSeconds is how long a worker may run without registering a Node before Cluster API replaces
 	// it (chart machineHealthCheck, from MachineHealthCheckChartVersion). 0: no automatic replacement. The provider
 	// parser fills DefaultNodeStartupTimeoutSeconds when config.cluster.nodeStartupTimeoutSeconds is absent.

@@ -61,9 +61,8 @@ func (k *repairKube) ListCRs(_ context.Context, _, _, plural, ns, _ string) ([]m
 	}
 	return nil, nil
 }
-func (k *repairKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
-	return []map[string]any{{"metadata": map[string]any{"name": kamaji.CloudSecretName("pc-c-a"),
-		"annotations": map[string]any{"proxcloud.io/compute-service": "pve"}}}}, nil
+func (k *repairKube) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
+	return map[string]string{"proxcloud.io/compute-service": "pve"}, nil
 }
 func (k *repairKube) GetTenantControlPlane(context.Context, string, string) (map[string]any, error) {
 	return nil, nil

@@ -1230,6 +1230,13 @@ func TestTemplateDeleteWithdrawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("cluster node group", "template_in_use", "k8s-abc", "workers")
+	// It names another registration of the same Proxmox: a cluster of a project on this one is still cloned from here.
+	for id, fields := range map[string]pgdoc.M{"svc-pve": {"config.apiUrls": []any{addrA}}, "svc-k8s": {"config.cluster.proxmoxServiceId": "svc-other", "config.cluster.pveApiUrl": addrA}} {
+		if _, err := es.SetByID(ctx, id, fields, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused("cluster node group, the other registration is named", "template_in_use", "k8s-abc", "workers")
 	if _, err := f.db.C("cloudResource").SetByID(ctx, "cr1", pgdoc.M{"data.cluster.node_groups": []any{pgdoc.M{"name": "workers", "image_id": "pve1=9210"}}}, nil); err != nil {
 		t.Fatal(err)
 	}

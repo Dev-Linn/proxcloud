@@ -52,6 +52,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -1258,6 +1259,11 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+installation); err != nil {
 			return err
 		}
+		if cfg["provider"] == "kamaji" { // it names the installation's Proxmox provider, which must stay until this commits
+			if err := h.repo.db.LockXact(ctx, externalservice.PVEProvidersLock); err != nil {
+				return err
+			}
+		}
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
@@ -1265,6 +1271,12 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		row, err := platformlife.AdoptProvider(rows, body)
 		if err != nil {
 			return err
+		}
+		if row != nil {
+			rowCfg, _ := row["config"].(map[string]any)
+			if err := h.kamajiComputeErr(ctx, rowCfg); err != nil {
+				return fmt.Errorf("%w: %v", platformlife.ErrProviderConflict, err)
+			}
 		}
 		if row == nil {
 			row, err = h.createExternalService(ctx, body)

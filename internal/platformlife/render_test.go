@@ -32,7 +32,7 @@ func renderInput() RenderInput {
 		return RenderNodeGroup{Name: name, Nodes: nodes, Count: count, Cores: 2, MemoryMiB: 4096, DiskGiB: 30}
 	}
 	return RenderInput{
-		ID: "pi-0123abcd", Name: "Lab", Region: "az1", RegionName: "Zone 1",
+		ID: "pi-0123abcd", ServiceID: "svc-pve", Name: "Lab", Region: "az1", RegionName: "Zone 1",
 		PVEAPIURL: "https://192.0.2.11:8006", BootStorage: "local-zfs",
 		Network:     RenderNetwork{Bridge: "vmbr1", Gateway: "192.0.2.1", Prefix: 24, DNS: []string{"192.0.2.53"}},
 		SeedAddress: "192.0.2.5", SSHKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample ops@example"},

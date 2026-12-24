@@ -16,6 +16,8 @@ A first cluster needs two things from you: a **name** and, for its node group, a
 
 The network needs a way to the internet (the default of a new network), and the nodes must reach the cluster's own API address, which your operator provides.
 
+When the create is refused because your project has several Proxmox locations and the Kubernetes service does not say which one holds the worker nodes, or because it has none that can hold them, nothing was made. Only your operator can settle that.
+
 ## Status while a cluster is built
 
 A new cluster reads **Pending**, then **Progressing**, then **Ready**. While it is being built, the cluster page shows a checklist: the control plane, one line per node group and the configuration sync. Each node group line says how many nodes are ready and what the platform is doing for the others:

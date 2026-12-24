@@ -181,6 +181,13 @@ func TestKamajiConfigNotes(t *testing.T) {
 	if got := KamajiConfigNotes(cfg("0.1.13", map[string]any{})); len(got) != 0 {
 		t.Errorf("no key set: %q", got)
 	}
+	// A provider with its own Proxmox address serves one Proxmox: which one is worth a note while nothing names it.
+	if got := KamajiConfigNotes(cfg("0.1.13", map[string]any{"pveApiUrl": "https://192.0.2.11:8006"})); len(got) != 1 || !strings.Contains(got[0], "config.cluster.proxmoxServiceId is not set") {
+		t.Errorf("an address and no Proxmox provider named: %q", got)
+	}
+	if got := KamajiConfigNotes(cfg("0.1.13", map[string]any{"pveApiUrl": "https://192.0.2.11:8006", "proxmoxServiceId": "pve"})); len(got) != 0 {
+		t.Errorf("a Proxmox provider named: %q", got)
+	}
 	if got := KamajiConfigNotes(cfg("0.1.14", map[string]any{"nodeStartupTimeoutSeconds": float64(1800), "repairMaxUnhealthy": float64(1), "workerFirewall": true})); len(got) != 0 {
 		t.Errorf("valid on 0.1.14: %q", got)
 	}
@@ -288,5 +295,29 @@ func TestKamajiControlPlaneRequests(t *testing.T) {
 		if got := es.KamajiConfig().Defaults.ControlPlaneRequests; got != want {
 			t.Errorf("controlPlaneRequests %v reads %v", v, got)
 		}
+	}
+}
+
+// Which Proxmox providers may have workers of a Kubernetes provider: what the quota, the placement and the delete of a node
+// image go by.
+func TestMayHoldWorkers(t *testing.T) {
+	const address = "https://192.0.2.11:8006"
+	pve := ExternalService{ID: "pve", Config: map[string]any{"provider": "proxmox", "apiUrls": []any{address + "/api2/json"}}}
+	for name, c := range map[string]struct {
+		named, address string
+		want           bool
+	}{
+		"none named":                          {"", "", true},
+		"this one":                            {"pve", "https://192.0.2.99:8006", true},
+		"another":                             {"other", "", false},
+		"another, and nobody has the address": {"other", "https://192.0.2.99:8006", false},
+		"another registration of this one":    {"other", address, true},
+	} {
+		if got := pve.MayHoldWorkers(kamaji.ClusterDefaults{ProxmoxServiceID: c.named, PVEAPIURL: c.address}); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if (&ExternalService{ID: "k8s", Config: map[string]any{"provider": "kamaji"}}).MayHoldWorkers(kamaji.ClusterDefaults{}) {
+		t.Error("a Kubernetes provider holds no workers")
 	}
 }

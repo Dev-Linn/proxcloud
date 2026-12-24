@@ -2,6 +2,14 @@
 
 A Kubernetes provider's page (**System → Cloud providers**, the provider, **Connection**) lists every cluster it manages under **Managed clusters**, with the platform (chart) version each one is pinned to.
 
+## Which Proxmox the workers are on
+
+A Kubernetes provider with a Proxmox API address of its own belongs to one Proxmox provider, stored as `config.cluster.proxmoxServiceId`. ProxCloud fills it in by itself where the address, or a platform installed by **Managed services**, says which one it is, and on a site with one Proxmox provider. Otherwise the provider's page shows a note, and a project attached to several Proxmox providers gets an error (409) when it creates a cluster. When you change that address (**PVE API for CAPMOX**), ProxCloud decides the key again by the new address. A note also appears when another Proxmox provider than the one named has the address: new clusters then go on the one that has it. Another note says that none of your Proxmox providers has it: a project without the one named can then create no cluster. If two of them are one Proxmox cluster (**Test connection** says so), add the address to both. Set the key through the API; ProxCloud's `docs/managed-k8s.md`, "Which Proxmox a cluster is on", has the command and what changes with it.
+
+A Kubernetes provider without that address serves every Proxmox provider: a new cluster goes on the first one attached to its project.
+
+A cluster stays on the Proxmox it was created on: upgrades, node group changes and the actions on this page go there, also after the key is changed. A Proxmox provider that a Kubernetes provider names cannot be deleted.
+
 ## Why a cluster is not there yet
 
 A tenant sees a short reason per node group while a cluster is built, and an amber **Needs attention** chip when a node group or the control plane made no progress for a bounded time or hit an error that is not retried. The tenant gets a fixed text per reason code and never the provider's own message, which names nodes, VMIDs and storage.

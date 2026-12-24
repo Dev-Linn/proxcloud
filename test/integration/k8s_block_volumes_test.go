@@ -309,6 +309,16 @@ func (k *bvKube) secret(name string) map[string]string {
 	defer k.mu.Unlock()
 	return k.secrets[name]
 }
+func (k *bvKube) SecretAnnotations(_ context.Context, _, name string) (map[string]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for id, compute := range k.computes {
+		if name == kamaji.CloudSecretName(id) {
+			return map[string]string{"proxcloud.io/compute-service": compute}, nil
+		}
+	}
+	return nil, nil
+}
 func (k *bvKube) ListSecrets(context.Context, string, string) ([]map[string]any, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()

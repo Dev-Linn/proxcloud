@@ -17,7 +17,8 @@ import (
 )
 
 // PVEProvidersLock is the advisory lock (pgdoc.DB.LockXact) of every write that compares Proxmox providers with each
-// other. It is taken before the lock of any provider's row.
+// other, of every write of the one a Kubernetes provider names and of every delete of a provider: what a write has checked
+// is still there when it commits. It is taken before the lock of any provider's row, and after the one of a platform run.
 const PVEProvidersLock = "proxmox-providers"
 
 // DefaultASN is the ASN of an EVPN zone that names none (pve.Service.EnsureZone).

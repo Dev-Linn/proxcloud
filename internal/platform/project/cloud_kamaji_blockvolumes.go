@@ -287,7 +287,7 @@ func tenantStorage(ctx context.Context, ks *kamaji.Service, info *kamaji.Cluster
 // classes are the create's (kamajiStorage), so they depend on the node of the version's image: available is that every
 // offered version has one, and the message names the versions that have none when others do. existing: a Proxmox provider
 // of the project has them, so a cluster without them may get them; never with shared workers, where ENABLE_BLOCK_VOLUMES
-// is refused. A new cluster goes on the first provider with the chart k8s pins; an existing one stays on its own provider
+// is refused. A new cluster goes on the provider k8s names (kamajiCompute) with the chart k8s pins; an existing one stays on its own provider
 // and chart, which ENABLE_BLOCK_VOLUMES reads and this list does not.
 func (h *Handler) projectBlockVolumes(ctx context.Context, p *Project, k8s *externalservice.ExternalService) map[string]any {
 	cfg := k8s.KamajiConfig()

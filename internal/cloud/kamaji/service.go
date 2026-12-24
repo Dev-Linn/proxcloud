@@ -33,6 +33,7 @@ type K8sAPI interface {
 	ApplySecret(ctx context.Context, ns, name string, stringData map[string]string, labels, annotations map[string]string) error
 	ApplyResourceSetSecret(ctx context.Context, ns, name string, stringData, labels map[string]string) error
 	GetSecretData(ctx context.Context, ns, name string) (map[string][]byte, error)
+	SecretAnnotations(ctx context.Context, ns, name string) (map[string]string, error)
 	ListSecrets(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	ListSecretsAllNamespaces(ctx context.Context, labelSelector string) ([]map[string]any, error)
 	AnnotateSecret(ctx context.Context, ns, name string, annotations map[string]string) error
@@ -149,8 +150,31 @@ type ClusterSecrets struct {
 	ComputeServiceID string
 }
 
-// annotationComputeService records ClusterSecrets.ComputeServiceID on the cloud secret.
+// annotationComputeService records ClusterSecrets.ComputeServiceID on the cloud secret and on the marker.
 const annotationComputeService = "proxcloud.io/compute-service"
+
+// computeRecord is the Proxmox provider recorded at the cluster's create, "" when neither of its two Secrets names one. One
+// of them is enough: losing the other must not send the cluster to whatever provider is named by now. Each is read by its
+// name, because a list of the namespace's Secrets can be longer than the client reads.
+func (s *Service) computeRecord(ctx context.Context, ns, clusterID string) (string, error) {
+	recorded := ""
+	for _, name := range []string{CloudSecretName(clusterID), MarkerSecretName(clusterID)} {
+		annotations, err := s.api.SecretAnnotations(ctx, ns, name)
+		if err != nil {
+			return "", err
+		}
+		at := annotations[annotationComputeService]
+		if at != "" && recorded != "" && at != recorded {
+			return "", httpx.NewError(http.StatusConflict, http.StatusConflict,
+				"The two records of the cluster's Proxmox provider do not agree, so nothing was changed. Contact the operator.").
+				WithCause(fmt.Errorf("kamaji: cluster %s: secret %s names %s, secret %s names %s", clusterID, CloudSecretName(clusterID), recorded, name, at))
+		}
+		if at != "" {
+			recorded = at
+		}
+	}
+	return recorded, nil
+}
 
 // New builds a live Service from the provider config.
 func New(cfg Config, serviceID string) (*Service, error) {

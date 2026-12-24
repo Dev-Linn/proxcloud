@@ -28,6 +28,7 @@ import (
 // §3.2) they need, plus what earlier stages found. It holds no secret; the renderers that write one take it apart.
 type RenderInput struct {
 	ID          string // pi-<8hex>
+	ServiceID   string // the Proxmox provider it runs on, which the Kubernetes provider names for its workers
 	Name        string // the providers are "<Name> Kubernetes" and "<Name> Databases"
 	Region      string // the Proxmox provider's region, and the nodes' topology region
 	RegionName  string
@@ -964,7 +965,7 @@ func ProviderBodies(b *BOM, in RenderInput, kubeconfig string) (kubernetes, data
 	}
 	cluster := map[string]any{
 		"dataStoreName": defaultDatastore, "versions": versions, "rootVolumeGiB": 30,
-		"workerMtu": in.WorkerMTU, "rwxGiB": 0, "pveApiUrl": in.PVEAPIURL,
+		"workerMtu": in.WorkerMTU, "rwxGiB": 0, "pveApiUrl": in.PVEAPIURL, "proxmoxServiceId": in.ServiceID,
 	}
 	// Whether a new cluster's control plane states the memory it needs: only for a kamaji group that autoscales. false
 	// once it does no more, so that the row does not keep the answer of the run before.

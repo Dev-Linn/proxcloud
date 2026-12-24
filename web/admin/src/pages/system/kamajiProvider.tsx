@@ -61,8 +61,12 @@ export const emptyKamajiForm: KamajiFormState = {
 // a cluster block that still has one, so the form never sends them back.
 const REMOVED_CLUSTER_KEYS = ["csiSharedStores", "pveCsiUrl"]
 
-// The config.cluster keys the form owns; anything else survives a save untouched.
-const CLUSTER_FORM_KEYS = ["dataStoreName", "dnsZone", "rootVolumeGiB", "allowedCidrs", "flavors", "versions", "imageVariants", "pveApiUrl", "workerMtu", "loadBalancer", ...REMOVED_CLUSTER_KEYS]
+// The Proxmox provider of the workers has no field here. The form does not send it, and the API then keeps the one that is
+// stored: the page may have been opened before ProxCloud or another operator named it.
+const COMPUTE_KEY = "proxmoxServiceId"
+
+// The config.cluster keys the form owns or leaves to the API; anything else survives a save untouched.
+const CLUSTER_FORM_KEYS = ["dataStoreName", "dnsZone", "rootVolumeGiB", "allowedCidrs", "flavors", "versions", "imageVariants", "pveApiUrl", "workerMtu", "loadBalancer", COMPUTE_KEY, ...REMOVED_CLUSTER_KEYS]
 
 // splitLines is the shared reader for the one-per-line textarea fields.
 const splitLines = (s: string) => s.split("\n").map((v) => v.trim()).filter(Boolean)

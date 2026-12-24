@@ -25,7 +25,7 @@ type ClusterCSI struct {
 	Classes      []StorageClass
 	// Gateway: the controller already runs on the services cluster against the gateway.
 	Gateway bool
-	// ComputeServiceID is the Proxmox provider recorded at the cluster's create ("" when its secret names none).
+	// ComputeServiceID is the Proxmox provider recorded at the cluster's create (computeRecord), "" for none.
 	ComputeServiceID string
 	// FirstNode is the first PVE node of the first node group's image that has a worker of the group, else the image's
 	// first: the node whose stores the classes name.
@@ -34,21 +34,15 @@ type ClusterCSI struct {
 	RWX bool
 }
 
-// ClusterCSI reads the cluster's Application, and the compute provider recorded on its cloud secret. A cluster this
+// ClusterCSI reads the cluster's Application, and the compute provider recorded at its create (computeRecord). A cluster this
 // provider does not manage is an error.
 func (s *Service) ClusterCSI(ctx context.Context, clusterID string) (*ClusterCSI, error) {
 	out, err := s.clusterCSI(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := s.api.ListSecrets(ctx, NamespaceFor(out.ProjectID), "")
-	if err != nil {
+	if out.ComputeServiceID, err = s.computeRecord(ctx, NamespaceFor(out.ProjectID), clusterID); err != nil {
 		return nil, err
-	}
-	for _, sec := range secrets {
-		if digStr(sec, "metadata", "name") == CloudSecretName(clusterID) {
-			out.ComputeServiceID = digStr(sec, "metadata", "annotations", annotationComputeService)
-		}
 	}
 	return out, nil
 }
@@ -191,12 +185,14 @@ type ClusterNetwork struct {
 	Bridge        string   // the workers' vnet
 	Workers       []string // the worker addresses reserved for the cluster
 	LoadBalancers []string // its MetalLB addresses, as the chart takes them ("<address>/32")
+	// ComputeServiceID is ClusterCSI.ComputeServiceID.
+	ComputeServiceID string
 }
 
-// ClusterNetwork reads the cluster's Application. A cluster this provider does not manage, or one being deleted, is
-// an error.
+// ClusterNetwork reads the cluster's Application, and like ClusterCSI the recorded compute provider. A cluster this
+// provider does not manage, or one being deleted, is an error.
 func (s *Service) ClusterNetwork(ctx context.Context, clusterID string) (*ClusterNetwork, error) {
-	csi, err := s.clusterCSI(ctx, clusterID)
+	csi, err := s.ClusterCSI(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +200,7 @@ func (s *Service) ClusterNetwork(ctx context.Context, clusterID string) (*Cluste
 	if err != nil {
 		return nil, err
 	}
-	out := &ClusterNetwork{ProjectID: csi.ProjectID, Pool: csi.Pool}
+	out := &ClusterNetwork{ProjectID: csi.ProjectID, Pool: csi.Pool, ComputeServiceID: csi.ComputeServiceID}
 	strs := func(path ...string) []string {
 		var list []string
 		raw, _ := dig(app, append([]string{"spec", "source", "helm", "valuesObject", "proxmox"}, path...)...).([]any)

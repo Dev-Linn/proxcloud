@@ -849,6 +849,7 @@ type lbKube struct {
 	kamaji.K8sAPI
 	apps    map[string]map[string]any
 	secrets map[string]map[string]string
+	compute string // the Proxmox provider recorded on pc-c-1, "" for none
 }
 
 func (k *lbKube) GetApplication(_ context.Context, _, name string) (map[string]any, error) {
@@ -868,6 +869,11 @@ func (k *lbKube) ApplyApplication(_ context.Context, app map[string]any) error {
 	_ = json.Unmarshal(b, &stored)
 	k.apps[stored["metadata"].(map[string]any)["name"].(string)] = stored
 	return nil
+}
+
+// SecretAnnotations answers the record of the cluster's Proxmox provider.
+func (k *lbKube) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
+	return map[string]string{"proxcloud.io/compute-service": k.compute}, nil
 }
 
 func (k *lbKube) ApplySecret(_ context.Context, ns, name string, data map[string]string, _, _ map[string]string) error {
@@ -901,12 +907,15 @@ func TestLBControllerEnable(t *testing.T) {
 		"externalService": {
 			{"_id": "pve", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox", "network": pgdoc.M{"publicNetworks": []any{
 				pgdoc.M{"id": "vmbr1", "cidr": "203.0.113.0/24", "gateway": "203.0.113.1", "ranges": []any{"203.0.113.10-203.0.113.20"}}}}}},
+			// The project got this one first, and the cluster is on the other.
+			{"_id": "pve-b", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox", "network": pgdoc.M{"publicNetworks": []any{
+				pgdoc.M{"id": "vmbr1", "cidr": "203.0.113.0/24", "gateway": "203.0.113.1", "ranges": []any{"203.0.113.30-203.0.113.40"}}}}}},
 			{"_id": "k8s", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji", "argocd": pgdoc.M{"chartVersion": "0.1.17"},
-				"cluster": pgdoc.M{"loadBalancer": pgdoc.M{"publicNetworkId": "vmbr1", "flavorId": "lb-small"}}}},
+				"cluster": pgdoc.M{"pveApiUrl": "https://192.0.2.11:8006", "loadBalancer": pgdoc.M{"publicNetworkId": "vmbr1", "flavorId": "lb-small"}}}},
 			{"_id": "k8s-off", "type": "CLOUD", "config": pgdoc.M{"provider": "kamaji", "argocd": pgdoc.M{"chartVersion": "0.1.17"}}},
 		},
 		"project": {{"_id": "p1", "name": "p1", "status": StatusEnabled, "services": []any{
-			pgdoc.M{"serviceId": "pve", "provider": "proxmox", "pool": "pc-p1"}, pgdoc.M{"serviceId": "k8s", "provider": "kamaji"}}}},
+			pgdoc.M{"serviceId": "pve-b", "provider": "proxmox", "pool": "pc-p1"}, pgdoc.M{"serviceId": "pve", "provider": "proxmox", "pool": "pc-p1"}, pgdoc.M{"serviceId": "k8s", "provider": "kamaji"}}}},
 		"cloudResource": {{"_id": "net1", "serviceId": "pve", "projectId": "p1", "type": cloud.TypeNetwork, "externalId": "net-ext",
 			"data": pgdoc.M{"network": pgdoc.M{"vnet": "v1", "zone": "pc"}}}},
 	} {
@@ -923,7 +932,7 @@ func TestLBControllerEnable(t *testing.T) {
 	values := pgdoc.M{"kubernetesVersion": "1.35.10",
 		"proxmox": pgdoc.M{"pool": "pc-p1", "network": pgdoc.M{"bridge": "v1", "addresses": []any{"10.0.0.250"}},
 			"metallb": pgdoc.M{"addresses": []any{"10.0.0.240/32"}}}}
-	kube := &lbKube{secrets: map[string]map[string]string{}, apps: map[string]map[string]any{"pc-c-1": {
+	kube := &lbKube{compute: "pve", secrets: map[string]map[string]string{}, apps: map[string]map[string]any{"pc-c-1": {
 		"metadata": map[string]any{"name": "pc-c-1", "namespace": "argocd", "labels": map[string]any{
 			kamaji.LabelProject: "p1", kamaji.LabelService: "k8s", kamaji.LabelManagedBy: kamaji.ManagedByValue}},
 		"spec": map[string]any{"project": "proxcloud-k8s", "destination": map[string]any{"server": "https://kubernetes.default.svc"},
@@ -1031,6 +1040,9 @@ func TestLBControllerEnable(t *testing.T) {
 		}
 	}
 	refused("k8s", "", "PROXCLOUD_LB_CONTROLLER_IMAGE")
+	kube.compute = ""
+	refused("k8s", "img", "several Proxmox locations")
+	kube.compute = "pve"
 	kube.apps["pc-c-1"]["metadata"].(map[string]any)["labels"].(map[string]any)[kamaji.LabelService] = "k8s-off"
 	refused("k8s-off", "img", "config.cluster.loadBalancer")
 	kube.apps["pc-c-1"]["metadata"].(map[string]any)["labels"].(map[string]any)[kamaji.LabelService] = "k8s"

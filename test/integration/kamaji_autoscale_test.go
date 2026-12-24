@@ -76,6 +76,7 @@ type scaleRig struct {
 	// that follows one of the nodes.
 	usedGiB int64
 	onVMs   func()
+	proxmox func(*externalservice.ExternalService) (*pve.Service, error)
 	nodes   atomic.Bool
 	// pve2 adds a second node with room and the node image 9201, pve3 a third with 9202.
 	pve2, pve3 bool
@@ -144,9 +145,10 @@ func newScaleRig(t *testing.T, quota pgdoc.M) *scaleRig {
 		}
 	}))
 	t.Cleanup(proxmox.Close)
-	r.h.SetProxmox(func(es *externalservice.ExternalService) (*pve.Service, error) {
+	r.proxmox = func(es *externalservice.ExternalService) (*pve.Service, error) {
 		return pve.NewService(pve.Config{APIURL: proxmox.URL, TokenID: pve.DefaultPlatformTokenID, Secret: "s", ReservedPlatformMemory: es.PVEConfig().ReservedPlatformMemory}, "pve", "pc-")
-	})
+	}
+	r.h.SetProxmox(r.proxmox)
 	r.h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		return kamaji.NewWithAPI(r.kube, es.KamajiConfig(), es.ID), nil
 	})

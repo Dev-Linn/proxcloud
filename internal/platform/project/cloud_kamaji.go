@@ -77,34 +77,36 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	ctx := context.WithoutCancel(r.Context())
 	// One placement and quota check at a time per compute provider, held until the Application records this one
 	// (kamajiPlaceLock): the quota counts the workers the sibling clusters' values ask for and no row holds yet.
-	if compute, cerr := h.kamajiCompute(ctx, proj, ks.Config().Defaults); cerr == nil {
-		release, lerr := h.kamajiPlaceLock(ctx, compute.ID)
-		if lerr != nil {
-			h.fail(w, lerr)
-			return
+	compute, release, err := h.kamajiHoldCompute(ctx, func() (*externalservice.ExternalService, error) {
+		// The Kubernetes provider as it is now, the second time with the lock held. A platform run that turns on the memory
+		// requests of control planes writes them on the provider, takes this lock once and then looks for clusters without
+		// them: a cluster made from the settings read before the lock could come after that look, without them.
+		now, err := h.esSvc.Get(ctx, es.ID)
+		if err != nil {
+			return nil, err
 		}
-		defer release()
-		ctx = kamajiReadOnce(ctx)
-	}
-	// The provider as it is now that the lock is held. A platform run that turns on the memory requests of control planes
-	// writes them on the provider, takes this lock once and then looks for clusters without them: a cluster made from the
-	// settings read before the lock could come after that look, without them.
-	if es, err = h.esSvc.Get(ctx, es.ID); err == nil {
-		if ks, err = h.kamajiFor(es); err == nil {
-			err = kamajiCreateAllowed(ks, &spec)
+		if ks, err = h.kamajiFor(now); err != nil {
+			return nil, err
 		}
-	}
+		es = now
+		if err := kamajiCreateAllowed(ks, &spec); err != nil {
+			return nil, err
+		}
+		return h.kamajiCompute(ctx, proj, ks.Config().Defaults)
+	})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	unhold, err := h.kamajiAdmitCluster(ctx, proj, ks, &spec)
+	defer release()
+	ctx = kamajiReadOnce(ctx)
+	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	sec, err := h.kamajiProvisionCluster(ctx, proj, ks, &spec)
+	sec, err := h.kamajiProvisionCluster(ctx, proj, compute, ks, &spec)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -254,18 +256,22 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, httpx.BadRequest("version is required"))
 			return true
 		}
-		compute, computeErr := h.kamajiCompute(r.Context(), proj, d)
-		if computeErr == nil {
-			release, lerr := h.kamajiPlaceLock(r.Context(), compute.ID)
-			if lerr != nil {
-				h.fail(w, lerr)
-				return true
-			}
-			defer release()
-			compute, computeErr = h.kamajiCompute(r.Context(), proj, d) // what a platform run holds on it, as of now
+		recorded, err := kamajiRecorded(r.Context(), ks, cr.ExternalID)
+		if err != nil {
+			h.fail(w, err)
+			return true
 		}
-		placer := h.kamajiPlacer(r.Context(), ks, compute, computeErr, proj, cr)
-		err := ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+		// Also on a chart that places nothing: a cluster whose Proxmox is not known is not changed.
+		compute, release, err := h.kamajiHoldCompute(r.Context(), func() (*externalservice.ExternalService, error) {
+			return h.kamajiComputeOf(r.Context(), proj, recorded, d)
+		})
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		defer release()
+		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
+		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
 			return kamajiUpgradeValues(values, chartVersion, version, d, placer)
 		})
 		if err != nil {
@@ -287,24 +293,22 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return true
 		}
-		compute, err := h.kamajiCompute(r.Context(), proj, d)
+		recorded, err := kamajiRecorded(r.Context(), ks, cr.ExternalID)
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
 		// The check reads the siblings' live values for the quota and this cluster's MachineDeployments, so it runs
 		// under the place lock and the values patch that records the edit comes after it (cloud_kamaji_create.go).
-		release, lerr := h.kamajiPlaceLock(r.Context(), compute.ID)
-		if lerr != nil {
-			h.fail(w, lerr)
+		compute, release, err := h.kamajiHoldCompute(r.Context(), func() (*externalservice.ExternalService, error) {
+			return h.kamajiComputeOf(r.Context(), proj, recorded, d)
+		})
+		if err != nil {
+			h.fail(w, err)
 			return true
 		}
 		defer release()
 		r = r.WithContext(kamajiReadOnce(r.Context()))
-		if compute, err = h.kamajiCompute(r.Context(), proj, d); err != nil { // what a platform run holds on it, as of now
-			h.fail(w, err)
-			return true
-		}
 		// What the edit adds is held until the values are written, or the edit is refused.
 		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
 		defer func() { unhold() }()
@@ -320,7 +324,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, err)
 			return true
 		}
-		placer := h.kamajiPlacer(r.Context(), ks, compute, nil, proj, cr)
+		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
 		placer.chartPin = ks.Config().ChartVersion
 		placer.quota = func(groups []kamaji.NodeGroup) (err error) {
 			unhold() // the check would count this edit's own hold as used

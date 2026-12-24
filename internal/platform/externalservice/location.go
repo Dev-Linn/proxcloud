@@ -49,7 +49,8 @@ func (e *ExternalService) namedLocation() string {
 }
 
 // LocationOf is the Proxmox provider es belongs to: itself, the one its managed-services installation is on, or the one
-// it names. "" = it belongs to every location (DNS), or nobody has said which.
+// it names. "" = it belongs to every location (DNS, a Kubernetes provider without a Proxmox address of its own), or nobody
+// has said which.
 func (s *Service) LocationOf(ctx context.Context, es *ExternalService) (string, error) {
 	if es.IsProxmox() {
 		return es.ID, nil
@@ -67,31 +68,39 @@ func (r *Repo) installationService(ctx context.Context, id string) (string, erro
 	var in struct {
 		ServiceID string `json:"serviceId"`
 	}
+	if err := r.installations.Ensure(ctx); err != nil { // the caller may be in a transaction, which a missing table would end
+		return "", err
+	}
 	_, err := r.installations.Get(ctx, id, &in)
 	return in.ServiceID, err
 }
 
-// Filled is one field FillLocations or FillRegions wrote into a provider row.
-type Filled struct{ ServiceID, Name, Field, Value string }
+// Filled is one field of a provider row that ProxCloud wrote by itself: FillLocations, FillRegions, or a save that gave a
+// Kubernetes provider another Proxmox address (Was is then what it named before).
+type Filled struct{ ServiceID, Name, Field, Value, Was string }
 
 // AuditLog writes an audit event in the transaction of ctx (audit.Service.Log); nil = none is written.
 type AuditLog func(ctx context.Context, ev audit.AuditEvent) error
 
-// auditEvent is the record of it.
-func (f Filled) auditEvent() audit.AuditEvent {
+// AuditEvent is the record of it.
+func (f Filled) AuditEvent() audit.AuditEvent {
 	ev := audit.SystemEvent()
 	ev.Action, ev.Outcome = audit.ActionUpdate, audit.OutcomeSuccess
 	ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = "EXTERNAL_SERVICE", f.ServiceID, f.Name
-	ev.Changes = []audit.PropertyChange{{Field: f.Field, NewValue: f.Value}}
+	change := audit.PropertyChange{Field: f.Field, NewValue: f.Value}
+	if f.Was != "" {
+		change.OldValue = f.Was
+	}
+	ev.Changes = []audit.PropertyChange{change}
 	return ev
 }
 
 // FillLocations writes the location into the rows that name none, where the answer is certain, and never replaces a
 // value. It runs at the start of the API and before a further Proxmox provider is stored: while there is one, everything
-// belongs to it. open are the rows it could not tell on a site with several.
+// belongs to it. joining is that provider, nil for none. open are the rows it could not tell on a site with several.
 //
-//   - A Kubernetes provider: the Proxmox provider of its installation, else the only one there is. On a site with several
-//     the region key alone is no proof here: a wrong value would move the actions on its running clusters.
+//   - A Kubernetes provider goes by its installation and by the Proxmox address it holds, never by the region
+//     (kamajiComputeFor). One without an address may serve several Proxmox providers: it is never named, nor open.
 //   - A database or sandbox provider: the only one there is, else the one with its region key. The installer writes both
 //     keys from one setting.
 //   - An object store or a file server: only by the region key, with one Proxmox provider too. The keys of regions count
@@ -100,7 +109,7 @@ func (f Filled) auditEvent() audit.AuditEvent {
 // The other rows an installation made need nothing: LocationOf reads the installation.
 //
 // Each field and its audit event are stored together: an error leaves every row as it was, and filled is then empty.
-func (s *Service) FillLocations(ctx context.Context, fallback string, log AuditLog) (filled []Filled, open []string, err error) {
+func (s *Service) FillLocations(ctx context.Context, fallback string, joining *ExternalService, log AuditLog) (filled []Filled, open []string, err error) {
 	if err := s.repo.ensure(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -119,25 +128,24 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, log AuditL
 		for i := range rows {
 			es := &rows[i]
 			block, ok := es.locationField()
-			installation := str(es.Config[installationKey])
-			if !ok || es.namedLocation() != "" || installation != "" && !es.IsKamaji() {
+			if !ok || es.namedLocation() != "" || str(es.Config[installationKey]) != "" && !es.IsKamaji() {
 				continue
 			}
 			if _, has := es.Config[block].(map[string]any); block != "" && !has {
 				continue // not set up yet
 			}
 			at := ""
-			if installation != "" {
-				if at, err = s.repo.installationService(ctx, installation); err != nil {
+			switch {
+			case es.IsKamaji():
+				if es.KamajiConfig().Defaults.PVEAPIURL == "" {
+					continue
+				}
+				if at, err = s.kamajiComputeFor(ctx, es, rows, joining); err != nil {
 					return err
 				}
-			}
-			byRegion := es.IsObjectStore() || es.IsTrueNAS()
-			switch {
-			case at != "":
-			case len(pves) == 1 && !byRegion:
+			case len(pves) == 1 && !es.IsObjectStore() && !es.IsTrueNAS():
 				at = pves[0].ID
-			case !es.IsKamaji():
+			default:
 				at = locationByRegion(es, pves, fallback)
 			}
 			if at == "" {
@@ -147,7 +155,7 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, log AuditL
 				continue
 			}
 			field := strings.Join(slices.DeleteFunc([]string{"config", block, ProxmoxServiceIDKey}, func(p string) bool { return p == "" }), ".")
-			wrote, err := s.repo.setEmpty(ctx, Filled{es.ID, es.Name, field, at}, func(now *ExternalService) bool { return now.namedLocation() == "" }, log)
+			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: field, Value: at}, func(now *ExternalService) bool { return now.namedLocation() == "" }, log)
 			if err != nil {
 				return err
 			}
@@ -206,7 +214,7 @@ func (r *Repo) setEmpty(ctx context.Context, f Filled, empty func(*ExternalServi
 		return nil, err
 	}
 	if log != nil {
-		if err := log(ctx, f.auditEvent()); err != nil {
+		if err := log(ctx, f.AuditEvent()); err != nil {
 			return nil, fmt.Errorf("audit %s of %s: %w", f.Field, f.ServiceID, err)
 		}
 	}
@@ -243,7 +251,7 @@ func (s *Service) FillRegions(ctx context.Context, fallback string, log AuditLog
 				open = append(open, fmt.Sprintf("%s: it would be %s, but its projects or resources carry %s", es.Name, region, used[j]))
 				continue
 			}
-			wrote, err := s.repo.setEmpty(ctx, Filled{es.ID, es.Name, "config.region", region}, unset, log)
+			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: "config.region", Value: region}, unset, log)
 			if err != nil {
 				return err
 			}

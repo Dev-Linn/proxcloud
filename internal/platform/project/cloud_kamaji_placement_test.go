@@ -252,7 +252,7 @@ func TestKamajiFreeMemReadsNodeUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
-	p := h.kamajiPlacer(context.Background(), nil, nil, nil, &Project{}, &cloud.CloudResource{ExternalID: "c1"})
+	p := h.kamajiPlacer(context.Background(), nil, nil, &Project{}, &cloud.CloudResource{ExternalID: "c1"})
 	if free := p.freeMem(); free["pve1"] != 4*placeGiB || free["pve2"] != 24*placeGiB {
 		t.Errorf("free memory: %v; want 4 GiB on pve1 (node use) and 24 GiB on pve2 (the VM's size)", free)
 	}
@@ -443,14 +443,6 @@ func TestKamajiValuePatches(t *testing.T) {
 	}
 	if g := group(values); values["kubernetesVersion"] != v136 || g.Image != d.Versions[v136] || g.Placement != nil || len(reads) != 0 {
 		t.Errorf("0.1.12 upgrade: %+v, reads %v", g, reads)
-	}
-	// Not even an unresolved compute provider matters before the gate; past it, it refuses.
-	blind := kamajiPlacer{computeErr: errPVEUnavailable}
-	if err := kamajiUpgradeValues(live(nil), "0.1.12", v136, d, blind); err != nil {
-		t.Errorf("0.1.12 upgrade without a compute provider: %v", err)
-	}
-	if err := kamajiUpgradeValues(live(stored), "0.1.13", v136, d, blind); err != errPVEUnavailable {
-		t.Errorf("0.1.13 upgrade without a compute provider: %v", err)
 	}
 
 	// From 0.1.13: the three workers on pve1 stay, the two new ones are placed on the storage the cluster uses.

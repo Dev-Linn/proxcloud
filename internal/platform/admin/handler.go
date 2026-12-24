@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -1172,6 +1173,9 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shapeExternalService(doc)
+	if herr := h.kamajiAddressNote(r.Context(), doc); httpx.WriteError(w, herr) {
+		return
+	}
 	if h.cloud != nil { // read here, not stored on the provider: the projects the state sampler cannot prove now
 		state, err := h.cloud.MeterState(r.Context(), chi.URLParam(r, "id"))
 		if httpx.WriteError(w, err) {
@@ -1182,6 +1186,40 @@ func (h *Handler) serviceByID(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.OK(w, doc)
+}
+
+// kamajiAddressNote adds to the notes of a Kubernetes provider that another Proxmox provider than the one it names has its
+// Proxmox API address: a project with the named one alone can create no cluster there. Or that none of several has it: then
+// a project without the named one cannot, also where both are one Proxmox cluster.
+func (h *Handler) kamajiAddressNote(ctx context.Context, doc pgdoc.M) error {
+	cfg, _ := doc["config"].(map[string]any)
+	es := &externalservice.ExternalService{Config: cfg}
+	if !es.IsKamaji() || h.esSvc == nil {
+		return nil
+	}
+	d := es.KamajiConfig().Defaults
+	named, err := h.esSvc.Get(ctx, d.ProxmoxServiceID)
+	if err != nil {
+		return nil // none named, or one that is gone
+	}
+	other, err := h.esSvc.KamajiAddressElsewhere(ctx, d, named)
+	if err != nil {
+		return err
+	}
+	notes, _ := doc["configNotes"].([]string)
+	if other == nil {
+		others, err := h.otherProxmox(ctx, named.ID)
+		if err != nil || d.PVEAPIURL == "" || len(others) == 0 || named.PVEAnswersAt(d.PVEAPIURL) ||
+			slices.ContainsFunc(others, func(es externalservice.ExternalService) bool { return es.PVEAnswersAt(d.PVEAPIURL) }) {
+			return err
+		}
+		doc["configNotes"] = append(notes, fmt.Sprintf("config.cluster.pveApiUrl is an address of no Proxmox provider: new clusters go on %s, which config.cluster.proxmoxServiceId names, and a project without it can create none. "+
+			"If another provider is the same Proxmox cluster, add the address to config.apiUrls of both", named.Name))
+		return nil
+	}
+	doc["configNotes"] = append(notes, fmt.Sprintf("config.cluster.proxmoxServiceId names %s, but config.cluster.pveApiUrl is an address of %s: new clusters go on %s, and a project without it can create none. "+
+		"If both are one Proxmox cluster, add the address to config.apiUrls of %s; otherwise correct the address or the name", named.Name, other.Name, other.Name, named.Name))
+	return nil
 }
 
 // projectServices lists a project's external services: resolves the

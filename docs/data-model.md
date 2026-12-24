@@ -669,7 +669,7 @@ Referenced by `cloudResource.serviceId`, `cloudDownload.serviceId`,
 
 `region` of a Proxmox provider is set once. The other kinds, except `powerdns`, name the Proxmox provider they belong to:
 `config.cluster.proxmoxServiceId` (`kamaji`), `config.sandbox.proxmoxServiceId` (`sandbox`) or
-`config.proxmoxServiceId` (the rest); a row that a managed-services installation registered belongs to the
+`config.proxmoxServiceId` (the rest); a `kamaji` row without `config.cluster.pveApiUrl` may serve every one and name none; a row of another kind that a managed-services installation registered belongs to the
 installation's ([Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters)).
 
 ### `cloudResource`

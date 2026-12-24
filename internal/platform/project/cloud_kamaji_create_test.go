@@ -240,3 +240,29 @@ func TestKamajiDeployedLimitsCount(t *testing.T) {
 		t.Errorf("larger machines still deployed: %+v", got)
 	}
 }
+
+// A sibling whose workers are on the project's other Proxmox holds no room on this one, though the project's pool has the
+// same name on both. One that has no worker row anywhere yet is counted.
+func TestKamajiSiblingOnTheOtherProxmox(t *testing.T) {
+	proj := &Project{ID: "p1"}
+	compute := &externalservice.ExternalService{ID: "pve-b", Config: map[string]any{"provider": "proxmox"}}
+	values := scaleValues("pve1=9201", 3, 0, nil)
+	values["proxmox"] = map[string]any{"pool": compute.PoolFor("p1")}
+	clusters := []kamaji.ClusterValues{{ID: "pc-c-1", Values: values}}
+	worker := func(service string) cloud.CloudResource {
+		return cloud.CloudResource{ServiceID: service, Type: cloud.TypeServer, ExternalID: "100",
+			Data: map[string]any{"server": map[string]any{"name": "pc-c-1-workers-pve1-abcde", "flavor": map[string]any{"vcpus": 2.0, "ram": 8192.0}}}}
+	}
+	for name, c := range map[string]struct {
+		rows []cloud.CloudResource
+		want int
+	}{
+		"no worker yet":            {nil, 3},
+		"one here":                 {[]cloud.CloudResource{worker("pve-b")}, 2},
+		"one on the other Proxmox": {[]cloud.CloudResource{worker("pve-a")}, 0},
+	} {
+		if got := kamajiSiblingGap(proj, compute, clusters, c.rows, "").Servers; got != c.want {
+			t.Errorf("%s: %d servers held, want %d", name, got, c.want)
+		}
+	}
+}

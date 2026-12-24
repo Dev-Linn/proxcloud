@@ -619,6 +619,7 @@
               workerMtu: "{{ pc.services.kamaji.worker_mtu | int }}"
               rwxGiB: "{{ pc.services.kamaji.rwx_gib | int }}"
               pveApiUrl: "{{ pc_portal_pve_url }}"
+              proxmoxServiceId: "{{ pc_service.id }}"
           secret: {kubeconfig: "{{ kubeconfig }}"}
         - name: "{{ pc.provider.name }} Databases"
           type: CLOUD

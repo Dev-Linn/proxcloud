@@ -2494,7 +2494,7 @@ func fillProviders(services *externalservice.Service, auditSvc *audit.Service, d
 	for _, m := range moved {
 		log.Warn("startup: a Proxmox provider names no region, and it cannot be told which: set config.region to the one its resources carry", "provider", m)
 	}
-	locations, open, err := services.FillLocations(ctx, defaultRegion, auditSvc.Log)
+	locations, open, err := services.FillLocations(ctx, defaultRegion, nil, auditSvc.Log)
 	if err != nil {
 		log.Warn("startup: could not write which Proxmox provider the other providers belong to", "err", err)
 	}

@@ -269,6 +269,15 @@ class StageRenderTests(unittest.TestCase):
             templar, _ = self.render(directory, row=row, pin=None)
             self.assertFalse(templar.template("{{ " + TASKS["Keep the configuration of an existing provider in line"]["when"] + " }}"))
 
+    def test_kubernetes_provider_names_the_registered_proxmox(self):
+        # Without it the portal has to guess in a project with two Proxmox providers.
+        providers = {item["config"]["provider"]: item for item in TASKS["Register the managed-service providers"]["loop"]}
+        with tempfile.TemporaryDirectory() as directory:
+            _, initial = self.render(directory)
+            templar, _ = self.render(directory, row={"id": "fixture-provider", **initial}, pin=None)
+            named = providers["kamaji"]["config"]["cluster"]["proxmoxServiceId"]
+            self.assertEqual(templar.template(named), "fixture-provider")
+
     def test_new_ca_without_generated_fingerprint_file(self):
         with tempfile.TemporaryDirectory() as directory:
             templar, provider = self.render(directory, {"portal_api_urls": URLS, "cluster_ca": CA}, pin=None)

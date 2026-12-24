@@ -4,8 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // The gateway's controller Secret is written next to the cloud secret, named in the values (with the Kamaji kubeconfig),
@@ -203,5 +209,79 @@ func TestClusterPinBlockVolumes(t *testing.T) {
 		if pins, err := NewWithAPI(api, cfg, "svc-1").ListClusterPins(ctx); err != nil || len(pins) != 1 || pins[0].BlockVolumes != want {
 			t.Errorf("pins %+v (%v), want %s", pins, err, want)
 		}
+	}
+}
+
+// Both reads of a cluster answer with the Proxmox provider recorded at its create, on the cloud secret and on the marker.
+// One of the two is enough, two that differ and one that cannot be read are errors: taken for none, a change of the cluster
+// would go to another Proxmox.
+func TestClusterReadsCarryTheComputeRecord(t *testing.T) {
+	ctx := context.Background()
+	api := newFakeAPI()
+	svc := NewWithAPI(api, testCfg(), "svc-1")
+	spec := testSpec()
+	if _, err := svc.CreateCluster(ctx, spec, ClusterSecrets{Cloud: map[string]string{"token": "t"}, ComputeServiceID: "pve-b"}); err != nil {
+		t.Fatal(err)
+	}
+	record := func(name, compute string) { // "" for a Secret that is gone
+		delete(api.secretObjs, "pc-p1/"+name)
+		if compute != "" {
+			_ = api.ApplySecret(ctx, "pc-p1", name, nil, nil, map[string]string{annotationComputeService: compute})
+		}
+	}
+	for _, c := range []struct{ cloud, marker, want string }{{"pve-b", "pve-b", "pve-b"}, {"", "pve-b", "pve-b"}, {"pve-b", "", "pve-b"}, {"", "", ""}, {"pve-a", "pve-b", "409"}} {
+		record(CloudSecretName(spec.ID), c.cloud)
+		record(MarkerSecretName(spec.ID), c.marker)
+		csi, err := svc.ClusterCSI(ctx, spec.ID)
+		network, nerr := svc.ClusterNetwork(ctx, spec.ID)
+		if c.want == "409" {
+			var he *httpx.HTTPError
+			if !errors.As(err, &he) || he.Status != 409 || !errors.As(nerr, &he) || he.Status != 409 {
+				t.Errorf("records %+v: %v, %v, want 409", c, err, nerr)
+			}
+			continue
+		}
+		if err != nil || nerr != nil || csi.ComputeServiceID != c.want || network.ComputeServiceID != c.want || network.ProjectID != "p1" {
+			t.Errorf("records %+v: %+v %v, %+v %v", c, csi, err, network, nerr)
+		}
+	}
+	broken := NewWithAPI(noSecrets{api}, testCfg(), "svc-1")
+	if _, err := broken.ClusterCSI(ctx, spec.ID); err == nil {
+		t.Error("ClusterCSI took a record it cannot read for none")
+	}
+	if _, err := broken.ClusterNetwork(ctx, spec.ID); err == nil {
+		t.Error("ClusterNetwork took a record it cannot read for none")
+	}
+}
+
+type noSecrets struct{ *fakeAPI }
+
+func (noSecrets) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
+	return nil, errors.New("the API server does not answer")
+}
+
+// The record is read by the names of its Secrets: a namespace whose Secrets make a longer list than the client reads
+// (8 MiB) does not stop the changes of its clusters.
+func TestComputeRecordInALargeNamespace(t *testing.T) {
+	const id = "pc-c-abcd1234"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/applications/"+id):
+			fmt.Fprintf(w, `{"metadata":{"name":%q,"labels":{%q:"p1",%q:"svc-1",%q:%q}}}`, id, LabelProject, LabelService, LabelManagedBy, ManagedByValue)
+		case strings.HasSuffix(r.URL.Path, "/secrets/"+CloudSecretName(id)):
+			fmt.Fprintf(w, `{"metadata":{"annotations":{%q:"pve-b"}}}`, annotationComputeService)
+		case strings.HasSuffix(r.URL.Path, "/secrets"):
+			fmt.Fprintf(w, `{"items":[{"data":{"x":%q}}]}`, strings.Repeat("A", 9<<20))
+		default:
+			http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	client, err := kamajik8s.New(fmt.Sprintf("{current-context: c, clusters: [{name: c, cluster: {server: %q}}], contexts: [{name: c, context: {cluster: c, user: c}}], users: [{name: c, user: {token: t}}]}", srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := NewWithAPI(client, testCfg(), "svc-1").ClusterNetwork(context.Background(), id); err != nil || got.ComputeServiceID != "pve-b" {
+		t.Errorf("the record beside 9 MiB of other Secrets: %+v %v", got, err)
 	}
 }

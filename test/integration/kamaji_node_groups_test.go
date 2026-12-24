@@ -695,6 +695,9 @@ func (k *pruneKube) ApplyApplication(_ context.Context, app map[string]any) erro
 	k.app = app
 	return nil
 }
+func (k *pruneKube) SecretAnnotations(context.Context, string, string) (map[string]string, error) {
+	return nil, nil // made before the Proxmox provider was recorded
+}
 func (k *pruneKube) GetTenantControlPlane(context.Context, string, string) (map[string]any, error) {
 	return nil, nil
 }

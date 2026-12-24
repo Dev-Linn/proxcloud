@@ -680,11 +680,11 @@ func (h *Handler) SpreadClusters(ctx context.Context, es *externalservice.Extern
 	if err != nil {
 		return out, err
 	}
-	only := es.KamajiConfig().Defaults.ProxmoxServiceID
+	d := es.KamajiConfig().Defaults
 	var errs []error
 	for i := range services {
 		compute := &services[i]
-		if !compute.IsProxmox() || (only != "" && compute.ID != only) {
+		if !compute.MayHoldWorkers(d) {
 			continue
 		}
 		if err := h.kamajiSpreadOn(ctx, compute, clusters, out); err != nil {
@@ -838,7 +838,7 @@ func (h *Handler) kamajiClustersOn(ctx context.Context, compute *externalservice
 			continue
 		}
 		d := es.KamajiConfig().Defaults
-		if d.Shared != nil || (d.ProxmoxServiceID != "" && d.ProxmoxServiceID != compute.ID) {
+		if d.Shared != nil || !compute.MayHoldWorkers(d) {
 			continue
 		}
 		rows, err := h.cloud.FindByServiceAndType(ctx, es.ID, cloud.TypeKubernetesCluster)
@@ -1002,8 +1002,6 @@ type kamajiLive func() (now, most, unready map[string]map[string]int, err error)
 // kamajiPlacer is what a values patch of an existing cluster reads to place its node groups. Every read is a func, so
 // a patch that places nothing reads nothing, and the tests put a site in their place.
 type kamajiPlacer struct {
-	// computeErr is why the project's compute provider could not be resolved, which only matters past the gate.
-	computeErr error
 	// unready counts, per group and node, the replicas that are asked for and not ready (nil when unknown).
 	unready func() map[string]map[string]int
 	// snapshot reads the compute provider for the storage the cluster's worker disks go to.
@@ -1031,9 +1029,6 @@ type kamajiPlacer struct {
 func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, values map[string]any, rendered []any) error {
 	if !kamaji.ChartHasPlacement(chartVersion) {
 		return nil
-	}
-	if p.computeErr != nil {
-		return p.computeErr
 	}
 	storage := digAnyStr(values, "proxmox", "storage")
 	groups := map[string]any{"nodeGroups": rendered}
@@ -1064,10 +1059,9 @@ func (p kamajiPlacer) edit(chartVersion string, prev []kamaji.GroupPlacement, va
 }
 
 // kamajiPlacer wires the placement reads of one cluster to the management cluster and the compute provider.
-func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute *externalservice.ExternalService, computeErr error, proj *Project, cr *cloud.CloudResource) kamajiPlacer {
+func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource) kamajiPlacer {
 	clusterID := cr.ExternalID
 	return kamajiPlacer{
-		computeErr: computeErr,
 		quota: func(groups []kamaji.NodeGroup) error {
 			clusters, err := kamajiQuotaClusters(ctx, ks, pveQuotaLimits(proj, compute))
 			if err != nil {
