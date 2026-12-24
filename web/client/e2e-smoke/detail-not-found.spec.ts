@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test"
 const ISSUER = "http://localhost:8090/realms/proxcloud"
 const API = "http://localhost:8080/api/v1"
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }
-const REFUSAL: Record<number, string> = { 404: "Resource not found", 500: "internal.error" }
+const REFUSAL: Record<number, string> = { 403: "Access denied", 404: "Resource not found", 500: "internal.error" }
 const at = { serviceId: "svc", region: "r1" }
 
 type Row = { type: string; data: object }
@@ -92,15 +92,17 @@ for (const [path, name, row, refresh] of [
     await expect(title(page, name)).toBeVisible()
   })
 
-  test(`${path}: a loaded page stays when a refresh fails`, async ({ page }) => {
-    const api = await open(page, `${path}/r1`, { r1: row }, [rule])
-    await expect(title(page, "web")).toBeVisible({ timeout: 15_000 })
-    api.fail(500)
-    await refresh(page)
-    await refreshFailed(page)
-    await expect(title(page, "web")).toBeVisible()
-    await expect(refusal(page, 500)).toHaveCount(0)
-  })
+  for (const status of [403, 500]) {
+    test(`${path}: a loaded page stays when a refresh answers ${status}`, async ({ page }) => {
+      const api = await open(page, `${path}/r1`, { r1: row }, [rule])
+      await expect(title(page, "web")).toBeVisible({ timeout: 15_000 })
+      api.fail(status)
+      await refresh(page)
+      await refreshFailed(page)
+      await expect(title(page, "web")).toBeVisible()
+      await expect(refusal(page, status)).toHaveCount(0)
+    })
+  }
 }
 
 // Without a connection the read has not started: no data and no error, which must not read as a resource that is gone.
