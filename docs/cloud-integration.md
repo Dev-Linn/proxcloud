@@ -784,7 +784,8 @@ point (`proxmox.go` header):
   `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
   need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node
   cannot be read; a caller asks `BeforeApply` before it stages anything. The services sync stores the answer as
-  `config.networkChanges` ([api.md](api.md)).
+  `config.networkChanges` ([api.md](api.md)). After each apply the state sync looks whether the workers of tenant clusters
+  still report to their API servers (`syncjob.checkTenantPath`) and stores `config.tenantPath`.
 - With `config.sandbox`, the sync puts every VM of that pool behind its own VM firewall (both policies DROP, address
   pinned, only its control plane, DNS, the other workers and the internet allowed) and takes the
   `proxcloud.io/unsecured` taint off a worker once that is in place:

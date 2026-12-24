@@ -166,7 +166,15 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 		t.Errorf("the cluster block after a save: %v", cluster)
 	}
 	// A run holds memory after the save has read the provider: the body is read only then.
+	esSvc, applied := externalservice.NewService(externalservice.NewRepo(db), nil), time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	run := func(mib int) {
+		// A customer's network change, and what the state sync saw after it, come at any moment too.
+		if err := esSvc.NotePVENetworkApply(ctx, "pve", applied); err != nil {
+			t.Error(err)
+		}
+		if err := esSvc.SetPVETenantPath(ctx, "pve", externalservice.PVETenantPath{Nodes: []string{"pve1"}, At: applied}); err != nil {
+			t.Error(err)
+		}
 		in := &platformlife.Installation{ID: "pi-1", ServiceID: "pve"}
 		if err := h.PlatformSandboxSite(ctx, in, &platformlife.SandboxSite{ReservedMemory: map[string]int{"pve1": mib}}); err != nil {
 			t.Error(err)
@@ -175,6 +183,9 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 	cfg := put("pve", io.MultiReader(readerFunc(func([]byte) (int, error) { run(8192); return 0, io.EOF }), strings.NewReader(`{"name":"p2","config":{"sandbox":{"pool":"sbx"}}}`)))
 	if held, _ := cfg["reservedPlatformMemory"].(map[string]any); held["pve1"] != float64(8192) || cfg["sandbox"].(map[string]any)["maxMachines"] != float64(6) {
 		t.Errorf("the Proxmox provider after a save beside a run: %v", cfg)
+	}
+	if es := (&externalservice.ExternalService{Config: cfg}); !es.PVENetworkApplied().At.Equal(applied) || len(es.PVETenantPath().Nodes) != 1 {
+		t.Errorf("the save took back what is known of the tenants' path: %v", cfg)
 	}
 	// So does the save of an installation, which writes the provider's network settings: the run writes while it asks Proxmox
 	// for the zones.

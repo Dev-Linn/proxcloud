@@ -436,9 +436,10 @@ sequenceDiagram
 | `Service.deleteClusterRule` | `network.go` | Deletes a rule by identity: fresh position, sent with the list's digest, so a list edited in between can never cost another rule |
 | `Job.reconcileIsolation` | `internal/cloud/syncjob/job.go` | Per sync cycle and project, under the `sdn-apply` lock; a busy lock skips to the next cycle |
 | `Client.ManagementCIDRs` | `internal/cloud/pve/cluster.go` | The networks of the bridges carrying a node's own IP or gateway; always blocked |
-| `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
+| `Service.ApplyAndWait` | `network.go` | `BeforeApply`, then `Applying` (writes `config.networkApplied`), `PUT /cluster/sdn` and wait for the task, 10 minutes at most |
 | `Service.BeforeApply`, `Service.LegStates`, `ApplyRefused` | `internal/cloud/pve/applyguard.go` | Refuses an apply while a node has a hand-made leg on the platform bridge of any provider's installation where a node may need one (`LegBridges`, the condition of the node leg command) or could not say so, has an unapplied network edit or cannot be read, and while an SDN edit that is not ProxCloud's is staged; `config.network.applyGuard: "off"` switches it off |
 | `Job.checkNetworkChanges` | `internal/cloud/syncjob/job.go` | Per sync cycle and provider: stores the guard's answer as `config.networkChanges`, one alert and audit row per change |
+| `Job.checkTenantPath`, `lostPaths` | `internal/cloud/syncjob/tenantpath.go` | Every minute for 12 minutes after an apply, and while the path is lost: the Proxmox nodes on which no worker of a tenant cluster reports to its API server any more, as `config.tenantPath`, one alert and audit row when a node is lost, one audit row when none is left |
 | `pveDeleteNetwork` | `cloud_network_pve.go` | Refuses while a pool VM NIC uses the vnet; deletes, re-reconciles, stages an empty project zone for removal, applies once (PVE accepts both in one apply) |
 | `Client.AddClusterFirewallRule`, `DeleteClusterFirewallRule` | `internal/cloud/pve/firewall.go` | Cluster firewall REST calls |
 

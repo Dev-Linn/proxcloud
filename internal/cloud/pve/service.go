@@ -43,6 +43,9 @@ type Service struct {
 	LegBridges func(ctx context.Context, c *Client) (map[string]string, error)
 	// ApplyGuardOff is config.network.applyGuard "off": BeforeApply refuses nothing.
 	ApplyGuardOff bool
+	// Applying hears of every network apply right before Proxmox is asked for it: the sync then looks whether tenants
+	// still reach the platform (syncjob.checkTenantPath). Nil = nobody looks: tools and tests.
+	Applying func(ctx context.Context)
 	// ReservedPlatformMemory is the memory per node, in MiB, that the platform's own node groups may still grow into
 	// (config.reservedPlatformMemory, written by a platform run). ReserveMem keeps it free. Nil = none.
 	ReservedPlatformMemory map[string]int64

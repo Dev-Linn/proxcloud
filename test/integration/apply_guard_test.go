@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -47,6 +48,7 @@ type sdnSite struct {
 	task       string                      // how an apply task ends, "" = OK; "?" = the question answers 500
 	onWrite    func(write string)          // called before a write is answered, with the lock held
 	writes     []string                    // every write under /cluster/sdn
+	vms        []any                       // /cluster/resources
 }
 
 func (s *sdnSite) set(change func()) {
@@ -101,6 +103,8 @@ func (s *sdnSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(nil)
 	case path == "/nodes":
 		write([]any{map[string]any{"node": "pve1", "status": "online"}})
+	case path == "/cluster/resources":
+		write(s.vms)
 	case path == "/nodes/pve1/network" && s.unreadable:
 		w.WriteHeader(http.StatusInternalServerError)
 	case path == "/nodes/pve1/sdn/zones/lan/content":
@@ -401,5 +405,158 @@ func TestNetworkChangesPauseWhileALegIsHandMade(t *testing.T) {
 	// Repaired: the next change goes through.
 	if code, body, _ := call(ctx, http.MethodDelete, "/"+rowID, nil); code != http.StatusAccepted || applies(site.taken()) != 1 || len(site.vnets) != 1 {
 		t.Errorf("delete after the repair: %d %s, vnets %v", code, body, site.vnets)
+	}
+}
+
+// tenantWorkers is a management cluster as far as kamaji.Service.Workers reads it: one worker.
+type tenantWorkers struct {
+	kamaji.K8sAPI
+	status, reason string
+	since          time.Time
+	hangs          bool // it answers nothing until the caller gives up
+}
+
+func (k *tenantWorkers) ListCRsAllNamespaces(ctx context.Context, _, _, _, _ string) ([]map[string]any, error) {
+	if k.hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return []map[string]any{{"metadata": map[string]any{"name": "pc-c-a-workers-pve1-x"}, "status": map[string]any{"nodeRef": map[string]any{"name": "pc-c-a-workers-pve1-x"},
+		"conditions": []any{map[string]any{"type": "NodeReady", "status": k.status, "reason": k.reason, "lastTransitionTime": k.since.Format(time.RFC3339)}}}}}, nil
+}
+
+// A leg that the guard does not see is lost at an apply (#1167): the worker of a tenant cluster stops reporting, and the
+// state sync says so once, keeps saying it on the provider, and says when the worker is back. Without an apply it asks
+// nobody. A second Kubernetes provider whose management cluster hangs hides nothing.
+func TestLostTenantPathIsSaidAfterAnApply(t *testing.T) {
+	ctx := context.Background()
+	db := freshPG(t)
+	site := &sdnSite{subnets: map[string][]map[string]any{}, vms: []any{map[string]any{"type": "qemu", "vmid": 101, "name": "pc-c-a-workers-pve1-x", "node": "pve1", "status": "running"}}}
+	srv := httptest.NewServer(site)
+	t.Cleanup(srv.Close)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "name": "site one", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "proxmox", "apiUrl": srv.URL, "region": "r1", "regions": pgdoc.M{"r1": pgdoc.M{}}}})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "name": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "kamaji", "region": "r1"}})
+	hanging := &tenantWorkers{}
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s-off", "name": "a second one", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "kamaji", "region": "r1"}})
+	esSvc := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k"))
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "portal@pve!t", Secret: "key"}, "pve", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.Applying = func(ctx context.Context) { // as cmd/api
+		if err := esSvc.NotePVENetworkApply(ctx, "pve", now); err != nil {
+			t.Error(err)
+		}
+	}
+	kube := &tenantWorkers{status: "True", reason: "NodeReady", since: now.Add(-time.Hour)}
+	asked := 0
+	var logged bytes.Buffer
+	job := syncjob.New(project.NewRepo(db), esSvc, cloud.NewRepo(db), slog.New(slog.NewTextHandler(&logged, nil))).
+		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }).
+		WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+			asked++
+			if es.ID == "k8s-off" {
+				return kamaji.NewWithAPI(hanging, es.KamajiConfig(), es.ID), nil
+			}
+			return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
+		}).WithAudit(audit.NewService(audit.NewRepo(db), slog.Default())).WithNow(func() time.Time { return now })
+	look := func(after time.Duration) externalservice.PVETenantPath {
+		t.Helper()
+		now = now.Add(after)
+		if _, err := job.RunPVEState(ctx); err != nil {
+			t.Fatal(err)
+		}
+		es, err := esSvc.Get(ctx, "pve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return es.PVETenantPath()
+	}
+	said := func(lost, restored int) {
+		t.Helper()
+		evs := auditRows(t, db, audit.Filter{Action: "TENANT_PATH_LOST"}, lost)
+		if lost > 0 && (evs[0].ResourceID != "pve" || !strings.Contains(evs[0].ErrorMessage, "node pve1")) {
+			t.Errorf("audit row %+v", evs[0])
+		}
+		auditRows(t, db, audit.Filter{Action: "TENANT_PATH_RESTORED"}, restored)
+		if n := strings.Count(logged.String(), "alert=tenant_path_lost"); n != lost {
+			t.Errorf("%d alert lines, want %d", n, lost)
+		}
+	}
+	apply := func() {
+		t.Helper()
+		if err := ps.ApplyAndWait(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if st := look(time.Minute); !st.At.IsZero() || asked != 0 {
+		t.Fatalf("no apply yet: %+v, %d looks", st, asked)
+	}
+	apply()
+	if st := look(15 * time.Second); !st.OK || !st.At.Equal(now) {
+		t.Fatalf("a path that works: %+v", st)
+	}
+	said(0, 0)
+	kube.status, kube.reason, kube.since = "Unknown", "NodeReadyUnknown", now.Add(35*time.Second)
+	hanging.hangs = true
+	if st := look(time.Minute); st.OK || !slices.Equal(st.Nodes, []string{"pve1"}) || !strings.Contains(st.Reason, "node leg command") || !strings.Contains(st.Reason, "2026-12-24 10:01 UTC") {
+		t.Fatalf("the worker went silent: %+v", st)
+	}
+	said(1, 0)
+	hanging.hangs = false
+	// The operator stops the worker's server and starts it again, long after the apply.
+	server := site.vms[0].(map[string]any)
+	for _, status := range []string{"stopped", "running"} {
+		site.set(func() { server["status"] = status })
+		if st := look(20 * time.Minute); st.OK {
+			t.Fatalf("the server is %s and its worker silent: %+v", status, st)
+		}
+	}
+	said(1, 0)
+	// The operator disables the Kubernetes providers: their clusters go on running, so nothing says that the path is back.
+	status := func(v string) {
+		t.Helper()
+		for _, id := range []string{"k8s", "k8s-off"} {
+			if _, err := db.C("externalService").SetFields(ctx, pgdoc.M{"_id": id}, pgdoc.M{"status": v}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	status(string(externalservice.StatusDisabled))
+	if st := look(time.Minute); st.OK || !slices.Equal(st.Nodes, []string{"pve1"}) {
+		t.Fatalf("with the Kubernetes providers disabled: %+v", st)
+	}
+	status(string(externalservice.StatusPublic))
+	said(1, 0)
+	apply()
+	if st := look(3 * time.Hour); st.OK || !strings.Contains(st.Reason, "2026-12-24 10:01 UTC") {
+		t.Fatalf("hours and an apply later: %+v", st)
+	}
+	said(1, 0)
+	kube.status, kube.reason, kube.since = "True", "NodeReady", now
+	if st := look(time.Minute); !st.OK || len(st.Nodes) != 0 || st.Reason != "" {
+		t.Fatalf("after the repair: %+v", st)
+	}
+	said(1, 1)
+	asked = 0
+	if look(time.Minute); asked != 0 {
+		t.Error("it still looks hours after the last apply")
+	}
+	// Applies in a row count from the first of them, at most a window back, and one on its own from itself.
+	for _, step := range []struct{ after, back time.Duration }{{0, 0}, {9 * time.Minute, 9 * time.Minute}, {9 * time.Minute, externalservice.PVENetworkWindow}, {time.Hour, 0}} {
+		now = now.Add(step.after)
+		apply()
+		es, err := esSvc.Get(ctx, "pve")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := es.PVENetworkApplied(); !a.Since.Equal(now.Add(-step.back)) || !a.At.Equal(now) {
+			t.Errorf("%s after the apply before: %+v, want since %s before", step.after, a, step.back)
+		}
 	}
 }

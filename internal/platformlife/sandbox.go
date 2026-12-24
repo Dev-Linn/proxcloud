@@ -39,7 +39,7 @@ const (
 	SandboxSystemGroup = "sandbox-system"
 	// SandboxClusterName is the separate cluster: its Application on the seed, its namespace on the platform cluster,
 	// its CAPI Cluster and the name of its Proxmox token (capmox@pve!pc-sandbox).
-	SandboxClusterName = "pc-sandbox"
+	SandboxClusterName = kamaji.SandboxNamespace
 	// SandboxCredentialsSecret is the Secret CAPMOX clones the sandbox cluster's VMs with, in SandboxClusterName on
 	// the platform cluster. It carries ManagedBy, not the tenant labels the provider sync's orphan sweep selects.
 	SandboxCredentialsSecret = "pc-sandbox-pve"

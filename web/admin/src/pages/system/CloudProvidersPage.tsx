@@ -75,6 +75,9 @@ export type CloudProvider = {
     // Proxmox: whether the services sync last found that network changes are refused on the site (absent until it has
     // looked). ok false = tenants cannot create, change or delete networks; reason says why and what to run.
     networkChanges?: { ok?: boolean; reason?: string; at?: string }
+    // Proxmox: whether tenant clusters' workers still reached their API servers after ProxCloud's last network applies
+    // (absent until one was looked at). ok false = on nodes none does; reason says what to look at and what to run.
+    tenantPath?: { ok?: boolean; nodes?: string[]; reason?: string; at?: string }
     regions?: Record<string, unknown>
     services?: Record<string, Record<string, boolean>>
     auth?: Record<string, unknown>

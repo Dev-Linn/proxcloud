@@ -113,6 +113,29 @@ test("a provider whose network changes are paused says why and what to run", asy
   await expect(row).toHaveCount(0)
 })
 
+// #1167: after a network apply the state sync looks whether tenant clusters' workers still reach their API servers
+// (config.tenantPath). Lost is a red row with what to run; a path that works shows nothing.
+test("a provider whose tenants lost the platform after a network change says what to run", async ({ page }) => {
+  const reason = "after the network change of 2026-12-24 10:00 UTC the workers of tenant clusters on node pve1 stopped reporting to their API servers. Run the node leg command on that node (Managed services, step 3)"
+  const svc = (tenantPath: object) => ({
+    id: "svc-path", name: "Site one", type: "CLOUD", status: "PUBLIC",
+    config: { provider: "proxmox", apiUrl: "https://pve1.example:8006", region: "az1", regions: { az1: { name: "az1" } }, tenantPath },
+  })
+  const row = page.getByRole("alert").filter({ hasText: "Tenants may be cut off from the platform" })
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-path": svc({ ok: false, nodes: ["pve1"], reason, at: "2026-12-24T10:02:15Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-path")
+  await expect(row).toContainText(reason)
+
+  await page.goto("/system/cloud-providers")
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await recordCalls(page, { "GET /admin/service/svc-path": svc({ ok: true, at: "2026-12-24T10:09:15Z" }) })
+  await navigate(page, "/system/cloud-providers/svc-path")
+  await expect(page.getByLabel("API URL", { exact: true })).toBeVisible()
+  await expect(row).toHaveCount(0)
+})
+
 // A rule of the product's that names an IP set that is gone is skipped by Proxmox alone: the site still enforces, so
 // it is a note on the provider's page, not the red row.
 test("a provider whose firewall skips a rule of the product says which, as a note", async ({ page }) => {

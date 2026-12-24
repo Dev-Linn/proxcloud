@@ -172,7 +172,7 @@ func TestAnnouncersPlanRow(t *testing.T) {
 		if hasMachines(p.Changes) != c.sandbox {
 			t.Errorf("%s: %+v", name, p.Changes)
 		}
-		p.NeedAnnouncers(in, func() ([]string, error) { return c.changed, nil })
+		p.NeedAnnouncers(in, func() (AnnouncersRead, error) { return AnnouncersRead{Changed: c.changed}, nil })
 		row := announcersRow(p.Changes)
 		if c.to == "" {
 			if row != nil {
@@ -209,7 +209,7 @@ func TestAnnouncersPlanRow(t *testing.T) {
 		if err != nil || p.Upgrade == nil {
 			t.Fatalf("%+v %v", p, err)
 		}
-		p.NeedAnnouncers(in, func() ([]string, error) { return changed, nil })
+		p.NeedAnnouncers(in, func() (AnnouncersRead, error) { return AnnouncersRead{Changed: changed}, nil })
 		row := announcersRow(p.Upgrade.Changes)
 		if announcersRow(p.Changes) != nil || (changed == nil) != (row == nil) || (row != nil && !strings.Contains(row.Impact, "make the upgrade first")) {
 			t.Errorf("from 0.16.1, changed %v: apply %+v, upgrade %+v", changed, announcersRow(p.Changes), row)
@@ -359,12 +359,12 @@ func (p *platform) announcersRow(t *testing.T) *PlanChange {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan.NeedAnnouncers(in, func() ([]string, error) {
-		changed, err := ReadChangedGroups(t.Context(), in, sec)
+	plan.NeedAnnouncers(in, func() (AnnouncersRead, error) {
+		site, err := ReadAnnouncers(t.Context(), in, sec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return changed, nil
+		return site, nil
 	})
 	if up := plan.Upgrade; up != nil {
 		return announcersRow(up.Changes)
@@ -630,6 +630,102 @@ func TestRunWaitsForTheExclusionOfALostRecord(t *testing.T) {
 	}
 }
 
+// A resize that was cancelled after ArgoCD had synced system alone, and the settings put back: the record names every
+// group, as the settings do, and the next apply gives dbaas and kamaji addresses again. The plan says so (#1219).
+func TestPlanSaysThatACancelledExclusionIsTakenBack(t *testing.T) {
+	alone, all := []string{"system"}, []string{"system", "dbaas", "kamaji"}
+	p := builtRun(t, false, func(in *Installation) { in.group(GroupSystem).Count, in.group(GroupDBaaS).Count = 2, 2 })
+	p.seed.unsynced["pc-platform-platform"] = true
+	if end := p.once(); end != "defer:waiting_cluster" || !slices.Equal(p.named(), alone) || !slices.Equal(p.recorded(), all) {
+		t.Fatalf("the resize: %s, named %v, the record %v", end, p.named(), p.recorded())
+	}
+	p.synced()
+	if row := p.announcersRow(t); row == nil || row.From != row.To {
+		t.Errorf("a Retry of the resize moves no address, the sync has: %+v", row)
+	}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.group(GroupSystem).Count, in.group(GroupDBaaS).Count = 1, 1
+	})
+	if row := p.announcersRow(t); row == nil || row.From != "the machines of system" || row.To != "the machines of system, dbaas, kamaji" ||
+		row.Stage != stageWorkloadPlatform || !strings.Contains(row.Impact, "a connection open to it can be cut") {
+		t.Errorf("the plan: %+v", row)
+	}
+	p.again(stageCluster)
+	p.again(stageWorkloadPlatform)
+	if end := p.until(30); end != "complete" || !slices.Equal(p.named(), all) {
+		t.Fatalf("the next apply: %s, named %v", end, p.named())
+	}
+	if row := p.announcersRow(t); row != nil {
+		t.Errorf("the plan after it: %+v", row)
+	}
+}
+
+// A restored record that names system alone, as the Application does, while the sync of that runs or failed: ArgoCD's
+// history says that every group answered until then, so the resize waits for the sync, and the plan has the move (#1219).
+func TestRunReadsTheLastSuccessfulSync(t *testing.T) {
+	alone, all := []string{"system"}, []string{"system", "dbaas", "kamaji"}
+	for _, phase := range []string{"Running", "Failed"} {
+		t.Run(phase, func(t *testing.T) {
+			p := builtRun(t, false, func(in *Installation) {
+				in.group(GroupSystem).Count, in.group(GroupDBaaS).Count, in.Status.Clusters[0].Announcers = 2, 2, []string{"system"}
+			})
+			before := map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"platform": map[string]any{"metallb": map[string]any{"nodeSelectors": announcerSelectors(all)}}}}}
+			p.names(alone...)
+			p.seed.mu.Lock()
+			status := p.seed.objs[poolApp]["status"].(map[string]any)
+			status["history"] = []any{map[string]any{"id": 0.0, "source": map[string]any{}}, map[string]any{"id": 1.0, "source": before}}
+			status["operationState"].(map[string]any)["phase"] = phase
+			status["sync"].(map[string]any)["status"] = "OutOfSync"
+			p.seed.mu.Unlock()
+			p.seed.unsynced["pc-platform-platform"] = true
+			if row := p.announcersRow(t); row == nil || row.From != "the machines of system, dbaas, kamaji" || row.To != "the machines of system" || row.Stage != stageCluster {
+				t.Errorf("the plan: %+v", row)
+			}
+			if end := p.once(); end != "defer:waiting_cluster" || !slices.Equal(p.recorded(), all) || !strings.Contains(p.stage(stageCluster).Message, "the machines of dbaas stop answering") {
+				t.Fatalf("before the sync: %s, the record %v: %+v", end, p.recorded(), p.stage(stageCluster))
+			}
+			p.synced()
+			if end := p.once(); end != "defer:waiting_cluster" || !slices.Equal(p.recorded(), alone) || !strings.Contains(p.stage(stageCluster).Message, "machines are Running") {
+				t.Fatalf("after the sync: %s, the record %v: %+v", end, p.recorded(), p.stage(stageCluster))
+			}
+		})
+	}
+}
+
+// Which choices of groups can be in force, from what ArgoCD says of the Application.
+func TestAnnouncing(t *testing.T) {
+	source := func(groups ...string) map[string]any {
+		return map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"platform": map[string]any{"metallb": map[string]any{"nodeSelectors": announcerSelectors(groups)}}}}}
+	}
+	a, b, c, rec := []string{"system"}, []string{"system", "dbaas"}, []string{"system", "kamaji"}, []string{"system", "dbaas", "kamaji"}
+	app := func(phase string, newest any, history ...any) map[string]any {
+		return map[string]any{"spec": map[string]any{"source": source(a...)}, "status": map[string]any{"history": history,
+			"operationState": map[string]any{"phase": phase, "syncResult": map[string]any{"source": newest}}}}
+	}
+	entry := func(groups ...string) any { return map[string]any{"source": source(groups...)} }
+	for name, tc := range map[string]struct {
+		live map[string]any
+		want [][]string
+	}{
+		"not read":                     {nil, [][]string{rec}},
+		"no sync to go by":             {app("Running", nil), [][]string{rec, a}},
+		"the newest sync succeeded":    {app("Succeeded", source(b...), entry(c...)), [][]string{b, a}},
+		"it runs, one succeeded":       {app("Running", source(a...), entry(b...), entry(c...)), [][]string{c, a, a}},
+		"it failed, and another is on": {app("Error", source(c...), entry(b...)), [][]string{b, c, a}},
+		"a chart that names none":      {app("Failed", source(a...), map[string]any{"source": map[string]any{}}), [][]string{nil, a, a}},
+	} {
+		if got := announcing(tc.live, rec); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	if got := mayAnnounce(app("Failed", source(a...), entry(b...)), a); !slices.Equal(got, b) {
+		t.Errorf("the last successful sync counts beside a failed one: %v, want %v", got, b)
+	}
+	if got := mayAnnounce(app("Running", source(a...)), nil); !slices.Equal(got, speakerGroups) {
+		t.Errorf("no record and no sync to go by: %v", got)
+	}
+}
+
 // A run restored from while it stood in stage 9, past the take-over of stage 7: what the platform names is rendered as
 // it is, at every look, also where the settings would choose other groups. The next plan names that move.
 func TestAResumedRunMovesNoAddress(t *testing.T) {
@@ -839,7 +935,8 @@ func TestRunRenewsTheRegistrationBeforeTheExclusion(t *testing.T) {
 // stage 7 and that wave leaves the record, and the plan still says that addresses move.
 func TestRunKeepsTheAnnouncersUntilTheyMove(t *testing.T) {
 	p := builtRun(t, false, func(in *Installation) { in.Status.Clusters[0].Announcers = []string{"system", "dbaas"} }) // kamaji did autoscale, and does not any more
-	p.seed.unsynced["pc-platform-cert-manager"] = true                                                                 // stage 9, wave 1
+	p.names("system", "dbaas")
+	p.seed.unsynced["pc-platform-cert-manager"] = true // stage 9, wave 1
 	p.seed.objs[appsPath+"pc-platform-cert-manager"]["status"] = map[string]any{"sync": map[string]any{"status": "OutOfSync"}}
 	if end := p.until(10); end != "defer:waiting_workload_platform" || !slices.Equal(p.recorded(), []string{"system", "dbaas"}) {
 		t.Fatalf("end %s, the record %v: %+v", end, p.recorded(), p.stage(stageCluster))

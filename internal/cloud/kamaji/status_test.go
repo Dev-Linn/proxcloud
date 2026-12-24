@@ -657,3 +657,39 @@ func TestReplaceMachineError(t *testing.T) {
 		t.Error("any other error, and nil, must come back as they are")
 	}
 }
+
+// Which workers report to their API server, from what Cluster API copies off the Node.
+func TestWorkers(t *testing.T) {
+	joined := func(name string, cond map[string]any) map[string]any {
+		m := machine("c", "w", name, "Running", 60, cond)
+		m["status"].(map[string]any)["nodeRef"] = map[string]any{"name": name}
+		return m
+	}
+	leaving := joined("leaving", condition("NodeReady", "Unknown", "NodeReadyUnknown", 1))
+	leaving["metadata"].(map[string]any)["deletionTimestamp"] = ago(1)
+	sandbox := joined("sandbox", condition("NodeReady", "True", "NodeReady", 50))
+	sandbox["metadata"].(map[string]any)["namespace"] = SandboxNamespace
+	api := newFakeAPI()
+	api.crs = map[string][]map[string]any{"machines": {
+		sandbox,
+		joined("ready", condition("NodeReady", "True", "NodeReady", 50)),
+		joined("disk-full", condition("NodeReady", "False", "NodeNotReady", 3)),
+		joined("silent", condition("NodeReady", "Unknown", "NodeReadyUnknown", 2)),
+		joined("not-read", condition("NodeReady", "Unknown", "ConnectionDown", 2)),
+		leaving,
+		machine("c", "w", "new", "Provisioned", 4, condition("NodeReady", "Unknown", reasonNodeNotExist, 4)),
+	}}
+	got, err := NewWithAPI(api, testCfg(), "svc-1").Workers(t.Context())
+	if err != nil || len(got) != 6 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for i, want := range []Worker{{Name: "ready", Reports: true}, {Name: "disk-full", Reports: true}, {Name: "silent", Silent: true}, {Name: "not-read"}, {Name: "leaving"}, {Name: "new"}} {
+		if got[i].Name != want.Name || got[i].Silent != want.Silent || got[i].Reports != want.Reports || got[i].Since.IsZero() {
+			t.Errorf("%+v, want %+v", got[i], want)
+		}
+	}
+	api.crsErr = errors.New("boom")
+	if _, err := NewWithAPI(api, testCfg(), "svc-1").Workers(t.Context()); err == nil {
+		t.Error("a list that failed reads as no worker")
+	}
+}

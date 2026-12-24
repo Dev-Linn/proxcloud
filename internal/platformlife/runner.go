@@ -132,6 +132,8 @@ type Runner struct {
 	// SDNLock takes the site's SDN apply lock (the one a tenant network change takes) for the routed platform network;
 	// acquired=false when another change holds it. Nil in tests: no lock.
 	SDNLock func(ctx context.Context) (release func(), acquired bool, err error)
+	// SDNApplying is pve.Service.Applying of the run's own applies, with the Proxmox provider. Nil in tests.
+	SDNApplying func(ctx context.Context, serviceID string)
 	// PlaceLock takes the lock under which every placement on a Proxmox provider reads what is free and records what it
 	// takes (project.Handler.PlaceLock); acquired=false when another placement keeps it. Capacity is the capacity check
 	// alone, with the provider as it is now: why the settings do not fit, or nothing. Nil in tests: no lock, no check.

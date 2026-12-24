@@ -274,7 +274,11 @@ func announcerSelectors(groups []string) []any {
 }
 
 func namedAnnouncers(app map[string]any) (groups []string) {
-	selectors, _ := dig(app, "spec", "source", "helm", "valuesObject", "platform", "metallb", "nodeSelectors").([]any)
+	return sourceAnnouncers(dig(app, "spec", "source"))
+}
+
+func sourceAnnouncers(source any) (groups []string) {
+	selectors, _ := dig(source, "helm", "valuesObject", "platform", "metallb", "nodeSelectors").([]any)
 	for _, s := range selectors {
 		exprs, _ := dig(s, "matchExpressions").([]any)
 		for _, e := range exprs {
@@ -289,19 +293,44 @@ func namedAnnouncers(app map[string]any) (groups []string) {
 	return groups
 }
 
-// mayAnnounce are the groups whose machines can answer for the load balancer addresses now: those the live Application
-// names, those recorded, and those its last sync left, because what it names may not be synced yet and the record can be
-// older than both (a restored portal database). With no record and no sync to go by it is every group.
+// announcing are the choices of groups that can be in force on the live platform chart's Application, an empty one for
+// every machine. The first is what its last successful sync left, or the record where ArgoCD knows none: status.history
+// holds the successful syncs, the newest last, also while the newest sync of all runs or after it failed (#1219). Then
+// what that newest one may have applied already, and what the Application names, which ArgoCD syncs by itself. Without
+// live it is the record alone.
+func announcing(live map[string]any, recorded []string) [][]string {
+	if live == nil {
+		return [][]string{recorded}
+	}
+	last := recorded
+	newest := dig(live, "status", "operationState", "syncResult", "source")
+	succeeded := str(live, "status", "operationState", "phase") == "Succeeded"
+	if history, _ := dig(live, "status", "history").([]any); succeeded {
+		last = sourceAnnouncers(newest)
+	} else if len(history) > 0 {
+		last = sourceAnnouncers(dig(history[len(history)-1], "source"))
+	}
+	out := [][]string{last}
+	if !succeeded && newest != nil {
+		out = append(out, sourceAnnouncers(newest))
+	}
+	return append(out, namedAnnouncers(live))
+}
+
+// mayAnnounce are the groups whose machines can answer for the load balancer addresses now: those of every choice that
+// can be in force, and those recorded, because each can be behind the others (a cancelled run, a restored portal database).
 func mayAnnounce(live map[string]any, recorded []string) []string {
-	named, left := namedAnnouncers(live), recorded
-	if str(live, "status", "operationState", "phase") == "Succeeded" {
-		left = namedAnnouncers(map[string]any{"spec": map[string]any{"source": dig(live, "status", "operationState", "syncResult", "source")}})
+	choices := announcing(live, recorded)
+	if recorded != nil {
+		choices = append(choices, recorded)
 	}
-	if len(named) == 0 || len(left) == 0 {
-		return speakerGroups
-	}
+	return ofAny(choices)
+}
+
+// ofAny are the groups that at least one of choices holds; an empty choice is every group.
+func ofAny(choices [][]string) []string {
 	return slices.DeleteFunc(slices.Clone(speakerGroups), func(g string) bool {
-		return !slices.Contains(named, g) && !slices.Contains(recorded, g) && !slices.Contains(left, g)
+		return !slices.ContainsFunc(choices, func(groups []string) bool { return len(groups) == 0 || slices.Contains(groups, g) })
 	})
 }
 

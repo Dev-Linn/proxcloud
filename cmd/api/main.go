@@ -400,6 +400,12 @@ func run() error {
 	}
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
+	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
+	noteApply := func(ctx context.Context, serviceID string) {
+		if err := esSvc.NotePVENetworkApply(ctx, serviceID, time.Now().UTC()); err != nil {
+			log.Error("note a network apply: nothing will look whether tenants still reach the platform after it", "serviceId", serviceID, "err", err)
+		}
+	}
 	pveWithHolderLock := func(es *externalservice.ExternalService) (*pve.Service, error) {
 		s, err := pve.NewService(es.PVEConfig(), es.ID, es.PVEPoolPrefix())
 		if err != nil {
@@ -426,6 +432,7 @@ func run() error {
 		// installed still runs.
 		s.ApplyGuardOff = es.PVENetworkConfig().ApplyGuardOff
 		s.LegBridges = platformlife.NewStore(pg, enc).LegBridges
+		s.Applying = func(ctx context.Context) { noteApply(ctx, es.ID) }
 		s.PendingVMs = func(ctx context.Context) (func([]pve.ClusterResource) []pve.ClusterResource, error) {
 			return projectH.PendingVMs(ctx, es)
 		}
@@ -1218,6 +1225,7 @@ func run() error {
 				FunctionWakeToken: adminH.PlatformFunctionWakeToken,
 				SandboxOff:        adminH.PlatformSandboxOffRun,
 				SDNLock:           sdnLock,
+				SDNApplying:       noteApply,
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
 				ProjectName:       adminH.PlatformProjectName,

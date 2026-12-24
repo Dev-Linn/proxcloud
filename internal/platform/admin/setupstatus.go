@@ -220,6 +220,9 @@ func networkStep(s setupSnapshot) setupStep {
 	if st, known := s.Provider.PVENetworkChanges(); known && !st.OK {
 		items = append(items, setupItem{ID: "networkChanges", State: stateAttention, Message: "Network changes are paused: " + st.Reason})
 	}
+	if st := s.Provider.PVETenantPath(); len(st.Nodes) > 0 {
+		items = append(items, setupItem{ID: "tenantPath", State: stateAttention, Message: "Tenants may be cut off from the platform: " + st.Reason})
+	}
 	return newStep(stepNetwork, "Project networks use zone "+n.DefaultZone+" and "+n.CIDRPool, withChecks(stepNetwork, items, s.Live)...)
 }
 

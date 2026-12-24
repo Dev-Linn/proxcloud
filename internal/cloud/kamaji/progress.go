@@ -478,6 +478,43 @@ func addProgress(c, app map[string]any, mds []map[string]any, objs progressObjs,
 	}
 }
 
+// SandboxNamespace holds the separate sandbox cluster, of a platform run and of the installer alike.
+const SandboxNamespace = "pc-sandbox"
+
+// Worker is one worker machine of a tenant cluster, by the name of its server, and whether its kubelet reports to the
+// cluster's API server. Silent: the lease ran out at Since, and the cluster calls the node's state unknown. Neither: it has
+// not joined, it is being removed, or Cluster API could not read its node, which says nothing of the worker.
+type Worker struct {
+	Name            string
+	Reports, Silent bool
+	Since           time.Time
+}
+
+// Workers lists the workers of every tenant cluster of the management cluster, whichever Kubernetes provider made them.
+// The machines of the separate sandbox cluster are left out: they stand on the platform's own network, as its API server.
+// A node that reports and is not Ready does report.
+func (s *Service) Workers(ctx context.Context) ([]Worker, error) {
+	machines, err := s.api.ListCRsAllNamespaces(ctx, capiGroup, capiVersion, "machines", labelNodeGroup)
+	if err != nil {
+		return nil, err
+	}
+	var out []Worker
+	for _, m := range machines {
+		if digStr(m, "metadata", "namespace") == SandboxNamespace {
+			continue
+		}
+		ready := condOf(m, "NodeReady")
+		w := Worker{Name: digStr(m, "metadata", "name"), Since: parseTime(digStr(ready, "lastTransitionTime"))}
+		if digStr(m, "status", "nodeRef", "name") != "" {
+			w.Reports = ready["status"] == "True" || ready["status"] == "False"
+			// NodeReadyUnknown is Cluster API's name for a node whose Ready is Unknown.
+			w.Silent = !w.Reports && ready["reason"] == "NodeReadyUnknown" && dig(m, "metadata", "deletionTimestamp") == nil
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 // Condition is one status condition as the operator sees it.
 type Condition struct {
 	Type               string `json:"type"`

@@ -458,25 +458,34 @@ func (in *Installation) notToAnswer(answer, to, changed []string) []string {
 	return out
 }
 
-// ReadChangedGroups is changedGroups of the live site, for the plan.
-func ReadChangedGroups(ctx context.Context, in *Installation, sec *Secrets) ([]string, error) {
+// AnnouncersRead is what the row announcers needs of the live site: the groups whose machines the settings change
+// (changedGroups), and the platform chart's Application, nil when it could not be read.
+type AnnouncersRead struct {
+	Changed []string
+	App     map[string]any
+}
+
+// ReadAnnouncers reads the live site for the plan.
+func ReadAnnouncers(ctx context.Context, in *Installation, sec *Secrets) (r AnnouncersRead, err error) {
 	seed, err := storedSeed(in, sec)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // a seed that is down must not hold the page
 	defer cancel()
 	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
-	return in.changedGroups(live, in.Spec.NodeImage.Templates), nil // none in mode bom: the run finds those
+	r.Changed = in.changedGroups(live, in.Spec.NodeImage.Templates) // none in mode bom: the run finds those
+	r.App, err = seed.GetApplication(ctx, argoNamespace, ClusterName+"-"+platformComponent)
+	return r, err
 }
 
-// NeedAnnouncers adds the row announcers to the apply and to the moves of p. read (ReadChangedGroups) is called once, and
-// only when a BOM of p can name the machines that answer. A site that cannot be read shows no changed machine: the run
-// cannot start there either, and reads it again.
-func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
+// NeedAnnouncers adds the row announcers to the apply and to the moves of p. read (ReadAnnouncers) is called once, and
+// only when a BOM of p can name the machines that answer. A site that cannot be read shows no changed machine and what
+// is recorded: the run cannot start there either, and reads it again.
+func (p *Plan) NeedAnnouncers(in *Installation, read func() (AnnouncersRead, error)) {
 	if !in.Installed() || len(in.Spec.Clusters) == 0 || len(in.Status.Clusters) == 0 {
 		return
 	}
@@ -487,11 +496,11 @@ func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
 		if !okA || !okB || in.platformAnnouncers(b.BOM) == nil {
 			return rows
 		}
-		changed := speakerGroups
-		if !replaces {
-			changed, _ = read()
+		site, _ := read()
+		if replaces {
+			site.Changed = speakerGroups
 		}
-		return append(rows, in.announcersChange(a.BOM, b.BOM, changed)...)
+		return append(rows, in.announcersChange(a.BOM, b.BOM, site)...)
 	}
 	if in.Status.TargetBOM == nil { // else the row is the upgrade's
 		p.Changes = row(p.Changes, p.Target, p.Target, false)
@@ -505,29 +514,39 @@ func (p *Plan) NeedAnnouncers(in *Installation, read func() ([]string, error)) {
 }
 
 // announcersChange is the plan row announcers of an installed platform for a run from BOM from to BOM b (the same on an
-// apply) that changes the machines of the groups changed: whether another set of machines is to answer for the load
-// balancer addresses afterwards, and whether a machine that answers comes or goes. nil when neither.
-func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanChange {
-	to, had := in.platformAnnouncers(b), in.Status.Clusters[0].Announcers
-	answer := had
-	if had == nil {
-		answer = speakerGroups
+// apply): whether another set of machines is to answer for the load balancer addresses afterwards, and whether a machine
+// that answers comes or goes. nil when neither. What answers now is read from the platform and not from the record,
+// which a run that ended early, or a restored portal database, leaves behind it (#1219).
+func (in *Installation) announcersChange(from, b *BOM, site AnnouncersRead) []PlanChange {
+	to, had, changed := in.platformAnnouncers(b), in.Status.Clusters[0].Announcers, site.Changed
+	now := announcing(site.App, had)
+	leave := in.notToAnswer(ofAny(now), to, changed)
+	end := to
+	if had == nil && len(leave) == 0 {
+		end = namedAnnouncers(site.App) // stage 9 keeps what the platform names (keepAnnouncers)
 	}
-	leave := in.notToAnswer(answer, to, changed)
-	joins := slices.DeleteFunc(slices.Clone(to), func(g string) bool { return !slices.Contains(changed, g) })
-	early := had == nil && in.platformAnnouncers(from) == nil // stage 7 comes before the chart that can name them
-	moves := !early && (len(leave) > 0 || (had != nil && !slices.Equal(had, to)))
+	every := func(groups []string) []string {
+		if len(groups) == 0 {
+			return speakerGroups
+		}
+		return groups
+	}
+	joins := slices.DeleteFunc(slices.Clone(to), func(g string) bool { return !slices.Contains(changed, g) || !slices.Contains(every(end), g) })
+	// Stage 7 comes before the chart that can name them.
+	early := had == nil && in.platformAnnouncers(from) == nil && !versionAtLeast(str(site.App, "spec", "source", "targetRevision"), announcersChart)
+	i := slices.IndexFunc(now, func(groups []string) bool { return !slices.Equal(every(groups), every(end)) })
+	moves := !early && (len(leave) > 0 || i >= 0)
 	if !moves && len(joins) == 0 && len(leave) == 0 {
 		return nil
 	}
 	c := PlanChange{Cluster: ClusterName, Name: "announcers", From: "the machines of every group", Class: ClassChart, Stage: stageCluster}
-	if had != nil {
-		c.From = "the machines of " + strings.Join(had, ", ")
+	if groups := now[max(i, 0)]; len(groups) > 0 {
+		c.From = "the machines of " + strings.Join(groups, ", ")
 	}
 	c.To = c.From
 	var says []string
 	if moves {
-		c.To = "the machines of " + strings.Join(to, ", ")
+		c.To = "the machines of " + strings.Join(every(end), ", ")
 		if len(leave)+len(joins) == 0 {
 			c.Stage = stageWorkloadPlatform
 		}
@@ -543,7 +562,7 @@ func (in *Installation) announcersChange(from, b *BOM, changed []string) []PlanC
 		says = append(says, "The machines of "+strings.Join(joins, ", ")+" answer for the load balancer addresses and change: one that joins can disturb every address for some seconds, "+
 			"and an address of one that leaves moves.")
 	}
-	if !early && in.soleAnnouncer(to) {
+	if !early && in.soleAnnouncer(end) {
 		says = append(says, "The settings let the group system have one machine and no other group has a fixed size: while that machine is away NO address answers. Give system two machines.")
 	}
 	c.Impact = strings.Join(says, " ")

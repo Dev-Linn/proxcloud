@@ -2017,6 +2017,14 @@ export default function CloudProviderDetailPage() {
           <span className="font-mono">config.network.applyGuard: "off"</span> switches the pause off.
         </p>
       ) : null}
+      {p.config?.tenantPath?.ok === false ? (
+        <p role="alert" className="mb-4 rounded-md border border-destructive/40 p-3 text-sm break-words text-destructive">
+          Tenants may be cut off from the platform: {p.config.tenantPath.reason ?? "no reason was recorded"}.
+          {p.config.tenantPath.at ? ` Last looked at ${new Date(p.config.tenantPath.at).toLocaleString()}.` : ""} While this
+          provider is enabled, ProxCloud looks every minute. This clears when a worker on each of these nodes reports again, or when no
+          worker is left there.
+        </p>
+      ) : null}
       {p.config?.firewallEnforced?.warning ? (
         <p role="status" className="mb-4 rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm break-words">
           Proxmox skips a rule of this product: {p.config.firewallEnforced.warning}. Every such rule only allows

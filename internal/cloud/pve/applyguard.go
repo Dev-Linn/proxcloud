@@ -38,7 +38,8 @@ const PlatformAlias = "proxcloud-platform:"
 // nothing staged. It cannot see a leg that is already gone, nor one written as post-up lines in a file of the node, nor
 // one added by hand where the node has any other stanza of the bridge, before or after Proxmox's own: ifquery puts the
 // difference on the first stanza and Proxmox reports the last
-// (docs/managed-services.md, "The path from tenants to the platform").
+// (docs/managed-services.md, "The path from tenants to the platform"). syncjob.checkTenantPath sees after the apply that
+// such a leg is gone.
 func (s *Service) BeforeApply(ctx context.Context) error {
 	if s.ApplyGuardOff {
 		return nil

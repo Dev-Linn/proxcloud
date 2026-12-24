@@ -461,9 +461,12 @@ func (f *fakeAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[s
 	return f.crs[plural], f.crsErr
 }
 
-// ListCRsAllNamespaces answers the MachineDeployments alone, the one kind the package lists that way.
+// ListCRsAllNamespaces answers the MachineDeployments and the Machines, the kinds the package lists that way.
 func (f *fakeAPI) ListCRsAllNamespaces(_ context.Context, _, _, plural, _ string) ([]map[string]any, error) {
 	f.listed = append(f.listed, "all "+plural)
+	if plural == "machines" {
+		return f.crs[plural], f.crsErr
+	}
 	return f.mds, f.crsErr
 }
 

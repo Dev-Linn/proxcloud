@@ -64,6 +64,11 @@ package externalservice
 //	    "networkChanges": {                    // written by the services sync too: whether an SDN apply is refused now
 //	      "ok": false, "reason": "Proxmox reports \"error plat140\" on node pve1 ...", "at": "2026-12-22T10:00:00Z"
 //	    },
+//	    "networkApplied": {"since": "2026-12-24T10:00:00Z", "at": "2026-12-24T10:04:00Z"},  // the portal's last SDN
+//	                                           // applies (PVENetworkApplied); written before each
+//	    "tenantPath": {                        // written by the state sync after an apply (PVETenantPath)
+//	      "ok": false, "nodes": ["pve1"], "reason": "after the network change of ...", "at": "2026-12-24T10:06:15Z"
+//	    },
 //	    "storageClasses": {                    // per storage: admin override + installer fio suggestion
 //	      "nas-capacity": {"class": "capacity", "suggestedClass": "standard"}
 //	    },
@@ -1031,6 +1036,69 @@ func (e *ExternalService) PVENetworkChanges() (state PVENetworkChanges, known bo
 func (s *Service) SetPVENetworkChanges(ctx context.Context, id string, state PVENetworkChanges) error {
 	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.networkChanges": state}, nil)
 	return err
+}
+
+// PVENetworkWindow is how long after the start of a network apply a lost path can still show: the apply itself may take
+// minutes, and a tenant cluster calls a worker's state unknown about 50 seconds after its last word.
+const PVENetworkWindow = 10 * time.Minute
+
+// PVENetworkApplied is config.networkApplied: At is when the portal last asked Proxmox to apply the network, Since the
+// first one of the PVENetworkWindow before it, or the start of that window when applies go on for longer: the looks after
+// those have said what was lost earlier. The zero value: none yet.
+type PVENetworkApplied struct {
+	Since time.Time `json:"since"`
+	At    time.Time `json:"at"`
+}
+
+// PVENetworkApplied reads config.networkApplied.
+func (e *ExternalService) PVENetworkApplied() (applied PVENetworkApplied) {
+	e.leaf("networkApplied", &applied)
+	return applied
+}
+
+// NotePVENetworkApply writes config.networkApplied for an apply that starts at. The caller holds the site's SDN lock.
+func (s *Service) NotePVENetworkApply(ctx context.Context, id string, at time.Time) error {
+	es, err := s.repo.FindByID(ctx, id)
+	if err != nil || es == nil {
+		return err
+	}
+	next := PVENetworkApplied{Since: at, At: at}
+	if prev, from := es.PVENetworkApplied(), at.Add(-PVENetworkWindow); prev.At.After(from) {
+		if next.Since = prev.Since; from.After(prev.Since) {
+			next.Since = from
+		}
+	}
+	_, err = s.repo.col.SetByID(ctx, id, map[string]any{"config.networkApplied": next}, nil)
+	return err
+}
+
+// PVETenantPath is config.tenantPath: whether the workers of tenant clusters still reached their API servers after the
+// portal's last network applies. Nodes are the Proxmox nodes on which none does (operator text, as Reason). The state
+// sync is its only writer; the zero value while no apply was looked at.
+type PVETenantPath struct {
+	OK     bool      `json:"ok"`
+	Nodes  []string  `json:"nodes,omitempty"`
+	Reason string    `json:"reason,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// PVETenantPath reads config.tenantPath.
+func (e *ExternalService) PVETenantPath() (state PVETenantPath) {
+	e.leaf("tenantPath", &state)
+	return state
+}
+
+// SetPVETenantPath stores config.tenantPath (a partial update, as DetectPVECapabilities).
+func (s *Service) SetPVETenantPath(ctx context.Context, id string, state PVETenantPath) error {
+	_, err := s.repo.col.SetByID(ctx, id, map[string]any{"config.tenantPath": state}, nil)
+	return err
+}
+
+// leaf decodes one key of the config into out, which stays as it is when the key is absent or of another shape.
+func (e *ExternalService) leaf(key string, out any) {
+	if b, err := json.Marshal(e.Config[key]); err == nil {
+		_ = json.Unmarshal(b, out)
+	}
 }
 
 // SetPVECSIGatewayToken stores the CSI gateway's token of a Proxmox provider, the secret sealed: the two leaves alone,

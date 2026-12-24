@@ -827,11 +827,11 @@ func (h *Handler) platformPlan(w http.ResponseWriter, r *http.Request) {
 			seed, workload := platformlife.RollClients(r.Context(), in, sec)
 			return platformlife.ReadAutoscale(r.Context(), in, seed, workload)
 		})
-		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the cluster's
-		// Application on the seed, as stage 7 of the run reads it again.
-		plan.NeedAnnouncers(in, func() ([]string, error) {
+		// Which machines answer for the load balancer addresses, when this apply or move changes it: read from the Applications
+		// on the seed, as stage 7 of the run reads them again.
+		plan.NeedAnnouncers(in, func() (platformlife.AnnouncersRead, error) {
 			sec, _ := h.platform.Secrets(r.Context(), in.ID)
-			return platformlife.ReadChangedGroups(r.Context(), in, sec)
+			return platformlife.ReadAnnouncers(r.Context(), in, sec)
 		})
 		// The members of the tenants' etcd: whether the run adds two, and the room for them, as stage 1 reads it again.
 		plan.NeedEtcd(in, func(b *platformlife.BOM) platformlife.EtcdRead {

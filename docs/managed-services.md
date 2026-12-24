@@ -673,7 +673,9 @@ tenants two to five seconds in our tests. A reload that somebody starts while th
   an IPv6 address, say). Proxmox shows the state of one stanza only, and then it is not the one with the fault. So
   nothing pauses, the Check and the installer say nothing, and the next network change removes the leg. On the node
   `grep -rnE 'iface\s+plat140' /etc/network/interfaces*` shows every stanza. Proxmox's own is in the file `sdn`. If
-  there is any other, you must run the command before anything applies the network.
+  there is any other, you must run the command before anything applies the network. If the leg goes at a network change
+  of ProxCloud all the same, the console says so within some minutes
+  ([below](#after-a-network-change-the-test-of-the-path)).
 - **The file `/etc/network/interfaces.d/pc-tenant-leg`** (the persistent form of this page before
   v0.17, or one you wrote yourself). If you wrote it, run the command: it writes its own file and moves
   yours to `/etc/network/pc-tenant-leg.replaced`, which no reload reads. When your file holds more than the
@@ -738,7 +740,8 @@ still removes one that was added by hand, and the page shows no node leg command
 your own values into its line `PC_BR=…` (`PC_BR` is `services.network.bridge`, `PC_NET` the platform network as
 `192.0.2.0/24`, `PC_POOL` is `network.cidr_pool`; `PC_ASKED` stays empty for a leg that the node has), and run it
 before the next network change. It is for the layout described above only: the bridge is a vnet of a VLAN zone, and
-the tenants' zone is not a VLAN zone.
+the tenants' zone is not a VLAN zone. When the leg goes at a customer's network change all the same, the provider's page
+says so ([below](#after-a-network-change-the-test-of-the-path)).
 
 Once the command has run, Proxmox shows the state of the leg's file for the platform vnet, not that of
 the vnet's own definition. A fault of the vnet itself on that node (its VLAN port is missing, say) then
@@ -849,6 +852,36 @@ NODE_LEG
 
 For every other site (several nodes, tenants and platform machines on the same nodes) the layout
 without a node in the path is the VLAN tenant zone with your own router (the row above).
+
+#### After a network change: the test of the path
+
+For 12 minutes after each network change that ProxCloud applies, it looks every minute whether the workers of the
+tenant clusters still report to their API servers. They do that over the path from tenants to the platform every few
+seconds. When not one worker on a Proxmox node reports any more, and at least one stopped in the 10 minutes after the change while its
+server runs, the provider's page shows the red row **Tenants may be cut off from the platform** with the node and what
+to do, the setup status names it in its step for networks, the audit log gets one **TENANT_PATH_LOST** event and the
+API log one error line with `alert=tenant_path_lost`. It ends when a worker on that node reports again, or when no
+worker is left there, with one **TENANT_PATH_RESTORED** event. To stop, restart or replace a silent worker, or to reboot
+the node, does not end it: the row stays until a worker there reports. This needs no installation record and does not read the
+node's network, so it also covers what the pause cannot see: a leg on a bridge with another `iface` stanza, a leg in a
+file, and a site whose services cluster the installer built. Its limits:
+
+- It tells you after the path is lost, about one to two minutes later. It does not prevent the loss and repairs nothing.
+- It needs a tenant cluster with a running worker on the node. A site that has databases only is not tested: use **Test the
+  tenant path**.
+- A node on which some workers still report is not named, also when one tenant's workers have stopped. The machines of the
+  separate sandbox cluster do not count: they stand on the platform network and need no leg.
+- One worker that is alone on its node and fails or is shut down by itself within 10 minutes of a network change looks the
+  same.
+- When no worker is left on the node, the row still stays while any worker of a tenant cluster has no server that ProxCloud
+  finds, because it may come back on that node. Remove or repair that worker.
+- It looks only while the Proxmox provider is enabled with its compute service on. A row that was red stays as it was until
+  then. The workers of a disabled Kubernetes provider are not read: while one is disabled, a red row clears only when a
+  worker on that node reports.
+- Applies that ProxCloud does not make are not followed by the test: those of the installer and those on Proxmox's own pages.
+- The jobs of the scheduler must be on (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`).
+
+Not run on a lab: tested against a fake Proxmox and a fake management cluster.
 
 ### The platform network: bridge, VLAN tag or routed
 
@@ -2933,6 +2966,11 @@ them over from the seed's Application as they are, and moves no address when it 
 name other groups, the plan after it has the row `announcers`. When the run does change machines, it first waits until
 ArgoCD has synced the names, because until then every machine may still answer.
 
+The record can also be behind the platform after a run that was cancelled between ArgoCD's sync of the names and the change
+of the machines. So the plan reads what answers from the Application (what it names, its last successful sync, also while a
+newer one runs or after that failed, and what that newer one may have applied) and has the row `announcers` when the next
+apply moves addresses, also when the record and the settings agree: after the settings were put back, say.
+
 **What still moves or disturbs an address:**
 
 - A machine that answers is lost: its addresses go to another one that answers.
@@ -2943,9 +2981,9 @@ ArgoCD has synced the names, because until then every machine may still answer.
   stops to autoscale. A group whose machines the run changes stops answering in stage 7; a group is added, or dropped for
   another reason, in stage 9 (`workload-platform`). When both happen in one run an address can move twice.
 
-The plan has the row `announcers` when the run changes which groups answer, or changes machines of a group that answers. To
-see the second it reads the seed; when the seed does not answer, the row can be missing. In an upgrade the table **What
-customers notice** then has a line for the addresses too.
+The plan has the row `announcers` when the run changes which groups answer, or changes machines of a group that answers. It
+reads the seed for it; when the seed does not answer, the plan goes by the record alone and the row can be missing. In an
+upgrade the table **What customers notice** then has a line for the addresses too.
 
 The S3 gateway and `sandbox-proxy` keep the caller's address (`externalTrafficPolicy: Local`): only a `system` machine
 that runs one of their pods answers for them, and a machine without such a pod does not disturb them.

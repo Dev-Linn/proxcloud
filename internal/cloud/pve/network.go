@@ -1154,6 +1154,9 @@ func (s *Service) ApplyAndWait(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, applyWait)
 	defer cancel()
+	if s.Applying != nil {
+		s.Applying(ctx)
+	}
 	upid, err := s.C.ApplySDN(ctx)
 	if err != nil {
 		return err

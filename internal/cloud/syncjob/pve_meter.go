@@ -88,6 +88,7 @@ func (j *Job) RunPVEState(ctx context.Context) (int, error) {
 	}
 	total := 0
 	for i := range services {
+		j.checkTenantPath(ctx, &services[i])
 		total += j.samplePVE(ctx, &services[i], projects)
 	}
 	return total, j.meterDisabled(ctx, projects)

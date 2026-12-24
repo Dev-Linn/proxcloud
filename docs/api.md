@@ -942,6 +942,25 @@ leg that is already gone, nor one that a file of the node adds, nor one made by 
 does not ask it. The installer asks before its own applies (`installer/playbooks/tasks/sdn-apply-check.yml`), for a leg on
 `services.network.bridge` only.
 
+After each apply of its own ProxCloud looks whether tenants still reach the platform. Right before the apply it writes
+`config.networkApplied` (`{"since", "at"}`: the last apply, and the first one of the 10 minutes before it, or
+the start of those minutes when applies go on for longer). The job `pveStateSync` then reads the workers of the tenant clusters every minute, for 12 minutes
+after `at` and for as long as the path is lost, and stores `config.tenantPath`, absent until the first look:
+
+```json
+{"ok": false, "nodes": ["pve1"], "reason": "after the network change of 2026-12-24 10:00 UTC the workers of tenant clusters on node pve1 stopped reporting to their API servers, ...", "at": "2026-12-24T10:02:15Z"}
+```
+
+`nodes` are the Proxmox nodes on which not one worker reports to its API server although its server runs, and at least one
+stopped after the apply. A node stays there until a worker on it reports, or until no worker is left on it: one whose
+server is stopped, or is not found, or whose node is down does not clear it, nor does a Kubernetes provider that cannot be
+read. The machines of the separate sandbox cluster do not count: they do not use this path. A node that is new in `nodes` is one
+`ERROR` log line with `alert=tenant_path_lost` and one audit event `TENANT_PATH_LOST` on the provider; when the last one is
+gone there is one `TENANT_PATH_RESTORED`. A save of the provider keeps both keys as they are stored. The provider's page shows it, and
+`GET /admin/setup/status` has it as the item `tenantPath` of the step `network` while there are any. It refuses and repairs
+nothing. What it does not see:
+[managed-services.md](managed-services.md#after-a-network-change-the-test-of-the-path).
+
 With `?checks=all` a caller with `admin:service:manage` also gets `bridges`,
 the bridges of every node as `{node, iface, type, cidr, management}`
 (`management`: the bridge carries the node's own address or a default gateway,
@@ -2055,7 +2074,8 @@ are several, `errors.details.problems`.
   `{cluster: "pc-platform", name: "announcers", from, to, class: "chart", stage, impact}` when the
   next run names other groups to answer for the load balancer addresses (`from` "the machines of every group", `to` "the
   machines of system"), or changes machines of a group that answers (both the same). `stage` is `cluster` when it changes
-  machines, else `workload-platform`. The row is in `upgrade.changes` when the upgrade does it; an upgrade alone has none. It holds
+  machines, else `workload-platform`. `from` is what answers on the platform now, which can differ from
+  `status.clusters[].announcers` after a run that was cancelled or on a restored database. The row is in `upgrade.changes` when the upgrade does it; an upgrade alone has none. It holds
   `{cluster, name: "object-store", to, class: "added", stage: "workload-platform", impact}` while the settings enable
   the store pair, the BOM has it and no apply has finished with it yet. It also holds
   `{cluster, name: "sandbox", from, to, class: "machines", stage: "cluster", impact}` with

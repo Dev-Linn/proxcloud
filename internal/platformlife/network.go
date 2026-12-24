@@ -30,6 +30,9 @@ func networkAlias(id string) string { return pve.PlatformAlias + id }
 // done once it can.
 func (x *acq) applyNetwork(ctx context.Context, then string, stage func() error) error {
 	ps := &pve.Service{C: x.portal, ApplyGuardOff: x.es.PVENetworkConfig().ApplyGuardOff, LegBridges: x.r.State.LegBridges}
+	if x.r.SDNApplying != nil {
+		ps.Applying = func(ctx context.Context) { x.r.SDNApplying(ctx, x.es.ID) }
+	}
 	busy, err := x.r.sdnLocked(ctx, func() error {
 		if err := ps.BeforeApply(ctx); err != nil {
 			return err
