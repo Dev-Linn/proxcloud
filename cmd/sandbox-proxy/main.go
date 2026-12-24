@@ -14,6 +14,7 @@
 //	sandbox-proxy [serve]     serve (in the sandbox cluster)
 //	sandbox-proxy cert-sync   copy the wildcard certificate from the services cluster to the sandbox cluster
 //	sandbox-proxy registry-users  keep the sandbox registry's accounts in step with the sandbox cluster's projects
+//	sandbox-proxy registry-front  stand in front of the platform's container registry: logins, quotas
 package main
 
 import (
@@ -55,6 +56,8 @@ func main() {
 			run = certSync
 		case "registry-users":
 			run = registryUsers
+		case "registry-front":
+			run = registryFront
 		default:
 			// An image older than the subcommand would otherwise serve, and its pod would wait for a readiness that
 			// never comes with no cause in the log.
