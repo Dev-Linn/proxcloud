@@ -72,11 +72,7 @@ spec:
     # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
     # platform run that replaces the API servers writes the same argument on a cluster that names none.
     konnectivity:
-      {{- with (.Values.kamajiControlPlane.resources | default dict).konnectivity }}
-      server: {port: 8132, extraArgs: [--keepalive-time=60s], resources: {{ toJson . }}}
-      {{- else }}
       server: {port: 8132, extraArgs: [--keepalive-time=60s]}
-      {{- end }}
       agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
   kubelet:
     cgroupfs: systemd
@@ -93,7 +89,7 @@ spec:
     {{- with .Values.kamajiControlPlane.network.certSANs }}
     certSANs: {{ toJson . }}
     {{- end }}
-  {{- /* From chart 0.2.0. Kamaji requests nothing by default. From 0.2.2 the defaults request CPU (values.yaml). */}}
+  {{- /* From chart 0.2.0. Kamaji requests nothing by default, and what requests nothing never grows a node group. */}}
   {{- $resources := .Values.kamajiControlPlane.resources | default dict }}
   {{- $several := gt (int .Values.kamajiControlPlane.replicas) 1 }}
   deployment:

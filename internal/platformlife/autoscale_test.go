@@ -537,12 +537,12 @@ func TestAutoscalePlanKamaji(t *testing.T) {
 			t.Errorf("%d clusters beside etcd: %q, want %q", clusters, got, want)
 		}
 	}
-	// 32 GiB with 2 cores: the cores are what is short (14 of 140 thousandths each).
-	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.1 CPU cores and the group holds 2.0. Add machines to the group. ") {
+	// 32 GiB with 2 cores: the cores are what is short (14 of 135 thousandths each).
+	if got := kamajiRoom(NodeGroup{Cores: 2, MemoryMiB: 32768, Count: 1}, slices.Repeat([]int{1}, 14), 1); !strings.HasPrefix(got, "15 control planes need 2.0 CPU cores and the group holds 1.9. Add machines to the group. ") {
 		t.Errorf("many small cores: %q", got)
 	}
 	// What one asks for is the constant the plan counts with.
-	mem, cpu := 0, 5 // the konnectivity server's, which the chart's defaults keep
+	mem, cpu := 0, 0
 	for _, c := range kamaji.ControlPlaneRequests() {
 		m, err1 := strconv.Atoi(strings.TrimSuffix(str(c.(map[string]any), "requests", "memory"), "Mi"))
 		n, err2 := strconv.Atoi(strings.TrimSuffix(str(c.(map[string]any), "requests", "cpu"), "m"))
@@ -813,7 +813,7 @@ func publishedClusterChart(t *testing.T, version string) string {
 // The separate sandbox cluster is pinned to the chart it was built with, and the pin moves to the BOM's when a group of
 // it is set to autoscale. That move replaces no machine: every machine and bootstrap template and every
 // MachineDeployment's machine template is the one the old chart rendered, and so is the control plane but for the
-// arguments of its API server and of konnectivity (0.2.0), the probe times (0.2.1) and the CPU requests (0.2.2), which replace the control plane's pods and the agents once.
+// arguments of its API server and of konnectivity (0.2.0) and the probe times (0.2.1), which replace the control plane's pods and the agents once.
 func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	facts := func(chart string, in RenderInput) map[string]any {
 		v, err := SandboxClusterValues(embedded(t), in)
@@ -846,23 +846,11 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	}
 }
 
-// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster charts 0.2.0 to 0.2.2 add to one without sign-in. The run
+// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster charts 0.2.0 and 0.2.1 add to one without sign-in. The run
 // writes shutdownFlag and agentFlag on a cluster of an older chart (controlPlaneArgs), so the chart must have both.
 func withoutPlaneArgs(kcp map[string]any) {
 	spec, _ := kcp["spec"].(map[string]any)
-	// The chart the BOM pins can still be one before 0.2.2, without the CPU requests.
-	for _, c := range []struct{ path, cpu string }{{"apiServer", "30m"}, {"controllerManager", "10m"}, {"scheduler", "5m"}, {"addons.konnectivity.server", "5m"}} {
-		m, _ := dig(spec, strings.Split(c.path, ".")...).(map[string]any)
-		if sameJSON(m["resources"], map[string]any{"requests": map[string]any{"cpu": c.cpu}}) {
-			if delete(m, "resources"); len(m) == 0 {
-				delete(spec, c.path)
-			}
-		}
-	}
-	if d, _ := spec["deployment"].(map[string]any); sameJSON(d["podAdditionalMetadata"], map[string]any{"annotations": map[string]any{safeToEvict: "false"}}) {
-		delete(d, "podAdditionalMetadata")
-	}
-	// Or 0.2.0, without the times.
+	// The chart the BOM pins can still be 0.2.0, without the times.
 	if api, _ := spec["apiServer"].(map[string]any); sameJSON(api["probes"], map[string]any{"readiness": map[string]any{"timeoutSeconds": 15, "periodSeconds": 1}}) {
 		delete(api, "probes")
 	}

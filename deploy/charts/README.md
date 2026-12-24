@@ -100,7 +100,7 @@ Published charts:
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
-  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 and 0.17.0 pin 0.2.7.
+  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 to 0.17.1 pin 0.2.7.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -188,7 +188,7 @@ Published charts:
   function without an instance "not found" for ten seconds. This one answers `503` with `Retry-After` and asks again
   ([managed-sandbox.md §4.4](../../docs/managed-sandbox.md#44-wake-and-the-tokens-a-tenant-needs)). The move from 0.2.6
   replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
-  The platform BOMs of 0.17.0-rc.1 and 0.17.0 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
+  The platform BOMs of 0.17.0-rc.1 to 0.17.1 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -294,20 +294,10 @@ Published charts:
     same values no machine and no add-on changes. The portal's platform update can also move the load balancer
     controller's image (above). The platform's own cluster (kubeadm) renders the same bytes.
 
-  0.2.2 gives each container of a hosted control plane a CPU request, by the default of `kamajiControlPlane.resources`: 30m for the
-  API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
-  requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
-  autoscale, are laid over it and are larger.
-  - **The numbers are small on purpose:** 50m in all, so that on usual machines memory runs out before a pod stays Pending
-    ([the calculation](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). All four containers have one: in a pod where some
-    request CPU, one that does not gets almost nothing when they compete.
-  - **The etcd beside them must request CPU too**, or it is served last. A platform run gives it 50m from the first BOM that pins this
-    chart (`etcdValues` in `internal/platformlife`), and the installer gives it to a new etcd. The installer leaves an etcd that is
-    there as it is, with one member or three: [give that one a request by hand](../../docs/install.md#a-cpu-request-for-an-etcd-that-runs)
-    before a cluster takes 0.2.2. To keep the clusters below 0.2.2 is not enough there: the next `make install` moves the installer's
-    own sandbox cluster to the chart of the checkout.
-  - **What it restarts:** the pods of a hosted control plane, once, when a cluster takes the chart. No machine and no add-on
-    changes. The platform's own cluster (kubeadm) renders the same bytes.
+  0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), but no release pins it, and the source here is 0.2.1 again. It gives each
+  container of a hosted control plane a small CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and
+  the serving ones did not, and on three of seven test sites its API failed for 10 to 56 seconds
+  ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). The next version of this source is above 0.2.2.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
@@ -351,7 +341,7 @@ own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.17.0` (after the first stable
+The app chart/BOM selects the stable release `v0.17.1` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -359,7 +349,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.2`, platform
+the matching tag. The current source versions are database `0.6.2`, Kubernetes `0.2.1`, platform
 `0.1.5`, sandbox `0.2.7` and services gateway `0.3.3`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.5` names the machines that answer for the load balancer addresses
@@ -374,10 +364,10 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of 0.17.0 pins Kubernetes `0.2.1` (tenant clusters,
+existing providers. The platform BOM of 0.17.1 pins Kubernetes `0.2.1` (tenant clusters,
 `pc-sandbox` and the platform cluster), database `0.6.2`, platform `0.1.5`, services gateway `0.3.3` and sandbox `0.2.7`
 by digest;
-they are independent of the app's `0.17.0`. A published version is never replaced: a
+they are independent of the app's `0.17.1`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

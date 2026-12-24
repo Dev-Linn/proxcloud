@@ -25,7 +25,7 @@
 # may stay one minor behind this file and are never ahead of it. They are at 1.35.10 while this file names 1.36.8 (the
 # installer path takes a minor step in a release of its own), and the kubectl in images.clusterctl follows them.
 schemaVersion: 1
-release: 0.17.1-dev                # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
+release: 0.17.1                    # "-dev" on main between releases; at a stable tag deploy/charts/proxcloud appVersion without "v" (a candidate keeps the chart of the last stable release)
 kubernetes:
   version: 1.36.8
   nodeImage: {package: proxcloud-vm-ubuntu-2604-k8s, tag: ubuntu-2604-k8s-1.36.8-20261216002352-6d27c72c6094, digest: "sha256:38e39e9fa1d4f52d5e7227f7993bc4f1638299546e5d2f623652b5fb86ffee7e"}

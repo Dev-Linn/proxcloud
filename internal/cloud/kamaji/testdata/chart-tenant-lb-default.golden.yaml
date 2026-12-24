@@ -454,7 +454,7 @@ spec:
     # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
     # platform run that replaces the API servers writes the same argument on a cluster that names none.
     konnectivity:
-      server: {port: 8132, extraArgs: [--keepalive-time=60s], resources: {"requests":{"cpu":"5m"}}}
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
       agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
   kubelet:
     cgroupfs: systemd
@@ -469,21 +469,14 @@ spec:
       startup: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 24}
       liveness: {initialDelaySeconds: 10, timeoutSeconds: 15, periodSeconds: 10, failureThreshold: 8}
       readiness: {timeoutSeconds: 15}
-    # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
-    podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
   apiServer:
     # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
     # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
     probes: {readiness: {timeoutSeconds: 15, periodSeconds: 1}}
-    resources: {"requests":{"cpu":"30m"}}
     # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
     extraArgs:
       # From chart 0.2.0. An API server that is told to stop goes on serving while the load balancer takes it out.
       - --shutdown-delay-duration=10s
-  controllerManager:
-    resources: {"requests":{"cpu":"10m"}}
-  scheduler:
-    resources: {"requests":{"cpu":"5m"}}
 ---
 # Source: proxmox-kamaji-cluster/templates/node-groups.yaml
 apiVersion: bootstrap.cluster.x-k8s.io/v1beta2

@@ -1339,8 +1339,9 @@ stored where every apply would then fail.
 **Run once on a test site, for the group `dbaas`,** from 3 to 5 machines on three Proxmox nodes. Turning it on took about a minute, cut
 open connections once, and took webhooks and the metrics API of a customer cluster with one replica away for 21 seconds. When a database
 did not fit, a machine was asked for after about 90 seconds and took the database about 5 minutes after its create. The machine was removed
-again 12 minutes after the database was deleted. The groups `system` and `kamaji` and the sandbox groups did not run with it: for them the renders, the plan
-and the run are covered by tests, and the chart by tests against the real Cluster API and autoscaler without Proxmox.
+again 12 minutes after the database was deleted. On another test site under load it was turned on for `dbaas` and then for
+`kamaji`. The first run also replaced customer API servers, and the API of one cluster did not answer for about 39 seconds. In the second no request failed.
+Of 63,147 records that were written and read back none was missing. The group `system` and the sandbox groups did not run with it: for them, and for a `kamaji` group that grows or shrinks by itself, the renders, the plan and the run are covered by tests, and the chart by tests against the real Cluster API and autoscaler without Proxmox.
 
 Each group of the platform cluster (`system`, `kamaji`, `dbaas`) and each sandbox group takes an optional `autoscale`
 object beside its size: `spec.clusters[].nodeGroups[]`, `spec.sandbox` (the machines that run sandboxes) and
@@ -1391,7 +1392,7 @@ changed, in these cases:
 |---|---|
 | A node runs more machines of the group than its share of the new maximum. Cluster API would cut them at once, whatever runs there. Other `nodes`, or the same in another order, give each node another share too, at the same maximum | Lower the minimum first, wait until the autoscaler has removed what is not needed, then lower the maximum. With other nodes a larger maximum does it as well |
 | `kamaji`: a customer cluster is on a chart older than 0.2.0, whose control plane cannot state the memory it needs | Apply the platform update on that cluster first |
-| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 140 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or add machines to a group of a fixed size. Larger machines also help, but the apply replaces those that run: with one machine every customer API is away meanwhile |
+| `kamaji`: the control planes do not fit the group at its maximum. Counted are the pods of all of them and, once more, those of the largest (the message names the sum), machine by machine at nine tenths of its memory, 640 MiB and 135 thousandths of a core each, and 256 MiB for each of three etcd members. Checked when the group is turned on, when its maximum changes and when its machines get smaller | Raise the maximum, or add machines to a group of a fixed size. Larger machines also help, but the apply replaces those that run: with one machine every customer API is away meanwhile |
 | A node has no room for its share of a new maximum (`capacity`, above) | A lower maximum, smaller machines, or free memory on the node |
 | The seed or the platform cluster did not answer, so what runs is not known. Only where a group is turned on or gets other bounds or nodes: every other apply, also one that repairs the platform cluster while the `kamaji` group still waits for its control planes, and a Retry in the middle of a replacement of the machines, asks for nothing here | Read the plan again |
 
@@ -3585,7 +3586,7 @@ lost, and that is most of each time:
 
 | The machine that stops | What customers noticed |
 |---|---|
-| One of three `kamaji` machines, a cluster with three control plane replicas | For 64 to 88 seconds about one in three new connections to its API waited or failed. Clients that try again get through |
+| One of three `kamaji` machines, a cluster with three control plane replicas | For about a minute about one in three new connections to its API waited or failed, single ones for up to two and a half minutes. Clients that try again get through |
 | The same, a cluster with one replica on another machine | 10 to 17 seconds, in which its load balancer address moves |
 | One of three `dbaas` machines, a database of three instances whose primary ran on it | 66 to 74 seconds without writes, until another instance is the primary (two cuts, two databases) |
 | The same, a database of one instance on it | Away until the machine is back, and up to 90 seconds more |
@@ -3875,7 +3876,7 @@ The upgrade from 0.16.1 to builds of 0.17 ran twenty-two times to the end on tes
 load (about 40 streams of requests and writes). It then ran nine times on CI's images of the commit of the candidate `v0.17.0-rc.1`, two of
 them interrupted on purpose at many steps (the API killed, the run cancelled) and one with an older portal database put back, all to the end,
 and twenty-one times on the published images of that candidate, six of them interrupted in the same way and four with an older portal database put back, again all to the end.
-Before the tag of `v0.17.0` it ran twice more, on CI's images of the release commit, both to the end. No machine was replaced. What customers noticed is in
+Before the tag of `v0.17.0` it ran twice more, on CI's images of the release commit, both to the end, and later on five more sites. No machine was replaced. What customers noticed is in
 [What stops, and for how long](#what-stops-and-for-how-long). Where this section does not name a run, it says what
 the code and its tests do; [the lab tests it still owes](#what-the-upgrade-still-owes-a-lab) are
 listed at its end.
@@ -3908,7 +3909,9 @@ where the `kamaji` machines had processor time to spare, unless it names a test 
 The whole upgrade took about 15 minutes there. Afterwards none of about 4,800,000
 written records was missing or changed, those of the sites below included, and none of 70,000 objects. In the nine upgrades to the
 candidate it was none of about 3,548,000 records, and in the twenty-one on its published images none of about 4,396,000.
-In the two upgrades to 0.17.0 it was none of about 484,000.
+In the two upgrades to 0.17.0 before its tag it was none of about 484,000, and in two complete rounds on the five later sites none of 426,906. In these two rounds the
+customers' Kubernetes APIs and databases had no gap of a second or more, the metrics API was away for up to 2 minutes 27 seconds with
+three replicas, and object storage for 11 seconds.
 
 **Look at the processor use of the `kamaji` machines before you start.** On test sites where they had 2 cores at 2.0 GHz and used about 70
 percent of them in normal work, the upgrade took 20 to 45 minutes and customers noticed more. In three of thirteen upgrades about a third to all of the new
@@ -3923,6 +3926,9 @@ a third of the new requests to the API with three replicas failed for 24 seconds
 In one of the two upgrades to 0.17.0, on such a site, new requests to the API with one replica failed on and off for 34 seconds.
 A machine whose cores were all in use before the upgrade did not recover by itself: clusters with one replica were away for 5 to 8 minutes, and one run failed with `2 of 3 new pods are Ready` and finished on **Retry** once the load was less. When the
 use is high, lower the load, or give the group more cores or machines in the [apply before the upgrade](#how-to-upgrade).
+
+**This release, from 0.17.0.** No machine and no customer API server is replaced, and neither etcd nor a database restarts, so no interruption
+is expected. [Two controllers](#two-controllers-that-restart-once) restart.
 
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
@@ -3971,8 +3977,8 @@ Machine: Cluster API makes it again. Not measured on a site.
      machines or more cores. More machines are better: more cores [replace the ones that run](#three-members-of-etcd). On slow
      processors (2.0 GHz) 2 cores carried five API servers under load only at the limit, and then not the new ones beside them: API
      servers restarted in a loop, and a cluster with one replica was away for 5 to 8 minutes. Cluster chart 0.2.1 gives API servers
-     more time, and 0.2.2 [a share of a busy processor](managed-k8s.md#cpu-of-a-hosted-control-plane); an existing customer cluster has
-     them only after its own platform update.
+     more time; an existing customer cluster has it only after its own platform update. They still
+     [request no CPU](managed-k8s.md#cpu-of-a-hosted-control-plane), so a busy machine makes them slow first.
 
    Save, press **Apply this release** and wait until it is done. It stays on the installed release. Tell your customers before:
    [what they notice](#memory-of-the-control-plane). Leave the machines as they are in the upgrade itself: with a change of
@@ -4152,8 +4158,7 @@ storage alone) and `sandbox` (0.2.7, with sandboxes built alone), eight rows of 
 (`seed/cert-manager` in stage 6; in stage 9 `cilium` in wave 0, `cert-manager`, `cnpg` and `proxmox-csi`
 in wave 1, `kamaji-crds` and `kamaji-etcd` in wave 2, `kamaji` in wave 3)
 and `workload/mariadb-operator` as `added`, with no seed part, no machine replaced and no Proxmox write. The BOMs of
-0.17.0-rc.1 and 0.17.0 have these pins already: from them the plan to a release with the same pins has the release row
-alone, record only.
+0.17.0-rc.1 and 0.17.0 have these pins already: from them the plan has the release row alone, record only.
 **Every older platform upgrades to 0.16.0 first**, with the `v0.16.0` build: its move here would also change k3s,
 Kubernetes and the node image, so every third-party chart row is refused and an apply answers `409 upgrade_refused`. The 12
 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) go to 0.15.3 before that
@@ -4170,7 +4175,7 @@ kept BOMs that pin cert-manager v1.21.3 (0.10.2-rc.1 to 0.15.3) has the `machine
 ([Upgrade to Kubernetes 1.36.8](#upgrade-to-kubernetes-1368)), and cert-manager stays where it is. The kept BOMs of
 `0.16.0-rc.1`, `0.16.0` and `0.16.1` are on 1.36.8 already: the move from them to the BOM of 0.17.0 has the rows of the
 paragraph above, and no `machines` or `seed.k3s` row. `0.17.0-rc.1` and `0.17.0` are on
-1.36.8 too, and from them the plan to a release with the same pins is the release row alone.
+1.36.8 too, and the plan from them to the BOM of 0.17.1 has no such row either.
 The 12 kept BOMs that pin cert-manager v1.20.2 (0.8.0 to 0.10.1 and their candidates) are refused
 by the pair gate on both cert-manager rows (`seed/cert-manager` and `workload/cert-manager`, class
 refused): the plan refuses the whole move and an apply answers `409 upgrade_refused`. They upgrade
@@ -4605,6 +4610,16 @@ After the tag `v0.17.0` the branch keeps `0.17.0` as a previous BOM and moves to
 the case above, and a platform on it is taken `spec.sandbox` in both placements and `spec.sandbox.functions` with
 placement `shared`. The run of that one row restarts [two Cluster API providers](#two-controllers-that-restart-once). `0.17.1-dev` itself is no target of an upgrade.
 
+The BOM of `v0.17.1` (`0.17.1`) has the pins of `0.17.0`, the two files differing in the release line alone. From 0.17.0 and 0.17.0-rc.1 the
+plan has one row, the release, record only, with or without sandboxes built, and no tenant control plane, etcd or machine is replaced. The
+run restarts [two Cluster API providers](#two-controllers-that-restart-once). From 0.16.0-rc.1, 0.16.0 and 0.16.1 it is the plan described for
+0.17.0-rc.1 above, with the release `0.17.1` in its place. The other 44 kept BOMs are refused and move to 0.16.1 first. While the settings
+enable object storage and no apply has finished with it yet, the row `object-store` comes on top. The phrase is `upgrade <name> to 0.17.1`.
+The cluster chart stays 0.2.1: 0.2.2 is published and pinned by no release
+([why](managed-k8s.md#cpu-of-a-hosted-control-plane)). Before the tag, seven platforms moved
+from 0.17.0 under load with a portal API built from the release commit, all to the end and without a failed request of a customer
+([ci-release.md](ci-release.md#release-candidates)).
+
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
 not part of the comparison: a chart version that renders the same objects as the one before is
@@ -4894,9 +4909,7 @@ moves, when one of these is missing:
 - **32 GiB on the boot store** of each Proxmox node of the group `kamaji`: two volumes of 8 GiB, and 16 GiB for snapshots,
   because a second one is written beside the first. A volume that is there from an earlier try counts. A new installation
   needs 16 GiB for the two more members; its Check does not count them.
-- **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. With
-  a BOM that names cluster chart 0.2.2 or later each member also requests 50 thousandths of a core, as much as a customer's control
-  plane does from that chart on: without it a busy machine would serve etcd last. One
+- **Memory in the group `kamaji`** for all control planes, one of them twice (the largest), and 256 MiB for each member. One
   machine of 4 GiB, as in the Homelab preset, has room for two tenant clusters with one control plane, and for none with
   three. Machines that are saved and not applied count on a Proxmox node where the group already runs: stage 7 of the upgrade
   adds them and waits for them before etcd grows. A node that is new to the group is refused until an apply has built the group there,
@@ -4936,9 +4949,7 @@ it, and can lose their leader for a moment.
    first one also waits until no API server knows it alone: the message names the cluster it waits for.
 
 A later change of etcd, such as a new image, replaces the members in the same way, from the last to the first. The upgrade from
-0.17.0 to a release whose BOM names cluster chart 0.2.2 is one, for the CPU request above: the plan has the row `etcd.cpu`. Three
-members are replaced one at a time, and the customer APIs keep serving. A single member restarts, and every customer API is away for that;
-while a tenant cluster there has several control planes the upgrade is refused, until `etcdMembers` is 3 and there is room for it.
+0.17.0 to 0.17.1 does not change it.
 
 **The switch of a tenant cluster's API servers.** Kamaji starts the new API servers, and the old ones stop as soon as the
 new ones are Ready, while the load balancers still send to them. The run moves the Service to the new ones first.
@@ -5080,8 +5091,7 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/j
   stored.
 
 **A services cluster the installer built** is not grown: `make install` leaves an etcd with one member as it is and gives
-a new cluster three ([install.md](install.md#stages)). It does not replace the members of a store that runs, so one built before the CPU
-request keeps going without it ([by hand](install.md#a-cpu-request-for-an-etcd-that-runs)).
+a new cluster three ([install.md](install.md#stages)).
 
 **What it does not cover.** All members can be on one `kamaji` machine, or on one Proxmox node: the loss of a machine with two
 of them stops the tenant APIs until it is back. At the end of the step each run records on how many machines and Proxmox nodes they are
@@ -6195,7 +6205,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2`, that of v0.15.3 is `0.15.3`, that of v0.16.0 is `0.16.0`, that of v0.16.1 is `0.16.1` and that of v0.17.0 is `0.17.0` (`main` carries a `-dev` one between releases, `0.17.0-dev` up to the cut of `release/v0.17` and `0.18.0-dev` since; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` and `v0.17.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1`, `0.16.0-rc.1` and `0.17.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too, and v0.16.0 keeps that of the candidate `v0.16.0-rc.1` too, and after the v0.16.0 tag `release/v0.16` keeps that of v0.16.0 as well, as does v0.16.1, and after the v0.16.1 tag `release/v0.16` keeps that of v0.16.1 too, as does the candidate `v0.17.0-rc.1`, and after the v0.17.0-rc.1 tag `release/v0.17` keeps that of the candidate too, as does v0.17.0, and after the v0.17.0 tag `release/v0.17` keeps that of v0.17.0 too). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2`, that of v0.15.3 is `0.15.3`, that of v0.16.0 is `0.16.0`, that of v0.16.1 is `0.16.1`, that of v0.17.0 is `0.17.0` and that of v0.17.1 is `0.17.1` (`main` carries a `-dev` one between releases, `0.17.0-dev` up to the cut of `release/v0.17` and `0.18.0-dev` since; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` and `v0.17.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1`, `0.16.0-rc.1` and `0.17.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too, and v0.16.0 keeps that of the candidate `v0.16.0-rc.1` too, and after the v0.16.0 tag `release/v0.16` keeps that of v0.16.0 as well, as does v0.16.1, and after the v0.16.1 tag `release/v0.16` keeps that of v0.16.1 too, as does the candidate `v0.17.0-rc.1`, and after the v0.17.0-rc.1 tag `release/v0.17` keeps that of the candidate too, as does v0.17.0, and after the v0.17.0 tag `release/v0.17` keeps that of v0.17.0 too, as does v0.17.1). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -6332,7 +6342,7 @@ failed requests, on new and on held connections, of a `kamaji` machine that join
 the one move, and of a `system` machine that is replaced and lost.
 
 **Node autoscaling of the platform's groups (`autoscale`)** ran once on a test site, for `dbaas` from 3 to 5 machines
-([Node autoscaling](#node-autoscaling)). For the rest the settings, the plan, the pause of a roll and the wait for the
+([Node autoscaling](#node-autoscaling)), and was turned on for `dbaas` and `kamaji` under load. For the rest the settings, the plan, the pause of a roll and the wait for the
 tenant API servers ran against test doubles, the chart through `helm` and against the real Cluster API core and
 autoscaler in kind, without Proxmox. A lab must still show: a platform group growing and shrinking with volumes attached;
 `kamaji` turned on while the group is full, with calls to the API of a tenant of one and of three replicas all along; the

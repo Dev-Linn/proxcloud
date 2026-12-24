@@ -163,16 +163,6 @@
           the state of every tenant cluster. A new etcd of three members would not start on it. Bring the StatefulSet back
           first, from a copy of it or with the chart version and the replicas it had. Nothing was changed.
       when: pc_etcd.stdout is match('data-')
-    # helm would replace the members of a running store for another request, the next one before the last one is back.
-    - name: Look at the CPU its members request
-      ansible.builtin.command:
-        argv: [kubectl, -n, kamaji-system, get, statefulset, kamaji-etcd, --ignore-not-found, -o, 'jsonpath={.spec.template.spec.containers[?(@.name=="etcd")].resources.requests.cpu}']
-      environment: {KUBECONFIG: /root/services.kubeconfig}
-      register: pc_etcd_cpu
-      changed_when: false
-      retries: 10
-      delay: 20
-      until: pc_etcd_cpu.rc == 0
     - name: Say that an etcd with one member stays as it is
       ansible.builtin.debug:
         msg: >-
@@ -180,13 +170,6 @@
           Chart {{ pc_ver.kamaji_etcd_chart }} and etcd {{ pc_ver.kamaji_etcd_image_tag.split('@')[0] }} with three members are for new
           clusters only. What it misses is in docs/install.md, "Kamaji 26.12.4-edge and etcd v3.6.18".
       when: pc_etcd.stdout not in ['', '3']
-    - name: Say that an etcd of three members keeps requesting no CPU
-      ansible.builtin.debug:
-        msg: >-
-          The etcd of the tenant clusters requests no CPU and is left as it is: this stage cannot replace its members safely.
-          The control planes of cluster chart 0.2.2 request CPU, so a busy machine would serve etcd last. Give it a request by
-          hand before a cluster takes that chart: docs/install.md, "Kamaji 26.12.4-edge and etcd v3.6.18".
-      when: pc_etcd.stdout == '3' and pc_etcd_cpu.stdout == ''
     - name: Run the platform script
       ansible.builtin.command: bash /root/services-bundle/services-platform.sh
       environment:
@@ -215,7 +198,6 @@
         KAMAJI_ETCD_IMAGE_TAG: "{{ pc_ver.kamaji_etcd_image_tag }}"
         ETCD_DEFRAG_IMAGE: "{{ pc_ver.etcd_defrag_image }}"
         KAMAJI_ETCD_HOLD: "{{ 'no' if pc_etcd.stdout in ['', '3'] else 'yes' }}"
-        KAMAJI_ETCD_CPU: "{{ '50m' if pc_etcd.stdout == '' else pc_etcd_cpu.stdout }}"
         BARMAN_PLUGIN_VERSION: "{{ pc_ver.barman_plugin }}"
       changed_when: false
       no_log: true

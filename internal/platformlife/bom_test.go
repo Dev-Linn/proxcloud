@@ -519,15 +519,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage, err := os.ReadFile("../../installer/playbooks/50-services-cluster.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	newCPU := regexp.MustCompile(`KAMAJI_ETCD_CPU: "\{\{ '(\w+)' if pc_etcd.stdout == ''`).FindSubmatch(stage) // of a new store; test_tenant_etcd.py has the rest
-	if newCPU == nil {
-		t.Fatal("stage 50 gives a new etcd no CPU request")
-	}
-	script := strings.NewReplacer(`${KAMAJI_ETCD_CPU:+--set "resources.requests.cpu=$KAMAJI_ETCD_CPU"}`, "--set resources.requests.cpu="+string(newCPU[1]), "'", "", `"`, "", "$KAMAJI_ETCD_IMAGE_TAG", fmt.Sprint(vf.V["kamaji_etcd_image_tag"]),
+	script := strings.NewReplacer("'", "", `"`, "", "$KAMAJI_ETCD_IMAGE_TAG", fmt.Sprint(vf.V["kamaji_etcd_image_tag"]),
 		"$ETCD_DEFRAG_IMAGE", fmt.Sprint(vf.V["etcd_defrag_image"])).Replace(string(raw))
 	for _, name := range []string{"kamaji-etcd", "kamaji"} {
 		_, flags, ok := strings.Cut(script, "\nup "+name+" "+name+" ")
@@ -553,7 +545,7 @@ func TestBOMMatchesInstallerVersions(t *testing.T) {
 		}
 		walk("", comp(t, b, ClusterWorkload, name).Values)
 		if name == kamajiEtcd { // a new store is the one a run makes on a new platform
-			three, err := etcdValues(RenderEtcd{Members: etcdThree, CPU: true})
+			three, err := etcdValues(RenderEtcd{Members: etcdThree})
 			if err != nil {
 				t.Fatal(err)
 			}

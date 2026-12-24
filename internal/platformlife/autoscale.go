@@ -50,7 +50,7 @@ const (
 	// customer's API.
 	requestsAtOnce  = 1
 	controlPlaneMiB = sandboxControlPlaneMiB // the memory requests of one hosted control plane pod, all containers
-	controlPlaneCPU = 140                    // and its CPU requests, in thousandths, with the 5 of the chart's konnectivity
+	controlPlaneCPU = 135                    // and its CPU requests, in thousandths
 )
 
 // Autoscale is a group's autoscale object. Absent (nil) in a PUT means "keep what is stored", because a console from
@@ -621,7 +621,7 @@ func ReadAutoscale(ctx context.Context, in *Installation, seed, wl *kamajik8s.Cl
 // kamajiRoom is why the hosted control planes, once they state what they need, do not fit the kamaji group at its
 // maximum ("": they do). Counted are their pods and, because Kamaji starts a second set before it stops the first,
 // the pods of the largest once more (requestsAtOnce), machine by machine, in nine tenths of a machine's memory. etcd is the
-// number of members of the tenants' etcd beside them; one alone requests no memory and is not counted.
+// number of members of the tenants' etcd beside them; one alone requests nothing.
 func kamajiRoom(g NodeGroup, replicas []int, etcd int) string {
 	replicas = slices.Clone(replicas)
 	slices.SortFunc(replicas, func(a, b int) int { return b - a })

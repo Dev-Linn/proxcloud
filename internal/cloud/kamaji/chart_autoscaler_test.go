@@ -100,7 +100,7 @@ controlPlane:
 ` + oldGroups
 )
 
-// What charts 0.2.0, 0.2.1 (probeTimes, readyEverySecond) and 0.2.2 (the CPU requests) add to a tenant cluster that asks for nothing: the API server's shutdown delay, in the one list with
+// What charts 0.2.0 and 0.2.1 (probeTimes, readyEverySecond) add to a tenant cluster that asks for nothing: the API server's shutdown delay, in the one list with
 // the sign-in arguments, for several replicas the spread and the budget, and the keepalive of the konnectivity tunnel.
 // The agent's keepalive reaches the customer cluster's workers; the rest is the hosted control plane's.
 const (
@@ -111,7 +111,7 @@ const (
     # --sync-forever: an agent goes on looking for API servers, so new ones have a tunnel before the old ones stop. A
     # platform run that replaces the API servers writes the same argument on a cluster that names none.
     konnectivity:
-      server: {port: 8132, extraArgs: [--keepalive-time=60s], resources: {"requests":{"cpu":"5m"}}}
+      server: {port: 8132, extraArgs: [--keepalive-time=60s]}
       agent: {extraArgs: [--sync-forever=true, --keepalive-time=60s]}
 `
 	shutdownDelay = `    # One list: the control plane provider hands it to Kamaji whole, and Kamaji adds it to its own arguments.
@@ -131,16 +131,6 @@ const (
 	readyEverySecond = `    # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
     # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.
     probes: {readiness: {timeoutSeconds: 15, periodSeconds: 1}}
-`
-	keepsMachine = `    # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
-    podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
-`
-	apiServerCPU = `    resources: {"requests":{"cpu":"30m"}}
-`
-	otherCPU = `  controllerManager:
-    resources: {"requests":{"cpu":"10m"}}
-  scheduler:
-    resources: {"requests":{"cpu":"5m"}}
 `
 	severalSpread = `    # Kamaji fills in its own pods as the selector. An update runs the new pods beside the old ones: by the template hash
     # only the new ones count, or they would end up on one machine.
@@ -189,7 +179,7 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		}
 		published := out
 		if name == "tenant" { // three replicas with sign-in
-			published = strings.Replace(without(t, out, probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
+			published = strings.Replace(without(t, out, probeTimes, readyEverySecond, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
 			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
 		}
 		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(published))); sum != tc.sum {
@@ -565,9 +555,8 @@ func TestChartSetsNoDrainOrDetachTimeout(t *testing.T) {
 	}
 }
 
-// kamajiControlPlane.resources: requests on the containers next to the API server's arguments. A machine that
-// holds a control plane is not the autoscaler's to remove, however many replicas it has. Without values of the portal every
-// container requests some CPU and no memory, and the konnectivity server keeps that beside what the portal asks for.
+// kamajiControlPlane.resources: requests on the three containers next to the API server's arguments. A machine that
+// holds a control plane is not the autoscaler's to remove, however many replicas it has.
 func TestChartControlPlaneResources(t *testing.T) {
 	const resources = "resources: {apiServer: {requests: {cpu: 100m, memory: 448Mi}}, controllerManager: {requests: {cpu: 25m, memory: 128Mi}}, scheduler: {requests: {cpu: 10m, memory: 64Mi}}}"
 	requests := func(cpu, memory string) any {
@@ -576,14 +565,8 @@ func TestChartControlPlaneResources(t *testing.T) {
 	const oidc = "oidc: {issuerUrl: \"https://id.example.com\", clientId: k8s}\n"
 
 	plain, three := controlPlaneSpec(t, oidc), controlPlaneSpec(t, "kamajiControlPlane: {replicas: 3, "+resources+"}\n"+oidc)
-	if !reflect.DeepEqual(dig(plain, "apiServer", "resources"), cpuRequest("30m")) || !reflect.DeepEqual(dig(plain, "controllerManager", "resources"), cpuRequest("10m")) ||
-		!reflect.DeepEqual(dig(plain, "scheduler", "resources"), cpuRequest("5m")) {
+	if !reflect.DeepEqual(plain["deployment"], map[string]any{"probes": kubeadmTimes}) || plain["controllerManager"] != nil || plain["scheduler"] != nil || dig(plain, "apiServer", "resources") != nil {
 		t.Errorf("without resources: %v", plain)
-	}
-	for _, spec := range []map[string]any{plain, three} {
-		if got := dig(spec, "addons", "konnectivity", "server", "resources"); !reflect.DeepEqual(got, cpuRequest("5m")) {
-			t.Errorf("konnectivity server: %v", got)
-		}
 	}
 	if !reflect.DeepEqual(dig(three, "apiServer", "resources"), requests("100m", "448Mi")) ||
 		!reflect.DeepEqual(dig(three, "controllerManager", "resources"), requests("25m", "128Mi")) ||
@@ -593,11 +576,12 @@ func TestChartControlPlaneResources(t *testing.T) {
 	if args := dig(three, "apiServer", "extraArgs"); args == nil || !reflect.DeepEqual(args, dig(plain, "apiServer", "extraArgs")) {
 		t.Errorf("the requests change the API server's arguments: %v", args)
 	}
-	if got, want := three["deployment"], any(map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(got, want) {
+	keep := map[string]any{"annotations": map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}}
+	if got, want := three["deployment"], any(map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keep, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(got, want) {
 		t.Errorf("spread %v, want %v", got, want)
 	}
 	one := controlPlaneSpec(t, "kamajiControlPlane: {replicas: 1, "+resources+"}\n")
-	if !reflect.DeepEqual(one["deployment"], map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
+	if !reflect.DeepEqual(one["deployment"], map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keep}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
 		t.Errorf("one replica without OIDC: %v", one)
 	}
 }
@@ -608,7 +592,7 @@ func TestChartControlPlaneResources(t *testing.T) {
 // (too_many_pings). The port is required by the provider's CRD as soon as a server is given; 8132 is its default, which
 // the firewall rules of sandboxes name too.
 var konnectivityKeepalive = map[string]any{
-	"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}, "resources": cpuRequest("5m")},
+	"server": map[string]any{"port": 8132, "extraArgs": []any{"--keepalive-time=60s"}},
 	"agent":  map[string]any{"extraArgs": []any{"--sync-forever=true", "--keepalive-time=60s"}},
 }
 
@@ -636,13 +620,6 @@ var kubeadmTimes = map[string]any{
 // readinessPeriod is kubeadm's too: it asks the API server every second. The three failures are Kamaji's and kubeadm's alike.
 var readinessPeriod = map[string]any{"readiness": map[string]any{"timeoutSeconds": 15, "periodSeconds": 1}}
 
-// keepMachine is the mark of every pod of a hosted control plane; cpuRequest a container's requests by the chart's defaults.
-var keepMachine = map[string]any{"annotations": map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}}
-
-func cpuRequest(cpu string) map[string]any {
-	return map[string]any{"requests": map[string]any{"cpu": cpu}}
-}
-
 func controlPlaneSpec(t *testing.T, values string) map[string]any {
 	t.Helper()
 	s, _ := find(mustRenderCluster(t, values), "KamajiControlPlane", "pc-c-1-kamaji-cp")["spec"].(map[string]any)
@@ -662,7 +639,7 @@ func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
 	const oidc = "oidc: {issuerUrl: \"https://id.example.com\", clientId: k8s}\n"
 	for replicas, several := range map[int]bool{1: false, 3: true} {
 		values := fmt.Sprintf("kamajiControlPlane: {replicas: %d}\n", replicas)
-		if got := dig(controlPlaneSpec(t, values), "apiServer"); !reflect.DeepEqual(got, map[string]any{"extraArgs": []any{delay}, "probes": readinessPeriod, "resources": cpuRequest("30m")}) {
+		if got := dig(controlPlaneSpec(t, values), "apiServer"); !reflect.DeepEqual(got, map[string]any{"extraArgs": []any{delay}, "probes": readinessPeriod}) {
 			t.Errorf("%d replicas without sign-in: apiServer %v", replicas, got)
 		}
 		args, _ := dig(controlPlaneSpec(t, values+oidc), "apiServer", "extraArgs").([]any)
@@ -672,7 +649,7 @@ func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
 		objs := mustRenderCluster(t, values)
 		budget, deployment := find(objs, "PodDisruptionBudget", "pc-c-1-kamaji-cp"), controlPlaneSpec(t, values)["deployment"]
 		if !several {
-			if budget != nil || !reflect.DeepEqual(deployment, map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine}) {
+			if budget != nil || !reflect.DeepEqual(deployment, map[string]any{"probes": kubeadmTimes}) {
 				t.Errorf("one replica gets a budget %v and %v", budget, deployment)
 			}
 			continue
@@ -680,7 +657,7 @@ func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
 		if want := (map[string]any{"maxUnavailable": 1, "selector": map[string]any{"matchLabels": map[string]any{"kamaji.clastix.io/name": "pc-c-1-kamaji-cp"}}}); budget == nil || !reflect.DeepEqual(budget["spec"], want) {
 			t.Errorf("budget %v, want %v", budget, want)
 		}
-		if want := (map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(deployment, want) {
+		if want := (map[string]any{"probes": kubeadmTimes, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(deployment, want) {
 			t.Errorf("deployment %v, want %v", deployment, want)
 		}
 	}
