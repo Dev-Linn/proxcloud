@@ -379,7 +379,7 @@ export function DbaasProviderForm({
           className="min-h-20 font-mono text-xs"
           value={form.engines}
           onChange={(e) => setForm({ ...form, engines: e.target.value })}
-          placeholder={"postgresql=16,17,18@1,3\nmysql=8.4\nmariadb=11.4\nferretdb=2.5\nkafka=4.3.0@3"}
+          placeholder={"postgresql=16,17,18@1,3\nmysql=8.4\nmariadb=11.8\nferretdb=2.5\nkafka=4.3.0@3"}
         />
         <p className="text-xs text-muted-foreground">
           One line per engine, versions comma-separated. Known engines:{" "}

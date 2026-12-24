@@ -257,8 +257,8 @@ func TestDbaasSpecFromDataDay2Fields(t *testing.T) {
 	if !spec.DashboardsEnabled || !spec.ReadEndpoint || spec.SSO["clientId"] != "dash" {
 		t.Fatalf("spec = %+v", spec)
 	}
-	if r := spec.RestoreFrom; r == nil || r.SourceID != "pc-d-0abc1234" || r.TargetTime != "2026-11-01T09:30:00Z" || r.BackupName != "b1" || r.PITR {
-		t.Fatalf("restoreFrom = %+v (PITR is decided server-side, never by the customer)", r)
+	if r := spec.RestoreFrom; r == nil || r.SourceID != "pc-d-0abc1234" || r.TargetTime != "2026-11-01T09:30:00Z" || r.BackupName != "b1" {
+		t.Fatalf("restoreFrom = %+v", r)
 	}
 	for k, v := range map[string]any{"dashboards": "yes", "readEndpoint": "yes", "restoreFrom": "pc-d-1", "sso": []any{}} {
 		bad := map[string]any{"name": "x", "engine": "postgresql", "version": "17", "replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(1)}
@@ -370,7 +370,7 @@ func TestDbaasScalePlacement(t *testing.T) {
 // The route passes each action's own name to the holds (dbaas/holds.go).
 func TestDbaasActionsAreHeld(t *testing.T) {
 	for action, data := range map[string]map[string]any{
-		"RESTART": {}, "RESIZE": {"cpu": float64(4), "memoryGiB": float64(8)}, "UPGRADE": {"version": "12.0", "backupFirst": true},
+		"RESTART": {}, "RESIZE": {"cpu": float64(4), "memoryGiB": float64(8)},
 		"SET_PARAMETERS": {"parameters": map[string]any{}},
 	} {
 		h, a, p, es, cr := readInvariantFixture(dbaas.EngineMariaDB, 3, false)
@@ -389,6 +389,17 @@ func TestDbaasActionsAreHeld(t *testing.T) {
 		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusOK || a.applies != 1 {
 			t.Errorf("%s on chart 0.6.2: %d %s", action, w.Code, w.Body)
 		}
+	}
+	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
+	svc, _ := h.dbaasFor(es)
+	svc.Config().Engines[dbaas.EnginePostgreSQL] = dbaas.EngineOffer{Versions: []string{"17", "18"}}
+	readInvariantValues(a.app)["engineVersion"] = "17"
+	if w := callReadInvariantAction(t, h, p, es, cr, "UPGRADE", map[string]any{"version": "18"}); w.Code != http.StatusConflict || a.applies != 0 {
+		t.Errorf("UPGRADE while an earlier change is not applied: %d %s", w.Code, w.Body)
+	}
+	markDatabaseApplied(a.app)
+	if w := callReadInvariantAction(t, h, p, es, cr, "UPGRADE", map[string]any{"version": "18"}); w.Code != http.StatusOK || a.applies != 1 {
+		t.Errorf("UPGRADE: %d %s", w.Code, w.Body)
 	}
 }
 

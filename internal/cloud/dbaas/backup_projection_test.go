@@ -45,7 +45,7 @@ func TestDatabaseBackupPolicyCreateAndSync(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertBackupProjectionPrivate(t, data)
-			want := map[string]any{"policy": "platform-db-v1", "enabled": true, "schedule": DefaultBackupSchedule, "retentionDays": 7}
+			want := map[string]any{"policy": "platform-db-v1", "enabled": true, "schedule": defaultBackupSchedule(item[0]), "retentionDays": 7}
 			if !reflect.DeepEqual(dig(data, "database", "backup"), want) {
 				t.Fatal("managed CREATE missing its backup policy or defaults")
 			}

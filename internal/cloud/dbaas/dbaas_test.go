@@ -1161,11 +1161,87 @@ func TestSetChartVersionAndPins(t *testing.T) {
 	if err := s.SetChartVersion(ctx, spec.ID, ""); err == nil {
 		t.Fatal("empty version must refuse")
 	}
-	// The patch re-applies FULL metadata (finalizer survives).
+	// Never a step back, by the version's order and not by its text, and never to what cannot be compared.
+	pin := func() string {
+		return digStr(api.apps[key("argocd", spec.ID)], "spec", "source", "targetRevision")
+	}
+	for _, tc := range []struct {
+		to    string
+		taken bool
+	}{{"0.10.0", true}, {"0.9.0", false}, {"0.10.0-rc.1", false}, {"0.10.0", true},
+		{"local-build", false}, {"0.10.x", false}, {"0.11", false}, {">=0.10.0", false}, {"0.1.0", false}, {"v0.10.1", true}, {"0.10.1+build.2", true}} {
+		before := pin()
+		err := s.SetChartVersion(ctx, spec.ID, tc.to)
+		if want := map[bool]string{true: tc.to, false: before}[tc.taken]; (err == nil) != tc.taken || !tc.taken && !isConflict(err) || pin() != want {
+			t.Errorf("from %s to %s: %v, now %s", before, tc.to, err, pin())
+		}
+	}
+	// A pin that names no version counts as the one ArgoCD resolved it to; without that the database stays where it is.
 	app := api.apps[key("argocd", spec.ID)]
+	for _, tc := range []struct {
+		compared, revision, to string
+		taken                  bool
+	}{{"0.6.x", "0.6.3", "0.6.2", false}, {"0.6.x", "0.6.3", "0.6.3", true}, {"0.6.x", "", "0.7.0", false}, {"0.5.x", "0.5.9", "0.7.0", false}} {
+		dig(app, "spec", "source").(map[string]any)["targetRevision"] = "0.6.x"
+		app["status"] = map[string]any{"sync": map[string]any{"revision": tc.revision, "comparedTo": map[string]any{"source": map[string]any{"targetRevision": tc.compared}}}}
+		err := s.SetChartVersion(ctx, spec.ID, tc.to)
+		if want := map[bool]string{true: tc.to, false: "0.6.x"}[tc.taken]; (err == nil) != tc.taken || !tc.taken && !isConflict(err) || pin() != want {
+			t.Errorf("0.6.x, resolved to %q for %s, to %s: %v, now %s", tc.revision, tc.compared, tc.to, err, pin())
+		}
+		app = api.apps[key("argocd", spec.ID)]
+	}
+	// The patch re-applies FULL metadata (finalizer survives).
 	fins, _ := dig(app, "metadata", "finalizers").([]any)
 	if len(fins) != 1 {
 		t.Fatal("patch dropped the resources-finalizer")
+	}
+}
+
+// revisionAPI is an API server that counts an object's revisions and refuses a write over an older one.
+type revisionAPI struct{ copyReadAPI }
+
+func (a revisionAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
+	meta := app["metadata"].(map[string]any)
+	live, _ := a.apps[key(digStr(meta, "namespace"), digStr(meta, "name"))]["metadata"].(map[string]any)
+	if rv := digStr(meta, "resourceVersion"); rv != "" && (rv != digStr(live, "resourceVersion") || digStr(meta, "uid") != digStr(live, "uid")) {
+		return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+	}
+	meta["uid"], meta["resourceVersion"] = "u", digStr(live, "resourceVersion")+"1"
+	return a.fakeAPI.ApplyApplication(ctx, app)
+}
+
+// A change writes the whole spec back. One that read the database before another replica moved it to a newer chart is
+// refused, without a backup store and on each kind of one: it would take the chart back.
+func TestStaleChangeDoesNotUndoAnother(t *testing.T) {
+	platform := platformRetentionFixture()
+	own := platformRetentionFixture()
+	own.Backup.PlatformManaged = false
+	for name, cfg := range map[string]Config{"no store": testConfig(), "an operator's store": own, "the platform's store": platform} {
+		api, spec := newFakeAPI(), testSpec(EngineMariaDB, "11.8")
+		cfg.ChartVersion = "0.6.2"
+		s := NewWithAPI(revisionAPI{copyReadAPI{api}}, cfg, "svc")
+		if _, err := s.CreateDatabase(t.Context(), spec); err != nil {
+			t.Fatal(err)
+		}
+		resize := func(meanwhile func()) error {
+			return s.PatchDatabaseAction(t.Context(), spec.ID, "RESIZE", func(values map[string]any) error {
+				meanwhile()
+				values["resources"] = map[string]any{"cpu": 4, "memoryGi": 8}
+				return nil
+			})
+		}
+		err := resize(func() {
+			if err := s.SetChartVersion(t.Context(), spec.ID, "0.7.0"); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		})
+		app := func() map[string]any { return api.apps[key("argocd", spec.ID)] }
+		if !isConflict(err) || digStr(app(), "spec", "source", "targetRevision") != "0.7.0" {
+			t.Errorf("%s: the stale resize: %v, now chart %s", name, err, digStr(app(), "spec", "source", "targetRevision"))
+		}
+		if err := resize(func() {}); err != nil || digStr(app(), "spec", "source", "targetRevision") != "0.7.0" {
+			t.Errorf("%s: the resize again: %v", name, err)
+		}
 	}
 }
 

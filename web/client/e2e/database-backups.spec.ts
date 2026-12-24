@@ -16,7 +16,9 @@ type Fixture = {
   offered?: string
   wait?: number
   configured?: boolean
+  databases?: { name: string }[]
   refuse?: number
+  because?: { message: string; reason: string } // the text and the reason of that refusal
   history?: { name: string; phase: string; error?: string }[][] // what each read of the history answers; the last one stays
   change?: "retention" | "service" | "resource" | "read-error" | "hold-read" | "hold-post" | "server-update" | "bad-ack" | "no-history" | "no-scope"
     | "no-type" | "revoked-type" | "wrong-provider" | "bad-catalog" | "missing-project" | "malformed-history"
@@ -60,7 +62,7 @@ async function open(page: Page, fixture: Fixture) {
       data: { database: {
         id: `pc-d-${id}`, name: `database-${id}`, engine: fixture.engine ?? "postgresql", version: fixture.version ?? "17", replicas: fixture.replicas ?? 1,
         chart_version: fixture.chart ?? "0.6.1", shutdown_wait_seconds: fixture.wait,
-        status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
+        databases: fixture.databases, status: "READY", sync_status: "Synced", backup: structuredClone(fixture.backup),
         created_at: ["recreated", "lost-created", "refresh-recreated"].includes(fixture.change ?? "") ? "2026-12-01T01:00:00Z" : undefined,
       } },
     }))
@@ -119,7 +121,7 @@ async function open(page: Page, fixture: Fixture) {
         return { data: { result: [{ name: `copy-${row.id}`, phase: "completed" }, { name: `pending-${row.id}`, phase: "running" }] } }
       }
       trace.writes.push({ path, cloud: opts.cloud, body: opts.body })
-      if (fixture.refuse) throw new ApiError(fixture.refuse, fixture.refuse, "Conflict")
+      if (fixture.refuse) throw new ApiError(fixture.refuse, fixture.refuse, fixture.because?.message ?? "Conflict", fixture.because)
       if (fixture.change === "bad-ack") return { data: { result: null } }
       if (fixture.change === "hold-post") await new Promise<void>((resolve) => { trace.release = resolve })
       if (opts.body?.action === "SET_BACKUP") {
@@ -187,7 +189,7 @@ test("managed schedule-only edits omit retention and use the database's own serv
   await expect(page.getByText("14 days", { exact: true })).toBeVisible()
 })
 
-for (const [engine, version] of [["ferretdb", "2.7"], ["mariadb", "11.8"], ["mysql", "8.4"]]) {
+for (const [engine, version] of [["ferretdb", "2.7"], ["mysql", "8.4"]]) {
   test(`the platform policy covers ${engine}`, async ({ page }) => {
     await open(page, { ...platform, engine, version })
     const dialog = await schedule(page)
@@ -196,6 +198,80 @@ for (const [engine, version] of [["ferretdb", "2.7"], ["mariadb", "11.8"], ["mys
     await dialog.getByRole("button", { name: "Apply" }).click()
     await expect(dialog).toHaveCount(0)
     expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 21 }))
+  })
+}
+
+test("MariaDB on the platform store: once a day at most, and for 7 days at most", async ({ page }) => {
+  await open(page, { ...platform, engine: "mariadb", version: "11.8", backup: { ...platform.backup, schedule: "0 * * * *" } })
+  await expect(page.getByText("Hourly", { exact: true })).toBeVisible() // what is stored is shown as it is
+  const dialog = await schedule(page)
+  await expect(dialog.getByRole("combobox", { name: "Schedule" })).toContainText("Custom (0 * * * *)")
+  await expect(dialog).toContainText("Each backup is a full copy")
+  await dialog.getByRole("combobox", { name: "Schedule" }).click()
+  await expect(page.getByRole("option")).toHaveText(["Custom (0 * * * *)", "Weekly (Sunday 02:00)", "Daily at 02:00"])
+  await page.getByRole("option", { name: "Daily at 02:00" }).click()
+  const days = dialog.getByLabel("Keep for (days)"), apply = dialog.getByRole("button", { name: "Apply" })
+  await expect(days).toHaveValue("14")
+  await expect(apply).toBeDisabled()
+  await expect(dialog.getByRole("alert")).toContainText("(1–7)")
+  await dialog.getByRole("switch").click()
+  await expect(dialog).toContainText("At most 7 days can be kept")
+  await expect(apply).toBeDisabled()
+  await dialog.getByRole("switch").click()
+  await days.fill("7")
+  await apply.click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "0 2 * * *", retentionDays: 7 }))
+})
+
+test("a MariaDB database with an hourly schedule from before the limit can keep fewer days without another schedule", async ({ page }) => {
+  await open(page, { ...platform, engine: "mariadb", version: "11.8", backup: { ...platform.backup, schedule: "0 * * * *" } })
+  const dialog = await schedule(page)
+  await dialog.getByLabel("Keep for (days)").fill("3")
+  await dialog.getByRole("button", { name: "Apply" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await writes(page)).toEqual(sent({ schedule: "0 * * * *", retentionDays: 3 }))
+})
+
+test("a refused MariaDB backup says why", async ({ page }) => {
+  const message = "This database has 3 backups of the last 24 hours, and each is a full copy."
+  await open(page, { ...platform, engine: "mariadb", version: "11.8", refuse: 409, because: { message, reason: "mariadb_backup" } })
+  await page.getByRole("button", { name: "Back up now" }).click()
+  await expect(page.getByText(message)).toBeVisible()
+  await expect(page.getByText("Backup settings changed.")).toHaveCount(0)
+})
+
+test("a MariaDB database offers no other instance count and no version, and says how to get more instances", async ({ page }) => {
+  for (const engine of ["mariadb", "mysql"]) {
+    await open(page, { ...platform, engine, version: engine === "mariadb" ? "11.8" : "8.4" })
+    await page.getByRole("tab", { name: "Overview" }).click()
+    const there = engine === "mysql" ? 1 : 0
+    await expect(page.getByRole("button", { name: "Resize", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Scale replicas" })).toHaveCount(there)
+    await expect(page.getByRole("button", { name: "Upgrade version" })).toHaveCount(there)
+    await expect(page.getByTestId("db-single-instance")).toContainText(there ? "(Scale replicas)" : "restore a backup into a new MariaDB database with more")
+  }
+})
+
+for (const [engine, version] of [["mariadb", "11.8"], ["postgresql", "17"]]) {
+  test(`removing a logical ${engine} database and its safety backup`, async ({ page }) => {
+    await open(page, { ...platform, engine, version, databases: [{ name: "orders" }] })
+    await page.getByRole("tab", { name: "Databases & users" }).click()
+    await page.getByRole("button", { name: "Manage", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByRole("note")).toHaveCount(0)
+    await dialog.getByText("orders", { exact: true }).locator("..").getByRole("button").click()
+    const together = dialog.getByRole("switch", { name: "Take a backup first" })
+    if (engine === "mariadb") {
+      await expect(together).toHaveCount(0)
+      await expect(dialog.getByRole("note")).toContainText("wait until the backup is completed")
+    } else {
+      await expect(together).toBeChecked()
+    }
+    await dialog.getByRole("button", { name: "Apply" }).click()
+    await expect.poll(() => writes(page)).toHaveLength(1)
+    expect(await writes(page)).toMatchObject([{ body: { action: "MANAGE_ACCESS", data: { databases: [] } } }])
+    expect(JSON.stringify(await writes(page)).includes("backupFirst")).toBe(engine !== "mariadb")
   })
 }
 
@@ -296,7 +372,7 @@ for (const [engine, version, replicas, offered, effect] of [
     expect(await writes(page)).toEqual([])
     await dialog.getByRole("button", { name: "Turn on", exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 7 }))
+    expect(await writes(page)).toEqual(sent({ schedule: engine === "mariadb" ? "0 2 * * *" : weekly, retentionDays: 7 }))
     await expect(page.getByRole("button", { name: "Back up now" })).toBeEnabled()
     await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeEnabled()
   })

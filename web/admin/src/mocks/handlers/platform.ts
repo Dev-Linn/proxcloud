@@ -16,6 +16,8 @@
 // nosandboxes (nothing saved, and this release's BOM has no sandbox chart, as every release before 0.12.0: the settings offer none) |
 // sandboxready (ready, with a shared sandbox group a run built and its sandbox provider, disabled: the first check of its release gates finds the VM firewall gate open, the second finds every gate holding) |
 // functions (nothing saved, and this release's BOM pins sandbox chart 0.2.0, the first with the function objects: the settings offer the Functions tick under Sandboxes; under every other preset the pin is 0.1.0 and nothing of functions is offered or accepted) |
+// engines (nothing saved, and this release's BOM can sell MariaDB: it has the operator and database chart 0.7.0; under every other preset the tick is off and says so) |
+// enginesready (ready on that BOM, with the operator installed through the API as a 0.17 site can have it: installed, not on sale) |
 // functionsready (sandboxready on that BOM, with Functions ticked and built and one function in a project: the provider's page shows the Functions group, switched off; the first check finds no sandbox-proxy report, the second finds every function gate holding and warns that no price rule exists; taking the tick away is refused while the function exists (functions_exist), and sandboxes off with the tick set is accepted, the provider being disabled) |
 // functionssaved (sandboxready on that BOM with the Functions tick saved and not applied yet: no run built functions, so status.sandbox has no functions) |
 // functionson (the same as functionsready, with functions switched on on the provider and project prj-0001 attached to it: its Quota tab shows the function quota; taking the tick away is refused as functions_block_on) |
@@ -148,6 +150,7 @@ const INSTALLATION: Shape = {
     nodeImage: { mode: true, templates: true },
     tenants: { attach: true },
     access: { argocd: { address: true, sources: true } },
+    databases: { engines: true, offer: true },
   },
 }
 const TOKEN: Shape = { tokenId: true, secret: true }
@@ -202,6 +205,12 @@ if (sandboxesOffered) {
 const STORES = [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", "0.1.0"]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
   ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
 for (const b of asked === "upgradestore" ? [bom, previous] : [bom]) b.components.splice(b.components.length - 1, 0, ...STORES)
+// MariaDB needs its operator and database chart 0.7.0 (bomSellsMariaDB): only the engine presets have the two.
+const enginesOffered = preset === "engines" || preset === "enginesready"
+if (enginesOffered) {
+  Object.assign(bom, { tenantCharts: { database: { version: "0.7.0" } } })
+  bom.components.splice(bom.components.length - 1, 0, { name: "mariadb-operator", cluster: "workload", wave: 2, group: "dbaas", feature: "db-mariadb", chart: { version: "26.10.2", digest: "sha256:aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff66778899" } } as (typeof bom.components)[number])
+}
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
 const SELF_API_URL = "https://cloud.example.org"
@@ -367,11 +376,16 @@ function ready(in_: Doc) {
     in_.status.tenantsAttach = choice
   }
   offerVersion(in_, k8s)
+  // The offer of the databases provider: PostgreSQL, and the engines of the settings, closed while they are not on sale.
+  const asks = in_.spec.databases?.engines ?? []
+  Object.assign(db.services.find((s) => s.id === dbs)!.config, { database: { engines: { postgresql: { versions: ["17", "18"], default: "18", replicas: [1, 3] },
+    ...(asks.includes("mariadb") ? { mariadb: { versions: ["11.8"], default: "11.8", replicas: [1, 3], closed: !in_.spec.databases.offer?.includes("mariadb") } } : {}) } } })
+  if (asks.length) in_.status.databaseEngines = [...asks]
   Object.assign(in_.status, {
     phase: "ready", bom: in_.status.bom ?? bomRef, // an apply without a target stays on the installed release; tick moves an upgrade
     clusters: [{ name: "pc-platform", namespace: "pc-platform", endpoint: in_.spec.clusters[0].endpoint, kubernetesVersion: bom.kubernetes.version, ...(in_.spec.clusters[0].controlPlane.replicas > 1 ? { controlPlaneReplicas: in_.spec.clusters[0].controlPlane.replicas } : {}),
       ...builtNow(in_), argocdTokenExpiresAt: new Date(Date.now() + 365 * 86_400_000).toISOString() }],
-    components: bom.components.filter((c) => in_.spec.objectStore?.enabled || !STORES.some((s) => s.name === c.name)).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
+    components: bom.components.filter((c) => (in_.spec.objectStore?.enabled || !STORES.some((s) => s.name === c.name)) && (c.name !== "mariadb-operator" || asks.includes("mariadb"))).map((c) => ({ name: c.name, cluster: c.cluster, version: c.chart.version, managed: true })),
     providers: { kubernetes: k8s, database: dbs },
   })
   if (in_.spec.objectStore?.enabled) storesBuilt(in_)
@@ -547,6 +561,8 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   if (fns?.enabled && !/^https:\/\/[^/?#@]+(\/[^?#@]*)?$/.test(fns.portalURL)) problems.push(`spec.sandbox.functions.portalURL "${fns.portalURL}" is not an https URL with a host: it is the portal's API as sandbox-proxy reaches it, https://host[:port] (the save fills in PROXCLOUD_SELF_API_BASE_URL when that is set)`)
   if (fns?.enabled && spec.sandbox.placement === "separate") problems.push("spec.sandbox.functions: this release offers functions with placement shared only. Placement separate was never built on a lab under its memory limit, so the upgrade of the sandbox chart inside pc-sandbox and a rebuild that deploys the functions again are not verified. Set placement shared for functions, or leave spec.sandbox.functions out")
   if (asks && !sandboxesOffered) problems.push(`spec.sandbox: the platform's BOM (release ${bom.release}) has no sandbox chart, so this release builds no sandboxes on the platform: leave spec.sandbox out, or set placement off`)
+  // DatabaseProblems: a BOM without the engine's operator.
+  if (spec?.databases?.engines?.includes("mariadb") && !enginesOffered) problems.push(`spec.databases.engines: the platform's BOM (release ${installedBy?.release ?? bom.release}) has no operator for mariadb`)
   if (String(spec?.network?.prefix ?? "").startsWith("10.100.")) problems.push(`the platform network ${spec.network.prefix} overlaps cidrPool 10.100.0.0/16`)
   if (problems.length) throw fail(400, "invalid_installation", "The installation is not valid", { problems })
 }
@@ -559,7 +575,7 @@ function create(name: string, spec: Doc): Doc {
   return in_
 }
 
-if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "functions"].includes(preset)) {
+if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "functions", "engines"].includes(preset)) {
   const in_ = create("lab", mockSpec)
   if (preset !== "draft") mockPlatform.secrets[in_.id] = { capi: true, csi: true }
   if (preset === "running") { mockPlatform.applies = 1; newRun(in_, "apply", Date.now() - 7.5 * STAGE_MS) }
@@ -570,7 +586,8 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
     tick(newRun(in_, "apply", Date.now() - 3.5 * STAGE_MS)).dead = true
     in_.status.seed = { vmid: 9100, node: "pve1", generation: 1, cdVolume: "local:iso/pc-seed-pi-00000001.iso" }
   }
-  if (["ready", "previous", "upgrade", "upgradek3s", "upgradek8s", "replace", "degraded", "silent", "unread", "removing"].includes(preset)) {
+  if (preset === "enginesready") in_.spec.databases = { engines: ["mariadb"] }
+  if (["ready", "enginesready", "previous", "upgrade", "upgradek3s", "upgradek8s", "replace", "degraded", "silent", "unread", "removing"].includes(preset)) {
     mockPlatform.applies = 1
     tick(newRun(in_, "apply", Date.now() - 3_600_000))
     if (["previous", "upgrade", "upgradek3s", "upgradek8s", "replace"].includes(preset)) in_.status.bom = { release: previous.release, sha256: previous.sha256 }

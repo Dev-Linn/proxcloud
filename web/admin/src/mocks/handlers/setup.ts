@@ -109,6 +109,7 @@ function managedStep(p: Doc) {
 }
 
 on("GET /admin/setup/status", ({ query }) => {
+  const unpricedDatabaseEngines = db.pricePlanRules.some((r) => r.resourceType === "database_cluster") ? [] : ["mariadb"]
   const sid = query.get("serviceId") ?? ""
   const live = query.get("live") === "1"
   const p = sid ? db.services.find((s) => s.id === sid) : db.services.filter(isPve).sort((a, b) => String(a.name).localeCompare(String(b.name)))[0]
@@ -117,7 +118,7 @@ on("GET /admin/setup/status", ({ query }) => {
     const blocked = (id: string) => ({ id, state: "blocked", summary: "Needs a saved Proxmox provider", items: [] })
     return {
       data: {
-        serviceId: "", live: false, seedUrl: MOCK_API_BASE,
+        serviceId: "", live: false, seedUrl: MOCK_API_BASE, unpricedDatabaseEngines,
         steps: [{ id: "connect", state: "todo", summary: "No Proxmox provider is saved", items: [] }, blocked("network"), blocked("storage"), blocked("templates"), catalogStep(), blocked("golive"), blocked("managed")],
       },
     }
@@ -150,7 +151,7 @@ on("GET /admin/setup/status", ({ query }) => {
     templatesStep(p, live),
     catalogStep(p),
   ]
-  return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)] } }
+  return { data: { serviceId: p.id, live, seedUrl, steps: [...steps, goLiveStep(p, steps), managedStep(p)], unpricedDatabaseEngines } }
 })
 
 // The script the API generates (pve.PlatformSetupScript), shortened: the same inputs and the same refusal.

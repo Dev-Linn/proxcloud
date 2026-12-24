@@ -130,7 +130,14 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
 - `secret.kubeconfig` — the DB cluster kubeconfig from `deploy/dbaas-cluster/rbac.yaml`'s
   recipe (token or client-cert only; encrypted at rest, stripped from admin reads).
 - `config.argocd.*` — namespace/project/chartRepo/`chartVersion` (pinned, never latest).
-- `config.database.engines` — the curated catalog (versions / default / replicas / `beta`).
+- `config.database.engines` — the curated catalog (versions / default / replicas / `beta` / `closed`). `"closed": true`
+  takes an engine off sale: a new empty database of it answers `400`, and the console's create form leaves it out.
+  Everything an existing database takes goes on, its backups and a restore into a new database included. Close an engine
+  instead of removing its entry: without the entry its databases cannot be scaled, upgraded or restored.
+- `config.database.mariadbStagingGi` — optional, API only (a form save keeps it), in GiB: how much of a database
+  machine's system disk one backup or restore of a MariaDB database may use for its copies. Set it to half of that
+  disk. The portal writes it as `mariadb.stagingGi` at create, with `SET_BACKUP`, `CREATE_BACKUP` and a chart bump.
+  Absent: the chart's default. A chart that does not know the value ignores it.
 - `config.database.lbAddressPool`, `config.database.scheduling.zoneKey`,
   `config.database.storageClasses` — the MetalLB pool, the replica spread key and the storage
   allowlist (see Networking on Proxmox).
@@ -207,7 +214,7 @@ sequenceDiagram
 
 - **Create** — client `POST /project/{id}/cloud` `{type: DATABASE_CLUSTER, data: {name,
   engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?, allowedCidrs, beta?,
-  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. A version out of support (PostgreSQL 14) answers `400` with
+  readEndpoint?, dashboards?, sso?, restoreFrom?}}`. A version out of support (PostgreSQL 14, MariaDB 10.6) answers `400` with
   `errors.details.reason` = `version_retired`, unless `restoreFrom` is set. Nothing is placed on a tenant network, so
   there is no network id to send. `cpu`, `memoryGiB` and `storageGiB` are whole numbers from 1 up
   to the provider's limit (by default 32, 128 and 2048); outside that the answer is `400`, for
@@ -235,7 +242,7 @@ sequenceDiagram
 - **Actions** — `GET_CONNECTION_INFO` (secret + LB read on demand, never stored),
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
   ([several instances on a small site](#several-instances-on-a-small-site)),
-  `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),
+  `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey and mariadb),
   `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
@@ -257,7 +264,8 @@ sequenceDiagram
   `LIST_BACKUPS` (below), `SET_INDEX_POLICIES {policies}` (opensearch retention) and
   `SET_CUSTOM_DOMAIN {domain, certPem, keyPem, caPem?}` (opensearch BYO certificate on
   Dashboards). Engine-gated via `dbaas.Capabilities`. Some wait or are refused:
-  [actions a database does not take now](#actions-a-database-does-not-take-now).
+  [actions a database does not take now](#actions-a-database-does-not-take-now),
+  [what a MariaDB database does not take](#what-a-mariadb-database-does-not-take).
 - **Delete** — Application delete only; the ArgoCD resources-finalizer cascades the chart. The
   periodic sweep (`syncjob.sweepDbaasOrphans`) then reaps the marker, auth, backup-credential and customer-user secrets and
   GCs the emptied namespace. Project teardown also removes the namespace of a project that never had a database, once nothing is pending and no Application of the project is left.
@@ -333,7 +341,8 @@ backups never write to it. An installer-registered backup store is an operator-c
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention (7 on the platform-managed
 store, which accepts 1 to 30), because a WAL/binlog archive
-without a base backup underneath it restores nothing. ProxCloud writes a per-database Secret
+without a base backup underneath it restores nothing. A new mariadb database gets a daily schedule (`0 2 * * *`) and 7 days
+on every store: it ships no log, so what is written after a backup is in none ([limits](#limits-of-mariadb-backups)). ProxCloud writes a per-database Secret
 `<id>-backup-s3` on the DB cluster (the values never carry credentials). `SET_BACKUP
 {enabled?, schedule, retentionDays}` changes the schedule (a 5-field cron, `""` = on demand
 only; the store stays wired so continuous archiving and point-in-time recovery keep working),
@@ -411,6 +420,32 @@ be synced and point to the configured backup store; the database itself can be d
 means the source could not be confirmed. Refresh the database and check its backup settings. If the cluster
 cannot be read (`503`), wait until it is available. Neither check verifies that a base backup and enough WAL
 exist to reach the requested time. PostgreSQL recovery uses the archive and optional time, not a named backup.
+
+### Limits of MariaDB backups
+
+Every backup of a MariaDB database is a full copy of it. On the platform-managed store these copies share the room with the
+log archive of every PostgreSQL database, and a full store stops that archive. So on this store:
+
+| What | Limit | Otherwise |
+|---|---|---|
+| Schedule | One fixed minute and one fixed hour, on the days you want: at most one run a day. The schedule a database has already is taken again, whatever it is | `400` |
+| Retention | 1 to 7 days | `400` |
+| `CREATE_BACKUP` | Not while the store holds three backups that began in the last 24 hours, whatever started them, and not while the one asked for last has no file yet (after an hour it counts as failed) | `409`, with the time from which on to try again |
+| The store does not answer, or has no bucket for the project | No backup is started | `503` |
+
+These refusals carry `errors.details.reason` = `mariadb_backup`. **Room to plan** for the sum of the data of all MariaDB
+databases, before compression: 8 times with the daily schedule and 7 days, 24 times if each database gets three backups a
+day. It is a figure to plan with, not a hard bound: a run by hand that takes longer than an hour does not hold the next one,
+and a database with a more frequent schedule from before the limit keeps it until somebody changes it. An operator-configured
+store has none of these limits. A database that kept more than 7 days before the limit goes on; its next `SET_BACKUP` has to
+name 7 or less.
+
+**On a database chart before 0.6.4 the schedule cannot change** (`409`, every store). mariadb-operator refuses another
+schedule or another store on a backup object that exists, and every later change of the database would wait behind the
+refused one. Move the database to the newer chart first ([chart pin](#chart-pin--platform-update)). The retention can
+change, backups can be turned on, and a schedule that was refused in the cluster can be set back to the one before. When you
+give the provider another backup store, such a database keeps backing up to the old one: its next `SET_BACKUP` answers `409`
+and changes nothing, its credentials included, until its chart is newer. Keep the old store and its key until then.
 
 ### What mysql and mariadb still lack
 
@@ -661,6 +696,24 @@ Both answer `409` and change nothing. They are decided on the database's Applica
   (`READ ONLY ADMIN`), give that right to others and, on 10.6, anything that needs `SUPER`, such as `SET GLOBAL`. Set
   parameters in the console instead.
 
+### What a MariaDB database does not take
+
+These answer `400` and change nothing:
+
+- **`SCALE_REPLICAS`.** mariadb-operator copies the data to added instances only where replication ran before, and one
+  instance has none: the new ones would start empty, and a failover to one of them would lose the rows. With fewer
+  instances the first pod stays, whichever one takes the writes. Restore a backup into a new database with the number of
+  instances you want. The address changes, what was written after the backup is missing, and both databases cost money until
+  the old one is deleted.
+- **`UPGRADE`.** A database stays on its version. The backups of the old version stay in its folder, and nothing would keep
+  a restore from reading them as the new one's.
+- **`MANAGE_ACCESS` with `backupFirst: true`.** The backup would run after the change, and removing a logical database
+  deletes its data. Take a backup, wait until it is completed, then make the change without `backupFirst`.
+
+New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
+keep running, keep their backups and are restored on their own version, also where the catalog does not list it. The row of a
+MariaDB database carries `replicas_ready` and, while it is not ready, what its operator says in `status_message`.
+
 ## Vertical autoscale (opt-in, surcharge-priced)
 
 `SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
@@ -782,7 +835,10 @@ chart; [managed-postgresql-version-baseline.md](managed-postgresql-version-basel
 Databases keep their chart pin when the provider's `chartVersion` moves. Operator override:
 `GET /api/v1/admin/service/{id}/db-clusters` lists pins; `POST .../db-clusters/bump-chart`
 (all) or `POST .../db-clusters/{clusterId}/bump-chart` (one) re-pins onto the provider's
-current version. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
+current version, which must be one exact version (`0.6.3`, not `0.6.x`). An older chart than the database has is refused
+(`409`; `bump-chart` for all lists it under `errors`). A database whose own pin is a range counts as on the version ArgoCD
+resolved it to, and is refused while ArgoCD names none.
+To stop a new chart, put the provider's pin back, and the databases that have it already keep it. Two actions of a customer move a postgresql or ferretdb database too: turning backups on, on the platform's
 store, and [more instances](#several-instances-on-a-small-site).
 
 From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodDisruptionBudget

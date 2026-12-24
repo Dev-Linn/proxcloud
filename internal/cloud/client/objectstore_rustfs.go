@@ -196,6 +196,31 @@ func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, baseBuc
 	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(baseBucket, projectID))
 }
 
+// ListProjectBackupFiles lists the object names under prefix in a project's backup bucket on the internal store, with
+// the store's root key. A bucket that is not there is an error: a database that backs up into it had it made first.
+func ListProjectBackupFiles(ctx context.Context, cfg ObjectStoreConfig, baseBucket, projectID, prefix string) ([]string, error) {
+	bucket := BackupProjectBucket(baseBucket, projectID)
+	if projectID == "" || prefix == "" || !ValidBucketName(bucket) {
+		return nil, errors.New("rustfs: invalid backup listing request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	pages := s3.NewListObjectsV2Paginator(r.adminS3, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rustfs: list %s in %s: %w", prefix, bucket, err)
+		}
+		for _, o := range page.Contents {
+			names = append(names, awsv2.ToString(o.Key))
+		}
+	}
+	return names, nil
+}
+
 // RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
 // (project teardown, after every database of the project is gone). The project's bucket and the backup data in it
 // remain, as with the shared bucket before it. Already-absent user or policy is not an error.

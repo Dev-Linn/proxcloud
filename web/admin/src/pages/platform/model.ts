@@ -28,8 +28,9 @@ export type Spec = {
   // switches them off. Offered only by a release whose BOM has the sandbox chart (bomOffersSandboxes).
   sandbox?: SandboxSpec
   objectStore?: ManagedS3Spec // sent back as stored when the S3 form is unchanged: a PUT without it takes the block back
-  // Database engines beyond PostgreSQL (internal/platformlife/databases.go). The form has no control: a save sends it back as stored.
-  databases?: { engines?: string[] }
+  // Database engines beyond PostgreSQL (internal/platformlife/databases.go). engines: a run installs their operators, and
+  // none is taken away again. offer: customers may create a database of them.
+  databases?: { engines?: string[]; offer?: string[] }
 }
 export type SandboxMachines = { nodes: string[]; count: number; autoscale?: Autoscale; cores: number; memoryMiB: number; diskGiB: number }
 export type SandboxSpec = Partial<SandboxMachines> & {
@@ -71,6 +72,7 @@ export type Installation = {
     etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
     providers?: { kubernetes?: string; database?: string; sandbox?: string }
+    databaseEngines?: string[] // the engines whose operator a run began to install
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.
     // functions: what a run built for spec.sandbox.functions (platformlife.FunctionsStatus), absent until the wake
     // token's Secret is in the cluster and again after the apply that took functions away.
@@ -153,6 +155,7 @@ export type BOM = {
   release: string; sha256: string
   kubernetes: { version: string; nodeImage: { package: string; tag: string; digest: string } }
   seed: { image: { package: string; tag: string; digest: string } }
+  tenantCharts?: { database?: { version: string } } // what the provider pins for new databases
   components: { name: string; cluster: string; group?: string; feature?: string; chart: { version: string; digest?: string } }[]
 }
 // Whether the release an install runs with can build sandboxes: its BOM has the sandbox chart.
@@ -169,6 +172,10 @@ function chartAtLeast(v: string, want: number[]): boolean {
 // do not offer the tick.
 const FUNCTIONS_CHART = [0, 2, 0]
 export const bomOffersFunctions = (bom?: BOM) => chartAtLeast(bom?.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", FUNCTIONS_CHART)
+// The first database chart MariaDB is sold with. Whether the release an install runs with can sell it: its BOM has the
+// operator and pins that chart or a newer one.
+const MARIADB_CHART = [0, 7, 0]
+export const bomSellsMariaDB = (bom?: BOM) => !!bom?.components.some((c) => c.feature === "db-mariadb") && chartAtLeast(bom.tenantCharts?.database?.version ?? "", MARIADB_CHART)
 // One gate of POST /admin/service/{id}/sandbox/release-check.
 export type SandboxGate = { name: string; ok: boolean; detail: string }
 // The rows the release check adds for functions (their names start with "function"): they decide whether
@@ -252,6 +259,7 @@ export type Form = {
   attach: Attach | "" // "": not chosen yet; the settings step shows the default for the site
   argoAddress: string; argoSources: string // both empty: the platform cluster's ArgoCD gets no address
   sandbox: SandboxForm
+  mariadb: boolean // on sale: spec.databases.offer names it
   s3: ManagedS3Form // spec.objectStore; sent as stored unless the operator changed it (see s3Changed)
 }
 // What an uploaded certificate says (pve.LBCertificate): PUT /admin/platform/installations/{id}/certificates/{use}.
@@ -282,6 +290,7 @@ export const emptyForm: Form = {
   groups: { system: group("4", "8"), kamaji: group("4", "8"), dbaas: group("4", "8") },
   attach: "", argoAddress: "", argoSources: "",
   s3: emptyManagedS3Form(),
+  mariadb: false,
   sandbox: {
     placement: "", machines: { ...group("4", "8"), diskGiB: "40" }, system: { ...group("2", "4"), diskGiB: "30" },
     nodeRange: "", proxyAddress: "", domain: "", dns: "", accept: false, tlsMode: "selfsigned",
@@ -355,7 +364,8 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
     const all = [seedNode, ...others].filter(Boolean)
     const nodes = home || all.length < 2 ? all.slice(0, 1) : [all[i % all.length], all[(i + 1) % all.length]]
     // Homelab too: a database engine's operator and proxies run on dbaas beside the databases (preset.go).
-    return [g, { ...f.groups[g], ...(g === "dbaas" ? { cores: "4", memoryGiB: "8" } : size), nodes, count: home ? "1" : "2", autoscale: false }]
+    const dbaas = { cores: "4", memoryGiB: "8", diskGiB: dbaasDisk(preset, f.mariadb) }
+    return [g, { ...f.groups[g], ...(g === "dbaas" ? dbaas : size), nodes, count: home ? "1" : "2", autoscale: false }]
   }))
   let form: Form = {
     ...f, seedNode, cpNode: seedNode, cpReplicas: home ? "1" : "3",
@@ -389,6 +399,35 @@ export function applyPreset(preset: Preset, f: Form, site: Site): { form: Form; 
   }
   return { form, notes }
 }
+
+// The system disk of a dbaas machine of a preset. MariaDB copies each backup and restore there first, so Standard starts
+// larger where it is sold; nobody pays for that disk otherwise.
+const dbaasDisk = (preset: Preset, mariadb: boolean) => (preset === "standard" && mariadb ? "160" : "40")
+// What is so now, whatever the tick says: the operator is there once a run that finished its wave has recorded it
+// (databaseEngines alone says that a run began to install it), and what customers can create is in the databases provider.
+// provider is undefined while it is not read. "" for a platform that has nothing of MariaDB.
+type DatabasesProvider = { config?: Record<string, any> }
+export function mariadbNow(status: Installation["status"] | undefined, provider: DatabasesProvider | undefined, ticked: boolean): string {
+  const entry = provider?.config?.database?.engines?.mariadb
+  const onSale = !!entry?.versions?.length && entry.closed !== true
+  const installed = !!status?.components?.some((c) => c.name === "mariadb-operator")
+  if (!onSale && !installed) {
+    return status?.databaseEngines?.includes("mariadb") ? "Not installed yet: an apply began to install MariaDB's operator, and none has finished." : ""
+  }
+  if (!provider) return "MariaDB's operator is installed. Whether customers can create MariaDB databases was not read."
+  const now = onSale ? "On sale now: customers can create MariaDB databases." : "Installed, not on sale: customers cannot create a MariaDB database."
+  return ticked === onSale ? now : `${now} The tick changes that once the settings are saved and an apply has succeeded.`
+}
+// What the tick "Sell MariaDB" does to the form. While a new installation starts from Standard, the disk follows it
+// unless the operator changed it.
+export function sellMariaDB(f: Form, on: boolean, preset: Preset): Form {
+  const dbaas = f.groups.dbaas
+  const follows = preset !== "custom" && dbaas.diskGiB === dbaasDisk(preset, f.mariadb)
+  return { ...f, mariadb: on, groups: { ...f.groups, dbaas: { ...dbaas, diskGiB: follows ? dbaasDisk(preset, on) : dbaas.diskGiB } } }
+}
+// The data in GiB a MariaDB database can have for its backups and restores to fit for certain, also when nothing
+// compresses: half of the system disk is for their copies, and a restore holds the data twice beside the backup.
+export const mariadbCeiling = (diskGiB: string) => Math.floor((num(diskGiB) || 0) / 10)
 
 // The memory in MiB the form places on each node, as the Check's capacity row counts it (Installation.PlannedMemoryMiB):
 // `run` is what the machines take; `need` adds the one more machine a rolling update of the control plane makes, which
@@ -476,8 +515,18 @@ export function formToSpec(f: Form, prev?: Spec, site = "", s3Free = false): Spe
     // Both empty clears the block (JSON drops the key), also one a stored spec had.
     access: f.argoAddress.trim() || words(f.argoSources).length ? { argocd: { address: f.argoAddress.trim(), sources: words(f.argoSources) } } : undefined,
     sandbox: sandboxSpec(f.sandbox),
+    ...databasesSpec(f.mariadb, prev?.databases),
     objectStore,
   }
+}
+
+// Selling an engine asks for its operator too; taking it off sale leaves the operator, which runs the databases that are
+// there. An unchanged tick sends what is stored, and nothing where nothing is.
+function databasesSpec(mariadb: boolean, prev: Spec["databases"]): Pick<Spec, "databases"> {
+  if (mariadb === !!prev?.offer?.includes("mariadb")) return {}
+  const others = (list?: string[]) => (list ?? []).filter((e) => e !== "mariadb")
+  if (!mariadb) return { databases: { ...prev, offer: others(prev?.offer) } }
+  return { databases: { ...prev, engines: [...others(prev?.engines), "mariadb"], offer: [...others(prev?.offer), "mariadb"] } }
 }
 
 // "" sends no block (the API keeps the stored one, and there is none); off is sent as the one word.
@@ -519,6 +568,7 @@ export function specToForm(name: string, s: Spec): Form {
     attach: s.tenants?.attach ?? "none",
     argoAddress: s.access?.argocd?.address ?? "", argoSources: (s.access?.argocd?.sources ?? []).join(", "),
     sandbox: sandboxForm(s.sandbox),
+    mariadb: !!s.databases?.offer?.includes("mariadb"),
     s3: specToManagedS3Form(s.objectStore),
   }
 }

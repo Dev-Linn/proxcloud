@@ -18,9 +18,9 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
-import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
+import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, plannedMemory, sandboxRoom, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { AttachChoice } from "./Tenants"
@@ -366,6 +366,62 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
   )
 }
 
+// The database engines: PostgreSQL is always there, MariaDB is a tick that asks for its operator and puts it on sale.
+// What it needs of the site stands beside the tick, before the save. unpriced: the engines no price rule prices, as the
+// API checked them; undefined when it did not.
+function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManage }: {
+  form: Form; onChange: (on: boolean) => void; bom?: BOM; installation?: Installation; unpriced?: string[]; canManage: boolean
+}) {
+  const sells = bomSellsMariaDB(bom), dbaas = form.groups.dbaas
+  // Read again after each run, which is what changes it.
+  const id = installation?.status.providers?.database
+  const provider = useQuery({
+    queryKey: [...PLATFORM_KEY, "databases", id, installation?.lastRunId, installation?.status.phase], queryFn: () => readProvider(id!), enabled: !!id, retry: false,
+  })
+  const now = provider.isLoading ? "" : mariadbNow(installation?.status, provider.error ? undefined : provider.data, form.mariadb)
+  const free = unpriced?.includes("mariadb")
+  const plans = <Link to="/system/price-plans" className="underline underline-offset-4">Price plans</Link>
+  const room = mariadbCeiling(dbaas.diskGiB)
+  const small = Number(dbaas.cores) < 4 || Number(dbaas.memoryGiB) < 8
+  return (
+    <>
+      <H3>Database engines</H3>
+      <div className="grid gap-3">
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked disabled readOnly /> PostgreSQL, always there</label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={form.mariadb} disabled={!canManage || (!sells && !form.mariadb)} aria-describedby="pf-mariadb-hint" onChange={(e) => onChange(e.target.checked)} />
+          <span>Sell MariaDB</span>
+        </label>
+        <div id="pf-mariadb-hint" className="grid gap-1 text-xs text-muted-foreground">
+          {now ? <p className="font-medium">{now}</p> : null}
+          {free && (sells || form.mariadb) ? <p className="font-medium text-destructive">No price rule matches MariaDB databases, so they would be billed as zero. Add one under {plans} first, or one at 0 to give them away knowingly.</p> : null}
+          {sells ? null : bom ? <p>Release {bom.release}, which this platform runs or installs, cannot sell MariaDB: that needs a release whose database chart is 0.7.0 or newer.</p>
+            : <p>The contents of the release this platform runs or installs were not read, so whether it can sell MariaDB is not known.</p>}
+          <p>
+            With the tick customers can create MariaDB 11.8 databases once an apply has succeeded. It installs an operator, which takes about 256 MiB of memory on
+            each dbaas machine and stays once it is there. Without the tick nobody can create one; the databases that exist, their backups and their restores go on.
+          </p>
+        </div>
+        {form.mariadb ? (
+          <ul aria-label="What MariaDB needs" className="grid list-disc gap-1 pl-5 text-sm">
+            <li>
+              Backups and restores work up to about {room} GiB of data in one database here. They are copied to the system disk of a dbaas machine first,
+              which has {dbaas.diskGiB || "?"} GiB in these settings. A database with more keeps running and has no backup.
+              {installation?.status.bom ? " A larger disk replaces the dbaas machines one by one, and a database with one instance is away while its machine is replaced." : ""}
+            </li>
+            {form.s3.enabled
+              ? <li>Each backup is a full copy in the internal store, which has {form.s3.internalCapacityGiB || "?"} GiB and also takes the log archive of every PostgreSQL database. Plan 8 times the data of all MariaDB databases together, or 24 times if each takes three backups a day.</li>
+              : <li>Without object storage (Managed S3 below) MariaDB databases have no backups.</li>}
+            {free ? null : unpriced ? <li>A price rule matches MariaDB databases ({plans}).</li>
+              : <li>Whether a price rule matches MariaDB databases was not checked. Look under {plans}: usage that matches no rule is billed as zero.</li>}
+            {small ? <li>dbaas machines with less than 4 cores and 8 GiB of memory are tight for a second engine.</li> : null}
+          </ul>
+        ) : null}
+      </div>
+    </>
+  )
+}
+
 // The page mounts this form anew (by key) when the stored settings changed, so it always starts from what is stored.
 // locked: a run that ended without being settled still holds the installation, and the API refuses a save until then.
 // conflict: the last Save was refused because someone else had saved first; the page keeps that across the remount.
@@ -404,7 +460,8 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const cluster = useClusterInfo(serviceId)
   const stored = installation ? specToForm(installation.name, installation.spec) : emptyForm
   const [form, setFormState] = useState<Form>(stored)
-  const setup = useQuery(setupStatusQuery(serviceId, false))
+  // Never from the cache alone: whoever comes back from the price plans sees whether the rule is there now.
+  const setup = useQuery({ ...setupStatusQuery(serviceId, false), staleTime: 0 })
   // The site domain: from the public URL of this site the API answers in the setup status (seedUrl), else this page's own origin.
   const siteDomain = siteDomainFromUrl(setup.data?.seedUrl) || (typeof window === "undefined" ? "" : siteDomainFromUrl(window.location.origin))
   // Absent: no run built the saved pair, so it can be switched off and changed here.
@@ -547,6 +604,9 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
           </div>
         )
       })}
+
+      <DatabaseEngines form={form} onChange={(on) => setForm(sellMariaDB(form, on, preset))} bom={bom.data} installation={installation}
+        unpriced={(setup.error ? undefined : setup.data?.unpricedDatabaseEngines) ?? undefined} canManage={canManage} />
 
       <H3>Platform network</H3>
       <p className="text-sm text-muted-foreground">

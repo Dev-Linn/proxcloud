@@ -2,6 +2,9 @@ package externalservice
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -216,5 +219,35 @@ func TestNamespacePlacementAndEgressFence(t *testing.T) {
 		if d.EgressFence != tc.fence {
 			t.Errorf("%s: EgressFence = %v", name, d.EgressFence)
 		}
+	}
+}
+
+// The service of a platform-managed store lists a project's backup folder at the store's admin address, with its root key
+// and in that project's bucket; an operator's own store is not listed.
+func TestDbaasServiceListsTheBackupStore(t *testing.T) {
+	asked := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = strings.TrimSuffix(r.URL.Path, "/") + " " + r.URL.Query().Get("prefix") + " " + strconv.FormatBool(strings.Contains(r.Header.Get("Authorization"), "Credential=pcintrAK/"))
+		_, _ = w.Write([]byte("<ListBucketResult><Contents><Key>proxcloud/pc-d-1/f</Key></Contents></ListBucketResult>"))
+	}))
+	defer srv.Close()
+	service := func(backup map[string]any) *dbaas.Service {
+		t.Helper()
+		s, err := (&ExternalService{ID: "svc", Type: TypeCloud, Config: map[string]any{"provider": "dbaas", "platformInstallationId": "pi-1",
+			"argocd": map[string]any{"chartRepo": "registry.example/charts", "chartVersion": "0.7.0"}, "database": map[string]any{"backup": backup}},
+			Secret: map[string]any{"backupAdminAccessKey": "pcintrAK", "backupAdminSecretKey": "sk", "kubeconfig": "apiVersion: v1\nkind: Config\ncurrent-context: x\n" +
+				"clusters:\n- name: x\n  cluster: {server: \"https://192.0.2.1:6443\"}\ncontexts:\n- name: x\n  context: {cluster: x, user: x}\nusers:\n- name: x\n  user: {token: fixture}\n"}}).DbaasService(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	backup := map[string]any{"endpoint": "http://store.invalid:9000", "bucket": "cnpg-backups", "adminApiUrl": srv.URL, "storeNamespace": "store", "platformManaged": true}
+	if got, err := service(backup).Config().BackupFiles(t.Context(), "p1", "proxcloud/pc-d-1/"); err != nil || len(got) != 1 || asked != "/cnpg-backups-p1 proxcloud/pc-d-1/ true" {
+		t.Errorf("listed %v, %v, asked %q", got, err, asked)
+	}
+	delete(backup, "platformManaged")
+	if service(backup).Config().BackupFiles != nil {
+		t.Error("an operator's own store is listed")
 	}
 }

@@ -70,7 +70,9 @@ const engineLabel = (e: string) => ENGINES[e]?.label ?? e
 // (internal/cloud/dbaas/engines.go); actions absent here are engine-agnostic. Unknown engines
 // show everything and let the server refuse.
 const HIDDEN_ACTIONS: Record<string, Set<string>> = {
-  UPGRADE: new Set(["valkey"]),
+  UPGRADE: new Set(["valkey", "mariadb"]),
+  // The operator does not copy the data of a MariaDB database to added instances.
+  SCALE_REPLICAS: new Set(["mariadb"]),
   RESTART: new Set(["mysql", "valkey", "opensearch", "kafka"]),
   RESIZE_STORAGE: new Set(["valkey", "opensearch"]),
   RESET_PASSWORD: new Set(["valkey", "opensearch"]),
@@ -649,10 +651,6 @@ function DatabaseFormDialog({
   onClose: () => void
   onSubmit: (body: Record<string, any>) => Promise<void>
 }) {
-  const engineKeys = Object.keys(engines).filter((e) => {
-    const versions = engines[e]?.versions
-    return Array.isArray(versions) && versions.length > 0
-  })
   const [name, setName] = useState("")
   // Keep the intent even if the query fails or a refetch drops the row. A later
   // row with the same external id must not silently redirect an existing draft.
@@ -666,6 +664,11 @@ function DatabaseFormDialog({
   const restoreSource = picked && restoreSources.find((s) => sameRestoreSource(s, picked))
   if (picked && !checkingRestore && !restoreSource) setPicked(null)
 
+  // A closed engine takes no new empty database; a restore into a new one goes on.
+  const engineKeys = Object.keys(engines).filter((e) => {
+    const versions = engines[e]?.versions
+    return Array.isArray(versions) && versions.length > 0 && (restoring || !engines[e].closed)
+  })
   const [engineSel, setEngineSel] = useState("")
   const engine = restoring ? restoreSource?.engine ?? "" : engineKeys.includes(engineSel) ? engineSel : engineKeys[0] ?? ""
   const offer = engines[engine] ?? {}
@@ -1352,7 +1355,9 @@ function DatabaseDetail({
                 {(growing ? ready === 1 : replicas === 1 && allowedReplicas.some((n) => n > 1)) ? (
                   <p className="basis-full text-sm text-muted-foreground" data-testid="db-single-instance">
                     This database has one instance{growing ? " that is ready" : ""}: it is away while it restarts, and while the machine that runs it does.{" "}
-                    {growing ? "This ends when the others are ready." : "For a database you depend on we recommend several instances (Scale replicas)."}{" "}
+                    {growing ? "This ends when the others are ready."
+                      : supports(engine, "SCALE_REPLICAS") ? "For a database you depend on we recommend several instances (Scale replicas)."
+                        : `For a database you depend on we recommend several instances: restore a backup into a new ${engineLabel(engine)} database with more.`}{" "}
                     <Link to="/docs/guides/high-availability" className="underline underline-offset-4">What stops when</Link>
                   </p>
                 ) : null}
@@ -1360,7 +1365,9 @@ function DatabaseDetail({
                 {supports(engine, "RESIZE_STORAGE") && (
                   <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Resize storage</Button>
                 )}
-                <Button size="sm" variant="outline" onClick={() => setReplicasOpen(true)}>Scale replicas</Button>
+                {supports(engine, "SCALE_REPLICAS") && (
+                  <Button size="sm" variant="outline" onClick={() => setReplicasOpen(true)}>Scale replicas</Button>
+                )}
                 <Button size="sm" variant="outline" onClick={() => setAutoscaleOpen(true)}>Autoscale</Button>
                 {supports(engine, "UPGRADE") && (
                   <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)}>Upgrade version</Button>
@@ -2334,6 +2341,8 @@ function AccessDialog({
   const [newRoleActions, setNewRoleActions] = useState<string[]>(["read"])
   const [pending, setPending] = useState(false)
   const [backupFirst, setBackupFirst] = useState(true)
+  // MariaDB ships no log: a backup asked for together with the change would run after it, and the API refuses the pair.
+  const canBackupFirst = backupsOn && engine !== "mariadb"
 
   const existing = new Set(users.map((u) => u.name))
   // Removing a database DROPS it — that is the only shape of this change that loses data, so
@@ -2523,8 +2532,15 @@ function AccessDialog({
             </div>
           </div>
 
-          {backupsOn && removesData ? (
+          {canBackupFirst && removesData ? (
             <BackupFirstToggle on={backupFirst} setOn={setBackupFirst} what="the change" />
+          ) : null}
+          {removesData && engine === "mariadb" ? (
+            <p role="note" className="border p-3 text-sm">
+              This deletes the data of the databases you removed. {backupsOn
+                ? "To keep a copy, cancel, press Back up now under Backups and wait until the backup is completed. A backup that is started now would run after the change."
+                : "This database has no backups."}
+            </p>
           ) : null}
 
           <p className="text-xs text-muted-foreground">
@@ -2543,7 +2559,7 @@ function AccessDialog({
               const payload = {
                 databases: isSearch || usersOnly ? [] : dbs,
                 roles: isSearch ? rs : [],
-                ...(backupsOn && removesData && backupFirst ? { backupFirst: true } : {}),
+                ...(canBackupFirst && removesData && backupFirst ? { backupFirst: true } : {}),
                 users: us.map((u) => ({
                   name: u.name,
                   // valkey users carry neither grants nor roles — the server rejects both.

@@ -216,7 +216,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	// GetApplication per action — cheap, and it removes the stale-cache class of bug entirely.
 	engine, err := h.dbaasLiveEngine(r.Context(), ds, cr.ExternalID)
 	if err != nil {
-		h.fail(w, backupActionError(err))
+		h.fail(w, err)
 		return true
 	}
 	known, gated := dbaas.Capabilities[engine]
@@ -227,8 +227,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 
 	switch action {
 	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
-		if !known[action] {
-			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support %s", engine, action)))
+		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
+			h.fail(w, httpx.BadRequest(msg))
 			return true
 		}
 	case "SET_BACKUP", "CREATE_BACKUP", "LIST_BACKUPS":
@@ -311,8 +311,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
 			current, _ := values["engine"].(string)
-			if !dbaas.Capabilities[current]["SCALE_REPLICAS"] {
-				return httpx.BadRequest(fmt.Sprintf("engine %s does not support SCALE_REPLICAS", current))
+			if msg := dbaas.ActionRefusal(current, "SCALE_REPLICAS"); msg != "" {
+				return httpx.BadRequest(msg)
 			}
 			offer, ok := cfg.Engines[current]
 			if !ok {
@@ -534,6 +534,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		}
 		// Removing a database DROPS it (the reclaim policy is delete), so the same safety
 		// backup applies here — this is the other action that can lose data outright.
+		// Not for mariadb: it ships no log, and its backup would run after the drop.
+		if engine == dbaas.EngineMariaDB && dbaasWantsBackupFirst(data) {
+			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Take a backup, wait until it is completed, then make the change without backupFirst"))
+			return true
+		}
 		backedUp := false
 		if dbaasWantsBackupFirst(data) {
 			if err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
@@ -663,6 +668,10 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			}
 			if raw, present := data["retentionDays"]; present {
 				days, err := dbaas.PlatformRetentionDays(raw)
+				if err != nil && engine == dbaas.EngineMariaDB {
+					h.fail(w, dbaas.ErrMariaDBRetention)
+					return true
+				}
 				if err != nil {
 					h.fail(w, httpx.BadRequest(err.Error()))
 					return true
@@ -696,7 +705,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		if err := ds.SetBackup(r.Context(), proj.ID, cr.ExternalID, spec); err != nil {
-			h.fail(w, backupActionError(err))
+			h.fail(w, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING"})
@@ -706,7 +715,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		// Declarative "back up now": stamp a timestamp the chart turns into one extra run. Same
 		// path as every other change, so it survives a restart mid-flight.
 		if err := ds.TriggerProjectBackup(r.Context(), proj.ID, cr.ExternalID, dbaasBackupStamp()); err != nil {
-			h.fail(w, backupActionError(err))
+			h.fail(w, err)
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "BACKING_UP"})
@@ -831,15 +840,6 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 	}
 	return false
-}
-
-func backupActionError(err error) error {
-	for _, known := range []error{dbaas.ErrBackupConflict, dbaas.ErrBackupOff} {
-		if errors.Is(err, known) {
-			return httpx.NewError(http.StatusConflict, http.StatusConflict, known.Error())
-		}
-	}
-	return err
 }
 
 // dbaasLiveEngine reads the database's engine off the live Application values.

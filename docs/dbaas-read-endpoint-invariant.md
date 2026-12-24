@@ -7,7 +7,7 @@ least two declared instances. CREATE and SET_READ_ENDPOINT retain their existing
 400 validation messages. SCALE_REPLICAS now checks the **current Application
 callback values**, not the cloud-resource cache or the earlier engine read:
 
-1. Recheck the current engine's action capability and provider replica offer.
+1. Recheck the current engine's action capability (MariaDB has none for this action) and provider replica offer.
 2. Read its current explicit boolean `network.readEndpoint` policy.
 3. If that reader is enabled and the proposed count is below two, return **409**:
    `Disable the read-only endpoint before scaling below two instances`.

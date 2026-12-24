@@ -2,8 +2,7 @@ package dbaas
 
 import "testing"
 
-// PITR is an input from the source lookup. The target's own replication controls
-// its future binlog archive, not the choice of recovery source at bootstrap.
+// A restore lands on a backup of the source, with one instance and with three.
 func TestChartMariaDBRestore(t *testing.T) {
 	const source = "pc-d-0abc1234"
 	const instant = "2026-11-01T09:30:00Z"
@@ -13,19 +12,14 @@ func TestChartMariaDBRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		targetReplicas int
-		pitr           bool
 		targetTime     string
-		wantBinlogs    bool
 	}{
-		{"physical at time to replicated target", 3, false, instant, false},
-		{"replay binlogs to single target", 1, true, instant, true},
-		{"replay source binlogs and archive target separately", 3, true, instant, true},
-		{"latest physical backup", 1, false, "", false},
-		{"PITR flag alone cannot select replay", 3, true, "", false},
+		{"at a time into three instances", 3, instant},
+		{"the newest backup into one instance", 1, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := chartSpec(EngineMariaDB, tc.targetReplicas)
-			spec.RestoreFrom = &RestoreSource{SourceID: source, TargetTime: tc.targetTime, PITR: tc.pitr}
+			spec.RestoreFrom = &RestoreSource{SourceID: source, TargetTime: tc.targetTime}
 			checkReferences := func(raw any) {
 				t.Helper()
 				s3, _ := raw.(map[string]any)
@@ -58,18 +52,12 @@ func TestChartMariaDBRestore(t *testing.T) {
 			if got, present := boot["targetRecoveryTime"]; present != (tc.targetTime != "") || (present && got != tc.targetTime) {
 				t.Errorf("targetRecoveryTime = %v, requested %q", got, tc.targetTime)
 			}
-			if tc.wantBinlogs {
-				if digStr(boot, "pointInTimeRecoveryRef", "name") != source+"-pitr" || boot["s3"] != nil || boot["backupContentType"] != nil {
-					t.Errorf("expected only the source PITR reference and recovery time, got %v", boot)
-				}
-			} else if boot["pointInTimeRecoveryRef"] != nil || boot["backupContentType"] != "Physical" ||
+			if boot["pointInTimeRecoveryRef"] != nil || boot["backupContentType"] != "Physical" ||
 				digStr(boot, "s3", "prefix") != cfg.Backup.Prefix+"/"+source || digStr(boot, "s3", "bucket") != cfg.Backup.Bucket {
 				t.Errorf("expected physical restore from the source folder, got %v", boot)
 			}
 
-			if !tc.wantBinlogs {
-				checkReferences(boot["s3"])
-			}
+			checkReferences(boot["s3"])
 			prefix := cfg.Backup.Prefix + "/" + spec.ID
 			backup := byKind["PhysicalBackup"]
 			checkReferences(dig(backup, "spec", "storage", "s3"))

@@ -31,6 +31,9 @@ type EngineOffer struct {
 	Default  string
 	Replicas []int // allowed instance counts; empty = {1}
 	Beta     bool  // pre-GA operator: create requires an explicit beta acknowledgment
+	// Closed takes the engine off sale: no new empty database. Everything an existing one takes goes on, a restore into a
+	// new database of its project included, so the entry stays in the catalog instead of being removed.
+	Closed bool
 }
 
 // ReplicaChoices is the allowed instance-count set ({1} when unconfigured).
@@ -44,13 +47,27 @@ func (o EngineOffer) ReplicaChoices() []int {
 // retiredVersions are the versions the engine's own project supports no more. A NEW database of one is refused, even
 // when a provider's catalog still lists it. An existing one keeps running, keeps its backups and can be restored, even
 // when the catalog no longer lists it. PostgreSQL 14: https://www.postgresql.org/support/versioning/ (2026-11-12).
-var retiredVersions = map[string][]string{EnginePostgreSQL: {"14"}}
+// MariaDB 10.6: https://mariadb.org/about/#maintenance-policy (2026-07-06).
+var retiredVersions = map[string][]string{EnginePostgreSQL: {"14"}, EngineMariaDB: {"10.6"}}
+
+// chartVersions are the versions the database chart runs of an engine that new databases get fewer of
+// (_helpers.tpl, database-cluster.image).
+var chartVersions = map[string][]string{EngineMariaDB: {"10.6", "10.11", "11.4", "11.8"}}
+
+// KeptVersions are the versions a new database cannot have where the catalog offers these, while an existing one keeps
+// its backups and can be restored: the retired ones, and the ones the chart runs and the catalog leaves out.
+func KeptVersions(engine string, offered []string) []string {
+	kept := slices.Clone(retiredVersions[engine])
+	for _, v := range chartVersions[engine] {
+		if !slices.Contains(kept, v) && !slices.Contains(offered, v) {
+			kept = append(kept, v)
+		}
+	}
+	return kept
+}
 
 // ErrVersionRetired refuses a new database of a retired version; the HTTP adapter answers reason "version_retired".
 var ErrVersionRetired = errors.New("out of support, choose a newer version")
-
-// RetiredVersions lists an engine's retired versions (nil for most engines).
-func RetiredVersions(engine string) []string { return retiredVersions[engine] }
 
 // VersionRetired reports whether a version is retired.
 func VersionRetired(engine, version string) bool {
@@ -152,13 +169,18 @@ func postgresNotice(app map[string]any, providerChart string) string {
 // REBUILD_INSTANCE (postgresql/ferretdb) builds one instance that cannot follow its primary again (instances.go). It is
 // not values-shaped: CloudNativePG makes a new instance once the volume and the pod of the old one are gone.
 //
+// SCALE_REPLICAS and UPGRADE are off for mariadb (ActionRefusal says what to do instead). A single instance keeps no
+// binary log, and mariadb-operator copies the data to added instances only where replication ran before, so they would
+// start empty; scaling down keeps the first pod, whichever one is the primary. A version change would leave the backups
+// of the old series in a folder that is then read as the new one's.
+//
 // SET_AUTOSCALE (all engines) opts into the surcharge-priced vertical autoscale tick
 // (autoscale.go): CPU/RAM bounds work wherever RESIZE does; the disk leg additionally requires
 // RESIZE_STORAGE, so it self-disables for valkey/opensearch.
 var Capabilities = map[string]map[string]bool{
 	EnginePostgreSQL: {"REBUILD_INSTANCE": true, "SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineMySQL:      {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
-	EngineMariaDB:    {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
+	EngineMariaDB:    {"SET_PARAMETERS": true, "BACKUP": true, "RESTORE": true, "SET_READ_ENDPOINT": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": false, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": false, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineValkey:     {"SET_PARAMETERS": true, "RESIZE": true, "RESIZE_STORAGE": false, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": false, "UPGRADE": false, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true},
 	EngineFerretDB:   {"REBUILD_INSTANCE": true, "BACKUP": true, "RESTORE": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": true, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
 	// SET_INDEX_POLICIES was gated by the handler but declared by NO engine, so the action 400'd
@@ -166,6 +188,19 @@ var Capabilities = map[string]map[string]bool{
 	// console offered the dialog, the server refused every submit).
 	EngineOpenSearch: {"SET_PARAMETERS": true, "RESIZE": true, "RESIZE_STORAGE": false, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": false, "UPGRADE": true, "SET_SSO": true, "SET_CUSTOM_DOMAIN": true, "SET_AUTOSCALE": true, "MANAGE_ACCESS": true, "SET_INDEX_POLICIES": true},
 	EngineKafka:      {"SET_PARAMETERS": true, "RESIZE": true, "RESIZE_STORAGE": true, "SCALE_REPLICAS": true, "RESTART": false, "RESET_PASSWORD": true, "UPGRADE": true, "SET_AUTOSCALE": true},
+}
+
+// ActionRefusal is why an engine does not take an action, "" when it does.
+func ActionRefusal(engine, action string) string {
+	switch {
+	case Capabilities[engine][action]:
+		return ""
+	case engine == EngineMariaDB && action == "SCALE_REPLICAS":
+		return "the number of instances of a MariaDB database cannot be changed. Restore a backup of it into a new database with the number of instances you want, where this location offers it, and move your application there"
+	case engine == EngineMariaDB && action == "UPGRADE":
+		return "a MariaDB database stays on its version. Copy the data into a new database of the version you want"
+	}
+	return fmt.Sprintf("engine %s does not support %s", engine, action)
 }
 
 // LogContainerFor is the container whose stdout carries the engine's own log. Every pinned

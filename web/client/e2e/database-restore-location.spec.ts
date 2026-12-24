@@ -30,7 +30,7 @@ async function open(page: Page, scenario: Scenario = "normal", search = historyL
     const service = { provider: "dbaas", status: "PRIVATE", databaseBackupConfigured: true }
     const eastService = {
       ...service, id: east.serviceId, databaseEngines: {
-        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"] }, ferretdb: { versions: ["2.5"] },
+        mysql: { versions: ["8.4"] }, mariadb: { versions: ["11.8"], closed: true }, ferretdb: { versions: ["2.5"] },
         unknown: { versions: ["17"] },
         postgresql: { ...(scenario === "out-of-support" ? { retiredVersions: ["14"] } : {}), versions: scenario === "retired-version" ? ["18"] : scenario === "bad-catalog" ? "17" : scenario === "bad-major" ? ["17.1"] : ["18", "17"], default: "18" },
       },
@@ -395,13 +395,36 @@ for (const [scenario, name] of [["mysql", "pc-d-00000002-running"], ["mysql", "p
 for (const [engine, version] of [["mariadb", "11.8"], ["ferretdb", "2.5"]] as const) {
   test(`the ${engine} backup link keeps the originating location`, async ({ page }) => {
     const { submit, dialog } = await open(page, engine)
-    // MariaDB lands on a backup; FerretDB replays the archive.
+    // MariaDB lands on a backup, and is off sale here, which a restore does not mind; FerretDB replays the archive.
     await expect(dialog).toContainText(engine === "mariadb" ? "Leave empty to restore the newest backup" : "Leave empty to recover everything")
     await submit.click()
     await expect(dialog).toHaveCount(0)
     expect(await writes(page)).toMatchObject([{ cloud: east, body: { data: { engine, version, restoreFrom: { sourceDatabaseId: "pc-d-00000002" } } } }])
   })
 }
+
+test("the create form leaves out an engine that is off sale", async ({ page }) => {
+  await page.goto("/p/prj-staging/databases")
+  await expect(page.getByRole("heading", { name: "Databases", exact: true }).first()).toBeVisible()
+  await page.evaluate(async () => {
+    const apiPath = "/src/lib/api.ts", routerPath = "/src/mocks/router.ts"
+    const { setMockHandler } = await import(/* @vite-ignore */ apiPath)
+    const { dispatch } = await import(/* @vite-ignore */ routerPath)
+    setMockHandler(async (path: string, options: Parameters<typeof dispatch>[1]) => {
+      const response = structuredClone(await dispatch(path, options))
+      if (path === "/project/prj-aurora/service") {
+        response.data.find((s: { id: string }) => s.id === "svc-dbaas-1").databaseEngines.mariadb.closed = true
+      }
+      return response
+    })
+    history.pushState({}, "", "/p/prj-aurora/databases")
+    dispatchEvent(new PopStateEvent("popstate"))
+  })
+  await page.getByRole("button", { name: "Create database" }).first().click()
+  const dialog = page.getByRole("dialog", { name: "Create database" })
+  await expect(dialog.getByRole("button", { name: "MySQL" })).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "MariaDB" })).toHaveCount(0)
+})
 
 for (const change of ["revoked", "no-service", "moved", "replaced", "recreated", "removed", "new-version"] as const) {
   test(`submit checks the source again even with a settled list: ${change}`, async ({ page }) => {

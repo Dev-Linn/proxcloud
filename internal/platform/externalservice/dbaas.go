@@ -43,12 +43,16 @@ package externalservice
 //	      },                                 // credentials: secret.backupAccessKey / backupSecretKey
 //	      "engines": {                       // curated engine catalog (the ONLY engines offered).
 //	        "postgresql": {"versions": ["16","17","18"], "default": "17", "replicas": [1,2,3]},
+//	        "mariadb":    {"versions": ["11.8"], "default": "11.8", "replicas": [1,3], "closed": true}, // closed: off sale,
+//	                                         // no new database but a restore; existing ones go on
 //	        "valkey":     {"versions": ["9.0"], "default": "9.0", "replicas": [1,3], "beta": true}
 //	      }                                  // ⚠ every version MUST have a key in the chart's
 //	                                         // engineVersion→image map (_helpers.tpl) — an
 //	                                         // unmapped version passes Validate and then hard-
 //	                                         // fails the ArgoCD render. PostgreSQL 14 may stay
 //	                                         // listed: a new database of it is refused (dbaas.VersionRetired)
+//	      "mariadbStagingGi": 20             // optional, GiB: what one MariaDB backup or restore may use of a database
+//	                                         // machine's system disk, half of that disk; absent = the chart's default
 //	    },
 //	    "namespacePlacement": {              // optional: pins every pod of pc-db-* to a node group through the
 //	                                         // PodNodeSelector/PodTolerationRestriction namespace annotations
@@ -203,6 +207,7 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 			if b, ok := m["beta"].(bool); ok {
 				offer.Beta = b
 			}
+			offer.Closed = m["closed"] == true // a JSON bool only
 			if rs, ok := m["replicas"].([]any); ok {
 				for _, r := range rs {
 					if n := intOf(r); n > 0 {
@@ -231,6 +236,7 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		Engines:            engines,
 		NamespacePlacement: namespacePlacement(e.Config),
 		EgressFence:        db["egressFence"] == true, // a JSON bool only
+		MariaDBStagingGi:   intOf(db["mariadbStagingGi"]),
 	}
 	dbaasScheduling(db, &cfg)
 	if cfg.ArgoNamespace == "" {
@@ -249,11 +255,16 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 // databases with backups.
 func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, error) {
 	cfg := e.DbaasConfig()
-	if cfg.Backup.PlatformManaged && cred != nil {
-		admin := client.ObjectStoreConfig{
-			S3Endpoint: cfg.Backup.AdminEndpoint, AdminURL: cfg.Backup.AdminEndpoint, Region: cfg.Backup.Region,
-			AdminAccessKey: cfg.Backup.AdminAccessKey, AdminSecretKey: cfg.Backup.AdminSecretKey, CABundle: cfg.Backup.CACert,
+	admin := client.ObjectStoreConfig{
+		S3Endpoint: cfg.Backup.AdminEndpoint, AdminURL: cfg.Backup.AdminEndpoint, Region: cfg.Backup.Region,
+		AdminAccessKey: cfg.Backup.AdminAccessKey, AdminSecretKey: cfg.Backup.AdminSecretKey, CABundle: cfg.Backup.CACert,
+	}
+	if cfg.Backup.PlatformManaged {
+		cfg.BackupFiles = func(ctx context.Context, projectID, prefix string) ([]string, error) {
+			return client.ListProjectBackupFiles(ctx, admin, cfg.Backup.Bucket, projectID, prefix)
 		}
+	}
+	if cfg.Backup.PlatformManaged && cred != nil {
 		cfg.BackupKey = func(ctx context.Context, projectID string) (string, string, error) {
 			return cred.Ensure(ctx, admin, cfg.Backup.Bucket, projectID, e.ID)
 		}

@@ -52,6 +52,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 	ns := NamespaceFor(p.projectID)
 	var pods []map[string]any              // the namespace's, read when the first database is not ready
 	var clusters map[string]map[string]any // by name, read when the first database is on CloudNativePG
+	var mariadbs map[string]map[string]any // the same for mariadb-operator
 	out := make([]cloud.CloudResource, 0, len(apps))
 	for _, app := range apps {
 		id := digStr(app, "metadata", "name")
@@ -98,11 +99,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		// for. Best effort, once per project: absent means not known.
 		if engine == EnginePostgreSQL || engine == EngineFerretDB {
 			if clusters == nil {
-				clusters = map[string]map[string]any{}
-				list, _ := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
-				for _, c := range list {
-					clusters[digStr(c, "metadata", "name")] = c
-				}
+				clusters = s.crsByName(ctx, "postgresql.cnpg.io", "v1", "clusters", ns)
 			}
 			if c := clusters[cnpgClusterName(engine, id)]; c != nil {
 				d := data["database"].(map[string]any)
@@ -122,6 +119,19 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				}
 			}
 		}
+		if engine == EngineMariaDB {
+			if mariadbs == nil {
+				mariadbs = s.crsByName(ctx, "k8s.mariadb.com", "v1alpha1", "mariadbs", ns)
+			}
+			if m := mariadbs[id]; m != nil {
+				d := data["database"].(map[string]any)
+				ready, _ := dig(m, "status", "replicas").(float64) // the operator writes the ready ones there, and leaves 0 out
+				d["replicas_ready"] = ready
+				if msg := readyMessage(m); msg != "" && d["status"] != "READY" && d["status_message"] == nil {
+					d["status_message"] = "The database operator says: " + msg
+				}
+			}
+		}
 		out = append(out, cloud.CloudResource{
 			Type:       cloud.TypeDatabaseCluster,
 			ExternalID: id,
@@ -131,6 +141,31 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 		})
 	}
 	return out, nil
+}
+
+// crsByName lists the custom resources of one kind in a namespace by name, best effort: none when they cannot be read.
+func (s *Service) crsByName(ctx context.Context, group, version, plural, ns string) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	list, _ := s.api.ListCRs(ctx, group, version, plural, ns, "")
+	for _, c := range list {
+		out[digStr(c, "metadata", "name")] = c
+	}
+	return out
+}
+
+// readyMessage is the sentence of an object's Ready condition while it is not true, "" otherwise.
+func readyMessage(obj map[string]any) string {
+	conds, _ := dig(obj, "status", "conditions").([]any)
+	for _, c := range conds {
+		if c, _ := c.(map[string]any); digStr(c, "type") == "Ready" && digStr(c, "status") != "True" {
+			msg := strings.TrimSpace(digStr(c, "message"))
+			if len(msg) > 300 {
+				msg = strings.ToValidUTF8(msg[:300], "")
+			}
+			return msg
+		}
+	}
+	return ""
 }
 
 // unschedulable is the scheduler's word on the first pod named prefix-… that it cannot place ("" when every pod of

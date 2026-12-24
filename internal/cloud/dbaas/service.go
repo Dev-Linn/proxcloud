@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -823,20 +825,27 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 	// exactly that: on-demand backups still work and point-in-time recovery still reaches back
 	// as far as the archive goes.
 	spec.Enabled = true
-	if err := s.applyBackupSecret(ctx, projectID, dbID); err != nil {
-		return err
-	}
-	return s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
-		// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
-		// customer started seconds earlier.
-		prev, _ := values["backup"].(map[string]any)
-		engine, _ := values["engine"].(string)
-		next := backupValues(s.cfg, engine, dbID, projectID, spec)
-		if runAt, _ := prev["runAt"].(string); runAt != "" {
-			next["runAt"] = runAt
+	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		if err := holdMariaDBBackup(app, func(values map[string]any) error {
+			if values == nil {
+				return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
+			}
+			// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
+			// customer started seconds earlier.
+			prev, _ := values["backup"].(map[string]any)
+			engine, _ := values["engine"].(string)
+			next := backupValues(s.cfg, engine, dbID, projectID, spec)
+			if runAt, _ := prev["runAt"].(string); runAt != "" {
+				next["runAt"] = runAt
+			}
+			values["backup"] = next
+			s.cfg.setStaging(values)
+			return nil
+		}); err != nil {
+			return err
 		}
-		values["backup"] = next
-		return nil
+		// Only now: the credentials belong to the store in the values, and a refused change keeps the store it has.
+		return s.applyBackupSecret(ctx, projectID, dbID)
 	})
 }
 
@@ -849,7 +858,8 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 // the dangerous version: gating on completion would mean a stuck backup silently blocks every
 // later change to the database. The real guarantee is continuous archiving — with WAL/binlog
 // shipping on, recovery can land on the second BEFORE the change regardless of when the base
-// backup completed. The extra base backup just shortens the replay.
+// backup completed. The extra base backup just shortens the replay. MariaDB ships no log, so its
+// backup would run after the change it is meant to undo: MANAGE_ACCESS refuses the pair.
 func StampBackupRun(values map[string]any, stamp string) bool {
 	block, _ := values["backup"].(map[string]any)
 	if block == nil || block["enabled"] != true {
@@ -876,6 +886,7 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 		}
 		block["runAt"] = stamp
 		values["backup"] = block
+		s.cfg.setStaging(values)
 		return nil
 	})
 }
@@ -1050,18 +1061,21 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		"name":      dbID,
 		"namespace": s.cfg.ArgoNamespace,
 	}
-	// An unrelated update (autoscale, version pin, etc.) must not put a
-	// stale backup policy or on-demand stamp back. Keep the full SSA shape
-	// and require the same object and revision for all of this provider's
-	// post-create edits. Never replay a callback with external effects.
+	// The whole spec is written back, so a change over a stale read would undo
+	// another one made since: an autoscale tick a backup policy, a resize a
+	// newer chart. Keep the full SSA shape and require the same object and
+	// revision for every post-create edit, with or without a backup store.
+	// Never replay a callback with external effects.
+	uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
+	if uid != "" && rv != "" {
+		meta["uid"], meta["resourceVersion"] = uid, rv
+	}
 	if s.cfg.Backup.PlatformManaged {
-		uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
 		if strings.TrimSpace(uid) == "" || strings.TrimSpace(rv) == "" || rv == "0" || s.serviceID == "" ||
 			digStr(app, "metadata", "name") != dbID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
 			digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 			return ErrBackupConflict
 		}
-		meta["uid"], meta["resourceVersion"] = uid, rv
 	}
 	before, err := json.Marshal(app["spec"])
 	if err != nil {
@@ -1087,7 +1101,7 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 	}
 	err = s.api.ApplyApplication(ctx, patch)
 	var apiErr *kamajik8s.APIError
-	if s.cfg.Backup.PlatformManaged && errors.As(err, &apiErr) && apiErr.Status == 409 {
+	if errors.As(err, &apiErr) && apiErr.Status == 409 {
 		return ErrBackupConflict
 	}
 	if err != nil {
@@ -1112,7 +1126,9 @@ func (s *Service) PatchDatabaseValues(ctx context.Context, dbID string, mutate f
 }
 
 // SetChartVersion re-pins the database's Application onto a chart version (the "platform
-// update"). ArgoCD re-renders the SAME desired state with the new chart.
+// update"). ArgoCD re-renders the SAME desired state with the new chart. Never an older one: that chart may not know
+// what the newer one made. So the target is one exact version; a database whose pin is a range or a name counts as on
+// the version ArgoCD resolved that pin to, and is not moved while that is not known.
 func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) error {
 	if version == "" {
 		return fmt.Errorf("dbaas: chart version is required")
@@ -1125,9 +1141,33 @@ func (s *Service) SetChartVersion(ctx context.Context, dbID, version string) err
 		if postgresOSBase(app) != "" && !chartReadsOSBase(version) {
 			return errChartWithoutOSBase
 		}
+		next, pin := exactChart(version), digStr(src, "targetRevision")
+		if next == "" {
+			return conflict(fmt.Sprintf("the provider's chart version %q is not one exact version, such as 0.6.3, so nothing says that it is not older than the one this database has", version))
+		}
+		has := exactChart(pin)
+		if has == "" && digStr(app, "status", "sync", "comparedTo", "source", "targetRevision") == pin {
+			has = exactChart(digStr(app, "status", "sync", "revision"))
+		}
+		if has == "" {
+			return conflict(fmt.Sprintf("this database's chart version %q is not one exact version, and ArgoCD does not say which chart it runs. Wait until it does, then try again", pin))
+		}
+		if semver.Compare(next, has) < 0 {
+			return conflict(fmt.Sprintf("this database is on chart %s, and a database does not go back to an older chart (%s)", has[1:], next[1:]))
+		}
 		src["targetRevision"] = version
+		s.cfg.setStaging(appValues(app))
 		return nil
 	})
+}
+
+// exactChart is a chart version as semver compares it ("v0.6.3"), "" for a range ("0.6", "0.6.x") or a name.
+func exactChart(version string) string {
+	v := "v" + strings.TrimPrefix(version, "v")
+	if !semver.IsValid(v) || semver.Canonical(v)+semver.Build(v) != v {
+		return ""
+	}
+	return v
 }
 
 // DatabasePin is one managed database's chart pin — the admin bump surface's row.

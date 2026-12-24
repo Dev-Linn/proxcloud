@@ -43,6 +43,45 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 	})
 }
 
+// mariaDBBackupChart is the first chart that gives a changed MariaDB backup schedule or store a new object.
+// TestMariaDBBackupChartIsTheCharts holds it against the chart.
+var mariaDBBackupChart = []int{0, 6, 4}
+
+// backupBlockThere is the backup block the cluster has: of the last sync that succeeded, else the stored one; nil
+// without backups.
+func backupBlockThere(app map[string]any) map[string]any {
+	applied, _ := dig(lastApplied(app), "helm", "valuesObject").(map[string]any)
+	for _, values := range []map[string]any{applied, appValues(app)} {
+		if b, _ := values["backup"].(map[string]any); b["enabled"] == true {
+			return b
+		}
+	}
+	return nil
+}
+
+// backupIdentity is what a MariaDB backup object is made for, its schedule and its store.
+func backupIdentity(block map[string]any) any {
+	return plainJSON([]any{digStr(block, "schedule"), block["s3"]})
+}
+
+// holdMariaDBBackup runs change and refuses its result when the cluster would: mariadb-operator takes no other schedule
+// and no other store on a backup object that is there, a chart before mariaDBBackupChart keeps the object, and every
+// later change of the database would then wait behind the refused one. The first backup settings of a database pass, and
+// so do another retention and the settings that were applied last, which take a refused change back.
+func holdMariaDBBackup(app map[string]any, change func(values map[string]any) error) error {
+	values, there := appValues(app), backupBlockThere(app)
+	was := backupIdentity(there) // before change, which can write into the same block
+	if err := change(values); err != nil {
+		return err
+	}
+	next, _ := values["backup"].(map[string]any)
+	if digStr(values, "engine") != EngineMariaDB || there == nil || chartAtLeast(digStr(app, "spec", "source", "targetRevision"), mariaDBBackupChart) ||
+		reflect.DeepEqual(was, backupIdentity(next)) {
+		return nil
+	}
+	return mariaDBRefusal(http.StatusConflict, "The backup schedule and the backup store of this MariaDB database cannot change on its database chart, and one of them would. Ask your platform operator to move the database to chart 0.6.4 or later first")
+}
+
 func conflict(msg string) error {
 	return httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 }

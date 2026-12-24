@@ -140,9 +140,10 @@ func TestPlatformBackupTurnedOnForOlderDatabase(t *testing.T) {
 
 // Every engine the store takes is offered the same: turned on, an older database equals a new one of its engine.
 func TestPlatformBackupTurnedOnEveryEngine(t *testing.T) {
-	on := BackupSpec{Enabled: true, Schedule: DefaultBackupSchedule}
+	on := BackupSpec{Enabled: true}
 	for _, item := range backupEngines {
 		t.Run(item[0]+"/"+item[1], func(t *testing.T) {
+			on.Schedule = defaultBackupSchedule(item[0])
 			api, spec := newFakeAPI(), testSpec(item[0], item[1])
 			svc := olderDatabase(t, api, spec)
 			if block := syncedBackup(t, svc, spec); !reflect.DeepEqual(block, map[string]any{"policy": svc.cfg.BackupPolicy(), "enabled": false}) {

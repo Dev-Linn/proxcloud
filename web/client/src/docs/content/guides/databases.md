@@ -47,6 +47,17 @@ Press **Rebuild** next to it to replace that one instance with a new copy of the
 
 On PostgreSQL with three instances, `SET synchronous_commit = local` in a session, or `ALTER ROLE <your user> SET synchronous_commit = local` for a user, confirms its writes before a second instance has them. A failover can then lose the last ones.
 
+## MariaDB
+
+Some things work differently for a MariaDB database:
+
+- **Backups are full copies, and nothing between two of them is saved.** What you write after the last backup is not in any. A new database is backed up every day at 02:00 and keeps backups for 7 days. On most locations a schedule runs once a day at most and backups are kept for 7 days at most. There, **Back up now** takes one backup at a time, and none while three backups from the last 24 hours are there, scheduled ones included. When a request is refused, the page says why and from when on you can try again.
+- **The number of instances cannot be changed.** Take a backup, press **Restore** next to it and choose more instances for the new database. It has a new address, and it lacks what was written after the backup. Move your application, then delete the old database: until then you pay for both.
+- **The version cannot be changed.** To move to another one, copy your data into a new database.
+- **Take a backup before you remove a logical database**, and wait until it is completed. Removing deletes the data. For other engines the page can start the backup together with the change; for MariaDB such a backup would run too late.
+
+If your operator no longer offers MariaDB, you cannot create a new empty database. The ones you have go on, with their backups and restores.
+
 ## Connections that are silent for long
 
 A connection on which your application sends nothing does not notice when the database's machine is gone or its address has moved. The database's side checks a silent connection after a minute and closes a dead one after about 90 seconds (PostgreSQL and MariaDB, from version 0.6.3 in the row **Platform**). Your application's side has to check as well. Turn on TCP keepalive in your driver or pool: for PostgreSQL clients add `keepalives_idle=60 keepalives_interval=10 keepalives_count=3` to the connection string. Without it a waiting client can take hours to notice.

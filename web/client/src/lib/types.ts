@@ -159,12 +159,15 @@ export type DatabaseLimits = {
 
 export type DatabaseEngineOffer = {
   versions?: string[]
-  // Out of support: no new database, but an existing one still takes backups and restores into a new one.
+  // Not for a new database (out of support, or no longer offered), but an existing one still takes backups and restores
+  // into a new one.
   retiredVersions?: string[]
   default?: string
   // Allowed replica counts (e.g. [1, 3]); absent = 1 or 3.
   replicas?: number[]
   beta?: boolean
+  // Off sale: no new empty database. What an existing one takes goes on, a restore into a new one included.
+  closed?: boolean
 }
 
 // Live quota values. `reserved` is capacity promised to in-flight

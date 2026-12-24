@@ -52,6 +52,7 @@ type setupSnapshot struct {
 	Provider      *externalservice.ExternalService // the Proxmox provider looked at (nil = none is saved)
 	Flavors       int                              // flavors in the catalog
 	Unpriced      []UnpricedFlavor                 // those no rule of an enabled public plan prices (needs Provider)
+	UnpricedDBs   []string                         // unpricedDatabaseEngines; nil = not checked
 	PublicPlans   int                              // enabled PUBLIC price plans that apply to Provider (all without one)
 	InstanceRules int                              // their rules for resource type instance
 	Regions       []platformconfig.RegionDisplayConfig
@@ -516,6 +517,13 @@ func (h *Handler) readSetupSnapshot(ctx context.Context, serviceID string, live 
 			}
 		}
 	}
+	databases := ""
+	if s.Installation != nil && s.Installation.Status.Providers != nil {
+		databases = s.Installation.Status.Providers.Database
+	}
+	if s.UnpricedDBs, err = h.unpricedDatabaseEngines(ctx, databases); err != nil {
+		return s, err
+	}
 	if live && s.Provider != nil {
 		s.Live = h.readSetupLive(ctx, s.Provider)
 	}
@@ -571,12 +579,14 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 }
 
 // setupStatusResponse is the answer: the provider the steps were computed for ("" = none is saved), whether the
-// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), and the steps.
+// cluster was asked, where a URL seed is fetched from ("" = nowhere: seeds go on an ISO), the steps, and the database
+// engines the managed services can sell whose databases no price rule prices (null = not checked).
 type setupStatusResponse struct {
 	ServiceID string      `json:"serviceId"`
 	Live      bool        `json:"live"`
 	SeedURL   string      `json:"seedUrl"`
 	Steps     []setupStep `json:"steps"`
+	Unpriced  []string    `json:"unpricedDatabaseEngines"`
 }
 
 // SetJobsScheduler records whether the job scheduler runs (PROXCLOUD_JOBS_SCHEDULER_ENABLED); the go live step warns
@@ -599,7 +609,7 @@ func (h *Handler) setupStatusGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s)}
+	out := setupStatusResponse{Live: s.Live != nil, SeedURL: s.APIBaseURL, Steps: setupStatus(s), Unpriced: s.UnpricedDBs}
 	if s.Provider != nil {
 		out.ServiceID, out.SeedURL = s.Provider.ID, seedBase(s.Provider, s.APIBaseURL)
 	}

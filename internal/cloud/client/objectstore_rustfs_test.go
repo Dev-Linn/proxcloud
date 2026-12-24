@@ -384,3 +384,47 @@ func TestRemoveProjectBackupUser(t *testing.T) {
 		t.Fatal("unsafe project id accepted")
 	}
 }
+
+// ListProjectBackupFiles follows the pages, and passes on a bucket that is not there and a store that refuses: the
+// caller must not take either for "no backups".
+func TestListProjectBackupFiles(t *testing.T) {
+	const project = "665f0123456789abcdef0001"
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/cnpg-backups-"+project && r.URL.Path != "/cnpg-backups-"+project+"/" || q.Get("prefix") != "proxcloud/pc-d-1/" {
+			t.Errorf("listed %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(status)
+		switch {
+		case status == http.StatusNotFound:
+			_, _ = w.Write([]byte("<Error><Code>NoSuchBucket</Code></Error>"))
+		case status != http.StatusOK:
+			_, _ = w.Write([]byte("<Error><Code>AccessDenied</Code></Error>"))
+		case q.Get("continuation-token") == "":
+			_, _ = w.Write([]byte("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>n</NextContinuationToken><Contents><Key>a</Key></Contents></ListBucketResult>"))
+		default:
+			_, _ = w.Write([]byte("<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>b</Key></Contents></ListBucketResult>"))
+		}
+	}))
+	defer srv.Close()
+	cfg := ObjectStoreConfig{S3Endpoint: srv.URL, AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "root", AdminSecretKey: "fixture"}
+	list := func() ([]string, error) {
+		return ListProjectBackupFiles(t.Context(), cfg, "cnpg-backups", project, "proxcloud/pc-d-1/")
+	}
+	if got, err := list(); err != nil || strings.Join(got, " ") != "a b" {
+		t.Errorf("two pages: %v, %v", got, err)
+	}
+	status = http.StatusNotFound
+	if got, err := list(); err == nil {
+		t.Errorf("a missing bucket read as %v", got)
+	}
+	status = http.StatusForbidden
+	if got, err := list(); err == nil {
+		t.Errorf("a refusal read as %v", got)
+	}
+	if _, err := ListProjectBackupFiles(t.Context(), cfg, "cnpg-backups", project, ""); err == nil {
+		t.Error("the whole bucket was listed")
+	}
+}

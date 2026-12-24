@@ -13,7 +13,8 @@ export type SetupState = "done" | "attention" | "todo" | "blocked" | "unknown"
 export type SetupItem = { id: string; state: SetupState; message: string }
 export type SetupStep = { id: string; state: SetupState; summary: string; items: SetupItem[] }
 // seedUrl: where a URL seed is fetched from (config.metadata.url, else the API's own base URL; "" = none).
-export type SetupStatus = { serviceId: string; live: boolean; seedUrl?: string; steps: SetupStep[] }
+// unpricedDatabaseEngines: the engines managed services can sell whose databases no price rule prices; null = not checked.
+export type SetupStatus = { serviceId: string; live: boolean; seedUrl?: string; steps: SetupStep[]; unpricedDatabaseEngines?: string[] | null }
 
 // One row of POST /admin/service/proxmox/auth?checks=all.
 export type PVECheck = { id: string; status: "ok" | "warn" | "fail"; message: string }

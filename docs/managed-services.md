@@ -2518,8 +2518,9 @@ them (`objectstore` and `objectstore-internal` on the upstream-pinned `rustfs` c
 The first engine is MariaDB. PostgreSQL's operator (CloudNativePG) is part of every platform.
 
 `spec.databases.engines` names the engines the platform runs an operator for, today `mariadb`. A spec without the
-block, or with an empty list, renders what it rendered before. It is a field of the API; the settings page has no
-control for it yet and keeps what is stored when it saves.
+block, or with an empty list, renders what it rendered before. The settings page has the tick **Sell MariaDB** for it, which stays
+off, with the reason, while the release's BOM cannot sell the engine: that needs its operator and a database chart of 0.7.0 or
+newer.
 
 | Engine | Component, chart and feature | Namespace |
 |---|---|---|

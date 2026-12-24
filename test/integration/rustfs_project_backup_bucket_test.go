@@ -133,6 +133,15 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 	if _, err := s3A.PutObject(ctx, &s3.PutObjectInput{Bucket: &bucketA, Key: &key, Body: bytes.NewReader([]byte("payload"))}); err != nil {
 		t.Fatalf("PutObject: %v", err)
 	}
+	// The portal's own listing: the folder it asks for and no other, and an error for a project without a bucket.
+	for prefix, want := range map[string]int{"pc-d-00000001/": 1, "pc-d-00000002/": 0} {
+		if names, err := client.ListProjectBackupFiles(ctx, cfg, baseBucket, projectA, prefix); err != nil || len(names) != want || want == 1 && names[0] != key {
+			t.Fatalf("ListProjectBackupFiles(%s) = %v, %v", prefix, names, err)
+		}
+	}
+	if names, err := client.ListProjectBackupFiles(ctx, cfg, baseBucket, "665f0123456789abcdef0009", "pc-d-00000001/"); err == nil {
+		t.Fatalf("ListProjectBackupFiles of a project without a bucket = %v", names)
+	}
 	got, err := s3A.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucketA, Key: &key})
 	if err != nil {
 		t.Fatalf("GetObject: %v", err)

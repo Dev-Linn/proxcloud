@@ -161,6 +161,11 @@ type Config struct {
 	// the portal created on the internal store). It is required with Backup.PlatformManaged and nil otherwise; the
 	// provider-wide Backup.AccessKey/SecretKey are never used for a platform-managed store.
 	BackupKey func(ctx context.Context, projectID string) (accessKey, secretKey string, err error)
+	// BackupFiles lists the object names under a prefix of one project's bucket on a platform-managed backup store.
+	BackupFiles func(ctx context.Context, projectID, prefix string) ([]string, error)
+	// MariaDBStagingGi (config.database.mariadbStagingGi) is how much of a database machine's system disk one backup or
+	// restore of a MariaDB database may use for its copies (chart value mariadb.stagingGi). 0 = the chart's default.
+	MariaDBStagingGi int
 	// EgressFence (config.database.egressFence) stamps EgressFencePolicyName in each project namespace
 	// EnsureProjectNamespace applies, so a tenant with a shell in its database pod reaches nothing of the cluster it
 	// shares. Off: no such policy is written. With Backup the fence admits the backup store: the platform's internal
@@ -275,14 +280,17 @@ func (s DatabaseSpec) Validate(c Config) error {
 	if !ok {
 		return fmt.Errorf("database: engine %q is not offered by this provider", s.Engine)
 	}
+	if offer.Closed && s.RestoreFrom == nil {
+		return fmt.Errorf("database: engine %q is not offered for new databases here", s.Engine)
+	}
 	if offer.Beta && !s.BetaAck {
 		return fmt.Errorf("database: engine %q is in beta — pass beta:true to acknowledge", s.Engine)
 	}
-	retired := VersionRetired(s.Engine, s.Version)
-	if retired && s.RestoreFrom == nil {
+	if VersionRetired(s.Engine, s.Version) && s.RestoreFrom == nil {
 		return fmt.Errorf("database: %s %s is %w", s.Engine, s.Version, ErrVersionRetired)
 	}
-	if s.Version == "" || (!retired && !slices.Contains(offer.Versions, s.Version)) {
+	kept := s.RestoreFrom != nil && slices.Contains(KeptVersions(s.Engine, offer.Versions), s.Version)
+	if s.Version == "" || (!kept && !slices.Contains(offer.Versions, s.Version)) {
 		return fmt.Errorf("database: version %q is not offered for engine %s", s.Version, s.Engine)
 	}
 	if replicas := offer.ReplicaChoices(); !slices.Contains(replicas, s.Replicas) {
@@ -487,11 +495,6 @@ type RestoreSource struct {
 	// TargetTime (RFC3339) recovers to that instant instead of the latest available state.
 	// Empty = replay everything, i.e. as close to the failure as the archive reaches.
 	TargetTime string
-	// PITR asks the chart to replay binlogs (mariadb only) rather than to land on the last
-	// physical backup before TargetTime. Nothing sets it, and customers never send it:
-	// mariadb-operator archives binlogs only from a source with spec.pointInTimeRecoveryRef,
-	// which the chart does not render, and a replay without an archive never finishes.
-	PITR bool
 	// OSBase is the source's PostgresOSBase. CreateDatabase reads it off the source; customers never send it.
 	OSBase string
 	// BackupName pins WHICH backup to start from. Optional for CNPG and mariadb, which find
@@ -549,15 +552,26 @@ type BackupSpec struct {
 // half of the design: the log ships continuously either way, so recovery still reaches any
 // second in the window. A base that is a few days old costs replay time, not data. Customers who
 // want a shorter replay can move the schedule to daily; the cost is theirs to choose.
+//
+// MariaDB ships no log: what is written after a backup is lost with the database. So it gets one backup a day, and,
+// each being a full copy, keeps them for 7 days.
 const (
 	DefaultBackupSchedule        = "0 2 * * 0" // Sunday 02:00
+	DefaultMariaDBBackupSchedule = "0 2 * * *" // every day 02:00
 	DefaultBackupRetentionDays   = 30
 	platformDefaultRetentionDays = 7
 	platformMaxRetentionDays     = 30
 )
 
-func (b BackupConfig) defaultRetentionDays() int {
-	if b.PlatformManaged {
+func defaultBackupSchedule(engine string) string {
+	if engine == EngineMariaDB {
+		return DefaultMariaDBBackupSchedule
+	}
+	return DefaultBackupSchedule
+}
+
+func (b BackupConfig) defaultRetentionDays(engine string) int {
+	if b.PlatformManaged || engine == EngineMariaDB {
 		return platformDefaultRetentionDays
 	}
 	return DefaultBackupRetentionDays

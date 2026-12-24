@@ -1216,8 +1216,18 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 |---|---|
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
+| `SET_BACKUP` (v0.18.0) | another schedule, or the provider's new store, on a MariaDB database whose database chart is older than 0.6.4 ([managed-dbaas.md](managed-dbaas.md#limits-of-mariadb-backups)) |
+| `CREATE_BACKUP` (v0.18.0) | a MariaDB database on the platform's store with three backups that began in the last 24 hours, or while the backup asked for last is not completed (for an hour at most) |
+| any change (v0.18.0 on every provider, before only with the platform's backup store) | another change of the database was made while this one ran, or ArgoCD wrote its state; read the database again and repeat it |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 a MariaDB database answers `400` to `SCALE_REPLICAS`, `UPGRADE`, `MANAGE_ACCESS` with `backupFirst: true`, and on the
+platform's store to a schedule that can run more than once a day and a retention over 7 days
+([managed-dbaas.md](managed-dbaas.md#what-a-mariadb-database-does-not-take)). `CREATE_BACKUP` answers `503` while that store
+does not answer or has no bucket for the project. A refused backup request has `errors.details.reason` = `mariadb_backup`. In the service list an entry of `databaseEngines`
+with `closed: true` takes no new empty database (`400`), and `retiredVersions` lists every version that a new database cannot have
+and an existing one is still backed up and restored on.
 
 From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
 postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
@@ -1576,8 +1586,13 @@ none saved every step that needs one is `blocked`.
 {"data": {"serviceId": "svc-1", "live": false, "seedUrl": "https://api.example.com", "steps": [
   {"id": "connect", "state": "done", "summary": "Provider lab is saved", "items": [{"id": "provider", "state": "done", "message": "Provider lab is saved"}]},
   {"id": "catalog", "state": "todo", "summary": "No flavor in the catalog: tenants cannot create a server", "items": []}
-]}}
+], "unpricedDatabaseEngines": ["mariadb"]}}
 ```
+
+`unpricedDatabaseEngines` (v0.18.0) lists the engines that managed services can sell (today `mariadb`) and that no rule of an
+enabled public price plan prices for the databases provider: their databases would be billed as zero. The rule of the autoscale
+fee alone does not count. Before that provider exists, only plans for every provider count. `[]`: each has a rule. `null`: not
+checked. It is in no step and changes no state.
 
 The steps, in order: `connect`, `network`, `storage`, `templates`, `catalog`,
 `golive`, `managed`. `managed` is optional and read from the database only: the

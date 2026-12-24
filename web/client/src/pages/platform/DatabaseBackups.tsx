@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
-import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
 import { isCompletedBackup, ownsMySQLBackup, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
@@ -114,7 +114,8 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
     onError: (error) => {
       if (mounted.current) {
         setEditing(false)
-        toast.error(error instanceof ApiError && error.status === 409
+        toast.error(error instanceof ApiError && (error.details as { reason?: string } | undefined)?.reason === "mariadb_backup"
+          ? error.message : error instanceof ApiError && error.status === 409
           ? "Backup settings changed. Refresh and review them before trying again."
           : "Could not confirm the request. Check the backup settings and history before trying again.")
       }
@@ -199,11 +200,14 @@ function BackupDialog({ policy, turnOn, engine, instances, firstWaits, shutdownW
   policy: BackupPolicy; turnOn: boolean; engine?: string; instances: number; firstWaits: boolean; shutdownWait: unknown; pending: boolean; onClose: () => void; onSubmit: (edit: BackupEdit) => void
 }) {
   const [scheduled, setScheduled] = useState(turnOn || !!policy.schedule)
-  const [schedule, setSchedule] = useState(policy.schedule || schedules[0].value)
+  const offered = schedules.filter((s) => scheduleAllowed(engine, policy.managed, s.value))
+  // MariaDB ships no log between two backups, so it starts with the daily one. A stored schedule that is no longer
+  // offered stays: the location keeps it, and on an older database chart takes no other.
+  const [schedule, setSchedule] = useState(policy.schedule || schedules[engine === "mariadb" ? 1 : 0].value)
   const [retention, setRetention] = useState(String(policy.days))
   const edit = backupEdit(policy, scheduled, schedule, retention)
-  const custom = policy.schedule && !schedules.some((s) => s.value === policy.schedule)
-  const range = policy.managed ? "1–30" : "0–3650"
+  const custom = policy.schedule && !offered.some((s) => s.value === policy.schedule)
+  const range = `${policy.managed ? 1 : 0}–${policy.maxDays}`
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -237,23 +241,26 @@ function BackupDialog({ policy, turnOn, engine, instances, firstWaits, shutdownW
                 <SelectTrigger id="bk-schedule" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {custom && <SelectItem value={policy.schedule}>Custom ({policy.schedule})</SelectItem>}
-                  {schedules.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                  {offered.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">More frequent backups use more storage.</p>
+              <p className="text-xs text-muted-foreground">
+                {engine === "mariadb" ? "Each backup is a full copy. What is written after the last one is not in any backup." : "More frequent backups use more storage."}
+              </p>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="bk-ret">Keep for (days)</Label>
               <Input id="bk-ret" value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric"
                 disabled={pending} aria-invalid={!edit} aria-describedby="bk-hint" />
               <p id="bk-hint" className="text-xs text-muted-foreground">
-                {policy.managed ? "1–30 days. New databases default to 7 days." : "0 keeps backups forever. Maximum: 3650 days."}
+                {policy.managed ? `1–${policy.maxDays} days. New databases default to 7 days.` : "0 keeps backups forever. Maximum: 3650 days."}
               </p>
               {!edit && <p role="alert" className="text-sm text-destructive">Enter a whole number of days ({range}).</p>}
             </div>
           </>
         ) : (
-          <p className="text-sm">On demand only. Retention: {policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "kept forever"}.</p>
+          <p className="text-sm">On demand only. Retention: {policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "kept forever"}.
+            {!edit && ` At most ${policy.maxDays} days can be kept: set them with the schedule on first.`}</p>
         )}
         {pending && <p role="status" className="text-xs text-muted-foreground">Closing stops a pending check, not an update already sent.</p>}
         <DialogFooter>

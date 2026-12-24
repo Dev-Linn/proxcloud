@@ -31,6 +31,21 @@ type setupStatusStep struct {
 // the given documents, behind the real admin routes with the database-backed repositories.
 func setupStatusEnv(t *testing.T, docs map[string][]pgdoc.M) (*pgdoc.DB, func(method, path, body string) (int, []setupStatusStep)) {
 	t.Helper()
+	db, do := setupStatusRoutes(t, docs)
+	return db, func(method, path, body string) (int, []setupStatusStep) {
+		w := do(method, path, body)
+		var env struct {
+			Data struct {
+				Steps []setupStatusStep `json:"steps"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		return w.Code, env.Data.Steps
+	}
+}
+
+func setupStatusRoutes(t *testing.T, docs map[string][]pgdoc.M) (*pgdoc.DB, func(method, path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
 	ctx := context.Background()
 	db := freshPG(t)
 	docs["billingConfiguration"] = append(docs["billingConfiguration"], pgdoc.M{"_id": "seed", "baseCurrency": "USD", "defaultConfiguration": true, "promotionCodesEnabled": true})
@@ -48,18 +63,12 @@ func setupStatusEnv(t *testing.T, docs map[string][]pgdoc.M) (*pgdoc.DB, func(me
 	h.SetPVEFlavors(pveflavor.New(db))
 	r := chi.NewRouter()
 	h.Routes(r)
-	return db, func(method, path, body string) (int, []setupStatusStep) {
+	return db, func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "admin-sub", Issuer: iss, Azp: cid}))
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		var env struct {
-			Data struct {
-				Steps []setupStatusStep `json:"steps"`
-			} `json:"data"`
-		}
-		_ = json.Unmarshal(w.Body.Bytes(), &env)
-		return w.Code, env.Data.Steps
+		return w
 	}
 }
 
@@ -135,5 +144,30 @@ func TestAdminSetupStatus_CatalogAfterDefaults(t *testing.T) {
 	}
 	if _, steps = call(http.MethodGet, path, ""); setupStatusStates(steps)["catalog/pricePlan"] != "done" {
 		t.Fatalf("with an unscoped plan: %v", setupStatusStates(steps))
+	}
+}
+
+// Whether a price rule covers MariaDB databases is asked of the enabled public plans that bill the databases provider,
+// also before there is one.
+func TestAdminSetupStatus_UnpricedDatabaseEngines(t *testing.T) {
+	db, do := setupStatusRoutes(t, map[string][]pgdoc.M{
+		"pricePlan": {{"_id": "other", "name": "Other site", "enabled": true, "accessMode": "PUBLIC", "serviceProviders": []any{pgdoc.M{"serviceId": "svc-other"}}},
+			{"_id": "all", "name": "Everywhere", "enabled": true, "accessMode": "PUBLIC"}},
+		"pricePlanRule": {{"_id": "r1", "pricePlanId": "other", "name": "databases", "resourceType": "database_cluster", "timeUnit": "hour", "prices": []any{pgdoc.M{"attributeName": "vcpus_total", "tiers": []any{pgdoc.M{"value": "0.01"}}}}}},
+	})
+	answer := func() string {
+		w := do(http.MethodGet, "/admin/setup/status", "")
+		_, rest, _ := strings.Cut(w.Body.String(), `"unpricedDatabaseEngines":`)
+		return strings.TrimRight(strings.TrimSpace(rest), "}")
+	}
+	if got := answer(); got != `["mariadb"]` {
+		t.Fatalf("a plan of another provider: %s", got)
+	}
+	if _, err := db.C("pricePlanRule").InsertOne(context.Background(), pgdoc.M{"_id": "r2", "pricePlanId": "all", "name": "databases", "resourceType": "database_cluster", "timeUnit": "month",
+		"prices": []any{pgdoc.M{"attributeName": "ram_gb_total", "tiers": []any{pgdoc.M{"value": "1"}}}}, "filters": []any{pgdoc.M{"attributeName": "engine", "operator": "eq", "value": "mariadb"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := answer(); got != `[]` {
+		t.Fatalf("with a rule for MariaDB: %s", got)
 	}
 }

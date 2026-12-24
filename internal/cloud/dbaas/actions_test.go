@@ -336,7 +336,8 @@ func TestBackupSpecValidate(t *testing.T) {
 
 // TestBackupDefaultsAtCreate pins the two things that make a new database actually recoverable:
 // a base-backup SCHEDULE exists from the start (continuous archiving alone has nothing to replay
-// onto), and it is the weekly one, because every run is a full copy.
+// onto), and it is the weekly one, because every run is a full copy. MariaDB ships no log, so its backups are daily and
+// kept for 7 days.
 func TestBackupDefaultsAtCreate(t *testing.T) {
 	cfg := testConfig()
 	cfg.Backup = BackupConfig{
@@ -351,16 +352,16 @@ func TestBackupDefaultsAtCreate(t *testing.T) {
 		if block["enabled"] != true {
 			t.Fatalf("%s: store not wired at create: %v", engine, block)
 		}
-		if block["schedule"] != DefaultBackupSchedule {
-			t.Errorf("%s: schedule = %v, want the weekly default %q — without one there is no base "+
-				"backup and the archived WAL/binlog is unrestorable", engine, block["schedule"], DefaultBackupSchedule)
+		schedule, days, keep := DefaultBackupSchedule, DefaultBackupRetentionDays, 4 // 30 days of a WEEKLY schedule is four backups
+		if engine == EngineMariaDB {
+			schedule, days, keep = "0 2 * * *", 7, 7
 		}
-		if block["retentionDays"] != DefaultBackupRetentionDays {
-			t.Errorf("%s: retentionDays = %v", engine, block["retentionDays"])
+		if block["schedule"] != schedule {
+			t.Errorf("%s: schedule = %v, want the default %q — without one there is no base "+
+				"backup and the archived WAL/binlog is unrestorable", engine, block["schedule"], schedule)
 		}
-		// 30 days of a WEEKLY schedule is four backups, not thirty.
-		if block["keepBackups"] != 4 {
-			t.Errorf("%s: keepBackups = %v, want 4", engine, block["keepBackups"])
+		if block["retentionDays"] != days || block["keepBackups"] != keep {
+			t.Errorf("%s: retentionDays = %v, keepBackups = %v, want %d and %d", engine, block["retentionDays"], block["keepBackups"], days, keep)
 		}
 		// Only Percona can chain increments; the others must not carry the key at all.
 		incr := block["incrementalSchedule"]

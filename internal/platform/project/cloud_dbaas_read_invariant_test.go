@@ -120,7 +120,7 @@ func assertReadInvariantAppEqual(t *testing.T, before, after map[string]any) {
 }
 
 func TestDbaasReadInvariantScaleUsesCurrentValuesAndRefusesBeforeApply(t *testing.T) {
-	for _, engine := range []string{dbaas.EnginePostgreSQL, dbaas.EngineMySQL, dbaas.EngineMariaDB} {
+	for _, engine := range []string{dbaas.EnginePostgreSQL, dbaas.EngineMySQL} {
 		t.Run(engine, func(t *testing.T) {
 			h, a, p, es, cr := readInvariantFixture(engine, 3, true)
 			before := copyReadInvariantApp(a.app)
@@ -166,7 +166,7 @@ func TestDbaasReadInvariantScaleUsesCurrentValuesAndRefusesBeforeApply(t *testin
 }
 
 func TestDbaasReadInvariantDisableThenScaleAndPositiveCounts(t *testing.T) {
-	for _, engine := range []string{dbaas.EnginePostgreSQL, dbaas.EngineMySQL, dbaas.EngineMariaDB} {
+	for _, engine := range []string{dbaas.EnginePostgreSQL, dbaas.EngineMySQL} {
 		for _, mode := range []string{"disable-first", "already-disabled", "scale-two", "scale-three"} {
 			t.Run(engine+"/"+mode, func(t *testing.T) {
 				h, a, p, es, cr := readInvariantFixture(engine, 3, mode != "already-disabled")
@@ -255,9 +255,9 @@ func TestDbaasReadInvariantSetAndCreateKeep400AndRepairIsNotGlobal(t *testing.T)
 		t.Fatal(err)
 	}
 	cfg := svc.Config()
-	cfg.Engines[dbaas.EngineMariaDB] = dbaas.EngineOffer{Versions: []string{"fixture"}, Replicas: []int{1, 3}}
-	a.beforeSecondRead = func(app map[string]any) { readInvariantValues(app)["engine"] = dbaas.EngineMariaDB }
-	if w := callReadInvariantAction(t, h, p, es, cr, "SCALE_REPLICAS", map[string]any{"replicas": 2}); w.Code != 400 || a.applies != 0 || !strings.Contains(w.Body.String(), "engine mariadb offers [1 3] replicas, not 2") {
+	cfg.Engines[dbaas.EngineMySQL] = dbaas.EngineOffer{Versions: []string{"fixture"}, Replicas: []int{1, 3}}
+	a.beforeSecondRead = func(app map[string]any) { readInvariantValues(app)["engine"] = dbaas.EngineMySQL }
+	if w := callReadInvariantAction(t, h, p, es, cr, "SCALE_REPLICAS", map[string]any{"replicas": 2}); w.Code != 400 || a.applies != 0 || !strings.Contains(w.Body.String(), "engine mysql offers [1 3] replicas, not 2") {
 		t.Fatal("scale used the earlier engine's replica catalog", w.Code)
 	}
 	// No global full-values validator: resizing unrelated CPU on legacy reader=1

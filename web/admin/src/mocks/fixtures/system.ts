@@ -99,7 +99,7 @@ export const services: Doc[] = [
         engines: {
           postgresql: { versions: ["16", "17", "18"], default: "17", replicas: [1, 3] },
           mysql: { versions: ["8.4"], default: "8.4", replicas: [1, 3] },
-          mariadb: { versions: ["11.4"], default: "11.4", replicas: [1, 3] },
+          mariadb: { versions: ["11.8"], default: "11.8", replicas: [1, 3] },
           valkey: { versions: ["8"], default: "8", replicas: [1, 3], beta: true },
           ferretdb: { versions: ["2"], default: "2", replicas: [1, 3] },
         },

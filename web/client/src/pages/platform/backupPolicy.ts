@@ -8,8 +8,15 @@ const isPlatform = (policy: unknown, engine: string) =>
   policy === "platform-db-v1" || (policy === "platform-postgresql-v1" && engine === "postgresql")
 // What the server applies when backups are turned on without a retention.
 const managedDefaultDays = 7
-export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string }
+// Every MariaDB backup is a full copy: on the platform store at most one a day by schedule, kept for at most 7 days.
+const fullCopyMaxDays = 7
+// maxDays: what a change may ask for; the stored days can be more.
+export type BackupPolicy = { managed: boolean; enabled: boolean; days: number; schedule: string; maxDays: number }
 export type BackupEdit = { enabled: true; schedule: string; retentionDays?: number }
+
+// Whether a schedule is one the location takes: with a full copy per run, one fixed minute and hour.
+export const scheduleAllowed = (engine: string | undefined, managed: boolean, cron: string) =>
+  !managed || engine !== "mariadb" || /^\d+ \d+ /.test(cron)
 
 // From database chart 0.6.1 on, the first backup of an engine on CloudNativePG waits for the restart that adds the backup
 // sidecar. On an older chart it starts before it and fails.
@@ -47,7 +54,7 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
 
   // A store added to a legacy location can be configured for the first time.
   // An ALREADY enabled external store with no positive retention is unlimited.
-  if (block === undefined) return { managed: false, enabled: false, days: 30, schedule: "" }
+  if (block === undefined) return { managed: false, enabled: false, days: 30, schedule: "", maxDays: 3650 }
   if (typeof block?.enabled !== "boolean" || (block.schedule !== undefined && typeof block.schedule !== "string")) return null
   if (block.schedule && !block.schedule.trim()) return null
   // Managed and not enabled: made before the location had the platform store.
@@ -55,7 +62,7 @@ export function backupPolicy(resource: CloudResource, service: ProjectService | 
   const days = managed && !block.enabled ? managedDefaultDays
     : block.retentionDays === undefined && !managed ? (block.enabled ? 0 : 30) : block.retentionDays
   if (!Number.isInteger(days) || days < (managed ? 1 : 0) || days > (managed ? 30 : 3650)) return null
-  return { managed, enabled: block.enabled, days, schedule: block.schedule ?? "" }
+  return { managed, enabled: block.enabled, days, schedule: block.schedule ?? "", maxDays: !managed ? 3650 : db.engine === "mariadb" ? fullCopyMaxDays : 30 }
 }
 
 export function backupEdit(policy: BackupPolicy, scheduled: boolean, cron: string, input: string): BackupEdit | null {
@@ -65,7 +72,7 @@ export function backupEdit(policy: BackupPolicy, scheduled: boolean, cron: strin
   // except when turning backups on: there is no window on the server yet.
   const value = scheduled ? input : String(policy.days)
   const days = Number(value)
-  if (!/^\d{1,4}$/.test(value) || days < (policy.managed ? 1 : 0) || days > (policy.managed ? 30 : 3650)) return null
+  if (!/^\d{1,4}$/.test(value) || days < (policy.managed ? 1 : 0) || days > policy.maxDays) return null
   return {
     enabled: true, schedule: scheduled ? cron : "",
     ...(!policy.managed || !policy.enabled || days !== policy.days ? { retentionDays: days } : {}),
