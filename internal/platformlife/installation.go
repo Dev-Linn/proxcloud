@@ -58,6 +58,9 @@ type Spec struct {
 	// empty list mean PostgreSQL alone; a PUT without the block for an installed platform keeps the stored one
 	// (KeepDatabases).
 	Databases *DatabasesSpec `json:"databases,omitempty"`
+	// Registry is the platform's container registry (registry.go). nil and enabled false mean none; a PUT without the
+	// block for an installed platform keeps the stored one (KeepRegistry).
+	Registry *RegistrySpec `json:"registry,omitempty"`
 	// Access is what the operator opens to named networks. Not fixed: it may be set, changed and cleared on an
 	// installed platform, and the next apply makes it so.
 	Access Access `json:"access,omitzero"`
@@ -206,6 +209,8 @@ type Status struct {
 	// register. It is written with the provider ("none" while the choice waits); "" beside a recorded provider is
 	// v0.16.0, whose runs applied the choice to it together with the two others: TenantsAttach then speaks for it.
 	ObjectStoreAttach string `json:"objectStoreAttach,omitempty"`
+	// RegistryAttach is the same record for the registry provider.
+	RegistryAttach string `json:"registryAttach,omitempty"`
 	// KubernetesOffered are the Kubernetes versions a run or POST …/kubernetes-version offered on the Kubernetes
 	// provider (or found there). A run offers a version once: one the operator removed from the provider since is not
 	// added again by an apply, only by the route.
@@ -225,6 +230,8 @@ type Status struct {
 	// ObjectStore is what a run built for spec.objectStore's gateway certificate (objectstore_tls.go): the certificate
 	// source it last applied and, for internal, the public CA clients of https://s3.<site> must trust.
 	ObjectStore *ObjectStoreStatus `json:"objectStore,omitempty"`
+	// Registry is what a run built for spec.registry, or began to: registryFixed keeps it in the settings.
+	Registry *RegistryStatus `json:"registry,omitempty"`
 }
 
 // ObjectStoreStatus is what a run built for spec.objectStore.tls. TLSCA is the public CA certificate only (PEM), the
@@ -349,6 +356,8 @@ type ProviderIDs struct {
 	Sandbox string `json:"sandbox,omitempty"`
 	// ObjectStorage is the rustfs provider a run registered for spec.objectStore (objectstore_run.go).
 	ObjectStorage string `json:"objectStorage,omitempty"`
+	// Registry is the registry provider a run registered for spec.registry (registry_run.go).
+	Registry string `json:"registry,omitempty"`
 }
 
 // Phases, modes and the fixed names of M1.
@@ -761,6 +770,7 @@ func (in *Installation) validate(stored *Spec) error {
 			s.validateSandbox(bad, prefix, map[string]netip.Addr{"spec.network.gateway": gw, "spec.seed.address": seedAddr, f + ".endpoint": vip}, c, nodes, lbs, nodesOK && lbsOK)
 			s.validateObjectStoreAddresses(bad, f, gw, seedAddr, vip, lbs, lbsOK)
 			in.validateStoreGatewayTaken(bad, stored)
+			in.validateRegistry(bad, stored, f, lbs, lbsOK)
 		}
 	}
 	return errors.Join(errs...)
@@ -916,7 +926,7 @@ func FixedChanges(old, next *Installation) []string {
 		}
 	}
 	same("serviceId", old.ServiceID, next.ServiceID)
-	out = append(out, databasesFixed(old, next)...) // also after a first install that failed
+	out = append(append(out, databasesFixed(old, next)...), registryFixed(old, next)...) // also after a first install that failed
 	if !old.Installed() {
 		return out
 	}

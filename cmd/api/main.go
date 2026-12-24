@@ -1239,6 +1239,18 @@ func run() error {
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
 				ProjectName:       adminH.PlatformProjectName,
+				// Under the name of the timed sync, whose pass would rebuild what this one has half made.
+				FenceSandbox: func(ctx context.Context, serviceID string) error {
+					work, release, acquired, err := lock.New(pg).HoldWork(ctx, servicesSyncLock, 30*time.Second, 20*time.Second)
+					if err != nil {
+						return err
+					}
+					if !acquired {
+						return errors.New("a provider sync is running, and the machines are changed after it")
+					}
+					defer release()
+					return syncJob.FenceSandbox(work, serviceID)
+				},
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -1271,6 +1283,7 @@ func run() error {
 				},
 			}
 			wireFunctionRecords(prRunner, adminH.SetPlatformFunctions, projectH)
+			adminH.SetRegistryFunctions(projectH.FunctionsOfRegistry)
 			prCtx, stopPR := context.WithCancel(ctx)
 			prDone := make(chan struct{})
 			go func() { defer close(prDone); prRunner.Run(prCtx) }()
@@ -1985,7 +1998,7 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Info("bills collected via card", "paid", n)
 			}
 		}},
-		{Name: "servicesSync", Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+		{Name: servicesSyncLock, Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if n, err := sync.Run(ctx); err != nil {
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {
@@ -2416,6 +2429,9 @@ type functionRecords interface {
 	EndFunctions(ctx context.Context, providerID string) error
 	ForgetFunctionTokens()
 }
+
+// servicesSyncLock is the name of the timed provider sync, and of its lock.
+const servicesSyncLock = "servicesSync"
 
 // wireFunctionRecords gives a platform run the read and the end of function records (functions off, sandboxes off,
 // Remove: a run that finds them nil refuses), and the admin handler the same read for the save of functions off and

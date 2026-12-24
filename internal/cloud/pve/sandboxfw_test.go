@@ -224,6 +224,8 @@ type sandboxFake struct {
 	cluster []FirewallRule
 	// fail makes a call answer 500 without being carried out or recorded (memberset_test.go).
 	fail func(method, path string) bool
+	// before runs ahead of every call, without mu.
+	before func(method, path string)
 	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
 	onClone func()
 }
@@ -264,6 +266,9 @@ func (f *sandboxFake) addVM(vmid int, name, pool string, nets ...string) *fakeVM
 func reply(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 
 func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
+	if f.before != nil {
+		f.before(r.Method, strings.TrimPrefix(r.URL.Path, "/api2/json"))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = r.ParseForm()

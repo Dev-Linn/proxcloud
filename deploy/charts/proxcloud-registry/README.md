@@ -1,7 +1,8 @@
 # Container registry of the managed platform
 
 Zot behind ProxCloud's own front, on a volume of its own. **Off by default**: `enabled: false` renders no object. The
-chart is not published yet, no platform BOM pins it and nothing installs it; installing it by hand is not supported. An
+chart is not published yet and no platform BOM pins it. A platform run installs it from `spec.registry`
+([Container registry](../../../docs/managed-services.md#container-registry)); installing it by hand is not supported. An
 enabled render also needs an image of the front (`images.front`), and no published build has the subcommand yet.
 
 ```
@@ -48,8 +49,8 @@ Until the Secret exists the pod waits. The front takes a renewed certificate wit
 
 **From `acme-dns-cloudflare` to `upload`** the Certificate `registry` and the Issuer `registry-acme` have to be deleted.
 Helm does that. The platform's Argo CD never prunes a component with a volume: there both would stay, cert-manager would
-write over the uploaded certificate, and the component would not become `Synced`. Whatever installs the chart on a platform
-has to delete the two, or refuse the change.
+write over the uploaded certificate, and the component would not become `Synced`. The platform run deletes the two itself, once
+the Application no longer renders them, and writes the uploaded certificate after that.
 
 ## Volume
 
@@ -58,9 +59,10 @@ object storage: that holds the database backups and the write-ahead log, and cus
 databases.
 
 - **The class is `std` with a speed limit** (`storage.diskMBps`, `storage.diskIOPS`), because the disks of the control planes
-  are on the same Proxmox storage. Neither figure has a default, and none is measured under load yet; the example has 100
-  and 1000. A StorageClass is immutable: the two figures and `proxmoxStorage` are fixed once it exists, and a sync that
-  changes them fails. On a volume that exists, the driver changes the two figures through a
+  are on the same Proxmox storage. Neither figure has a default, and none is measured under load yet; the platform run and
+  the example have 100 and 1000. A StorageClass is immutable: the two figures and `proxmoxStorage` are fixed once it exists,
+  and a sync that changes them fails, so the platform run records what it built with and keeps to it. On a volume that
+  exists, the driver changes the two figures through a
   [VolumeAttributesClass](https://github.com/sergelogvinov/proxmox-csi-plugin/blob/v0.23.0/docs/options.md), which this
   chart does not render.
 - **`sizeGiB` can grow, not shrink.** The pod's template does not change with it.
@@ -123,8 +125,10 @@ A published version is never replaced, and a claim's access mode and a class's p
 
 - `images.front` has the digest of a published build. The publish job refuses a chart whose own images have none.
 - The ruleset for release tags names `proxcloud-registry-v*`.
-- On Proxmox: a claim of `std-registry` binds and mounts with `ReadWriteOncePod`, which no other chart here uses, and the
-  speed limit is on the disk. The tests below run on Docker only.
+
+Checked by hand on a Proxmox VE 9.3 test site, because the tests below run on Docker only: a claim of `std-registry` binds
+and mounts with `ReadWriteOncePod`, which no other chart here uses, the scheduler refuses a second pod, and the speed limit
+is on the disk. Not measured yet: whether the two figures keep the control planes fast while many clients push.
 
 ## Local checks
 

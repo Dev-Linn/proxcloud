@@ -331,7 +331,7 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		return p, nil
 	}
 	p.Target = refOf(run)
-	p.Changes = append(p.Changes, in.storeEnableChange(run.BOM)...)
+	p.Changes = append(append(p.Changes, in.storeEnableChange(run.BOM)...), in.registryChanges(run.BOM)...)
 	if target == "" && in.Status.TargetBOM == nil {
 		target = cur.SHA256
 	}

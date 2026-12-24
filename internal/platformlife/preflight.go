@@ -33,7 +33,7 @@ const (
 // tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
 // machines (a warning or ok, never a failure; absent while the installation has no VM), kamaji-cpu (a warning or ok, never a failure; absent until a machine of the group kamaji has run for half an hour), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
 // boot-iso-grant, boot-iso, placement, argocd-access (present while spec.access.argocd is set: a failure on an address or networks Validate refuses, a warning when the operator networks contain a Proxmox node's address), boot-store (a failure when the store is missing or takes no disk image, a warning
-// when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, block-volumes (a warning or ok, never a failure; the admin handler adds it, last). A run's first stage fails preflight_failed with the failed rows as its items, or
+// when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, registry-* (present while spec.registry is enabled: registryChecks), block-volumes (a warning or ok, never a failure; the admin handler adds it, last). A run's first stage fails preflight_failed with the failed rows as its items, or
 // isolation_not_enforced when isolation is the only one.
 type Check struct {
 	ID      string `json:"id"`
@@ -63,6 +63,8 @@ type Preflight struct {
 	Certificates map[string]*OperatorCertificate
 	// StoreACME is the sealed gateway ACME solver token (Secrets.StoreACME), for the spec and tls rows.
 	StoreACME *StoreACME
+	// Registry are the registry's keys and token (Secrets.Registry), for the spec row and to read how full its volume is.
+	Registry *RegistrySecrets
 }
 
 // providerDisabled is what the isolation row adds for a disabled provider: its messages send the operator to a
@@ -219,9 +221,12 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.ControlPlaneCountProblems()...)
 	spec = append(spec, in.SandboxProblems()...)
 	spec = append(spec, in.DatabaseProblems()...)
+	spec = append(spec, in.RegistryProblems()...)
 	spec = append(spec, in.AutoscaleProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)
-	spec = append(spec, in.ObjectStoreTLSProblems(&Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME}, time.Now())...)
+	stored := &Secrets{Certificates: p.Certificates, StoreACME: p.StoreACME, Registry: p.Registry}
+	spec = append(spec, in.ObjectStoreTLSProblems(stored, time.Now())...)
+	spec = append(spec, in.RegistryTLSProblems(stored, time.Now())...)
 	row("spec", spec, "The installation is complete and consistent.")
 	if note := in.controlPlaneNote(); note != "" {
 		out = append(out, Check{ID: "control-plane-memory", Status: CheckWarn, Message: note})
@@ -394,6 +399,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	if bom, err := bomOf(in); err == nil {
 		out = append(out, p.objectStoreChecks(ctx, bom, in)...)
 	}
+	out = append(out, p.registryChecks(ctx, in)...)
 	if c, ok := s.FunctionsPortalCheck(ctx); ok {
 		out = append(out, c)
 	}

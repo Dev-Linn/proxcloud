@@ -23,6 +23,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -1310,6 +1311,16 @@ func TestFunctionClusterGone(t *testing.T) {
 	}
 	if exist, err := e.h.FunctionsExist(e.ctx, "another"); err != nil || exist {
 		t.Fatalf("FunctionsExist of a provider without one: %v %v", exist, err)
+	}
+	// The functions of one registry, by its host alone: no other host that begins or ends the same, no pattern.
+	for fnID, image := range map[string]string{"fn-r1": "registry.example.org/p1/app:1", "fn-r2": "registry.example.org/p1/functions/x@sha256:0", "fn-r3": "registry.example.org.evil.test/p1/app:1",
+		"fn-r4": "registry-example.org/p1/app:1", "fn-r5": "docker.io/registry.example.org/app:1"} {
+		if err := e.h.fns.Upsert(e.ctx, fnID, functionDoc{ID: fnID, ProjectID: "p1", ServiceID: "elsewhere", Spec: function.Spec{Name: fnID, Snapshot: function.Snapshot{Image: image}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if names, err := e.h.FunctionsOfRegistry(e.ctx, "registry.example.org"); err != nil || !slices.Equal(names, []string{"fn-r1 (project p1)", "fn-r2 (project p1)"}) {
+		t.Fatalf("FunctionsOfRegistry: %v %v", names, err)
 	}
 	second := e.ready(`{"name":"two","image":"nginx:1"}`)
 	if got := e.proxy(fnWakeToken, id+"/wake", ""); got != 200 {

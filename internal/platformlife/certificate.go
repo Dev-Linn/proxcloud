@@ -68,6 +68,11 @@ func (in *Installation) CertificateDomain(use string) (domain string, ok bool) {
 	if use == CertStore && in.Spec.ObjectStore.enabled() && in.Spec.ObjectStore.Host != "" {
 		return in.Spec.ObjectStore.Host, true
 	}
+	// Also of a block that is not enabled yet: without a Cloudflare token the certificate comes before the save that turns
+	// the registry on. A save does not check the host of such a block, so it is checked here.
+	if r := in.Spec.Registry; use == CertRegistry && r != nil && registryHostOK(r.Host) {
+		return r.Host, true
+	}
 	return "", false
 }
 
@@ -124,7 +129,10 @@ func certificateAAD(installationID, use, fingerprint string) []byte {
 // SealCertificate checks an upload and seals it for installationID and use. A refusal is a *CertificateRefused;
 // textcrypt.ErrBlobKey when keys cannot seal.
 func SealCertificate(keys *textcrypt.BlobKeys, installationID, use, domain, chainPEM, keyPEM string, now time.Time) (*OperatorCertificate, error) {
-	info, bundle, refused := checkOperatorCertificateFor(chainPEM, keyPEM, domain, use == CertStore, now)
+	info, bundle, refused := checkOperatorCertificateFor(chainPEM, keyPEM, domain, use == CertStore || use == CertRegistry, now)
+	if refused == "" && use == CertRegistry {
+		refused = notPublic(bundle, now)
+	}
 	if refused != "" {
 		return nil, &CertificateRefused{Reason: refused}
 	}

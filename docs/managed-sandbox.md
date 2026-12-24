@@ -938,6 +938,11 @@ through on it while the gates are checked beside it ([managed-functions.md](mana
 generation roll or a Node address change fails a gate, and every create and exec on that provider is refused until
 the next check passes (up to a minute after it holds again).
 
+One roll fails no gate: a registry that is opened to workers that run. A worker that carries the same rules without the
+opening for `config.sandbox.registry`, alone or beside the current ones, passes. Every rule is an ACCEPT, so it is closed
+tighter than the settings say, never wider. A fence check that does not hold is made once more, from the provider's
+settings on, before it refuses: they and the machines are not read at one moment.
+
 | Gate | How the portal checks it |
 |---|---|
 | NodeRestriction on the sandbox cluster's API server | Impersonating the node `system:node:proxcloud-noderestriction-probe` (group `system:nodes`), it asks the API server for two dry-run creates of that node's own Node: plain, which the Node authorizer allows (so the identity works), then with a `node-restriction.kubernetes.io/` label, which only NodeRestriction refuses (`is not allowed to set the following labels`). Holds only when the first passes and the second is refused that way. Admission runs on dry runs; nothing is stored. The firewall service account may impersonate that one user and that group, nothing else (`rbac.yaml`), and a ValidatingAdmissionPolicy in the same file refuses that identity every write that is not a dry run (Kubernetes 1.30+), so a leaked token cannot register the probe Node |

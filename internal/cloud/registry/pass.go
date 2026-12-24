@@ -31,6 +31,7 @@ const (
 	KindCluster  = "cluster"  // the pull token of a customer's cluster
 	KindBuild    = "build"    // one build attempt: one repository, one tag
 	KindFunction = "function" // a function's instances: pull
+	KindPortal   = "portal"   // the portal itself, never a login: what the registry stores
 )
 
 // FunctionsPath is the part of a project's repositories that function builds write and no customer does, the repository

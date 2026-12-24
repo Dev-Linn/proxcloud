@@ -70,6 +70,8 @@ const (
 	CodeTenantsExist = "tenants_exist"
 	// CodeObjectStorePreserved stops a build that cannot safely reconcile recorded store data.
 	CodeObjectStorePreserved = "object_store_preserved"
+	// CodeRegistryPreserved refuses a Remove that would delete the registry's images without the approval.
+	CodeRegistryPreserved = "registry_preserved"
 	// CodeVolumeDeleteFailed: a recorded volume of the platform could not be deleted at Remove.
 	CodeVolumeDeleteFailed = "volume_delete_failed"
 	// CodePlatformTokenDeleteFailed: a platform token (capmox@pve!capi or csi@pve!csi) could not be listed or deleted at Remove.

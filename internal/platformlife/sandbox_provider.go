@@ -144,6 +144,10 @@ func SandboxSiteConfig(in RenderInput) map[string]any {
 			cfg["portal"] = map[string]any{"address": f.PortalAddress, "port": f.PortalPort}
 		}
 	}
+	// With functions and a registry of the platform's: the machines' containerd pulls functions' images from it.
+	if sb.Registry != "" {
+		cfg["registry"] = map[string]any{"address": sb.Registry, "port": 443}
+	}
 	return cfg
 }
 

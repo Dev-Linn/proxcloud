@@ -165,6 +165,8 @@ type Handler struct {
 	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
 	// no read: functions a run built are then not switched off).
 	platformFunctionsExist func(ctx context.Context, providerID string) (bool, error)
+	// registryFunctions names the functions whose image lies in a registry (SetRegistryFunctions); nil: not read.
+	registryFunctions func(ctx context.Context, host string) ([]string, error)
 	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
 	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock the tenant path test takes (SetPlatformSDNLock; nil in tests).

@@ -8,6 +8,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // fakeProber answers the two dry runs: plain (the Node authorizer) and labelled (NodeRestriction).
@@ -132,5 +133,19 @@ func TestOpenWorkersOnASharedCluster(t *testing.T) {
 		if open, err := openWorkers(context.Background(), fakeNodes{nodes: nodes, class: rc}, true); err == nil {
 			t.Errorf("%s: the gate went on with %v", name, open)
 		}
+	}
+}
+
+// A platform run asks after its fence pass whether every open machine has the new firewall. With none open there is
+// nothing to wait for (each is fenced before it opens), and a cluster that is not readable is no yes.
+func TestFencedNowWithoutAnOpenMachine(t *testing.T) {
+	tainted := map[string]any{"metadata": map[string]any{"name": "w1"}, "spec": map[string]any{"taints": []any{map[string]any{"key": pve.SandboxUnsecuredTaint}}}}
+	var cfg externalservice.PVESandbox
+	if err := fencedNow(context.Background(), nil, externalservice.PVENetwork{}, cfg, fakeNodes{nodes: []map[string]any{tainted}}); err != nil {
+		t.Errorf("no machine is open: %v", err)
+	}
+	cfg.Mode = sandbox.ModeShared
+	if err := fencedNow(context.Background(), nil, externalservice.PVENetwork{}, cfg, fakeNodes{}); err == nil {
+		t.Error("a cluster without its RuntimeClass passes")
 	}
 }

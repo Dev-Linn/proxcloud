@@ -279,6 +279,34 @@ func (h *Handler) SetPlatformFunctions(exist func(ctx context.Context, providerI
 	h.platformFunctionsExist, h.platformForgetFunctionTokens = exist, forget
 }
 
+// SetRegistryFunctions wires the read of the functions whose image lies in a registry, by its host.
+func (h *Handler) SetRegistryFunctions(read func(ctx context.Context, host string) ([]string, error)) {
+	h.registryFunctions = read
+}
+
+// namesRegistryFunctions adds to the refusal of a Remove that would delete the registry's images which functions run one
+// of them. Every other error is answered as it is.
+func (h *Handler) namesRegistryFunctions(ctx context.Context, id string, err error) error {
+	if !errors.Is(err, platformlife.ErrRegistryPreserved) || h.registryFunctions == nil {
+		return err
+	}
+	in, gerr := h.platform.Get(ctx, id)
+	if gerr != nil || in.Status.Registry == nil {
+		return err
+	}
+	const most = 20
+	names, ferr := h.registryFunctions(ctx, in.Status.Registry.Host)
+	switch {
+	case ferr != nil:
+		return fmt.Errorf("%w. Which functions run its images could not be read: %v", err, ferr)
+	case len(names) == 0:
+		return fmt.Errorf("%w. No function runs one of its images", err)
+	case len(names) > most:
+		return fmt.Errorf("%w. %d functions run its images: %s and %d more", err, len(names), strings.Join(names[:most], ", "), len(names)-most)
+	}
+	return fmt.Errorf("%w. These functions run its images: %s", err, strings.Join(names, ", "))
+}
+
 // functionsOffRefused is why an update may not take the functions a run built away from sandboxes that stay: their
 // provider's functions block is on, or it still holds a function record (a run refuses both too: they may change
 // after this save), or nothing here can say whether it does. code is the answer's: functions_block_on for the first,
@@ -362,11 +390,14 @@ func setFunctionWakeToken(doc pgdoc.M, installationID, token string, seal func(s
 	return true
 }
 
-// defaultPortalURL gives functions that name no portal URL the API's own (PROXCLOUD_SELF_API_BASE_URL). It is stored
+// defaultPortalURL gives functions and a registry that name no portal URL the API's own (PROXCLOUD_SELF_API_BASE_URL). It is stored
 // with the settings, so the plan and the record name what sandbox-proxy is given; Validate refuses the block when
 // neither is set, and a URL the proxy cannot use (plain http, or a name with placement separate) as it would any other.
 func defaultPortalURL(spec *platformlife.Spec, self string) {
 	if sb := spec.Sandbox; sb != nil && sb.Functions != nil && sb.Functions.Enabled && sb.Functions.PortalURL == "" {
 		sb.Functions.PortalURL = self
+	}
+	if r := spec.Registry; r != nil && r.Enabled && r.PortalURL == "" {
+		r.PortalURL = self
 	}
 }

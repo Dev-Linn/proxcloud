@@ -2551,6 +2551,83 @@ Run in tests against fake clusters. The pinned chart with the rendered values ca
 tainted node (both pods Ready, the certificate issued, the webhook refusing an invalid MariaDB object); **no platform
 run with an engine has been made on a lab.**
 
+#### Container registry
+
+**No release offers this yet.** The platform run can build the registry of the chart
+[`proxcloud-registry`](../deploy/charts/proxcloud-registry/README.md), and the plan, the Check and the settings know it, but
+this release's BOM does not name the chart: a save that turns `spec.registry` on is refused with that reason, and the
+settings page does not show it.
+
+`spec.registry` gives each project a place for images at `<host>/<project id>/…`:
+
+| Field | What | After the registry is built |
+|---|---|---|
+| `enabled` | On or off | Cannot be switched off in this release |
+| `host` | Its DNS name, such as `registry.<site domain>`. It is in the name of every image | Fixed |
+| `address` | One free IPv4 address of the load balancer range | Fixed |
+| `sizeGiB` | The volume of the images, on the boot storage | Fixed in this release, from the moment the volume is there |
+| `defaultQuotaGiB` | What one project may store, 10 without the field, at most half of `sizeGiB` | Can change |
+| `portalURL`, `portalCA` | The portal's API as the registry reaches it, `https://host[:port]`, and the certificate it trusts the portal by when no public authority signed it. The save fills in `PROXCLOUD_SELF_API_BASE_URL` | Can change; the registry restarts |
+| `tls` | `{mode: acme-dns-cloudflare, acmeEmail}` or `{mode: upload}` | Can change |
+
+`host`, `address` and `sizeGiB` become fixed step by step: the size when a run has recorded the volume, the other two when
+the registry's provider is registered. Before that a wrong name, address or size can be corrected and applied again. For
+another size the run deletes the claim that still waits for its volume; ArgoCD makes the new one.
+
+One host belongs to one registry. A save is refused while the registry provider of another installation has the name, also
+when a Remove left that provider disabled: delete it under Cloud providers first.
+
+- **What it needs.** One free address, one DNS name, a publicly trusted certificate and 512 MiB of memory on each `system`
+  machine (the Check row `capacity` counts it). No new permission on Proxmox. An apply replaces no machine and restarts no
+  pod of a customer.
+- **The certificate has to be publicly trusted.** Laptops, CI machines and the nodes of every cluster pull here, and each
+  would need a private CA. `acme-dns-cloudflare` renews by itself and works for a private address too. It uses the Cloudflare
+  token stored for the registry (`PUT …/store-acme-token` with `use: "registry"`), else the one of the S3 gateway. A token of
+  the registry's own can be replaced, not taken away again.
+- **With `upload` no token is needed.** Save the block with its `host` and `enabled: false`, store the certificate
+  (`PUT …/certificates/registry`; one of a private CA is refused), then save it with `enabled: true`. You upload each
+  renewal, and the next apply writes it. On a change to `upload` the run deletes the objects that renewed the certificate before it writes yours: ArgoCD
+  prunes nothing of a component with a volume, and cert-manager would write over yours.
+- **DNS.** Clients inside must get the inside address, the nodes of customers' clusters and the sandbox machines among them.
+  A site that forwards the registry from the internet needs both answers.
+- **The volume** has a storage class of its own, `std-registry`, with a limit of 100 MB/s and 1000 operations a second, so
+  that pushes do not slow the control planes on the same storage. A class cannot be changed, so a run records what it built
+  with, and keeps to it when `spec.storage.boot` or these figures change later. The figures are not measured under load yet.
+- **Where functions are on**, the run also opens the firewall of the sandbox machines for the registry's address, port 443,
+  one machine after the other. Meanwhile the [release gate](managed-sandbox.md#36-release-gates-how-the-portal-checks-each)
+  takes a machine that still has the rules from before: they are the same rules without this opening, so functions and
+  sandboxes start all the while. On a site without functions no sandbox machine is touched. The opening stays when functions are
+  switched off later, and goes with the machines. The isolation rules of the cluster firewall do not change.
+- **When it does not come up.** Its wave is one of the last, so every other component is applied by then. The message
+  carries cert-manager's own reason for a certificate that does not come, for example a token that does not reach the zone.
+  In stage `register` the first run waits until the portal reaches the registry and the registry reaches the portal; the
+  other providers are registered before that. On a later apply a registry that does not answer is a warning in that stage, so
+  an upgrade ends without it.
+- **A namespace `registry` or a class `std-registry` of your own** stops the run (`component_unhealthy`) before it applies
+  any component of the platform cluster. So does a registry that a run built and the portal's database does not know, after a
+  restore from an older backup: the message says so, and nothing is changed. The Check says both before the apply. A volume in
+  a namespace that no run made is never recorded, so a Remove leaves it.
+- **There is no copy of the images outside the host.** Object storage and its deletion do not touch them: switching object
+  storage off with the delete-data approval leaves the registry's volume, record and certificate as they are.
+
+The Check has these rows while the settings ask for a registry. Only the first three can fail, and only before it is built.
+The row `spec` fails too, also later: without a certificate or token for the registry, and when the certificate you uploaded
+has ended. No save and no apply passes then until you upload a new one or change to the other way.
+
+| Check | Says |
+|---|---|
+| `registry-namespace` | **Fails** when a namespace `registry` or a class `std-registry` is there that no run made |
+| `registry-address` | **Fails** when another Service has the address |
+| `registry-space` | **Fails** when the volume does not fit the storage with 15 % left free. **Warns** when the volumes of the registry and of both object stores, each at its full size, are more than the storage has |
+| `registry-dns` | **Warns** when the name does not resolve to the address |
+| `registry-ready`, `registry-tls` | Asks the registry over HTTPS. **Warns** when it does not answer, does not reach the portal, or serves a certificate that does not verify or ends within 30 days |
+| `registry-volume` | How much of the volume is in use. **Warns** with less than 20 % free, of the space or of the number of files (inodes), and says which. Below 10 % no new push begins; one that runs may finish |
+| `registry-copy` | Always a **warning**: no copy outside the host |
+
+Run in tests against fake clusters, with the chart of this tree rendered from the run's values. **No platform run with a
+registry has been made on a lab.** By hand, on a Proxmox VE 9.3 test site, a claim of `std-registry` was bound and mounted, a
+second pod was refused, and the speed limit was on the disk.
+
 #### The isolation check and the provider sync
 
 The rules are the provider's own: `DROP` from the tenant pool (`cidrPool`) to itself and to the
@@ -3191,6 +3268,9 @@ An installation of which anything is recorded about a store (claim journal, comp
 admin check or the gateway's certificate state) is refused `409 object_store_preserved` unless the operator
 also sends `deleteData: "delete the data"`, the approval to delete the data of the stateful
 features the Remove takes away ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+The same holds for a [container registry](#container-registry) a run began to build: `409 registry_preserved`, with the names of the functions that run
+its images. The one approval covers everything that is recorded. The page does not ask for it yet where a registry is recorded without
+object storage: send the approval over the API, `POST …/runs` with `{"kind": "remove", "deleteData": "delete the data"}`.
 The run:
 
 1. refuses with `tenants_exist` while the cluster's ArgoCD holds an Application labelled

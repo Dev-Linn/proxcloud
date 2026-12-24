@@ -76,11 +76,13 @@ func (j *Job) SandboxReleaseGates(ctx context.Context, es *externalservice.Exter
 	netCfg := pes.PVENetworkConfig()
 	set(1, ps.CheckSandboxIsolation(ctx, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, pes.PVESandboxEndpoints()...),
 		"the cluster firewall drops "+strings.Join(netCfg.SandboxCIDRs, ",")+" to and from the tenant pool and the blocked networks")
-	open, ferr := openWorkers(ctx, kc, cfg.Mode == sandbox.ModeShared)
-	if ferr == nil {
-		var f pve.SandboxFirewall
-		if f, ferr = sandboxFirewall(ctx, ps, netCfg, cfg, kc.Server()); ferr == nil {
-			ferr = ps.CheckSandboxFence(ctx, f, open)
+	open, ferr := fenceHolds(ctx, pes, cfg, kc, ps)
+	if ferr != nil {
+		// Once more, from the settings on: they, the machines and their groups are read one after the other, and a run or a
+		// sync that changes them in between makes a mix that never was. Settings and machines that do not fit are refused
+		// again.
+		if pes, cfg, kc, ps, err := j.sandboxSite(ctx, es); err == nil {
+			open, ferr = fenceHolds(ctx, pes, cfg, kc, ps)
 		}
 	}
 	set(2, ferr, fmt.Sprintf("%d worker(s) open to sandboxes, each with the VM firewall of pool %s pinned to its address", len(open), cfg.Pool))
@@ -94,6 +96,19 @@ func (j *Job) SandboxReleaseGates(ctx context.Context, es *externalservice.Exter
 	}
 	gates = append(gates, ng)
 	return gates
+}
+
+// fenceHolds is the fence gate on one read of the settings, with the workers open to sandboxes.
+func fenceHolds(ctx context.Context, pes *externalservice.ExternalService, cfg externalservice.PVESandbox, kc gateNodes, ps *pve.Service) (map[string]string, error) {
+	open, err := openWorkers(ctx, kc, cfg.Mode == sandbox.ModeShared)
+	if err != nil {
+		return nil, err
+	}
+	f, err := sandboxFirewall(ctx, ps, pes.PVENetworkConfig(), cfg, kc.Server())
+	if err != nil {
+		return open, err
+	}
+	return open, ps.CheckSandboxFence(ctx, f, open)
 }
 
 // sandboxSite resolves what the gates read through: the Proxmox provider of the workers, its sandbox config, the
