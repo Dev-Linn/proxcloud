@@ -88,7 +88,7 @@ func ownedBackups(rows []StorageContent, projectID string) []ServerBackup {
 	out := []ServerBackup{}
 	for _, r := range rows {
 		if strings.HasPrefix(r.Notes, stamp) {
-			out = append(out, ServerBackup{ID: r.VolID, CreatedAt: r.CTime, SizeBytes: r.Size})
+			out = append(out, ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size})
 		}
 	}
 	slices.SortFunc(out, func(a, b ServerBackup) int { return int(b.CreatedAt - a.CreatedAt) })
