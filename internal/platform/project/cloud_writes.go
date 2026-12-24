@@ -372,8 +372,8 @@ func (h *Handler) tryTenantClient(ctx context.Context, p *Project, svcID string)
 var ErrProjectDeleting = httpx.NewError(http.StatusConflict, http.StatusConflict, "This project is being deleted")
 
 // errProjectDisabled refuses what would add usage to a DISABLED project: metering, the sync and rating cover only ENABLED ones,
-// so anything started here would run free. It says who can lift it: billing resumes the project once the balance is paid, an
-// operator's disable only the operator lifts.
+// so anything started here would run free. An operator's disable only the operator lifts. The other sentence has to be true
+// for every other cause (a profile that is suspended, not active yet or missing, or nothing any more), so it claims no debt.
 func errProjectDisabled(p *Project) error {
 	const keep = " You can still read, stop and delete its resources."
 	if p.DisabledByOperator {
@@ -381,7 +381,7 @@ func errProjectDisabled(p *Project) error {
 			"This project was suspended by your platform operator: nothing can be created or started until they enable it again. Contact your operator."+keep)
 	}
 	return httpx.NewError(http.StatusConflict, http.StatusConflict,
-		"This project is suspended for an unpaid balance: nothing can be created or started until it is paid. Add funds or pay the open bills under Billing and the project resumes, or contact your platform operator."+keep)
+		"This project is suspended or not active: nothing can be created or started until it is active. Open or reload the project in the console and check Billing for missing billing details, a missing payment method, unpaid bills or a low balance, or contact your platform operator."+keep)
 }
 
 // refuseNewUsage is the gate of whatever adds to a project: a create, an upload, a new key.

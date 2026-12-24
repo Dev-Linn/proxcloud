@@ -1068,7 +1068,12 @@ the `dns-ownership` routes, which always need a named service, answer
 Opening a project: `POST /api/v1/project/{id}/init` provisions an ENABLED
 project on its services, and enables a DISABLED one nothing holds any more.
 It answers `200 {}` only when the project is up. A project it leaves as it is
-answers `409` with the reason in `errors.details`:
+answers `409` with the reason in `errors.details`. A create, and most actions
+that change something, in a DISABLED project answer `409` without that reason.
+Reads, stop, detaching a volume or a public network, and deleting a resource, a
+snapshot, a backup or an object still work; deleting a DNS record or a security
+group rule does not. Call this route to enable the project if nothing holds it,
+or to read why it stays down:
 
 ```json
 {"errors": {"code": 409, "message": "This project is not active yet: …",
