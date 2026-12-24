@@ -442,8 +442,20 @@ defaults
 // haproxyTimeouts follows haproxyGlobal: how long a connection may stay idle (C5). A tenant's own balancer keeps
 // 60 s; a Kubernetes cluster's gets an hour, as the MetalLB address it replaces has no idle timeout at all, and a
 // database, websocket or gRPC connection would otherwise be cut after a minute.
+//
+// TCP keepalive on both sides: a connection silent for 60 s is probed, and closed after three probes without an answer.
+// A member that vanished without a word (its machine lost power, its address moved) is then known after 90 s, and
+// HAProxy closes the client's side with it. The probes are not traffic to HAProxy: the idle times above still hold.
 const haproxyTimeouts = `  timeout client %[1]s
   timeout server %[1]s
+  option clitcpka
+  option srvtcpka
+  clitcpka-idle 60s
+  clitcpka-intvl 10s
+  clitcpka-cnt 3
+  srvtcpka-idle 60s
+  srvtcpka-intvl 10s
+  srvtcpka-cnt 3
   default-server inter 3s fall 2 rise 2
 `
 

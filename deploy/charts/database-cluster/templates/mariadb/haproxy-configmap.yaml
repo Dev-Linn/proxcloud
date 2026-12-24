@@ -27,6 +27,17 @@ data:
       # Long-lived DB connections: generous idle timeouts so pools survive.
       timeout client 8h
       timeout server 8h
+      # A silent connection is probed after 60 seconds and closed after three
+      # probes without an answer. When one side is dead the proxy closes the
+      # other one too, so a client that only waits learns of it.
+      option clitcpka
+      option srvtcpka
+      clitcpka-idle 60s
+      clitcpka-intvl 10s
+      clitcpka-cnt 3
+      srvtcpka-idle 60s
+      srvtcpka-intvl 10s
+      srvtcpka-cnt 3
 
     # Resolve the operator's Service through kube-dns AT RUNTIME (not once at
     # boot): the primary Service's endpoints flip on failover, and init-addr

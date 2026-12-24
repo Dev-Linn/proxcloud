@@ -236,7 +236,9 @@ sequenceDiagram
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
   ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey),
-  `RESTART`, `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
+  `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
+  [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
+  `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
   Dashboards OIDC against a **public** IdP client — no client secret is ever stored),
   `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?}`
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
@@ -502,7 +504,8 @@ chart, not tried.
 - **"Ready" is not "follows the primary".** CloudNativePG waits for every replica that is Ready, also for one that is up
   and cannot follow. While the other replica answers, nothing is noticed. If that one goes too, **every write waits until
   one of them follows again**. In a test nobody could write for 88 seconds, until the machine of the other replica was
-  started again. The console does not show such an instance yet. The operator sees it: it is missing in
+  started again. The database's page names such an instance when its log says why
+  ([below](#an-instance-that-does-not-follow-its-primary)). The operator sees every one: it is missing in
   `select application_name, state from pg_stat_replication` on the primary.
 - **Two instances that stop together are not covered**: the primary and the replica that had the write on one machine
   ([small sites](#several-instances-on-a-small-site)), or one failure right after the other. The third takes over with
@@ -548,6 +551,39 @@ two instances, could not follow again and had to be rebuilt. There two instances
 setting, and 3 in one kill with the setting of three, because the replica was just back and not waited for yet. Three
 instances lost nothing in that series, with either setting.
 
+### An instance that does not follow its primary
+
+After a hard power loss the history of an instance can have gone another way than the new primary's. It then never
+follows again, and CloudNativePG leaves it as it is. For postgresql and ferretdb databases with several instances the
+database's row names such an instance in `database.stuck_instances`, and the database's page shows it. Each entry has:
+
+- `name`;
+- `since`: when its pod was last Ready. For a pod that is Ready on the timeline of an earlier primary it is the time of
+  the last failover;
+- `reason`, read from the last 200 lines of its log. A line counts when it is less than six minutes old: PostgreSQL
+  repeats it;
+- `rebuild`: whether a rebuild is offered. It is when the log says that the histories differ or that the primary no
+  longer has the changes the instance missed.
+
+An instance is named after five minutes. Without a reason in the log it is named after 15, with no rebuild on offer: it
+may still be replaying. The key is absent when there is nothing to name, and while the primary changes. **Not seen:** an
+instance that is Ready on the primary's timeline and still gets no changes.
+
+`REBUILD_INSTANCE {instance}`, **Rebuild** on the page, deletes the volume and the pod of that one instance, as
+`kubectl cnpg destroy` does. CloudNativePG then makes a new one under a new name, as a copy of the primary. It reads the
+cluster first and answers `409`, with nothing deleted, for the primary, for an instance that nothing says cannot follow,
+while the primary changes, and while the primary is not Ready: the instance could then hold the last good copy. The
+other instances are not touched. If another instance does not report its state either, CloudNativePG can wait with the
+new one until that one is repaired or rebuilt too.
+
+**When a machine has just failed, wait a minute before a rebuild.** Kubernetes takes about 40 seconds to notice that a
+machine is gone, and until then a primary on it still counts as Ready.
+
+The provider's credential needs `delete` on pods and `get` and `delete` on volume claims for it. A managed-services
+platform gets them with platform chart 0.1.6. On a database cluster you run yourself, apply
+[rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Until then the action answers `409` and says so.
+None of this has run on a lab.
+
 ### When the CloudNativePG operator is lost too
 
 This is about postgresql and ferretdb. Only the operator picks a new primary, and only the operator takes a lost replica
@@ -585,8 +621,10 @@ what is there; `machines` is the group's count, and its minimum when it autoscal
   chart's default. A lower count changes no placement.
 - **A postgresql or ferretdb database on a chart older than 0.6.2 takes the provider's chart in the same change**, when
   that is 0.6.2 or later: with the older one its primary restarts in place, without a switchover, and its instances cannot share a
-  machine. The new chart by itself restarts neither engine. Two cases keep the chart: a lower count, and a database with a backup block
-  on a store the operator configured. For the second use `bump-chart` first. Every other engine keeps its chart.
+  machine. The new chart by itself restarts neither engine. Three cases keep the chart: a lower count, a database with a
+  backup block on a store the operator configured, and a database on a chart before 0.5.1, which named older PostgreSQL
+  images. For the last two use `bump-chart` first, the last with
+  [parameters set by hand](#silent-connections) if it has several instances. Every other engine keeps its chart.
 - It answers `409` in one case: the location is `preferred`, `machines` is lower than the count asked for (or not
   set), and the database is still on a chart older than 0.6.2 after that. Move it to the provider's chart first
   ([bump-chart](#chart-pin--platform-update)).
@@ -708,6 +746,33 @@ the field.
 
 The other engines do not wait for open connections. With an idle session and a running query, a plain container of the
 image stopped in 0.3 s (mariadb), 3.8 s (mysql) and 0.3 s (valkey).
+
+## Silent connections
+
+A connection on which nothing is sent does not notice that the other end is gone. From chart 0.6.3 the database's side
+asks after 60 silent seconds, and closes the connection when three questions, 10 seconds apart, get no answer: 90 seconds
+in all (TCP keepalive).
+
+- **postgresql and ferretdb:** `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count` on the
+  `Cluster`. The kernel's default was over two hours. PostgreSQL reloads them: no restart, and open connections get them
+  too. A running database gets them with `bump-chart`, or from the upgrade of a managed-services platform, which writes
+  them where the `Cluster` names none. For ferretdb this is the connection between the FerretDB front end and its
+  PostgreSQL. An application talks to the front end, where nothing changes.
+- **mariadb:** the HAProxy in front probes the client and the server. When the server's machine is gone, the proxy closes
+  the client's connection too, where a silent one stayed open for up to 8 hours. A running database gets it with
+  `bump-chart`, which replaces the proxies, as every bump does, and so ends the open connections once.
+
+**The client needs a keepalive of its own as well.** When the machine that holds the client's connection loses its power,
+or the address moves to a machine that does not know the connection, nobody is left to tell the client. For libpq that is
+`keepalives_idle=60 keepalives_interval=10 keepalives_count=3` in the connection string; most other drivers and pools have
+the same. Not measured on a lab.
+
+On a database cluster you run yourself, bump the databases to 0.6.3 before a later chart that changes the PostgreSQL
+image: with several instances CloudNativePG refuses a new image and new parameters in one change. A database with several
+instances on a chart before 0.5.1, which named older images, meets that already on the way to 0.6.3: ArgoCD's sync fails
+and nothing changes. Set the parameters on its `Cluster` before the bump, which restarts nothing: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
+'{"spec":{"postgresql":{"parameters":{"tcp_keepalives_idle":"60","tcp_keepalives_interval":"10","tcp_keepalives_count":"3"}}}}'`
+(`<id>-pg` for ferretdb). ArgoCD leaves them. The upgrade of a managed-services platform does this by itself.
 
 ## Chart pin / platform update
 

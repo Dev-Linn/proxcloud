@@ -1485,6 +1485,9 @@ func (x *acq) cluster(ctx context.Context) error {
 	if err := seed.ApplyCore(ctx, "secrets", PVECredentialsSecret(x.bom, in, PVEToken{ID: x.sec.CAPI.TokenID, Secret: x.sec.CAPI.Secret})); err != nil {
 		return classify(CodeSeedAPIUnreachable, err)
 	}
+	if err := x.databaseImages(ctx, seed); err != nil {
+		return err
+	}
 	if err := x.nameAnnouncers(ctx, seed); err != nil {
 		return err
 	}
@@ -1660,7 +1663,7 @@ func (x *acq) cluster(ctx context.Context) error {
 	}
 	look := machineLook{cluster: ClusterName, on: "the seed", groups: c.NodeGroups, rendered: rendered, mds: mds, kcps: kcps,
 		machines: machines, infra: infra, vmids: vmids, synced: synced}.read()
-	total, items, left := look.total+c.ControlPlane.Count(), append(templates, look.items...), look.left
+	total, items, left := look.total+c.ControlPlane.Count(), append(append(slices.Clone(templates), keptItems(x.run.Stages[x.si].Items)...), look.items...), look.left
 	before := 0
 	known, _ := fmt.Sscanf(x.run.Stages[x.si].Progress, machinesLeft, &before)
 	replaced := synced && (known == 0 && left > 0 || known == 1 && left < before)
@@ -1702,6 +1705,9 @@ func (x *acq) cluster(ctx context.Context) error {
 		note += look.note + appNote
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s%s%s%s", look.running, total, len(machines), initialized,
 			neverJoined(machines, infra, vmids), x.drainedDatabases(ctx, seed, machines), clip(note), scalingNote(c.NodeGroups, look.moving))
+	}
+	if err := x.dropImageHooks(ctx, seed); err != nil {
+		return err
 	}
 	// After an off of the shared group: what neither ArgoCD nor Cluster API takes away, before the access goes.
 	if err := x.sandboxGroupGone(ctx, seed); err != nil {

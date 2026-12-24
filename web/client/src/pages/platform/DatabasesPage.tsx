@@ -42,13 +42,16 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups } from "./DatabaseBackups"
 import { backupLocation, closesConnections } from "./backupPolicy"
 import { useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
+
+// An instance that does not follow its primary, as the row names it (dbaas/instances.go).
+type StuckInstance = { name: string; since: string; reason: string; rebuild: boolean }
 
 // The engine display catalog — keys mirror the backend's dbaas engine slugs (the offered set
 // per provider comes from the service DTO's databaseEngines; unknown keys render as-is).
@@ -1175,12 +1178,14 @@ function DatabaseDetail({
   const replicas = Number(d.replicas ?? 1)
   const ready = fewerReady(d)
   const growing = replicas > 1 && ready != null
+  const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [replicasOpen, setReplicasOpen] = useState(false)
   const [restartOpen, setRestartOpen] = useState(false)
+  const [rebuilding, setRebuilding] = useState<string | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
   const [cidrsOpen, setCidrsOpen] = useState(false)
   const [ssoOpen, setSsoOpen] = useState(false)
@@ -1222,6 +1227,16 @@ function DatabaseDetail({
       onPatch({ status: "PROGRESSING" })
       toast.success("Restart started")
       setRestartOpen(false)
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  const rebuild = useMutation({
+    mutationFn: (instance: string) => act("REBUILD_INSTANCE", { instance }),
+    onSuccess: (_, instance) => {
+      onPatch({ status: "PROGRESSING", stuck_instances: stuck.filter((i) => i.name !== instance) })
+      toast.success("Rebuild started")
+      setRebuilding(null)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -1272,6 +1287,17 @@ function DatabaseDetail({
             {d.status_message}
           </div>
         )}
+
+        {stuck.map((i) => (
+          <div key={i.name} className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">
+              Instance <span className="font-mono text-xs">{i.name}</span> has not followed the primary since {fmtDateTime(i.since)}. {i.reason}
+            </p>
+            {i.rebuild && (
+              <Button size="sm" variant="outline" aria-label={`Rebuild ${i.name}`} onClick={() => setRebuilding(i.name)}>Rebuild</Button>
+            )}
+          </div>
+        ))}
 
         {busy && (
           <div className="flex items-center gap-2 border bg-card p-4">
@@ -1737,6 +1763,26 @@ function DatabaseDetail({
             <Button variant="outline" onClick={() => setRestartOpen(false)}>Cancel</Button>
             <Button onClick={() => restart.mutate()} disabled={restart.isPending}>
               {restart.isPending ? "Restarting…" : "Restart"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rebuild an instance — deletes its copy, so confirm */}
+      <Dialog open={rebuilding !== null} onOpenChange={(o) => !o && setRebuilding(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rebuild instance</DialogTitle>
+            <DialogDescription>
+              Deletes the instance {rebuilding} with its copy of the data and makes a new one from the primary, under a new name.
+              Writes that only this instance has are lost. The primary and the other instances keep serving. How long it takes
+              depends on the size of the database.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRebuilding(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => rebuilding && rebuild.mutate(rebuilding)} disabled={rebuild.isPending}>
+              {rebuild.isPending ? "Starting…" : "Rebuild"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -32,6 +32,9 @@ type fakeAPI struct {
 	vpas        map[string]map[string]any            // key ns/name
 	crs         map[string]map[string]map[string]any // plural → ns/name → object
 	pods        map[string]map[string]any            // key ns/name
+	logs        map[string]string                    // key ns/pod
+	pvcs        map[string]map[string]any            // key ns/name
+	refuse      error                                // what a delete of a volume claim or a pod answers
 	ops         []string
 	failApply   bool
 	failDelete  map[string]bool // secret names whose DeleteSecret fails
@@ -250,7 +253,21 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 	if f.failDelete[pod] {
 		return "", errors.New("container is not running")
 	}
+	if text, ok := f.logs[key(ns, pod)]; ok {
+		return text, nil
+	}
 	return fmt.Sprintf("log of %s/%s container=%s tail=%d", ns, pod, container, tail), nil
+}
+
+func (f *fakeAPI) GetCore(_ context.Context, _, ns, name string) (map[string]any, error) {
+	return f.pvcs[key(ns, name)], nil
+}
+
+func (f *fakeAPI) DeleteCoreUID(_ context.Context, plural, _, name, uid string) error {
+	if f.refuse == nil {
+		f.ops = append(f.ops, "del:"+plural+"/"+name+"@"+uid)
+	}
+	return f.refuse
 }
 
 // matchesSelector honours the label selectors the Service actually uses (k=v comma lists).

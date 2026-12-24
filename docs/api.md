@@ -1185,6 +1185,14 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `UPGRADE`, `SET_PARAMETERS` | an earlier change of the database is not applied yet; `SET_PARAMETERS` still takes the parameters that were applied last, which the refusal names (not on the MariaDB databases of the next row) |
 | `RESTART`, `RESIZE`, `SET_PARAMETERS`, `UPGRADE` | a MariaDB database with several instances on which database chart 0.6.2 or later is not fully applied |
 | `SCALE_REPLICAS` | more instances than the location has database machines, on a database that stays on a chart older than 0.6.2 ([managed-dbaas.md](managed-dbaas.md#several-instances-on-a-small-site)) |
+| `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+From v0.18.0 `{"action": "REBUILD_INSTANCE", "data": {"instance": "pc-d-1a2b3c4d-1"}}` deletes one instance of a
+postgresql or ferretdb database that cannot follow its primary, with its volume, and the operator makes a new one from the
+primary. It answers `{"result": "REBUILDING"}`. The database's row names such instances:
+`database.stuck_instances: [{"name", "since", "reason", "rebuild"}]`, absent when there is none; the action is for the ones
+with `rebuild: true`
+([managed-dbaas.md](managed-dbaas.md#an-instance-that-does-not-follow-its-primary)).
 
 From v0.15.0 the changes of one cluster (`UPGRADE`, `SET_NODE_GROUPS`, `SET_HA` (v0.17.0), `SET_OIDC`, `SET_ADDONS`, `APPLY_PLATFORM_UPDATE`
 and the operator's) run one at a time: a change waits up to 30 s for another change of the same cluster, then answers

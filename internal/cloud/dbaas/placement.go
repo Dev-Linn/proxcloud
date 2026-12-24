@@ -19,6 +19,11 @@ const (
 // application write on a read-only server (0.6.2).
 var haChart = []int{0, 6, 2}
 
+// postgresImagesChart is the first chart whose PostgreSQL images are the ones today's chart names for a database without
+// osBase (0.5.1). A move from an older one changes the image, and with several instances CloudNativePG refuses that
+// together with a parameter (tcp_keepalives_*, chart 0.6.3).
+var postgresImagesChart = []int{0, 5, 1}
+
 // spreadValues makes how the instances spread, in a `scheduling` block, what the provider has now: a setting it no longer
 // has goes, and the chart's default is back. A chart that does not read antiAffinity gets no such key: its next version
 // would read it then, and move the instances.
@@ -57,7 +62,7 @@ func (c Config) placementRefusal(chartVersion string, n int) error {
 //
 // A postgresql or ferretdb database on a chart before haChart takes the provider's chart with them: on its own its primary
 // would restart in place although a replica could take over, and the instances could not share a machine. The bump restarts
-// neither engine. Not with a store the operator configured, whose plugin a newer chart may not fit (backups turned on keep
+// neither engine. Not from a chart before postgresImagesChart, where it changes the image. Not with a store the operator configured, whose plugin a newer chart may not fit (backups turned on keep
 // the chart there too). The live backup block says which store it has, not the provider, whose store can have changed since,
 // and not the marker alone, which a change of the store leaves.
 func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check func(values map[string]any) error) error {
@@ -77,7 +82,7 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 				ownStore = err != nil
 			}
 			if (engine == EnginePostgreSQL || engine == EngineFerretDB) && !ownStore &&
-				!chartAtLeast(chartVersion, haChart) && chartAtLeast(pin, haChart) && ValidateUpgradePath(chartVersion, pin) == nil {
+				chartAtLeast(chartVersion, postgresImagesChart) && !chartAtLeast(chartVersion, haChart) && chartAtLeast(pin, haChart) && ValidateUpgradePath(chartVersion, pin) == nil {
 				chartVersion = pin
 				dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
 			}

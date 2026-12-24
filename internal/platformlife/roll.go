@@ -673,6 +673,9 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 			return err
 		}
 	}
+	if err := x.dropImageHooks(ctx, seed); err != nil {
+		return err
+	}
 	if x.in.autoscaler() {
 		if err := x.check(ctx); err != nil {
 			return err
@@ -703,12 +706,12 @@ func (x *acq) roll(ctx context.Context, seed *kamajik8s.Client, templates []Stag
 	return x.startAtBoot(ctx)
 }
 
-// keptItems are the items every later write of the stage's items keeps: the Nodes a run deleted (nodes), and where the
-// members of etcd stand (etcdStep).
+// keptItems are the items every later write of the stage's items keeps: the Nodes a run deleted (nodes), where the
+// members of etcd stand (etcdStep), and what became of the database images (databaseImages).
 func keptItems(items []StageItem) []StageItem {
 	var out []StageItem
 	for _, i := range items {
-		if (strings.HasPrefix(i.ID, "node/") && i.State == "deleted") || i.ID == etcdItem {
+		if (strings.HasPrefix(i.ID, "node/") && i.State == "deleted") || i.ID == etcdItem || strings.HasPrefix(i.ID, imagesItem) {
 			out = append(out, i)
 		}
 	}

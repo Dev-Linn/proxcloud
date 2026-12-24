@@ -172,6 +172,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
+//   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
+//     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
 //   - RESET_PASSWORD {}        → server-generated, applied to the engine secret, returned once
 //   - SET_ALLOWED_CIDRS {allowedCidrs} → LB source ranges (loadBalancerSourceRanges)
 //   - MANAGE_ACCESS {databases,users,roles?} → declarative logical databases / users (new
@@ -224,7 +226,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS":
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
 		if !known[action] {
 			h.fail(w, httpx.BadRequest(fmt.Sprintf("engine %s does not support %s", engine, action)))
 			return true
@@ -383,6 +385,19 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "RESTARTING"})
+		return true
+
+	case "REBUILD_INSTANCE":
+		instance, _ := data["instance"].(string)
+		if instance == "" {
+			h.fail(w, httpx.BadRequest("instance is required"))
+			return true
+		}
+		if err := ds.RebuildInstance(r.Context(), proj.ID, cr.ExternalID, engine, instance); err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": "REBUILDING"})
 		return true
 
 	case "RESET_PASSWORD":

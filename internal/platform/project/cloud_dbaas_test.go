@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -387,6 +388,36 @@ func TestDbaasActionsAreHeld(t *testing.T) {
 		markDatabaseApplied(a.app)
 		if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != http.StatusOK || a.applies != 1 {
 			t.Errorf("%s on chart 0.6.2: %d %s", action, w.Code, w.Body)
+		}
+	}
+}
+
+// noClusters is a database cluster on which the operator has nothing.
+type noClusters struct{ dbaas.K8sAPI }
+
+func (noClusters) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+// REBUILD_INSTANCE names the instance, is there for the CloudNativePG engines alone, and passes the refusals of
+// dbaas.RebuildInstance on.
+func TestDbaasRebuildInstance(t *testing.T) {
+	for _, tc := range []struct {
+		engine string
+		data   map[string]any
+		code   int
+		text   string
+	}{
+		{dbaas.EnginePostgreSQL, map[string]any{}, http.StatusBadRequest, "instance is required"},
+		{dbaas.EngineMariaDB, map[string]any{"instance": "x-1"}, http.StatusBadRequest, "does not support REBUILD_INSTANCE"},
+		{dbaas.EnginePostgreSQL, map[string]any{"instance": "x-1"}, http.StatusConflict, "has no instance x-1"},
+	} {
+		h, a, p, es, cr := readInvariantFixture(tc.engine, 3, false)
+		old, _ := h.dbaasFor(es)
+		svc := dbaas.NewWithAPI(noClusters{a}, old.Config(), "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		if w := callReadInvariantAction(t, h, p, es, cr, "REBUILD_INSTANCE", tc.data); w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) || a.applies != 0 {
+			t.Errorf("%s %v: %d %s", tc.engine, tc.data, w.Code, w.Body)
 		}
 	}
 }

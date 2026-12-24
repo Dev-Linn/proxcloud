@@ -621,3 +621,43 @@ func TestChartMariaDBAppCannotWriteOnAReadOnlyServer(t *testing.T) {
 		}
 	}
 }
+
+// TCP keepalive (chart 0.6.3): a silent connection of which one side is gone ends after 90 seconds. A value of the
+// database's own stays, and so do its other parameters.
+func TestChartKeepsConnectionsHonest(t *testing.T) {
+	want := map[string]string{"tcp_keepalives_idle": "60", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for _, own := range []map[string]any{nil, {"work_mem": "8MB", "tcp_keepalives_idle": "300"}} {
+			values := BuildValues(testConfig(), chartSpec(engine, 1))
+			values["postgresql"] = map[string]any{"parameters": own}
+			for _, d := range renderChart(t, values) {
+				if d["kind"] != "Cluster" {
+					continue
+				}
+				params, _ := dig(d, "spec", "postgresql", "parameters").(map[string]any)
+				for k, v := range want {
+					if o, ok := own[k]; ok {
+						v = o.(string)
+					}
+					if params[k] != v {
+						t.Errorf("%s with %v: %s is %v, want %s", engine, own, k, params[k], v)
+					}
+				}
+				if own != nil && params["work_mem"] != "8MB" {
+					t.Errorf("%s: the database's own parameters are gone: %v", engine, params)
+				}
+			}
+		}
+	}
+	for _, d := range renderChart(t, BuildValues(testConfig(), chartSpec(EngineMariaDB, 1))) {
+		if cfg := digStr(d, "data", "haproxy.cfg"); cfg != "" {
+			for _, line := range []string{"option clitcpka", "option srvtcpka", "clitcpka-idle 60s", "srvtcpka-idle 60s", "clitcpka-cnt 3", "srvtcpka-cnt 3"} {
+				if !strings.Contains(cfg, "\n  "+line+"\n") {
+					t.Errorf("the MariaDB proxy has no %q:\n%s", line, cfg)
+				}
+			}
+			return
+		}
+	}
+	t.Error("no proxy configuration rendered")
+}

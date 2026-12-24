@@ -57,17 +57,12 @@ spec:
     {{- . | nindent 4 }}
     {{- end }}
   {{- end }}
-  {{- $synchronous := include "database-cluster.cnpgSynchronous" . }}
-  {{- if or $synchronous .Values.postgresql.parameters }}
   postgresql:
-    {{- with $synchronous }}
+    {{- with include "database-cluster.cnpgSynchronous" . }}
     {{- . | nindent 4 }}
     {{- end }}
-    {{- with .Values.postgresql.parameters }}
     parameters:
-      {{- toYaml . | nindent 6 }}
-    {{- end }}
-  {{- end }}
+      {{- include "database-cluster.cnpgParameters" . | nindent 6 }}
   {{- if .Values.users }}
   {{/*
   Customer-declared logins as CNPG managed roles. The password NEVER appears

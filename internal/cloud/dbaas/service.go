@@ -43,6 +43,8 @@ type K8sAPI interface {
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
 	ListPods(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	PodLogs(ctx context.Context, ns, pod, container string, tailLines int) (string, error)
+	GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error)
+	DeleteCoreUID(ctx context.Context, plural, ns, name, uid string) error
 }
 
 // defaultFinalizeGrace: a marker secret younger than this is never treated as an orphan. Closes

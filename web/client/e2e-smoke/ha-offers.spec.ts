@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -258,6 +258,34 @@ test("a database that grows says how many instances are ready, also while its st
   await page.clock.runFor(16_000)
   await expect(instances(page)).toHaveText("3")
   await expect(note).toHaveCount(0)
+})
+
+test("an instance that does not follow is named with the reason, and rebuilt only after a confirmation", async ({ page }) => {
+  const since = "2026-12-23T10:00:00Z"
+  const [service, row] = grown({ replicas: 3, replicas_ready: 1, status: "PROGRESSING", stuck_instances: [
+    { name: "pc-x-1-1", since, reason: "Its data went another way than the primary's.", rebuild: true },
+    { name: "pc-x-1-3", since, reason: "It is not ready, and its log does not say why.", rebuild: false },
+  ] })
+  const { sent } = await serve(page, service, row, ({ data }) => {
+    row.data.database.stuck_instances = (row.data.database.stuck_instances as { name: string }[]).filter((i) => i.name !== (data as { instance: string }).instance)
+    return {}
+  })
+  await page.goto("/p/p1/databases/x1")
+  const one = page.getByRole("status").filter({ hasText: "pc-x-1-1" })
+  await expect(one).toContainText("has not followed the primary since")
+  await expect(one).toContainText("Its data went another way than the primary's.")
+  await expect(page.getByRole("status").filter({ hasText: "pc-x-1-3" })).toContainText("its log does not say why")
+  await expect(page.getByRole("button", { name: /^Rebuild/ })).toHaveCount(1)
+  const dialog = page.getByRole("dialog", { name: "Rebuild instance" })
+  await page.getByRole("button", { name: "Rebuild pc-x-1-1" }).click()
+  await expect(dialog).toContainText("The primary and the other instances keep serving.")
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  expect(sent).toEqual([])
+  await page.getByRole("button", { name: "Rebuild pc-x-1-1" }).click()
+  await dialog.getByRole("button", { name: "Rebuild" }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([{ action: "REBUILD_INSTANCE", data: { instance: "pc-x-1-1" } }])
+  await expect(one).toHaveCount(0)
 })
 
 test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {

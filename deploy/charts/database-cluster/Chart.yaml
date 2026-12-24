@@ -89,4 +89,10 @@ type: application
 # has it (spec.postgresql.synchronous: any 1, preferred). A running database takes it
 # with a reload; each write then waits for the network and the disk of a replica. Two
 # instances stay as they were: _helpers.tpl, database-cluster.cnpgSynchronous.
-version: 0.6.2
+#
+# 0.6.3 turns TCP keepalive on (idle 60 s, three probes 10 s apart): as PostgreSQL parameters on every CloudNativePG
+# Cluster (postgresql, and the backend of ferretdb) and in the HAProxy of mariadb. An existing database takes it by a
+# chart bump: a reload for the first two, no restart; the proxies of a mariadb are replaced, as by every bump. It names
+# the images of 0.6.2. A later chart that changes a PostgreSQL image must find the parameters on the Cluster already
+# (_helpers.tpl, database-cluster.cnpgParameters).
+version: 0.6.3

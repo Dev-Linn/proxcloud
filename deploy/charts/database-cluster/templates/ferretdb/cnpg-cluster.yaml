@@ -89,9 +89,7 @@ spec:
       customer's parameters were dropped entirely — accepted by the API,
       applied nowhere.
       */}}
-      {{- with .Values.postgresql.parameters }}
-      {{- toYaml . | nindent 6 }}
-      {{- end }}
+      {{- include "database-cluster.cnpgParameters" . | nindent 6 }}
       cron.database_name: app
       documentdb.enableCompact: "true"
       documentdb.enableLetAndCollationForQueryMatch: "true"

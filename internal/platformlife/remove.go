@@ -145,6 +145,11 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return err
 		}
 	}
+	if live { // a run that ended without its last word can have left one, and the machine would never go
+		if err := x.dropImageHooks(ctx, seed); err != nil {
+			return err
+		}
+	}
 	if app != nil || live {
 		if err := x.check(ctx); err != nil {
 			return err

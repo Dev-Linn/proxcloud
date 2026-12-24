@@ -15,7 +15,10 @@
 #                                    (connection-info reads use get)
 #   GetService                       services: get/list (LB IP read-back — the
 #                                    endpoint proxcloud serves to customers)
-#   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS)
+#   ListPods / PodLogs               pods: get/list, pods/log: get (GET_LOGS, and why an
+#                                    instance does not follow its primary)
+#   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
+#                                    (REBUILD_INSTANCE of a CloudNativePG database)
 #   ListCRs                          the backup CRs below: list (LIST_BACKUPS)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
 #   engine CR status reads           the operator CRDs below: get/list
@@ -66,11 +69,15 @@ rules:
     verbs: ["get", "list", "create", "patch", "delete"]
   # Database log reading (GET_LOGS): list the engine's pods in a project namespace, then read
   # their stdout. Every engine here logs to stdout, so this is the whole mechanism — no sidecar
-  # and no log shipper. READ-ONLY and deliberately narrow: `pods` carries get/list only and
-  # there is NO pods/exec, so this grant can read a database's log and nothing else.
+  # and no log shipper. Deliberately narrow: there is NO pods/exec, and `delete` serves one action,
+  # REBUILD_INSTANCE (dbaas.Service.RebuildInstance): an instance of a CloudNativePG database that cannot
+  # follow its primary is deleted with its volume, and the operator makes a new one from the primary.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]

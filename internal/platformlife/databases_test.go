@@ -503,7 +503,8 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 
 // An upgrade gives the customers' CloudNativePG databases a short next restart before its first wave: 5 seconds for open
 // connections, and with several instances a switchover, each only where the field has CloudNativePG's default and each by
-// itself (own set its timeout by hand and still gets the switchover). Only a database of the product is written to, and
+// itself (own set its timeout by hand and still gets the switchover). TCP keepalive goes on where the Cluster names
+// none of it. Only a database of the product is written to, and
 // an apply that is no upgrade writes to none.
 func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
 	const clusters = "/apis/postgresql.cnpg.io/v1/namespaces/pc-db-1/clusters/"
@@ -513,7 +514,8 @@ func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
 			"unset":   {"instances": 0.0},
 			"default": {"instances": 3.0, "smartShutdownTimeout": 180.0, "primaryUpdateMethod": "restart"},
 			"own":     {"instances": 3.0, "smartShutdownTimeout": 60.0},
-			"manual":  {"instances": 1.0, "smartShutdownTimeout": 60.0, "primaryUpdateMethod": "restart"},
+			"manual": {"instances": 1.0, "smartShutdownTimeout": 60.0, "primaryUpdateMethod": "restart",
+				"postgresql": map[string]any{"parameters": map[string]any{"tcp_keepalives_idle": "300", "work_mem": "8MB"}}},
 			"foreign": {"instances": 3.0, "smartShutdownTimeout": 180.0},
 		} {
 			c := meta(name, map[string]any{"app.kubernetes.io/managed-by": "proxcloud"})
@@ -528,15 +530,17 @@ func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
 		var out []string
 		for _, name := range names {
 			c := p.wl.obj(clusters + name)
-			out = append(out, fmt.Sprintf("%v %v", dig(c, "spec", "smartShutdownTimeout"), dig(c, "spec", "primaryUpdateMethod")))
+			params := dig(c, "spec", "postgresql", "parameters")
+			out = append(out, strings.TrimSuffix(fmt.Sprintf("%v %v %v/%v", dig(c, "spec", "smartShutdownTimeout"), dig(c, "spec", "primaryUpdateMethod"),
+				dig(params, "tcp_keepalives_idle"), dig(params, "tcp_keepalives_count")), " <nil>/<nil>"))
 		}
 		return strings.Join(out, ", ")
 	}
 	waves := func(p *platform) []string {
 		return slices.DeleteFunc(p.appliedRevisions(), func(r string) bool { return !strings.HasPrefix(r, ClusterName+"-") })
 	}
-	const before = "<nil> <nil>, 180 restart, 60 <nil>, 60 restart, 180 <nil>"
-	const after = "5 <nil>, 5 switchover, 60 switchover, 60 restart, 180 <nil>"
+	const before = "<nil> <nil>, 180 restart, 60 <nil>, 60 restart 300/<nil>, 180 <nil>"
+	const after = "5 <nil> 60/3, 5 switchover 60/3, 60 switchover 60/3, 60 restart 300/3, 180 <nil>"
 
 	p := newPlatform(t, RunApply)
 	put(p)

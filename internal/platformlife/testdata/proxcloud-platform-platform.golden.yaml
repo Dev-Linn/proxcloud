@@ -96,6 +96,14 @@ rules:
     verbs:
       - get
       - list
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - persistentvolumeclaims
+    verbs:
+      - get
+      - delete
   - apiGroups:
       - ""
     resources:

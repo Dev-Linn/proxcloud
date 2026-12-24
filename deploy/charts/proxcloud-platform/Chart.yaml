@@ -8,4 +8,6 @@ type: application
 # Made for the platform BOM of ADR 0009, whose components capi, capi-tenant and platform are to pin this version.
 # internal/platformlife/chart_test.go pins the render of each and keeps the provider RBAC and the tenant
 # AppProjects equal to deploy/{mgmt,dbaas}-cluster/{rbac,appproject}.yaml.
-version: 0.1.5
+# 0.1.6 lets the Database provider delete a pod and a volume claim: the rebuild of a database instance that cannot follow
+# its primary.
+version: 0.1.6

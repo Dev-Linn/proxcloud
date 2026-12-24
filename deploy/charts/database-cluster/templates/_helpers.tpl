@@ -426,6 +426,18 @@ opensearch.org/opensearch-nodepool: nodes
 {{- end }}
 
 {{/*
+spec.postgresql.parameters of a CloudNativePG Cluster: the database's own, and TCP keepalive. A connection that sends
+nothing for 60 seconds is probed, and closed after three probes without an answer: 90 seconds, where the kernel's
+default is over two hours. A reload applies them. The platform upgrade writes the same three on the Clusters that run
+(internal/platformlife/databases.go, databaseKeepalive): with switchover CloudNativePG refuses a chart that changes the
+image and a parameter at once.
+*/}}
+{{- define "database-cluster.cnpgParameters" -}}
+{{- $keepalive := dict "tcp_keepalives_idle" "60" "tcp_keepalives_interval" "10" "tcp_keepalives_count" "3" -}}
+{{- merge (dict) (.Values.postgresql.parameters | default dict) $keepalive | toYaml -}}
+{{- end -}}
+
+{{/*
 spec.postgresql.synchronous of a CloudNativePG Cluster of three or more instances (postgresql, and the backend of
 ferretdb): PostgreSQL confirms a write once one replica has it on disk too. CloudNativePG's default confirms it before,
 and a failover can then lose it. preferred: the operator takes a replica that is not Ready off the list, so writes go on without one while it runs.

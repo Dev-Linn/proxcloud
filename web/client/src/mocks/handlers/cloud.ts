@@ -294,6 +294,9 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
       case "RESIZE_STORAGE": d.storage_gib = data?.storageGiB; return ok()
       case "SCALE_REPLICAS": d.replicas = data?.replicas; return ok()
+      case "REBUILD_INSTANCE":
+        d.stuck_instances = (d.stuck_instances ?? []).filter((i: { name: string }) => i.name !== data?.instance)
+        return ok("REBUILDING")
       case "SET_ALLOWED_CIDRS": d.allowed_cidrs = data?.allowedCidrs ?? []; return ok()
       case "SET_SSO": d.status = "UPDATING"; return ok("UPDATING")
       case "SET_AUTOSCALE":

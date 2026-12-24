@@ -305,6 +305,8 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 		{"ferretdb", EngineFerretDB, "0.5.3", "0.6.2", 1, 3, "0.6.2"},
 		{"fewer instances", EnginePostgreSQL, "0.5.3", "0.6.2", 3, 1, "0.5.3"},
 		{"the provider's chart has no switchover", EnginePostgreSQL, "0.5.3", "0.6.1", 1, 3, "0.5.3"},
+		{"the first chart with the images of today", EnginePostgreSQL, "0.5.1", "0.6.2", 1, 3, "0.6.2"},
+		{"a chart with older images: the operator refuses image and parameters in one change", EnginePostgreSQL, "0.5.0", "0.6.3", 1, 3, "0.5.0"},
 		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.7.0", 1, 3, "0.6.2"},
 		{"mariadb, whose pods a newer chart restarts", EngineMariaDB, "0.5.3", "0.6.2", 1, 3, "0.5.3"},
 	} {

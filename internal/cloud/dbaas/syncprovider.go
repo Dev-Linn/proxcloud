@@ -104,17 +104,22 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 					clusters[digStr(c, "metadata", "name")] = c
 				}
 			}
-			c := clusters[id]
-			if c == nil {
-				c = clusters[id+"-pg"] // ferretdb's
-			}
-			if c != nil {
+			if c := clusters[cnpgClusterName(engine, id)]; c != nil {
 				d := data["database"].(map[string]any)
 				if v := dig(c, "spec", "smartShutdownTimeout"); v != nil {
 					d["shutdown_wait_seconds"] = v
 				}
 				ready, _ := dig(c, "status", "readyInstances").(float64) // left out while it is 0
 				d["replicas_ready"] = ready
+				if mayNotFollow(c) {
+					if pods == nil {
+						pods, _ = s.api.ListPods(ctx, ns, "")
+						pods = append([]map[string]any{}, pods...)
+					}
+					if stuck := s.notFollowing(ctx, ns, c, pods, time.Now()); len(stuck) > 0 {
+						d["stuck_instances"] = stuck
+					}
+				}
 			}
 		}
 		out = append(out, cloud.CloudResource{

@@ -5129,6 +5129,8 @@ Tried on a test cluster. On test sites no write on a new connection failed in th
     down and an updated replica takes over, with no writes in between. The default restarts the primary in place. 4 to 9
     seconds without writes, against 19; with backups the longest was 14. Turning backups on still restarts the primary in
     place. A new database gets the same from chart 0.6.2. Also on a database whose timeout was set by hand.
+  - TCP keepalive (`tcp_keepalives_idle` 60, `_interval` 10, `_count` 3) where the `Cluster` names none, which PostgreSQL
+    reloads: a [silent connection](managed-dbaas.md#silent-connections) whose other end is gone ends after 90 seconds.
 - When such a patch fails the run stops before the wave under `workload_api_unreachable` and tries again. When the
   operator was down before the upgrade it goes on, because the operator has to admit the patch and the upgrade may be
   what repairs it, and asks again after the wave of `cnpg`. So one database whose patch the running operator refuses holds the
@@ -5798,13 +5800,39 @@ room: short now is `capacity_short` with nothing of the step applied.
 | Control plane, three machines | No API gap expected |
 | `system` | The platform's operators restart. Its machines answer for the load balancer addresses ([which machines answer](#which-machines-answer-for-the-addresses)): they move to another machine that answers, and the new machine can disturb every address for some seconds. If it is the only machine that answers and is replaced delete-first, no address answers until the new one has joined |
 | `kamaji`, one machine | **All tenant API servers are away** while their pods restart on the new machine, and kamaji-etcd moves with its disk. Tenant workloads keep running |
-| `dbaas` | Every database with one instance on the machine is down while its pod moves and its disk is attached to the new machine; the plan counts them. Volumes are Proxmox disks on the node's store: the new machine is on the same Proxmox node, so the disk can follow |
+| `dbaas` | Every database with one instance on the machine is down while its pod moves and its disk is attached to the new machine; the plan counts them. Volumes are Proxmox disks on the node's store: the new machine is on the same Proxmox node, so the disk can follow. The images are there before the drain begins (below), unless the unit is replaced delete-first |
 | Any unit that is delete-first | Everything on the machine is away for the whole clone and join, and stays away if the new machine fails to join, until a Retry succeeds |
 
 **What the run writes on the site** (rows `roll-vm/<unit>`, kind `site`): per machine one new VM
 cloned on the unit's node from the target image's template, and the old VM deleted with its boot
 disk. Volumes of proxmox-csi are separate disks and are kept. Only VMs that carry the
 installation's tag (`pc-platform-<id>`) are deleted: no other VM on the node is touched.
+
+**The images of the databases go ahead of the drain.** Cluster API drains an old machine as soon as the new one's Node is
+Ready, and a database with one instance was then away until the new machine had pulled its images. So a run holds each
+machine of the `dbaas` group that Cluster API deletes, in a roll and when the machines get another size, and pulls the
+images of the database pods on it on the machine that takes them. Then it lets the drain begin.
+
+- **How it holds:** with Cluster API's own pre-drain hook, the annotation
+  `pre-drain.delete.hook.machine.cluster.x-k8s.io/proxcloud-database-images` on the Machine, set when stage 7 begins.
+- **How it pulls:** a pod `database-images-<hash>` in `kube-system` of the platform cluster, with one container per image
+  and a command that no image has, so nothing of an image runs. The pod ends as `Failed` (`StartError`): that is its normal
+  end. The end of the stage deletes it.
+- **Where:** on the Ready machines of the same group on the same Proxmox node, where the volumes stay. With none there, as
+  when the only machine of a unit is replaced delete-first, nothing is pulled and the drain begins at once: a database with
+  one instance is away until the new machine has joined and pulled its images.
+- **The limit is 10 minutes** from the deletion of the machine. The drain then begins whatever is missing, and
+  at once when the new machine refuses the pull pod, as for an eviction. The stage's item
+  `images/<machine>` says `pulled`, `pulling` or `not pulled`, with the images that were missing and why.
+- **Nothing stays held.** The stage's end takes every hook off, and so does a run that fails or is cancelled. Two
+  cases are left: the seed does not answer at that moment, which the run's message says, and a run that ended as `job_dead`
+  because its job crashed too often, which says nothing. The next run then takes the hooks off when it completes this
+  stage; until then a machine of the group that is deleted waits. By hand, on the seed:
+  `kubectl -n pc-platform annotate machine <name> pre-drain.delete.hook.machine.cluster.x-k8s.io/proxcloud-database-images-`.
+- A machine that the autoscaler, or somebody with `kubectl`, deletes while no run works on the cluster is drained at once,
+  as before.
+
+This has run on test doubles only, not on a lab.
 
 **The autoscaler is stopped for the whole roll.** On a platform with a group that [autoscales](#node-autoscaling) the
 plan counts what runs of it, and is blocked while the group is being scaled. Before each step the run pauses the

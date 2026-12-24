@@ -60,7 +60,7 @@ func TestSandboxEntryConfig(t *testing.T) {
 		t.Fatal("TLS ends in sandbox-proxy: the entry must pass TCP through")
 	}
 	// A tenant's WebSocket or SSE stream may stay quiet for minutes: the P8-1 default of 60 s would cut it.
-	if !strings.Contains(c, "timeout client 1h\n  timeout server 1h\n") || strings.Contains(c, "60s") {
+	if !strings.Contains(c, "timeout client 1h\n  timeout server 1h\n") || strings.Contains(c, "timeout client 60s") {
 		t.Fatalf("the entry keeps idle streams open for an hour:\n%s", c)
 	}
 }

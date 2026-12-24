@@ -573,7 +573,7 @@ func (x *acq) ended(ctx context.Context, err error) end {
 func (x *acq) finish(ctx context.Context, state, code, msg string) end {
 	now := time.Now().UTC()
 	if state != RunSucceeded {
-		msg = strings.TrimSpace(msg + " " + x.autoscalerAfter(ctx, code))
+		msg = strings.TrimSpace(strings.TrimSpace(msg+" "+x.autoscalerAfter(ctx, code)) + " " + x.imageHooksAfter(ctx))
 	}
 	err := x.record(ctx, func(run *Run, in *Installation, _ *Secrets) {
 		msg := msg
