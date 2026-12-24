@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -32,6 +33,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -51,6 +53,7 @@ type lbBuildWire struct {
 	asleep  int      // how many of workers, from the first on, are stopped
 	down    string   // a node that is offline
 	keep    int      // how many deletes of a VM are refused from now on
+	gpus    []any    // the PCI mappings the token sees
 }
 
 type lbBuiltVM struct {
@@ -179,6 +182,9 @@ func (f *lbBuildWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/cluster/replication", "/cluster/firewall/ipset", "/cluster/ha/resources":
 		say([]any{})
+		return
+	case "/cluster/mapping/pci":
+		say(append([]any{}, f.gpus...))
 		return
 	case "/pools/pc-p1":
 		say(map[string]any{"poolid": "pc-p1", "members": []any{}})
@@ -628,6 +634,76 @@ func TestLBClusterBuildThatFails(t *testing.T) {
 		s.f.set(a.ServerID, func(g *lbGuest) { g.agentDown = false })
 	}
 	s.until("the Service after a build that failed", []string{"web"}, lbAllReady)
+}
+
+// The provider names an image the site does not have: the Event says so in plain words, and the operator's log has the
+// image's name and what to do. A catalog that cannot be read is not taken for one without the image.
+func TestLBClusterImageMissing(t *testing.T) {
+	ctx := context.Background()
+	logs := lbLogs(t)
+	s := newLBBuildSite(t, 2, "net-1")
+	if _, err := s.db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.lbImage": "debian-12"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ans := s.until("the build that fails", []string{"web"}, func(ans []lbgw.ServiceStatus) bool { return len(ans[0].Events) > 0 })
+	const says = "The cluster's load balancer could not be built: The image that load balancers run on is missing on this site, and only your operator can add it. " +
+		"The portal tries again every 5 minutes. If this stays, ask your operator."
+	if e := ans[0].Events[0]; e.Reason != lbgw.ReasonBalancerNotReady || e.Message != says {
+		t.Fatalf("the Event: %+v", e)
+	}
+	s.quiet()
+	if out := logs(); !strings.Contains(out, "The image a load balancer runs on, debian-12, is not in this site's image catalog.") || !strings.Contains(out, "lbImage") {
+		t.Fatalf("the operator's log does not name the image:\n%s", out)
+	}
+
+	es, _ := s.site()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
+	defer down.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: down.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if herr := lbImageErr(ctx, ps, es); herr.Status != http.StatusServiceUnavailable || herr.Cause == nil {
+		t.Fatalf("a catalog that cannot be read: %+v, cause %v", herr, herr.Cause)
+	}
+}
+
+// Proxmox leaves the mappings a token has no right on out of its answer, without an error: every create of a GPU server
+// answered "No capacity available", which sent the operator looking for a free card.
+func TestGPUCreateWithoutVisibleMappings(t *testing.T) {
+	ctx := context.Background()
+	s := newLBBuildSite(t, 5, "net-1")
+	s.f.workers = nil
+	if err := s.h.pveFlavors.Save(ctx, &pveflavor.Flavor{Slug: "gpu-2", Name: "gpu-2", VCPUs: 1, RAMMb: 1024, DiskGb: 10, GPUModel: "nvidia-a6000", GPUCount: 2, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	es, proj := s.site()
+	es.Config["gpus"] = map[string]any{"gpu1": map[string]any{"alias": "nvidia-a6000"}, "gpu2": map[string]any{"alias": "nvidia-a6000"}}
+	create := func() *httpx.HTTPError {
+		t.Helper()
+		_, _, _, err := s.h.pvePlanServer(ctx, nil, proj, es, map[string]any{"name": "one", "flavorId": "gpu-2", "imageId": "debian", "networkIds": []any{"net-1"}}, nil)
+		var herr *httpx.HTTPError
+		if !errors.As(err, &herr) || herr.Status != http.StatusConflict {
+			t.Fatalf("got %v, want a 409", err)
+		}
+		return herr
+	}
+	herr := create()
+	if !strings.Contains(herr.Msg, `GPU model "nvidia-a6000" is not set up correctly on this site`) || !strings.Contains(herr.Msg, "Ask your operator") ||
+		strings.Contains(herr.Msg, "gpu1") || strings.Contains(herr.Msg, "apping") {
+		t.Fatalf("the customer reads %q", herr.Msg)
+	}
+	if herr.Cause == nil || !strings.Contains(herr.Cause.Error(), "(gpu1, gpu2)") || !strings.Contains(herr.Cause.Error(), "Mapping.Audit and Mapping.Use on /mapping/pci") {
+		t.Fatalf("the operator reads %v", herr.Cause)
+	}
+	// One card is there and the flavor takes two: that is a question of capacity.
+	s.f.gpus = []any{map[string]any{"id": "gpu1", "map": []any{"id=10de:2230,node=n1,path=0000:41:00.0"}}}
+	if herr := create(); !strings.HasPrefix(herr.Msg, "No capacity available for this flavor") {
+		t.Fatalf("with one card of two: %q", herr.Msg)
+	}
+	if n := s.reservations(); n != 0 {
+		t.Fatalf("%d quota reservations after creates that were refused", n)
+	}
 }
 
 // A project with room for one more server: the first appliance serves alone, and the row says why there is no second.

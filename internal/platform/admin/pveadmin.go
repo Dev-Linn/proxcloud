@@ -227,8 +227,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	if zoneErr == nil {
 		out.SDNZones = zs
 	}
-	if ms, err := cc.ListPCIMappings(ctx); err == nil {
+	ms, mappingErr := cc.ListPCIMappings(ctx)
+	if mappingErr == nil {
 		out.PCIMappings = ms
+	}
+	if es != nil && len(es.PVEGPUAliases()) > 0 {
+		out.Warnings = append(out.Warnings, warn("gpu-mappings", "The token sees PCI mappings of config.gpus.", gpuMappingWarnings(es, ms, mappingErr))...)
 	}
 	if !all {
 		return out, nil
@@ -602,6 +606,23 @@ func importStoreWarnings(ctx context.Context, cc *pve.Client, store string) []st
 		out = append(out, "Token lacks "+m+": image import needs it, or uploaded files stay on the store (see docs/proxmox-permissions.md)")
 	}
 	return out
+}
+
+// gpuMappingWarnings says when the token sees none of the PCI mappings the provider offers as GPUs: every create of a GPU
+// server is refused then.
+func gpuMappingWarnings(es *externalservice.ExternalService, seen []pve.PCIMapping, err error) []string {
+	if err != nil {
+		return []string{"Could not read the PCI mappings to check config.gpus: " + err.Error()}
+	}
+	if slices.ContainsFunc(seen, func(m pve.PCIMapping) bool { return es.PVEGPUAliasOf(m.ID) != "" }) {
+		return nil
+	}
+	var ids []string
+	for _, mappings := range es.PVEGPUAliases() {
+		ids = append(ids, mappings...)
+	}
+	slices.Sort(ids)
+	return []string{pve.PCIMappingsHidden(ids)}
 }
 
 // bootISOWarnings says when the provider's Kubernetes bootstrap ISO store is unfit. A create refuses it, but clusters made

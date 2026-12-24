@@ -1656,7 +1656,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   `AnnotationNotSupported`, `InvalidAnnotation`, `LoadBalancerLbMethodUnknown`, `LoadBalancerIPIgnored`,
   `KeepAddressLimit`, each once while it stands.
   `LoadBalancerNotReady` (Warning) says why a Service is still building when the cluster's balancer reads `ERROR`: an
-  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) and that
+  appliance that could not be built, with the reason where the tenant can act on it (a quota, no capacity) or ask
+  for it (the image of `config.lbImage` is missing) and that
   the portal tries again every five minutes, or appliances that did not become ready or refused the config, in the
   words of the balancer's `statusMessage`. The API log has the whole reason: `load balancer: an appliance could
   not be built`, with `err` and `cause`. A build that goes well is the two lines `building an appliance` and

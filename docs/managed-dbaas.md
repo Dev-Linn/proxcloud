@@ -770,9 +770,14 @@ Application CR is readable by anyone with argocd read).
   (requests equal limits, at least 1 CPU). A create is not refused for it; the database's row
   carries the scheduler's sentence in `database.status_message` (the tenant's database page
   shows it under the status), for example `0/4 nodes are available: 1 Insufficient cpu, ...`.
-  The pod starts by itself once room is free: delete or shrink another database, or add a
-  machine to the group. The field is absent while every pod has a node and once the database
-  is READY. Nothing counts the room before a create.
+  The pod starts by itself once a node it can run on has room. A group of a fixed size needs you:
+  delete or shrink another database, or add a machine. A group that
+  [autoscales](managed-services.md#node-autoscaling) may be adding a machine already, or may be unable to: it is at its
+  maximum, or at its share of it on the one Proxmox node this instance needs (the maximum is split evenly over the nodes).
+  The portal's token may not read which, so the text names both. The autoscaler writes it on the pod
+  (`kubectl -n pc-db-<project> describe pod <pod>`): `TriggeredScaleUp` means that a machine is on its way,
+  `NotTriggerScaleUp` that none comes, with the reason; then raise the group's maximum. The field is
+  absent while every pod has a node and once the database is READY. Nothing counts the room before a create.
 - **Replica pod Pending** — the zone anti-affinity is a hard rule; fewer zones than
   `instances` leaves the surplus pod unschedulable. Add a zone, lower the replica count or set
   `config.database.scheduling.zoneKey` to a key the nodes do vary on; from chart 0.6.2 `antiAffinity: preferred`

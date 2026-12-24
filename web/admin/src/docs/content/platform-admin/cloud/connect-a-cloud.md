@@ -47,7 +47,8 @@ Saving creates the provider as `PUBLIC` and enables the four services a Proxmox 
 It **warns** without failing when:
 
 - the token belongs to `root@pam`;
-- the token lacks a `ProxCloudPlatform` privilege. A cluster without GPUs can, for example, leave out the PCI mapping privileges on purpose.
+- the token lacks a `ProxCloudPlatform` privilege. A cluster without GPUs can, for example, leave out the PCI mapping privileges on purpose;
+- `gpus` is set on a saved provider and the token sees none of the PCI mappings named there. No GPU server can be created until you grant the token and its user `Mapping.Audit` and `Mapping.Use` on `/mapping/pci`, or correct the mapping ids.
 
 On success it reports the Proxmox VE version and how many nodes, storages and PCI mappings the token can see.
 

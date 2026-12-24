@@ -132,6 +132,10 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 // the database has a node): "0/4 nodes are available: 1 Insufficient cpu, …", without the preemption part.
 // ponytail: the text is the scheduler's, node counts included, and nothing checks the room before a create; a
 // capacity check at create (as the Kubernetes provider has) is the upgrade path.
+//
+// Whether the group of the database nodes grows for this pod, or has no more room on the one Proxmox node the instance
+// needs, is in the pod's events and on the seed. The provider's token may read neither (deploy/dbaas-cluster/rbac.yaml),
+// so the text holds in both cases.
 func unschedulable(pods []map[string]any, prefix string) string {
 	names, found := []string{}, map[string]string{}
 	for _, pod := range pods {
@@ -155,7 +159,8 @@ func unschedulable(pods []map[string]any, prefix string) string {
 	}
 	slices.Sort(names)
 	return "Waiting for room on the database nodes: pod " + names[0] + " cannot be scheduled (" + strings.TrimSpace(found[names[0]]) + "). " +
-		"It starts by itself when room is free; a smaller size, or deleting a database that is not needed, frees it."
+		"It starts by itself once a node it can run on has room. If this location adds nodes by itself, one may be on its way, which takes some minutes. " +
+		"If it keeps waiting, a smaller size or deleting a database that is not needed can make room; if that does not help, ask your operator."
 }
 
 // databaseSource binds a fresh projection to its caller's provider and project,

@@ -497,6 +497,44 @@ func TestPVEConnectionTestCSIVMID(t *testing.T) {
 	}
 }
 
+// Proxmox leaves a mapping the token has no right on out of the list, without an error. A provider that offers GPUs and
+// sees none of them warns in the plain test too; one that offers none says nothing.
+func TestPVEConnectionTestGPUMappings(t *testing.T) {
+	gpus := map[string]any{"gpu2": map[string]any{"alias": "nvidia-a6000"}, "gpu1": map[string]any{"alias": "nvidia-p40"}}
+	const hidden = "none of the PCI mappings in config.gpus (gpu1, gpu2)"
+	for _, tt := range []struct {
+		name, mappings, status, says string
+		gpus                         map[string]any
+	}{
+		{"none visible", `{"data":[]}`, checkWarn, hidden, gpus},
+		{"only one that is not configured", `{"data":[{"id":"nic","map":["node=pve1"]}]}`, checkWarn, hidden, gpus},
+		{"unreadable", "!403", checkWarn, "Could not read the PCI mappings", gpus},
+		{"one visible", `{"data":[{"id":"gpu1","map":["node=pve1"]}]}`, checkOK, "", gpus},
+		{"no GPUs", `{"data":[]}`, "", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "gpus": tt.gpus}}
+			for _, all := range []bool{false, true} {
+				out, herr := pveConnectionTest(context.Background(), fakeCluster(t, map[string]string{"/cluster/mapping/pci": tt.mappings}), es, all, true)
+				if herr != nil {
+					t.Fatalf("%+v", herr)
+				}
+				warned := slices.ContainsFunc(out.Warnings, func(w string) bool { return tt.says != "" && strings.Contains(w, tt.says) })
+				if warned != (tt.status == checkWarn) {
+					t.Errorf("all=%v: warnings = %q", all, out.Warnings)
+				}
+				status := ""
+				if c := checkRow(out.Checks, "gpu-mappings"); c != nil {
+					status = c.Status
+				}
+				if all && status != tt.status {
+					t.Errorf("row %q, want %q", status, tt.status)
+				}
+			}
+		})
+	}
+}
+
 // A stored provider adds its own checks; each finding is a warning and a row.
 func TestPVEConnectionTestStoredProvider(t *testing.T) {
 	es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{
