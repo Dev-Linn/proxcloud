@@ -48,6 +48,7 @@ jobs:
       go_test: ${{ steps.classify.outputs.go_test }}
       go_guest: ${{ steps.classify.outputs.go_guest }}
       go_platform: ${{ steps.classify.outputs.go_test }}
+      go_integration: ${{ steps.classify.outputs.go_test }}
       installer: ${{ steps.classify.outputs.installer }}
       spa_smoke: ${{ steps.classify.outputs.spa_smoke }}
       sso_drill: ${{ steps.classify.outputs.sso_drill }}
@@ -67,9 +68,9 @@ jobs:
         shell: bash
         run: python3 .github/scripts/ci_changes.py detect | tee -a "$GITHUB_OUTPUT"
 
-  # Units, the integration tests that start no guest, and cmd/api. The real-guest load balancer tests (build tag
-  # `guest`) are the job go-guest, the platform integration tests the job go-platform. The output go_test
-  # of `changes` selects go-test and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
+  # Units. The integration tests that start no guest, and cmd/api, are the job go-integration, the real-guest load balancer
+  # tests (build tag `guest`) the job go-guest, the platform integration tests the job go-platform. The output go_test
+  # of `changes` selects go-test, go-integration and go-platform; go_guest selects go-guest: on a pull request whenever go_test is set
   # and for a release pull request, always in the merge queue, on main and at night. Every go test of this file runs with -json through
   # .github/scripts/go_test_report.py: a failure is printed when it happens and the 20 slowest tests at the end, and
   # a command in which no test passed fails. A Go job that passes 20 minutes fails: a suite that outgrows its job gets
@@ -144,6 +145,24 @@ jobs:
           python3 -m venv /tmp/iv && /tmp/iv/bin/pip install -q -r installer/requirements.txt
           /tmp/iv/bin/python installer/tests/render_prepull_policy.py /tmp/prepull-policy.yaml
           cd test/policy && POLICY_YAML=/tmp/prepull-policy.yaml go test -json ./... 2>&1 | python3 ../../.github/scripts/go_test_report.py
+
+  # The integration tests that start no guest, and cmd/api. A job of their own: with the unit tests before them they
+  # passed 20 minutes.
+  go-integration:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      # The cache of go-platform and go-guest: go.sum alone.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: true
       - name: Integration tests (testcontainers PostgreSQL, no guest)
         run: go test -json -tags=integration -timeout 17m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
 
@@ -153,7 +172,7 @@ jobs:
   # with UDP (udp-b); TestLBApplianceServesWhatIsRecorded itself (other-a); every other name (other-b). The two
   # single-test shards are anchored at both ends and the shard of the rest skips them by the same anchored name, so
   # a new guest test always lands in exactly one shard (udp-b or other-b); the plain TestLBCertificateRoutes runs in
-  # other-b too, and in go-test. `expect` is the shard's list: the shard fails unless every test on it passed with
+  # other-b too, and in go-integration. `expect` is the shard's list: the shard fails unless every test on it passed with
   # no subtest skipped, so a pattern that matches nothing, or a UDP test that skips (inside its per-distribution
   # subtests), cannot turn it green.
   # .github/scripts/tests/test_go_test_split.py (job installer) fails when a guest file holds a test, fuzz test or
@@ -532,7 +551,7 @@ jobs:
   test-gate:
     name: test-gate
     if: always()
-    needs: [changes, go-test, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
+    needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

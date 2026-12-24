@@ -110,15 +110,16 @@ class GateWiringTests(unittest.TestCase):
         # go-guest fails the gate.
         out = ci.classify(["internal/platform/project/e2b.go"])
         outputs = {key: out[key] for key in ("go_test", "go_guest", "installer", "spa_smoke", "reason")}
-        outputs.update(go_platform=out["go_test"], rebrand_gate="true")
+        outputs.update(go_platform=out["go_test"], go_integration=out["go_test"], rebrand_gate="true")
         needs = {"changes": {"result": "success", "outputs": outputs},
-                 **{job: {"result": "success"} for job in ("go-test", "go-guest", "go-platform", "installer",
-                                                           "rebrand-gate")},
+                 **{job: {"result": "success"} for job in ("go-test", "go-integration", "go-guest",
+                                                           "go-platform", "installer", "rebrand-gate")},
                  "spa-smoke": {"result": "skipped"}}
         self.assertEqual((outputs["go_test"], outputs["go_guest"]), ("true", "true"))
         self.assertTrue(ci.gate(needs)[0])
         self.assertFalse(ci.gate({**needs, "rebrand-gate": {"result": "skipped"}})[0])
         self.assertFalse(ci.gate({**needs, "go-guest": {"result": "skipped"}})[0])
+        self.assertFalse(ci.gate({**needs, "go-integration": {"result": "skipped"}})[0])
 
 
 class MergeQueueTests(unittest.TestCase):

@@ -133,6 +133,12 @@ class GuestShardTests(unittest.TestCase):
         # test-gate judges go-guest as one result: every replica of every shard must be green.
         self.assertIn("go-guest", WORKFLOW["jobs"]["test-gate"]["needs"])
 
+    def test_the_integration_tests_run_once_and_the_gate_waits_for_them(self):
+        runs = [name for name, job in WORKFLOW["jobs"].items() for step in job.get("steps", [])
+                if "-tags=integration " in step.get("run", "") and "./test/integration/..." in step["run"]]
+        self.assertEqual(runs, ["go-integration"])
+        self.assertIn("go-integration", WORKFLOW["jobs"]["test-gate"]["needs"])
+
     def test_every_go_test_reports_and_every_job_has_a_budget(self):
         for name, job in WORKFLOW["jobs"].items():
             budget = job.get("timeout-minutes", 999)
@@ -147,8 +153,8 @@ class GuestShardTests(unittest.TestCase):
                         self.assertRegex(line, r"2>&1 \| python3 (\.\./\.\./)?\.github/scripts/go_test_report\.py", name)
                         self.assertEqual(job.get("defaults", {}).get("run", {}).get("shell"), "bash",
                                          f"job {name}: a pipe needs pipefail (shell: bash)")
-        go_test = "\n".join(step.get("run", "") for step in WORKFLOW["jobs"]["go-test"]["steps"])
-        self.assertNotIn("guest", go_test.replace("no guest", ""))
+        for name in ("go-test", "go-integration"):
+            self.assertNotIn("guest", "\n".join(step.get("run", "") for step in WORKFLOW["jobs"][name]["steps"]), name)
 
     def test_only_pull_requests_cancel_runs(self):
         for workflow in ("test.yml", "docker.yml"):

@@ -556,7 +556,7 @@ older release finishes under the same sweep.
   `internal/platform/project` `TestDeleteNowRefusedWithoutDeletionJob`-style status
   checks that hold no DB.
 - Database-backed tests, all in `test/integration` (build tag `integration`, real
-  PostgreSQL via `freshPG`, run by the `go-test` job's
+  PostgreSQL via `freshPG`, run by the `go-integration` job's
   `go test -tags=integration ./test/integration/... ./cmd/api/...` — see
   `.github/workflows/test.yml:148`). Nothing here goes in a plain unit file of
   `internal/platform/org` or `internal/platform/adminapi`: those packages hold no

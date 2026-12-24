@@ -106,8 +106,8 @@ Rules behind the table:
   `CHANGELOG.md`, yet the file alone does not run `go-test`. Only a release pull request
   edits it ([Change log fragments](#change-log-fragments)), and a release sets the BOM's
   `release` line, which runs `go-test`.
-- **`go-test` in the table stands for the three Go jobs** `go-test`, `go-platform` and `go-guest`:
-  one output of `changes` (`go_test`) selects the first two, and on a pull request `go_guest` is set
+- **`go-test` in the table stands for the four Go jobs** `go-test`, `go-integration`, `go-platform` and `go-guest`:
+  one output of `changes` (`go_test`) selects the first three, and on a pull request `go_guest` is set
   whenever `go_test` is ([The Go test jobs](#the-go-test-jobs)).
 - **`go-guest` (the nine real-guest load balancer tests, five shards of at most about 11 minutes) runs on
   every pull request that runs `go-test`**, and on a release pull request (a file under
@@ -317,13 +317,14 @@ database, so a new CVE in a sandbox template showed up on the next pull request 
 
 ### The Go test jobs
 
-The Go tests of `test.yml` run in three jobs side by side, so that a round waits for the longest
+The Go tests of `test.yml` run in four jobs side by side, so that a round waits for the longest
 of them and not for their sum (until 2026-12 one job, `go-test`, ran them one after the other in
 about 41 minutes, 30 of them the nine real-guest load balancer tests):
 
 | Job | What it runs |
 |---|---|
-| `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test, the prepull policy module, and the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`. When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes |
+| `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
+| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`. When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | integration tests of `internal/platform/project` (function tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
 
@@ -348,7 +349,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   run it), when a guest test or a name that does not exist yet matches no shard or two, and when
   the list `expect` of a shard is not exactly the guest tests it runs. The plain
   `TestLBCertificateRoutes` also matches the pattern of `other-b` and runs there as well as in
-  `go-test`.
+  `go-integration`.
 - **A shard cannot turn green with nothing tested.** Each shard passes its `expect` list to the
   report script, which fails unless every test on it passed with no subtest skipped: a pattern
   that matches nothing, a test that skips, or a test whose subtests skip (the UDP tests skip
