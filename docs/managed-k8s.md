@@ -1303,12 +1303,31 @@ listener is `--cluster-gateway`, which `install` asks for when it turns managed 
 **Turning block volumes on.** Two things, in this order (from v0.17.0):
 
 1. **The listener**, at an address of the portal that the platform's nodes reach: Compose
-   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm
-   `api.csiGateway.enabled`, `.url` and `.allowedCIDRs` (needs cert-manager).
+   `./proxcloud-up.sh install --cluster-gateway <address>` (it restarts the API, for some seconds), Helm the values
+   below.
 2. **The Proxmox token.** The first install of managed services makes it by itself. On a platform that runs already,
    press **Turn on block volumes** on the Proxmox provider's page (`POST /api/v1/admin/service/{id}/block-volumes`).
    Nothing has to run as root: the portal token makes it with the rights the managed-services script gave it. The
    installer (split mode) writes its own token, which is used as it is.
+
+**With Helm** the chart cannot know which address is free and which nodes may call, so the listener is off until you
+give both. It needs cert-manager in the portal's cluster:
+
+```yaml
+api:
+  csiGateway:
+    enabled: true
+    service:
+      loadBalancerIP: 192.0.2.50      # a free address of that cluster's load balancer, reached by the platform's nodes
+    allowedCIDRs: [192.0.2.16/28]     # the platform's nodes: the row block-volumes of the Check lists them
+```
+
+- The gateway's URL is made from that address and `port` (8443). Set `url` (`https://<host>:<port>`) instead for a DNS
+  name, a `NodePort`, or an address that an annotation gives.
+- Without an address the chart refuses to render. Without `allowedCIDRs` the listener refuses every call, and the notes of
+  `helm upgrade` say so. The rule is a NetworkPolicy: the network of the portal's cluster must enforce those.
+- The Check lists the addresses once the settings of managed services are saved: read the row, set the values, then
+  install. On a routed platform network the calls arrive from the Proxmox node's address: allow that one.
 
 New clusters have a default StorageClass from then on. **Nothing turns on by itself**: a portal upgraded from v0.16.x
 without a listener, or with one and no token, makes clusters as it did, and says so in the Check (row `block-volumes`),

@@ -202,7 +202,7 @@ read from env:
 | CSI gateway self-signed certificate | `PROXCLOUD_CSI_GATEWAY_SELF_SIGNED` | `proxcloud.csi-gateway.self-signed` | `false` | `true`: on start, when the certificate file does not exist, the API writes an ECDSA P-256 key and a self-signed certificate (ten years, SAN = the host of the URL) to the two files, and the certificate is the CA (`CA_FILE` defaults to the certificate). When both files exist and the certificate does not cover the host of the URL (the address changed), the same key signs a new one for the earlier hosts and this one, and the file becomes that certificate followed by the first, which the clusters go on trusting (from v0.17.0; before, the old one stayed). A pair the API did not make is left as it is, with a warning in the log. A certificate without its key stops the start. Needs the URL and both paths. For a site with no certificate of its own: Docker Compose sets it with `--cluster-gateway`. Keep the files: the clusters trust that certificate. |
 
 In Helm the gateway rows come from `api.csiGateway.*`: `enabled` sets the address from
-`port` (default `8443`), `url` the URL, and the certificate, key and CA are a cert-manager
+`port` (default `8443`), `url` the URL (empty: made from `service.loadBalancerIP` and `port`), and the certificate, key and CA are a cert-manager
 certificate the chart mounts; `service.*` and `allowedCIDRs` expose the port to the
 services cluster's nodes only.
 

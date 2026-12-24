@@ -11,7 +11,7 @@ Reading the page needs read access to services; every button needs the permissio
 | Needed | How |
 |---|---|
 | Managed services turned on | On the one-host install: `./proxcloud-up.sh install --managed-services`. This also turns on template updates. Until then the page shows only this command. |
-| A gateway address, for block volumes | The same command asks for it: an address of the ProxCloud host that the platform's nodes reach. It turns on the *gateway listener* (port 8444), through which tenant Kubernetes clusters get their block volumes. The answer `none` leaves it off; the install and databases do not need it. With Helm set `api.csiGateway`. See [Block volumes](/docs/platform-admin/cloud/kubernetes-clusters#block-volumes). |
+| A gateway address, for block volumes | The same command asks for it: an address of the ProxCloud host that the platform's nodes reach. It turns on the *gateway listener* (port 8444), through which tenant Kubernetes clusters get their block volumes. The answer `none` leaves it off; the install and databases do not need it. With Helm nothing asks: set the values of `api.csiGateway` before the install. See [Block volumes](/docs/platform-admin/cloud/kubernetes-clusters#block-volumes). |
 | A saved Proxmox provider whose connection checks pass | [Platform setup](/docs/platform-admin/platform-setup), steps 1 and 2. |
 | A GitHub token | **System → Integrations**. The two images are downloaded with it. |
 | A network for the platform | One bridge, untagged or with a VLAN tag, with a free address range and a route to it from the host ProxCloud runs on. |

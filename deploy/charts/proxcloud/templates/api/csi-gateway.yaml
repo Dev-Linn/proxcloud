@@ -5,7 +5,7 @@ from the services cluster's addresses alone. The API's other ports stay as open 
 */ -}}
 {{- with .Values.api.csiGateway }}{{- if .enabled }}
 {{- $fullname := include "proxcloud.fullname" $ }}
-{{- $u := urlParse (required "api.csiGateway.url is required with api.csiGateway.enabled" .url) }}
+{{- $u := urlParse (include "proxcloud.csiGatewayUrl" $) }}
 {{- if ne $u.scheme "https" }}{{- fail "api.csiGateway.url must be https://<host>:<port>" }}{{- end }}
 {{- $host := (split ":" $u.host)._0 }}
 apiVersion: cert-manager.io/v1

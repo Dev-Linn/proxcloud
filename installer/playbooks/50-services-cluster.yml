@@ -46,6 +46,15 @@
         k3s kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s
       register: pc_capmox_image
       changed_when: "'image updated' in pc_capmox_image.stdout"
+    # Upstream's 128Mi is too little for a provider that keeps every Secret in memory (#1094; providerMemory of
+    # internal/platformlife/capmox.go). Only upstream's own limit is replaced.
+    - name: Give the proxmox provider more memory than upstream's manifest
+      ansible.builtin.shell: |
+        set -eu
+        have=$(k3s kubectl -n capmox-system get deploy capmox-controller-manager -o jsonpath="{.spec.template.spec.containers[?(@.name=='manager')].resources.limits.memory}")
+        [ "$have" != 128Mi ] || k3s kubectl -n capmox-system set resources deploy/capmox-controller-manager -c manager --limits=memory=512Mi
+      register: pc_capmox_memory
+      changed_when: "'resource requirements updated' in pc_capmox_memory.stdout"
     # A machine template is immutable. The default memory of the control plane was 4 GiB before release 0.17.0: a cluster
     # that was built with it keeps it, or this stage would fail on every site that names no size of its own.
     - name: Read the memory of the control plane machine that is there

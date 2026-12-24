@@ -56,7 +56,8 @@ func say(code string, w words) State {
 	case CodeGatewayOff:
 		m = "The portal's gateway listener is off, so clusters get no block volumes. Turn it on at an address of the portal that the platform's nodes reach: " +
 			"with Docker Compose run ./proxcloud-up.sh install --cluster-gateway <address> on the portal's host; " +
-			"with Helm set api.csiGateway.enabled, api.csiGateway.url and api.csiGateway.allowedCIDRs (needs cert-manager)."
+			"with Helm set api.csiGateway.enabled to true, api.csiGateway.service.loadBalancerIP to a free address of your load balancer and " +
+			"api.csiGateway.allowedCIDRs to the addresses of those nodes (needs cert-manager)."
 	case CodeGatewayCertificate:
 		host := w.url
 		if u, err := url.Parse(w.url); err == nil && u.Hostname() != "" {

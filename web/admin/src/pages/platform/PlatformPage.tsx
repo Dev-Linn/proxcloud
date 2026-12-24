@@ -100,8 +100,8 @@ function Disabled() {
       </p>
       <p className="text-sm text-muted-foreground">
         On another kind of install, set <code>PROXCLOUD_PLATFORM_ENABLED=true</code> and{" "}
-        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it. For block volumes with Helm, also turn
-        on <code>api.csiGateway</code>.
+        <code>PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true</code> for the API and restart it. For block volumes with Helm, also
+        set <code>api.csiGateway</code>: <Link to="/docs/platform-admin/cloud/kubernetes-clusters#block-volumes" className={LINK}>which values it needs</Link>.
       </p>
       <Link to="/docs/platform-admin/managed-services" className={LINK}>What managed services add and what they need</Link>
     </Section>

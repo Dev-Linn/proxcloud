@@ -655,6 +655,12 @@ func TestClassifyProviderImages(t *testing.T) {
 	if len(rows) != 3 || rows["release"].Class != ClassRecordOnly {
 		t.Fatalf("rows: %+v", rows)
 	}
+	// The release row is in every plan, so it carries what the run does whatever the BOMs hold (providerRoom).
+	for _, want := range []string{"restarts the Cluster API providers for Proxmox and for Kamaji once", "under " + providerMemory, "start when none is being made"} {
+		if !strings.Contains(rows["release"].Impact, want) {
+			t.Errorf("the impact of the release does not say %q: %s", want, rows["release"].Impact)
+		}
+	}
 	for _, name := range []string{"images.capmox", "images.clusterctl"} {
 		if c := rows[name]; c.Class != ClassProviderImage || c.Blocking != "" || c.Impact == "" || c.To == "" {
 			t.Errorf("%s: %+v", name, c)

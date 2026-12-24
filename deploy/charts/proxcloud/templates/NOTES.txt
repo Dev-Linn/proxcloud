@@ -69,7 +69,22 @@ Adding a kamaji managed-Kubernetes provider additionally requires a prepared man
 {{- if not .Values.api.csiGateway.enabled }}
 
 Kubernetes clusters of your customers get no block volumes yet: the portal's gateway listener is off. To turn it on
-(needs cert-manager), set api.csiGateway.enabled=true, api.csiGateway.url=https://<address the platform's nodes
-reach>:8443 and api.csiGateway.allowedCIDRs to the addresses of those nodes, then press "Turn on block volumes" on the
-Proxmox provider's page (an install of managed services does that by itself) — docs/managed-k8s.md in the repo.
+(needs cert-manager in this cluster), add these values and upgrade the release:
+
+  api:
+    csiGateway:
+      enabled: true
+      service:
+        loadBalancerIP: <a free address of this cluster's load balancer that the platform's nodes reach>
+      allowedCIDRs: [<the addresses of the platform's nodes: the row block-volumes of the platform's Check lists them>]
+
+Do it before the first install of managed services, which then makes the gateway's Proxmox token. On a platform that
+runs already, press "Turn on block volumes" on the Proxmox provider's page afterwards — docs/managed-k8s.md in the repo.
+{{- else }}
+
+Gateway of the customers' Kubernetes clusters (block volumes, load balancers): {{ include "proxcloud.csiGatewayUrl" . }}
+{{- if not .Values.api.csiGateway.allowedCIDRs }}
+WARNING: api.csiGateway.allowedCIDRs is empty, so the gateway refuses every call and no volume can be made. Set it to
+the addresses of the platform's nodes: the row block-volumes of the platform's Check lists them.
+{{- end }}
 {{- end }}

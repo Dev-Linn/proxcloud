@@ -37,7 +37,7 @@ const classes = (svc: Doc) => Object.entries((svc.config.storageProfiles ?? {}) 
 export function proxmoxBlockVolumes(svc: Doc): Doc {
   const tokenId = svc.config.csiGatewayTokenId ?? ""
   const at = (code: string, message: string) => ({ id: svc.id, name: svc.name, tokenId, available: !code, code, message })
-  if (!mockBlockVolumes.gateway) return at("gateway_off", "The portal's gateway listener is off, so clusters get no block volumes. Turn it on at an address of the portal that the platform's nodes reach: with Docker Compose run ./proxcloud-up.sh install --cluster-gateway <address> on the portal's host; with Helm set api.csiGateway.enabled, api.csiGateway.url and api.csiGateway.allowedCIDRs (needs cert-manager).")
+  if (!mockBlockVolumes.gateway) return at("gateway_off", "The portal's gateway listener is off, so clusters get no block volumes. Turn it on at an address of the portal that the platform's nodes reach: with Docker Compose run ./proxcloud-up.sh install --cluster-gateway <address> on the portal's host; with Helm set api.csiGateway.enabled to true, api.csiGateway.service.loadBalancerIP to a free address of your load balancer and api.csiGateway.allowedCIDRs to the addresses of those nodes (needs cert-manager).")
   if (!tokenId) return at("no_token", `The gateway listener is on at ${mockBlockVolumes.url}. The Proxmox provider ${svc.name} has no gateway token yet: press Turn on block volumes on that provider's page.`)
   const names = classes(svc)
   return at("", `Block volumes are on: one StorageClass per storage profile that holds boot disks (${names.join(", ")}). Default: ${names[0]}.`)
@@ -65,9 +65,10 @@ export function mintGateway(svc: Doc, rotate = false): string {
 export function blockVolumesCheck(installation: Doc): Doc {
   const s = proxmoxBlockVolumes(service(installation.serviceId))
   const row = (status: string, message: string) => ({ id: "block-volumes", status, message })
+  const calls = ` The platform's nodes call it from ${installation.spec.network.prefix}. On a routed platform network the calls arrive from the Proxmox node's address.`
   if (s.available) return row("ok", s.message)
-  if (s.code === "gateway_off") return row("warn", `${s.message} The platform's nodes call it from ${installation.spec.network.prefix}. On a routed platform network the calls arrive from the Proxmox node's address. The install and databases do not need it. A new cluster also gets a load balancer controller when the Kubernetes provider has a load balancer network and flavor saved.`)
-  if (!installation.status.bom) return row("ok", `The gateway listener is on at ${mockBlockVolumes.url}. The install makes its Proxmox token.`)
+  if (s.code === "gateway_off") return row("warn", `${s.message}${calls} The install and databases do not need it. A new cluster also gets a load balancer controller when the Kubernetes provider has a load balancer network and flavor saved.`)
+  if (!installation.status.bom) return row("ok", `The gateway listener is on at ${mockBlockVolumes.url}. The install makes its Proxmox token.${calls}`)
   return row("warn", s.message)
 }
 

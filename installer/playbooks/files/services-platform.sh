@@ -89,6 +89,14 @@ case "$CAPMOX_IMAGE" in
     kubectl -n capmox-system set image deploy/capmox-controller-manager "manager=$CAPMOX_IMAGE"
     kubectl -n capmox-system rollout status deploy/capmox-controller-manager --timeout=300s ;;
 esac
+# Upstream's 128Mi kills these two when the cluster holds many Secrets, which both keep in memory (#1094; the value is
+# providerMemory of internal/platformlife/capmox.go). Only upstream's own limit is replaced.
+room() { # NAMESPACE DEPLOYMENT CONTAINER
+  [ "$(kubectl -n "$1" get deploy "$2" -o jsonpath="{.spec.template.spec.containers[?(@.name=='$3')].resources.limits.memory}")" != 128Mi ] ||
+    kubectl -n "$1" set resources "deploy/$2" -c "$3" --limits=memory=512Mi
+}
+room capmox-system capmox-controller-manager manager
+room kamaji-system capi-kamaji-controller-manager controller
 
 log kamaji
 up kamaji-crds kamaji-crds --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system --create-namespace

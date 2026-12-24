@@ -1029,8 +1029,9 @@ func Classify(from, to *BOM) []PlanChange {
 	k3s := func(k K3s) string {
 		return k.Version + " (binary " + k.Binary.SHA256 + " " + k.Binary.URL + ", install script " + k.InstallScript.SHA256 + " " + k.InstallScript.URL + ")"
 	}
-	pin("release", from.Release, to.Release, ClassRecordOnly,
-		"Nothing is synced for it: the platform's record and the labels of its objects name the new release.")
+	pin("release", from.Release, to.Release, ClassRecordOnly, "Nothing is synced for it: the platform's record and the labels of its objects name the new release. "+
+		"The run also restarts the Cluster API providers for Proxmox and for Kamaji once, if their memory limit is still under "+providerMemory+": it raises it (providers that have it are not touched). "+
+		"For some seconds no machine is made or deleted, and a machine that is being cloned then can stay stopped: start when none is being made. No pod of a tenant restarts.")
 	// The three pins in every machine's spec. A new node image replaces every machine of the platform cluster, and so
 	// does a new Kubernetes version (which always comes with its image: BOM.Validate ties the image's tag to the
 	// version). The run orders it (roll.go), which needs the cluster chart that can hold a MachineDeployment back.

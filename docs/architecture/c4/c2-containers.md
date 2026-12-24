@@ -320,7 +320,8 @@ reuses VM numbers. On a `proxcloud-capmox-v*`
 tag that matches the image's version label and is on `main`, it scans the image with the Trivy gate,
 pushes it once and attests its build provenance. The BOM pins the digest as `images.capmox`; the
 provider manifest inside `proxcloud-clusterctl` names it for a new platform, and a platform run sets
-it on the provider's Deployment of an installed one (`internal/platformlife/capmox.go`).
+it on the provider's Deployment of an installed one (`internal/platformlife/capmox.go`). The run also raises the
+memory limit of this provider and of the one for Kamaji, which upstream's manifests set too low.
 
 `clusterctl.yml` builds `proxcloud-clusterctl` (`deploy/clusterctl`): clusterctl, kubectl and the
 Cluster API provider manifests as a clusterctl local repository, every download checked against a
