@@ -101,7 +101,7 @@ Published charts:
   do. `internal/cloud/sandbox/chart_test.go` pins both renders and keeps what it shares with `deploy/sandbox-cluster`
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
-  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; the BOM of `main` names 0.2.7.
+  0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 and 0.17.0 pin 0.2.7.
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -189,7 +189,7 @@ Published charts:
   function without an instance "not found" for ten seconds. This one answers `503` with `Retry-After` and asks again
   ([managed-sandbox.md §4.4](../../docs/managed-sandbox.md#44-wake-and-the-tokens-a-tenant-needs)). The move from 0.2.6
   replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
-  The platform BOM of `main` pins it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
+  The platform BOMs of 0.17.0-rc.1 and 0.17.0 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
@@ -217,7 +217,7 @@ Published charts:
   controller on stayed OutOfSync. The decoded schema bytes are unchanged; a cluster without Gateway Fabric renders
   what 0.1.20 gave. Published on 2026-12-10 from the tag `proxmox-kamaji-cluster-v0.1.21` on `main` (`58ec323d`, the
   `helm` run 48527573136; digest `sha256:0ff5d7e9efc2b84b5949d84397d2f8f75d5724ba561279532e3b7c77d550ebac`), and
-  pinned by the platform BOM of `main` for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
+  pinned by the platform BOMs of 0.15.0-rc.1 to 0.16.1 for new tenant clusters and a new `pc-sandbox` (`tenantCharts.kubernetes`, a
   record-only row of the upgrade plan: an existing cluster, `pc-sandbox` included, keeps the chart it was built with).
 
   0.2.0 lets node groups grow and shrink. A group with `autoscale: true`, `machineCountMin` and `machineCountMax` gets
@@ -338,7 +338,7 @@ own cadence). All six go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 
-The app chart/BOM selects the stable release `v0.16.1` (after the first stable
+The app chart/BOM selects the stable release `v0.17.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -361,10 +361,10 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM of `main` pins Kubernetes `0.2.1` (tenant clusters,
+existing providers. The platform BOM of 0.17.0 pins Kubernetes `0.2.1` (tenant clusters,
 `pc-sandbox` and the platform cluster), database `0.6.2`, platform `0.1.5`, services gateway `0.3.3` and sandbox `0.2.7`
 by digest;
-they are independent of the app's `0.16.1`. A published version is never replaced: a
+they are independent of the app's `0.17.0`. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands
 to run during normal setup.

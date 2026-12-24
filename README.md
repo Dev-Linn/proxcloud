@@ -40,7 +40,7 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 | Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, server backups |
 | Networking | Private networks per project, security groups, public IPs, load balancers (a high-availability pair of HAProxy appliances by default, or one VM with `ha: false`; TCP, HTTP, TLS and HTTPS listeners, and UDP on a pair only), DNS zones through PowerDNS |
 | Storage | Volumes on local ZFS, TrueNAS or Ceph; S3 buckets on RustFS or Ceph RGW; NFS and SMB file shares on TrueNAS |
-| [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster (its listener is set up with managed services). Node groups can autoscale between a minimum and a maximum (not run on a lab yet). No GPU node groups yet |
+| [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster (its listener is set up with managed services). Node groups can autoscale between a minimum and a maximum (one group ran on a test site). No GPU node groups yet |
 | [Managed databases](docs/managed-dbaas.md) | PostgreSQL 17 and 18 through CloudNativePG on the managed-services platform. MySQL, MariaDB, OpenSearch, Kafka and Valkey (beta) need a [database cluster](deploy/dbaas-cluster/README.md) where you install their operators yourself; FerretDB runs there over a CloudNativePG backend, with no operator of its own |
 | [Sandboxes](docs/managed-sandbox.md) | Short-lived containers for untrusted code under gVisor, with an [E2B-compatible API](docs/e2b-compat.md) and custom templates. Off by default |
 | [Functions](docs/managed-functions.md) | Your container image behind a stable internal HTTPS URL, run under gVisor. Off by default; read the limits [below](#before-you-go-live) |
@@ -124,9 +124,9 @@ scheduler. It's off by default; turning it on starts scheduled resource sync and
 - **Sandboxes and functions.** Sandboxes are off by default. **Do not use `shared` sandbox placement
   for untrusted tenants.** It puts sandbox workers in the same cluster as managed Kubernetes control
   planes and databases. See [placement options and verification limits](docs/managed-services.md#sandboxes-on-the-platform).
-  On stable v0.16, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
+  On stable v0.17, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
   lack caller authentication and rate limiting: **do not expose the proxy to the internet**.
-  See the [v0.16 release limits](docs/releases/v0.16.1.md#known-issues).
+  See the [v0.17 release limits](docs/releases/v0.17.0.md#known-issues).
 - **Billing.** Follow the [billing accuracy checklist](docs/billing-accuracy.md#check-before-charging-customers)
   to compare metered usage and an invoice against your cluster before charging customers.
 
