@@ -61,6 +61,44 @@ func TestSwitchTakesOldPodsOutFirst(t *testing.T) {
 	}
 }
 
+// The new API servers of a cluster on this tree's chart need more than startWait, and Kamaji is let go meanwhile: it writes the
+// chart's strategy on the paused Deployment, which has to leave room for all old and all new pods, or old ones that serve stop.
+func TestSwitchKeepsTheOldOnesForSlowNewOnes(t *testing.T) {
+	var deployment any
+	for _, o := range helmObjects(t, "pc-c-a", "", map[string]any{"kamajiControlPlane": map[string]any{"replicas": 3}}) {
+		if o["kind"] == "KamajiControlPlane" {
+			deployment = dig(o, "spec", "deployment")
+		}
+	}
+	if deployment == nil {
+		t.Fatal("the chart renders no hosted control plane")
+	}
+	p, w := oneMember(t)
+	const plane = "a-kamaji-cp"
+	w.tenant("pc-a", plane, 3, 3)
+	p.wl.obj("/apis/controlplane.cluster.x-k8s.io/v1alpha2/namespaces/pc-a/kamajicontrolplanes/" + plane)["spec"].(map[string]any)["deployment"] = deployment
+	before := w.apiPods("pc-a", plane)
+	w.stuck["pc-a/"+plane] = true
+	p.until(5)
+	w.older(2 * startWait)
+	for look := range 10 {
+		p.until(1)
+		for _, path := range before {
+			if condition(p.wl.obj(path), "Ready") != "True" {
+				t.Fatalf("look %d: an old API server is gone, and no new one is Ready", look)
+			}
+		}
+		if s := p.stage(stageWorkloadPlatform); !strings.Contains(s.Message, "0 of 3 new pods are Ready; the old ones serve") {
+			t.Fatalf("look %d: %+v", look, s)
+		}
+	}
+	if annotated(p.wl.obj(planePath("pc-a", plane)), kamajiPaused) {
+		t.Fatal("Kamaji was not let go, so this proves nothing")
+	}
+	delete(w.stuck, "pc-a/"+plane)
+	w.grown(t, p.until(40))
+}
+
 // While an EndpointSlice still names an old pod nobody deletes it, however long that takes.
 func TestSwitchSlowSlicesHoldTheDelete(t *testing.T) {
 	p, w := oneMember(t)

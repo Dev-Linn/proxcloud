@@ -300,8 +300,9 @@ Published charts:
 
   0.2.2 is published (`proxmox-kamaji-cluster-v0.2.2`), but no release pins it. It gives each container of a hosted control plane a
   CPU request. When a cluster moved to it from 0.2.1, the starting pods requested CPU and the serving ones did not, and on three of
-  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). The source
-  here, 0.3.0, has the request too, so no BOM may pin it either. The request is the default of `kamajiControlPlane.resources`: 30m for the
+  seven test sites its API failed for 10 to 56 seconds ([more](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). 0.3.0
+  and the source here, 0.3.1, have the request too, so no BOM may pin them either before
+  [a test site has shown the move](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane). The request is the default of `kamajiControlPlane.resources`: 30m for the
   API server, 10m for the controller manager, 5m each for the scheduler and the konnectivity server (a new key, `konnectivity`). Kamaji
   requests nothing, and a pod without a request is the first to wait on a busy machine. The portal's own requests, where the machines
   autoscale, are laid over it and are larger.
@@ -320,7 +321,22 @@ Published charts:
   list of label selectors, goes into the cluster's `L2Advertisement` (#1206). The portal writes it when the cluster's owner
   chose that only fixed node groups answer. Empty, the default, it renders what 0.2.2 rendered, so a move from
   0.2.2 restarts nothing by itself. A move from 0.2.1, the version the platform BOM pins, or from an older one replaces the
-  control plane's pods, with the failure described under 0.2.2. Not published yet, and no platform BOM pins it.
+  control plane's pods, with the failure described under 0.2.2. It is published (`proxmox-kamaji-cluster-v0.3.0`), and no platform
+  BOM pins it.
+
+  0.3.1 goes with the order in which the portal moves clusters, because the move to the CPU requests of 0.2.2 cut the API of
+  customer clusters for 10 to 56 seconds on three of seven test sites. The pods that start request CPU, those that serve do not yet, and
+  the kernel then gives those that serve almost nothing.
+  - **The Deployment of the control plane carries the chart's version** (annotation `proxcloud.io/cluster-chart`, not on the pods). The portal sees by it that
+    Kamaji has got the new chart, and then moves the next cluster.
+  - **A single replica has a spread that counts its old pod:** for the new one the scheduler prefers another machine. It is a preference
+    (`ScheduleAnyway`): with one machine, or when the others are full, it starts beside the old one. Several replicas keep the spread of 0.2.0.
+  - **The chart alone does not protect other clusters** on the same machine that request nothing: move clusters one after the other, also from 0.2.2 and
+    0.3.0. The portal does ([how](../../docs/managed-k8s.md#cpu-of-a-hosted-control-plane)); with a portal before v0.18.0, bump one cluster, wait until it is
+    Ready, then the next.
+  - **What it restarts:** the one pod of a hosted control plane with a single replica, once. With several replicas nothing coming from 0.2.2 or 0.3.0, and
+    from an older chart what those restart. No machine and no add-on changes. The platform's own
+    cluster (kubeadm) renders the same bytes. Not published yet, and no platform BOM pins it: a test site measures it first.
 
   0.6.2 of `database-cluster` annotates the pods of a database that has one instance, or whose operator makes no
   disruption budget (MySQL and OpenSearch, at every size), with `cluster-autoscaler.kubernetes.io/safe-to-evict:
@@ -386,7 +402,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.0`, platform
+the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.1`, platform
 `0.1.7`, sandbox `0.2.7`, services gateway `0.3.3` and registry `0.1.0`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
 clients. Platform `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk

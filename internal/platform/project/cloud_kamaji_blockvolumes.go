@@ -211,6 +211,7 @@ func (h *Handler) switchCSIGateway(ctx context.Context, ks *kamaji.Service, proj
 	if err == nil {
 		return nil
 	}
+	ctx = context.WithoutCancel(ctx) // it can have ended with a lost lock (kamaji.TakeChartTurn)
 	if _, gone := ks.ClusterCSI(ctx, clusterID); errors.Is(gone, kamaji.ErrNoCluster) {
 		err = gone // also when the Secret could not be written: the credential is there
 	}

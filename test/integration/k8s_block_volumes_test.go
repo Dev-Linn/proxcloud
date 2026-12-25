@@ -1531,12 +1531,27 @@ func TestBlockVolumesMoveWaitsForTheController(t *testing.T) {
 		}
 	}
 	set("pve2", pgdoc.M{"config.storageProfiles": pgdoc.M{"Fast_NVMe": pgdoc.M{"storages": pgdoc.M{"*": "sata"}}}, "config.defaultStorageProfile": "Fast_NVMe"})
-	set("k8s", pgdoc.M{"config.argocd.chartVersion": "0.1.5"})
+	// And another cluster has its turn to replace its API servers: a first move would pin the provider's chart and has to wait, before
+	// it writes anything. The clean-up pins nothing.
+	set("k8s", pgdoc.M{"config.argocd.chartVersion": "0.3.1"})
+	b.existing(t, "pc-c-3", "0.2.1", "pve2", nil)
+	if code, msg, _ := b.call(t, http.MethodPost, "/admin/service/k8s/k8s-clusters/pc-c-3/bump-chart", ""); code != 200 {
+		t.Fatalf("the other cluster's bump: %d %s", code, msg)
+	}
+	b.kube.appliedNow()
+	if code, msg, _ := move("pc-c-2"); code != 409 || !strings.Contains(msg, "one cluster at a time") {
+		t.Fatalf("a first move out of turn: %d %s", code, msg)
+	}
+	untouched("out of turn", "pc-c-2")
 	if code, msg, rep = move("pc-c-1"); code != 200 || rep["tenantSecretDeleted"] != true || rep["tokenRevoked"] != true || rep["note"] != nil {
 		t.Fatalf("again after its call: %d %s", code, msg)
 	}
 	if b.tenant.secret || b.pve.has("csi@pve!pc-c-1") {
 		t.Fatal("the old controller's Secret or token is still there")
+	}
+	set("k8s", pgdoc.M{"config.argocd.chartVersion": "0.1.5"})
+	if code, msg, _ = move("pc-c-1"); code != 200 {
+		t.Fatalf("again with an older chart pinned: %d %s", code, msg)
 	}
 
 	b.tenant.secret = true

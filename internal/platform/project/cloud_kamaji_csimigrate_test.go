@@ -166,9 +166,9 @@ func TestPlanCSIAdoptionDetails(t *testing.T) {
 func TestCSIMigrationOnABusyCluster(t *testing.T) {
 	ks := kamaji.NewWithAPI(nil, kamaji.Config{}, "k8s")
 	var name string
-	ks.AppLock = func(_ context.Context, n string, _, _ time.Duration) (func(), bool, error) {
+	ks.AppLock = func(_ context.Context, n string, _, _ time.Duration) (context.Context, func(), bool, error) {
 		name = n
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	rep, err := (&Handler{}).MigrateClusterCSI(context.Background(), nil, ks, "pc-c-1", false, false, nil)
 	var he *httpx.HTTPError

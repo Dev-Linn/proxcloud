@@ -146,6 +146,11 @@ The platform writes a login that can only pull into the namespace, as the Secret
 - **A Secret of that name that you made yourself is left as it is**, and the console says so. Rename or delete yours first.
 - If you limited the API with **Allowed API CIDRs**, the platform may not be able to reach the cluster. Then make a token that may only pull yourself and create the Secret with `kubectl create secret docker-registry`.
 
+## Platform update
+
+- **It is your choice when.** Apply **Platform update available** on the cluster page at a quiet hour: requests to the cluster's API can be slow or fail for some seconds. With high availability other API servers of the cluster serve meanwhile.
+- **"Another cluster at this location is replacing its API servers for the same update."** Some updates go to one cluster after the other. Nothing was changed: apply it again in a few minutes.
+
 ## Load balancer addresses
 
 A Service of type `LoadBalancer` gets an address. Which kind depends on the cluster, and the cluster page says it under **Load balancer**:

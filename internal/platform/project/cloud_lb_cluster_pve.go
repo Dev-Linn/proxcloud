@@ -1291,9 +1291,9 @@ func (h *Handler) lbControllerSecret(ctx context.Context, cred lbgw.Credential) 
 func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string) (any, error) {
 	// Under the cluster's lock from the start: the new credential stops the old one at once, so a busy cluster must
 	// refuse the action (409) before the mint, not after it.
-	ctx, release, err := ks.HoldApp(context.WithoutCancel(ctx), clusterID)
+	ctx, release, err := ks.HoldChart(context.WithoutCancel(ctx), clusterID, ks.Config().ChartVersion)
 	if err != nil {
-		return nil, err
+		return nil, clusterErr(err)
 	}
 	defer release()
 	cfg := ks.Config()

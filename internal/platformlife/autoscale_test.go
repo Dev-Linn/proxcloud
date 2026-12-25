@@ -813,7 +813,7 @@ func publishedClusterChart(t *testing.T, version string) string {
 // The separate sandbox cluster is pinned to the chart it was built with, and the pin moves to the BOM's when a group of
 // it is set to autoscale. That move replaces no machine: every machine and bootstrap template and every
 // MachineDeployment's machine template is the one the old chart rendered, and so is the control plane but for the
-// arguments of its API server and of konnectivity (0.2.0), the probe times (0.2.1) and the CPU requests (0.2.2), which replace the control plane's pods and the agents once.
+// arguments of its API server and of konnectivity (0.2.0), the probe times (0.2.1), the CPU requests (0.2.2) and the spread of a single one (0.3.1), which replace the control plane's pods and the agents once.
 func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	facts := func(chart string, in RenderInput) map[string]any {
 		v, err := SandboxClusterValues(embedded(t), in)
@@ -846,7 +846,7 @@ func TestSandboxChartMoveReplacesNoMachine(t *testing.T) {
 	}
 }
 
-// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster charts 0.2.0 to 0.2.2 add to one without sign-in. The run
+// withoutPlaneArgs takes from a rendered KamajiControlPlane what cluster charts 0.2.0 to 0.3.1 add to one replica without sign-in. The run
 // writes shutdownFlag and agentFlag on a cluster of an older chart (controlPlaneArgs), so the chart must have both.
 func withoutPlaneArgs(kcp map[string]any) {
 	spec, _ := kcp["spec"].(map[string]any)
@@ -861,6 +861,10 @@ func withoutPlaneArgs(kcp map[string]any) {
 	}
 	if d, _ := spec["deployment"].(map[string]any); sameJSON(d["podAdditionalMetadata"], map[string]any{"annotations": map[string]any{safeToEvict: "false"}}) {
 		delete(d, "podAdditionalMetadata")
+	}
+	if d, _ := spec["deployment"].(map[string]any); sameJSON(d["topologySpreadConstraints"], []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway"}}) {
+		delete(d, "topologySpreadConstraints") // from 0.3.1 with one replica too
+		delete(d, "additionalMetadata")        // from 0.3.1, on the Deployment and not on its pods
 	}
 	// Or 0.2.0, without the times.
 	if api, _ := spec["apiServer"].(map[string]any); sameJSON(api["probes"], map[string]any{"readiness": map[string]any{"timeoutSeconds": 15, "periodSeconds": 1}}) {
