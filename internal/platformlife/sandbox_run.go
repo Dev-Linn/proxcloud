@@ -367,6 +367,9 @@ func (x *acq) removeSandboxAccess(ctx context.Context) error {
 	return x.save(ctx, func(_ *Run, in *Installation, sec *Secrets) {
 		in.Status.Sandbox, sec.Sandbox, sec.SandboxTLSCert, sec.SandboxTLSKey, sec.FunctionWake = nil, nil, "", "", nil
 		delete(sec.Certificates, CertSandbox)
+		if in.Status.Registry != nil { // the next pool's machines are others: they are opened for the registry again
+			in.Status.Registry.Sandboxes = false
+		}
 	})
 }
 

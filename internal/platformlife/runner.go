@@ -118,6 +118,10 @@ type Runner struct {
 	// placement (SandboxProviderOff), once the last sandbox machine is gone: an off, a Remove, and the off that cleans
 	// a failed build. The admin handler implements it. Nil in tests: no row is written.
 	SandboxOff func(ctx context.Context, installationID string, at time.Time) error
+	// FenceSandbox runs the fence pass of the installation's Proxmox provider now, under the lock of the timed provider
+	// sync, and answers nil only when every sandbox machine that is open to sandboxes has the firewall of the provider's
+	// settings (syncjob.FenceSandbox). Nil in tests: the machines are not opened for the registry.
+	FenceSandbox func(ctx context.Context, serviceID string) error
 	// EtcdExec runs etcdctl or etcdutl beside the tenants' etcd (nil: in the tool pod, etcd.go). Tests replace it.
 	EtcdExec func(ctx context.Context, cmd []string) (*kamajik8s.ExecResult, error)
 	// Attach applies an attach choice (AttachAll, AttachNew, AttachNone) to one provider of the installation: the
@@ -396,8 +400,8 @@ func (x *acq) execute(ctx context.Context) end {
 	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
 	// volumes or disabling a provider. Remove confirmation is not data consent.
 	// A Remove an earlier portal started without the approval ends here too.
-	if err := in.storeRefusal(run.Kind, run.DeleteData); err != nil {
-		return x.finish(ctx, RunFailed, CodeObjectStorePreserved, err.Error())
+	if err := in.dataRefusal(run.Kind, run.DeleteData); err != nil {
+		return x.finish(ctx, RunFailed, dataRefusalCode(err), err.Error())
 	}
 	if run.Kind == RunApply {
 		b, ok := Lookup(run.BOM.SHA256)
@@ -716,6 +720,16 @@ func (x *acq) secrets() []string {
 	}
 	if sec.StoreACME != nil {
 		add(sec.StoreACME.CloudflareToken)
+	}
+	if r := sec.Registry; r != nil {
+		add(r.CloudflareToken)
+		add(r.PullKey)
+		add(r.SigningKey)
+		for _, line := range strings.Split(r.SigningKey, "\n") { // a message may hold the key on one line
+			if !strings.HasPrefix(line, "-----") {
+				add(line)
+			}
+		}
 	}
 	if sec.StoreRoots != nil {
 		for _, k := range []*S3Key{sec.StoreRoots.Tenant, sec.StoreRoots.Internal} {

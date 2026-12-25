@@ -367,6 +367,7 @@ jobs:
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -race -tags=integration ./internal/cloud/pve -run '^TestFenceGateReadsAMixAgain$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
 

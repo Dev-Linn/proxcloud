@@ -659,14 +659,18 @@ func (e *ExternalService) PVESandboxConfig() (cfg PVESandbox, ok bool) {
 // With config.sandbox.controlPlane (a sandbox group of a platform cluster) the list also holds what such a machine
 // opens toward its own cluster, as pve.SandboxClusterAllow writes it from the list the VM firewall is made from: the
 // API address and the node range are blocked networks there, and the sandbox DROP would cut the machine off them.
+// The registry of a managed platform (Owner) is not in the list: its address is one of the platform's load balancer
+// range, which no blocked and no management network may overlap (platformlife.SiteProblems), so no DROP names it. Left
+// out, the isolation rules of a site that runs stay as they are when its registry is built: a rewrite would take the
+// DROPs away for a moment, and the isolation gate would refuse every sandbox for the minute that answer is kept.
 func (e *ExternalService) PVESandboxEndpoints() []string {
 	cfg, ok := e.PVESandboxConfig()
 	if !ok {
 		return nil
 	}
 	out := pve.SandboxClusterAllow(cfg.ControlPlane, cfg.Peers)
-	for _, ep := range []PVESandboxRegistry{cfg.Registry, cfg.BuildStorage, cfg.Portal} {
-		if ep.Address == "" {
+	for i, ep := range []PVESandboxRegistry{cfg.Registry, cfg.BuildStorage, cfg.Portal} {
+		if ep.Address == "" || i == 0 && cfg.Owner != "" {
 			continue
 		}
 		port := ep.Port

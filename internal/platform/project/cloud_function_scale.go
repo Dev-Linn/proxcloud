@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -913,6 +914,24 @@ func (h *Handler) FunctionsExist(ctx context.Context, providerID string) (bool, 
 		return false, nil
 	}
 	return h.fns.Exists(ctx, pgdoc.M{"serviceId": providerID})
+}
+
+// FunctionsOfRegistry names the functions whose serving image lies in the registry at host, with their projects: what the
+// Remove of a platform tells the operator before the registry's images go.
+func (h *Handler) FunctionsOfRegistry(ctx context.Context, host string) ([]string, error) {
+	if h.fns == nil {
+		return nil, nil
+	}
+	var fns []functionDoc
+	if err := h.fns.Find(ctx, pgdoc.M{"image": pgdoc.M{"$regex": "^" + regexp.QuoteMeta(host+"/")}}, &fns); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(fns))
+	for _, fn := range fns {
+		names = append(names, fn.Name+" (project "+fn.ProjectID+")")
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // EndFunctions ends every running interval of a provider's functions in the records, and only there: for a platform

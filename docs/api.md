@@ -2041,6 +2041,16 @@ are several, `errors.details.problems`.
   platform without the block keeps the stored one; `{}` empties it. `status.databaseEngines` lists the engines a run
   took on; a save that drops one of them is `409 fixed_fields`. The databases provider still offers PostgreSQL only
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
+  platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
+  invalid_installation` while the installed release's BOM has no registry, which is every release so far. `tls.mode` is
+  `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
+  diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
+  was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
+  another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
+  that the registry provider of another installation has is `400 invalid_installation`, also when that provider is disabled. `status.registryAttach` is the attach choice applied to its provider.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
   reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
   overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
@@ -2142,16 +2152,22 @@ are several, `errors.details.problems`.
   characters); the answer is the installation, whose `certificates.sandbox` says what it holds (`subject`, `issuer`,
   `dnsNames`, `notBefore`, `notAfter`, `fingerprint`, `keyType`, `chainLength`). No route returns the key; the audit
   entry holds the fingerprints. With `tls.mode: secret` the next apply writes it into sandbox-proxy's Secret. The
-  other use is `s3-gateway` below; any other use is a `404`.
+  other uses are `s3-gateway` and `registry` below; any other use is a `404`.
 - `PUT /installations/{id}/certificates/s3-gateway`: the same body and checks, for the services gateway's host: the
   first certificate must name exactly `spec.objectStore.host` (`400 invalid_certificate` otherwise), and the
   installation must have an object store block with a host (`409 no_store_host`). With `spec.objectStore.tls.mode:
   upload` the next apply writes it into the gateway's TLS Secret; the answer's `certificates.s3-gateway` says what it
   holds. No route returns the key.
-- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token}`, write-only: the Cloudflare API token
+- `PUT /installations/{id}/certificates/registry`: the same for the container registry: the first certificate names exactly
+  `spec.registry.host` (`409 no_registry_host` without a valid one; a block saved with `enabled: false` has one too, and
+  that is the way to a first certificate: the save that enables `tls.mode: upload` needs it stored), and it has to be publicly trusted, with its intermediates:
+  one of a private CA is `400 invalid_certificate`. With `spec.registry.tls.mode: upload` the next apply writes it.
+- `PUT /installations/{id}/store-acme-token`: `{provider: "cloudflare", token, use?}`, write-only: the Cloudflare API token
   the `acme-dns-cloudflare` mode's DNS-01 solver uses, sealed with the data key and never returned (the installation
-  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider,
-  `409 no_encryption_key` as above.
+  answers `storeAcme.stored`); `400 invalid_token` for a missing or too short token, `404` for another provider or use,
+  `409 no_encryption_key` as above. `use` is `s3-gateway` (also when absent) or `registry`: a token of the container
+  registry's own (`registryAcme.stored`), for a name in a zone the gateway's token does not reach. Without one the registry
+  uses the gateway's.
 - `GET /installations/{id}/object-store-ca`: `{ca, sum}`, the public certificate of the gateway's internal CA
   (`status.objectStore.tlsCa`) and its sha256, for the clients of `https://s3.<site>` to trust in `internal` mode;
   `404` until a run recorded it.
@@ -2178,7 +2194,11 @@ are several, `errors.details.problems`.
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
   and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
-  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). `argocd-access` is present while the spec has
+  Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
+  `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,
+  `registry-space`, `registry-tls`, `registry-ready` and `registry-volume`
+  ([managed-services.md](managed-services.md#container-registry)); only the namespace, the address and the space can be
+  `fail`, and only before the registry is built. `argocd-access` is present while the spec has
   `access.argocd`: `fail` on an address or sources the spec check refuses, `warn` when a source range contains the
   address of a Proxmox node (where tenant traffic leaves under that address, tenants then reach the ArgoCD login
   page), the nodes' networks could not be read or a stored source has host bits (a save refuses a new one: Kubernetes
@@ -2471,7 +2491,8 @@ are several, `errors.details.problems`.
   (`rotateFunctionWakeToken`) and as a change line in the audit entry.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
   removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
-  store, and an apply whose settings no longer enable a recorded pair);
+  store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
+  functions that run its images, a Remove while a container registry is recorded);
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's

@@ -494,6 +494,8 @@ type SandboxPass struct {
 	lbs     []netip.Prefix
 	on      bool // the datacenter firewall is on
 	Workers []SandboxWorker
+	// before is another generation the fence gate takes on a worker, beside g or in its place (CheckSandboxFence). nil: none.
+	before *sandboxGen
 }
 
 // StartSandboxPass lists the pool's workers and makes the current generation exist.
@@ -553,16 +555,42 @@ func (s *Service) newSandboxPass(ctx context.Context, f SandboxFirewall) (*Sandb
 // without the unsecured taint) is a VM of the pool whose firewall reads back as the pass leaves it, with its filter
 // pinned to that address. A tainted worker takes no tenant pod (NodeRestriction keeps the kubelet from dropping the
 // taint), so it is not asked for. At least one worker must be open.
+//
+// With a registry (RegistryAddress) a worker may also carry the generation of the same firewall without it, alone or
+// beside the current one, as the pass leaves it for a moment. Every rule is an ACCEPT, so such a worker is closed
+// tighter, never wider: between the setting and the pass over the last worker nothing has to stop. No other difference
+// is taken.
 func (s *Service) CheckSandboxFence(ctx context.Context, f SandboxFirewall, open map[string]string) error {
+	var before *sandboxGen
+	if f.RegistryAddress != "" {
+		without := f
+		without.RegistryAddress, without.RegistryPort = "", 0
+		g, err := without.generation()
+		if err != nil {
+			return err
+		}
+		before = &g
+	}
+	return s.checkSandboxFence(ctx, f, open, before)
+}
+
+// CheckSandboxFenceCurrent is CheckSandboxFence without that exception: every open worker has the registry's opening.
+func (s *Service) CheckSandboxFenceCurrent(ctx context.Context, f SandboxFirewall, open map[string]string) error {
+	return s.checkSandboxFence(ctx, f, open, nil)
+}
+
+func (s *Service) checkSandboxFence(ctx context.Context, f SandboxFirewall, open map[string]string, before *sandboxGen) error {
 	p, err := s.newSandboxPass(ctx, f)
 	if err != nil {
 		return err
 	}
-	if !p.on {
+	if p.before = before; !p.on {
 		return ErrSandboxUnenforced
 	}
-	if err := s.checkSandboxGeneration(ctx, p.g); err != nil {
-		return err
+	if before == nil {
+		if err := s.checkSandboxGeneration(ctx, p.g); err != nil {
+			return err
+		}
 	}
 	// The VM firewall says yes to the worker's own cluster; the cluster firewall must not say no above it.
 	cluster, err := s.C.ListClusterFirewallRules(ctx)
@@ -575,7 +603,7 @@ func (s *Service) CheckSandboxFence(ctx context.Context, f SandboxFirewall, open
 	if len(open) == 0 {
 		return errors.New("pve sandbox: no worker is open to sandboxes yet (every Node still has the unsecured taint)")
 	}
-	byName := map[string]SandboxWorker{}
+	byName, held := map[string]SandboxWorker{}, map[string]bool{}
 	for _, w := range p.Workers {
 		byName[w.Name] = w
 	}
@@ -593,6 +621,20 @@ func (s *Service) CheckSandboxFence(ctx context.Context, f SandboxFirewall, open
 		}
 		if st.Pinned == "" || st.Pinned != open[name] {
 			return fmt.Errorf("pve sandbox: worker %s (VM %d) filter admits %q, its Node reports %q", name, w.VMID, st.Pinned, open[name])
+		}
+		for _, group := range st.groups {
+			held[group] = true
+		}
+	}
+	// The contents of what the workers were seen to carry. Read after the workers: until the first of them moves, the
+	// current generation may not exist yet, or not whole.
+	if before != nil {
+		for _, g := range []sandboxGen{p.g, *before} {
+			if held[g.Group] {
+				if err := s.checkSandboxGeneration(ctx, g); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -877,6 +919,7 @@ type SandboxWorkerState struct {
 	// Secured: read back after the changes, every NIC has firewall=1, the options and filters are as wanted and the
 	// current group is the VM's only rule.
 	Secured bool
+	groups  []string // the groups it refers to that the pass takes
 }
 
 // Secure brings one worker to the current generation: IP filters, the group as its only rule, the options, then
@@ -936,11 +979,13 @@ func (p *SandboxPass) secure(ctx context.Context, w SandboxWorker, nodeAddr stri
 		}
 	}
 
-	isOurs := func(r FirewallRule) bool { return r.Type == "group" && r.Action == p.g.Group && r.Enable == 1 }
+	isOurs := func(r FirewallRule) bool {
+		return r.Type == "group" && r.Enable == 1 && (r.Action == p.g.Group || p.before != nil && r.Action == p.before.Group)
+	}
 	// extra is the last rule that is not the one reference to the current group (the old generation's included).
 	extra := func(rules []FirewallRule) int {
 		for i := len(rules) - 1; i >= 0; i-- {
-			if !isOurs(rules[i]) || slices.ContainsFunc(rules[:i], isOurs) {
+			if !isOurs(rules[i]) || slices.ContainsFunc(rules[:i], func(r FirewallRule) bool { return isOurs(r) && r.Action == rules[i].Action }) {
 				return i
 			}
 		}
@@ -960,6 +1005,11 @@ func (p *SandboxPass) secure(ctx context.Context, w SandboxWorker, nodeAddr stri
 		}
 		if rules, err = c.ListVMFirewallRules(ctx, w.Node, w.VMID); err != nil {
 			return st, changed, err
+		}
+	}
+	for _, r := range rules {
+		if isOurs(r) {
+			st.groups = append(st.groups, r.Action)
 		}
 	}
 	for i := extra(rules); i >= 0; i = extra(rules) { // one at a time: each delete changes the digest

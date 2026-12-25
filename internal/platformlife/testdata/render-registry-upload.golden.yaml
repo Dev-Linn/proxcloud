@@ -1,0 +1,55 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: proxcloud-platform
+    proxcloud.io/bom-release: 0.18.0-dev
+    proxcloud.io/component: registry
+    proxcloud.io/platform-installation: pi-0123abcd
+  name: pc-platform-registry
+  namespace: argocd
+spec:
+  destination:
+    namespace: registry
+    server: https://192.0.2.10:6443
+  project: proxcloud-platform
+  source:
+    chart: proxcloud-registry
+    helm:
+      releaseName: registry
+      valuesObject:
+        address: 10.200.200.206
+        enabled: true
+        host: registry.example.org
+        passPublicKey: |
+          -----BEGIN PUBLIC KEY-----
+          TEST
+          -----END PUBLIC KEY-----
+        portalCA: ""
+        portalURL: https://portal.example.org
+        storage:
+          diskIOPS: 1000
+          diskMBps: 100
+          proxmoxStorage: local-lvm
+          sizeGiB: 100
+        tls:
+          mode: upload
+          secretName: registry-tls
+    repoURL: ghcr.io/mutex-solutions/charts
+    targetRevision: 0.1.0
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    managedNamespaceMetadata:
+      annotations:
+        scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=system
+    retry:
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
+      limit: 10
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

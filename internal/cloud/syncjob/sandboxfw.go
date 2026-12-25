@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
@@ -67,6 +68,43 @@ func (j *Job) reconcileSandboxWorkers(ctx context.Context, ps *pve.Service, es *
 		}
 	}
 	return err
+}
+
+// FenceSandbox runs the fence pass of a Proxmox provider now, and answers nil only when every machine open to sandboxes
+// then carries the firewall of the provider's settings. A platform run calls it after it changed them, under the lock of
+// the timed sync: two passes at once would rebuild each other's half-made group. It sweeps nothing, so a release gate that
+// has just seen a worker with the group before still finds that group. A machine that is not open yet is fenced before it opens.
+func (j *Job) FenceSandbox(ctx context.Context, serviceID string) error {
+	es, err := j.services.Get(ctx, serviceID)
+	if err != nil {
+		return err
+	}
+	ps, err := j.pveFor(es)
+	if err != nil {
+		return err
+	}
+	if err := j.reconcileSandboxWorkers(ctx, ps, es, false); err != nil {
+		return err
+	}
+	cfg, _ := es.PVESandboxConfig()
+	kc, err := kamajik8s.New(cfg.Kubeconfig)
+	if err != nil {
+		return errSandboxKubeconfigMissing
+	}
+	return fencedNow(ctx, ps, es.PVENetworkConfig(), cfg, kc)
+}
+
+// fencedNow is the end of FenceSandbox: the read back.
+func fencedNow(ctx context.Context, ps *pve.Service, netCfg externalservice.PVENetwork, cfg externalservice.PVESandbox, kc gateNodes) error {
+	open, err := openWorkers(ctx, kc, cfg.Mode == sandbox.ModeShared)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	f, err := sandboxFirewall(ctx, ps, netCfg, cfg, kc.Server())
+	if err != nil {
+		return err
+	}
+	return ps.CheckSandboxFenceCurrent(ctx, f, open)
 }
 
 func (j *Job) fenceSandbox(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, cfg externalservice.PVESandbox, kc SandboxNodes, sweep bool) error {

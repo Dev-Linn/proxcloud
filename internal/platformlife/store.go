@@ -57,6 +57,8 @@ type Secrets struct {
 	Certificates map[string]*OperatorCertificate `json:"certificates,omitempty"`
 	// StoreACME is the DNS provider token of the gateway's ACME DNS-01 solver, sealed at rest. No route returns it.
 	StoreACME *StoreACME `json:"storeAcme,omitempty"`
+	// Registry are the keys of the container registry and its own DNS token (registry.go), each sealed.
+	Registry *RegistrySecrets `json:"registry,omitempty"`
 	// EnrolledAt is the time (of the node's clock) the last stored enrollment line was printed: a line that is not
 	// newer is a replay and is refused (SaveEnrollment). 0 = no line was stored.
 	EnrolledAt int64     `json:"enrolledAt,omitempty"`
@@ -340,9 +342,10 @@ func (s *Store) SaveCertificate(ctx context.Context, id, use, domain, chainPEM, 
 // MinCloudflareToken is the shortest token SaveStoreACMEToken stores: anything shorter is not a Cloudflare API token (today's are 40 characters).
 const MinCloudflareToken = 20
 
-// SaveStoreACMEToken stores the Cloudflare API token of the gateway's ACME DNS-01 solver, sealed, in place of the one
-// stored. It answers whether a token was stored before ("set" or "rotated"). Nothing is stored without a data key.
-func (s *Store) SaveStoreACMEToken(ctx context.Context, id, token string) (replaced bool, err error) {
+// SaveStoreACMEToken stores the Cloudflare API token of the ACME DNS-01 solver, sealed, in place of the one stored: the
+// gateway's, or with use CertRegistry the registry's own. It answers whether a token was stored before ("set" or
+// "rotated"). Nothing is stored without a data key.
+func (s *Store) SaveStoreACMEToken(ctx context.Context, id, use, token string) (replaced bool, err error) {
 	if !s.enc.HasKey() {
 		return false, ErrNoEncryptionKey
 	}
@@ -357,8 +360,15 @@ func (s *Store) SaveStoreACMEToken(ctx context.Context, id, token string) (repla
 		if sec == nil {
 			sec = &Secrets{ID: id}
 		}
-		replaced = sec.StoreACME != nil && sec.StoreACME.CloudflareToken != ""
-		sec.StoreACME = &StoreACME{Provider: "cloudflare", CloudflareToken: token}
+		if use == CertRegistry {
+			if sec.Registry == nil {
+				sec.Registry = &RegistrySecrets{}
+			}
+			replaced, sec.Registry.CloudflareToken = sec.Registry.CloudflareToken != "", token
+		} else {
+			replaced = sec.StoreACME != nil && sec.StoreACME.CloudflareToken != ""
+			sec.StoreACME = &StoreACME{Provider: "cloudflare", CloudflareToken: token}
+		}
 		sec.UpdatedAt = time.Now().UTC()
 		return s.secrets().Upsert(ctx, id, s.seal(*sec, s.enc.Encrypt))
 	})
@@ -417,6 +427,9 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 		a := *sec.StoreACME
 		a.CloudflareToken = opt(a.CloudflareToken)
 		sec.StoreACME = &a
+	}
+	if sec.Registry != nil {
+		sec.Registry = &RegistrySecrets{SigningKey: opt(sec.Registry.SigningKey), PullKey: opt(sec.Registry.PullKey), CloudflareToken: opt(sec.Registry.CloudflareToken)}
 	}
 	sec.K3sToken, sec.BootstrapToken = opt(sec.K3sToken), opt(sec.BootstrapToken)
 	return sec
