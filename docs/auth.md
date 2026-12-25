@@ -208,6 +208,10 @@ that has begun is not cut. `iat` is a minute in the past, because the registry r
 which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`, `cluster`, `build`, `function`),
 `quotaBytes` (what the project may store) and, for a build, `tag`.
 
+The portal signs passes of the kind `portal` for itself (`registry.go` in the same package): to list the repositories, to
+read and delete tags for a member with the right to do so, and to read what each project has stored. No login ever gets one.
+Each names one repository, or the list of all, whose answer is cut to the member's project before it leaves the portal.
+
 ## Organization roles and what follows them
 
 Tenant authorization is per organization: a member holds one role there, built-in

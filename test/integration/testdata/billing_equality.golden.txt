@@ -1,5 +1,5 @@
 == pass 01: minute at 2026-10-31T10:00:07Z (the first pass of every row)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1514.605641111110118 items=18
   bucket bkt name="bkt" net=6.177 minute=300 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T05:00:01Z|-
     rule-bucket-minute existence=4.71 last="1"
     rule-bucket-minute size_gb=1.467 last="3"
@@ -24,6 +24,9 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 
   kubernetes_cluster k8s name="k8s" net=2.48235 minute=195 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T06:45:30Z|-
     rule-kubernetes_cluster-minute existence=1.8915 last="1"
     rule-kubernetes_cluster-minute cp_replicas=0.59085 last="3"
+  registry reg name="Container registry" net=13.35435 minute=255 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T05:45:00Z|-
+    rule-registry-minute existence=10.2255 last="1"
+    rule-registry-minute size_gb=3.12885 last="3"
   sandbox sbx-ended name="sbx-ended" net=0.15615 minute=5 hour=0 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:20:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -54,7 +57,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.9187 items=1
     rule-function-minute existence=0.8441 last="1"
     rule-function-minute vcpus=0.0746 last="1"
 == pass 02: minute at 2026-10-31T10:00:31Z (the same minute again)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1514.605641111110118 items=18
   bucket bkt name="bkt" net=6.177 minute=300 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T05:00:01Z|-
     rule-bucket-minute existence=4.71 last="1"
     rule-bucket-minute size_gb=1.467 last="3"
@@ -79,6 +82,9 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=1501.251291111110118 
   kubernetes_cluster k8s name="k8s" net=2.48235 minute=195 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T06:45:30Z|-
     rule-kubernetes_cluster-minute existence=1.8915 last="1"
     rule-kubernetes_cluster-minute cp_replicas=0.59085 last="3"
+  registry reg name="Container registry" net=13.35435 minute=255 hour=0 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T05:45:00Z|-
+    rule-registry-minute existence=10.2255 last="1"
+    rule-registry-minute size_gb=3.12885 last="3"
   sandbox sbx-ended name="sbx-ended" net=0.15615 minute=5 hour=0 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:20:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -109,7 +115,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.9187 items=1
     rule-function-minute existence=0.8441 last="1"
     rule-function-minute vcpus=0.0746 last="1"
 == pass 03: hour at 2026-10-31T10:00:12Z (the first hour pass)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4853.710341111110118 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4894.329691111110118 items=18
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.71 last="1"
     rule-bucket-minute size_gb=1.467 last="3"
@@ -149,6 +155,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=4853.710341111110118 
     rule-kubernetes_cluster-minute cp_replicas=0.59085 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=40.61935 minute=255 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.2255 last="1"
+    rule-registry-minute size_gb=3.12885 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -197,7 +208,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 04: month at 2026-10-31T10:00:15Z (the first month pass)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5367.1307712186369997 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5407.7501212186369997 items=18
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.71 last="1"
     rule-bucket-minute size_gb=1.467 last="3"
@@ -239,6 +250,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5367.1307712186369997
     rule-kubernetes_cluster-minute cp_replicas=0.59085 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=40.61935 minute=255 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.2255 last="1"
+    rule-registry-minute size_gb=3.12885 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -289,7 +305,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 05: month at 2026-10-31T11:00:15Z (the month pass an hour later: the cap gate)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5367.1307712186369997 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5407.7501212186369997 items=18
   bucket bkt name="bkt" net=17.122 minute=300 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.71 last="1"
     rule-bucket-minute size_gb=1.467 last="3"
@@ -331,6 +347,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5367.1307712186369997
     rule-kubernetes_cluster-minute cp_replicas=0.59085 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=40.61935 minute=255 hour=5 month=0 marks=2026-10-31T10:00:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.2255 last="1"
+    rule-registry-minute size_gb=3.12885 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -381,7 +402,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.0917 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 06: minute at 2026-10-31T10:07:03Z (a later minute)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5369.4781598606122311 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5410.4640998606122311 items=18
   bucket bkt name="bkt" net=17.26613 minute=307 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.8199 last="1"
     rule-bucket-minute size_gb=1.50123 last="3"
@@ -423,6 +444,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5369.4781598606122311
     rule-kubernetes_cluster-minute cp_replicas=0.61206 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=40.98594 minute=262 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.5062 last="1"
+    rule-registry-minute size_gb=3.21474 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -473,7 +499,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.37471 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 07: minute at 2026-10-31T10:03:03Z (an earlier minute, out of order)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5369.4781598606122311 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5410.4640998606122311 items=18
   bucket bkt name="bkt" net=17.26613 minute=307 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.8199 last="1"
     rule-bucket-minute size_gb=1.50123 last="3"
@@ -515,6 +541,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5369.4781598606122311
     rule-kubernetes_cluster-minute cp_replicas=0.61206 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=40.98594 minute=262 hour=5 month=0 marks=2026-10-31T10:07:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.5062 last="1"
+    rule-registry-minute size_gb=3.21474 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -565,7 +596,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.37471 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 08: minute at 2026-10-31T10:12:05Z (the BUILD server came up; more traffic)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5371.1730660334516821 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5412.4208560334516821 items=18
   bucket bkt name="bkt" net=17.36908 minute=312 hour=5 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T10:00:00Z|-
     rule-bucket-minute existence=4.8984 last="1"
     rule-bucket-minute size_gb=1.52568 last="3"
@@ -609,6 +640,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5371.1730660334516821
     rule-kubernetes_cluster-minute cp_replicas=0.62721 last="3"
     rule-kubernetes_cluster-hour existence=4.12 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.284 last="3"
+  registry reg name="Container registry" net=41.24779 minute=267 hour=5 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T10:00:00Z|-
+    rule-registry-minute existence=10.7067 last="1"
+    rule-registry-minute size_gb=3.27609 last="3"
+    rule-registry-hour existence=20.95 last="1"
+    rule-registry-hour size_gb=6.315 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -659,7 +695,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.57686 items=1
     rule-function-hour existence=3.79 last="1"
     rule-function-hour vcpus=0.383 last="1"
 == pass 09: hour at 2026-10-31T11:00:09Z (the usage total is replaced)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5484.7190310334516821 items=18
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T11:00:00Z|-
     rule-bucket-minute existence=4.8984 last="1"
     rule-bucket-minute size_gb=1.52568 last="3"
@@ -705,6 +741,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821
     rule-kubernetes_cluster-minute cp_replicas=0.62721 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=46.70079 minute=267 hour=6 month=0 marks=2026-10-31T10:12:00Z|2026-10-31T11:00:00Z|-
+    rule-registry-minute existence=10.7067 last="1"
+    rule-registry-minute size_gb=3.27609 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -755,7 +796,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 10: minute at 2026-10-31T11:20:04Z (the heartbeat is 31 minutes old: written off)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5484.7190310334516821 items=18
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T11:00:00Z|-
     rule-bucket-minute existence=4.8984 last="1"
     rule-bucket-minute size_gb=1.52568 last="3"
@@ -801,6 +842,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821
     rule-kubernetes_cluster-minute cp_replicas=0.62721 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=46.70079 minute=267 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T11:00:00Z|-
+    rule-registry-minute existence=10.7067 last="1"
+    rule-registry-minute size_gb=3.27609 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -851,7 +897,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 11: hour at 2026-10-31T12:00:04Z (stale on an hour pass)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5484.7190310334516821 items=18
   bucket bkt name="bkt" net=19.55808 minute=312 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T12:00:00Z|-
     rule-bucket-minute existence=4.8984 last="1"
     rule-bucket-minute size_gb=1.52568 last="3"
@@ -897,6 +943,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5438.0182410334516821
     rule-kubernetes_cluster-minute cp_replicas=0.62721 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=46.70079 minute=267 hour=6 month=0 marks=2026-10-31T11:20:00Z|2026-10-31T12:00:00Z|-
+    rule-registry-minute existence=10.7067 last="1"
+    rule-registry-minute size_gb=3.27609 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -947,7 +998,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=9.74986 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 12: minute at 2026-10-31T12:02:04Z (after recovery)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5452.1134928853030705 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5501.0138228853030705 items=18
   bucket bkt name="bkt" net=20.42286 minute=354 hour=6 month=0 marks=2026-10-31T12:02:00Z|2026-10-31T12:00:00Z|-
     rule-bucket-minute existence=5.5578 last="1"
     rule-bucket-minute size_gb=1.73106 last="3"
@@ -993,6 +1044,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5452.1134928853030705
     rule-kubernetes_cluster-minute cp_replicas=0.75447 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=48.90033 minute=309 hour=6 month=0 marks=2026-10-31T12:02:00Z|2026-10-31T12:00:00Z|-
+    rule-registry-minute existence=12.3909 last="1"
+    rule-registry-minute size_gb=3.79143 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1043,7 +1099,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.44792 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 13: minute at 2026-10-31T12:06:02Z (a volume was archived at 12:05:40)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5453.4558978235746313 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5502.5657078235746313 items=18
   bucket bkt name="bkt" net=20.50522 minute=358 hour=6 month=0 marks=2026-10-31T12:06:00Z|2026-10-31T12:00:00Z|-
     rule-bucket-minute existence=5.6206 last="1"
     rule-bucket-minute size_gb=1.75062 last="3"
@@ -1089,6 +1145,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5453.4558978235746313
     rule-kubernetes_cluster-minute cp_replicas=0.76659 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=49.10981 minute=313 hour=6 month=0 marks=2026-10-31T12:06:00Z|2026-10-31T12:00:00Z|-
+    rule-registry-minute existence=12.5513 last="1"
+    rule-registry-minute size_gb=3.84051 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1139,7 +1200,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.56921 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 14: minute at 2026-10-31T12:07:02Z (the archived row again)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5453.7854990581425215 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5502.9476790581425215 items=18
   bucket bkt name="bkt" net=20.52581 minute=359 hour=6 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T12:00:00Z|-
     rule-bucket-minute existence=5.6363 last="1"
     rule-bucket-minute size_gb=1.75551 last="3"
@@ -1185,6 +1246,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5453.7854990581425215
     rule-kubernetes_cluster-minute cp_replicas=0.76962 last="3"
     rule-kubernetes_cluster-hour existence=5.15 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.605 last="3"
+  registry reg name="Container registry" net=49.16218 minute=314 hour=6 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T12:00:00Z|-
+    rule-registry-minute existence=12.5914 last="1"
+    rule-registry-minute size_gb=3.85278 last="3"
+    rule-registry-hour existence=25.14 last="1"
+    rule-registry-hour size_gb=7.578 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1235,7 +1301,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=11.56921 items=1
     rule-function-hour existence=7.58 last="1"
     rule-function-hour vcpus=0.766 last="1"
 == pass 15: hour at 2026-10-31T13:00:02Z (the archived row on an hour pass)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5489.2474990581425215 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5543.8626790581425215 items=18
   bucket bkt name="bkt" net=22.71481 minute=359 hour=7 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T13:00:00Z|-
     rule-bucket-minute existence=5.6363 last="1"
     rule-bucket-minute size_gb=1.75551 last="3"
@@ -1281,6 +1347,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5489.2474990581425215
     rule-kubernetes_cluster-minute cp_replicas=0.76962 last="3"
     rule-kubernetes_cluster-hour existence=6.18 last="1"
     rule-kubernetes_cluster-hour cp_replicas=1.926 last="3"
+  registry reg name="Container registry" net=54.61518 minute=314 hour=7 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T13:00:00Z|-
+    rule-registry-minute existence=12.5914 last="1"
+    rule-registry-minute size_gb=3.85278 last="3"
+    rule-registry-hour existence=29.33 last="1"
+    rule-registry-hour size_gb=8.841 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1331,7 +1402,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 == pass 16: hour at 2026-10-31T14:00:02Z (and again)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5523.9294990581425215 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5583.9976790581425215 items=18
   bucket bkt name="bkt" net=24.90381 minute=359 hour=8 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T14:00:00Z|-
     rule-bucket-minute existence=5.6363 last="1"
     rule-bucket-minute size_gb=1.75551 last="3"
@@ -1377,6 +1448,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5523.9294990581425215
     rule-kubernetes_cluster-minute cp_replicas=0.76962 last="3"
     rule-kubernetes_cluster-hour existence=7.21 last="1"
     rule-kubernetes_cluster-hour cp_replicas=2.247 last="3"
+  registry reg name="Container registry" net=60.06818 minute=314 hour=8 month=0 marks=2026-10-31T12:07:00Z|2026-10-31T14:00:00Z|-
+    rule-registry-minute existence=12.5914 last="1"
+    rule-registry-minute size_gb=3.85278 last="3"
+    rule-registry-hour existence=33.52 last="1"
+    rule-registry-hour size_gb=10.104 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1427,7 +1503,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 == pass 17: minute at 2026-10-31T23:59:02Z (the last minute pass inside the month)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5758.6055780704803439 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5855.9611980704803439 items=18
   bucket bkt name="bkt" net=39.56389 minute=1071 hour=8 month=0 marks=2026-10-31T23:59:00Z|2026-10-31T14:00:00Z|-
     rule-bucket-minute existence=16.8147 last="1"
     rule-bucket-minute size_gb=5.23719 last="3"
@@ -1473,6 +1549,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5758.6055780704803439
     rule-kubernetes_cluster-minute cp_replicas=2.92698 last="3"
     rule-kubernetes_cluster-hour existence=7.21 last="1"
     rule-kubernetes_cluster-hour cp_replicas=2.247 last="3"
+  registry reg name="Container registry" net=97.35562 minute=1026 hour=8 month=0 marks=2026-10-31T23:59:00Z|2026-10-31T14:00:00Z|-
+    rule-registry-minute existence=41.1426 last="1"
+    rule-registry-minute size_gb=12.58902 last="3"
+    rule-registry-hour existence=33.52 last="1"
+    rule-registry-hour size_gb=10.104 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1523,7 +1604,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 == pass 18: minute at 2026-11-01T00:00:03Z (the closing minute pass: 00:00 on the 1st bills October)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5758.9351793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5856.3431693050482341 items=18
   bucket bkt name="bkt" net=39.58448 minute=1072 hour=8 month=0 marks=2026-11-01T00:00:00Z|2026-10-31T14:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -1569,6 +1650,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5758.9351793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=7.21 last="1"
     rule-kubernetes_cluster-hour cp_replicas=2.247 last="3"
+  registry reg name="Container registry" net=97.40799 minute=1027 hour=8 month=0 marks=2026-11-01T00:00:00Z|2026-10-31T14:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=33.52 last="1"
+    rule-registry-hour size_gb=10.104 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1619,7 +1705,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 == pass 19: hour at 2026-11-01T00:00:06Z (the closing hour pass)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -1665,6 +1751,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=17.51 last="1"
     rule-kubernetes_cluster-hour cp_replicas=5.457 last="3"
+  registry reg name="Container registry" net=151.93799 minute=1027 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=75.42 last="1"
+    rule-registry-hour size_gb=22.734 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1715,7 +1806,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 == pass 20: minute at 2026-11-01T00:01:03Z (the first minute pass of November)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -1761,6 +1852,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=17.51 last="1"
     rule-kubernetes_cluster-hour cp_replicas=5.457 last="3"
+  registry reg name="Container registry" net=151.93799 minute=1027 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=75.42 last="1"
+    rule-registry-hour size_gb=22.734 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1803,7 +1899,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-volume-hour size=2952 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
-bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0.3635012345678902 items=15
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0.4158712345678902 items=16
   bucket bkt name="bkt" net=0.02059 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=0.0157 last="1"
     rule-bucket-minute size_gb=0.00489 last="3"
@@ -1830,6 +1926,9 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0.3635012345678902 it
   kubernetes_cluster k8s name="k8s" net=0.01273 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
     rule-kubernetes_cluster-minute existence=0.0097 last="1"
     rule-kubernetes_cluster-minute cp_replicas=0.00303 last="3"
+  registry reg name="Container registry" net=0.05237 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=0.0401 last="1"
+    rule-registry-minute size_gb=0.01227 last="3"
   sandbox sbx-run name="sbx-run" net=0.03416 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
     rule-sandbox-minute existence=0.0283 last="1"
     rule-sandbox-minute vcpus=0.00586 last="2"
@@ -1857,7 +1956,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 21: hour at 2026-11-01T01:00:06Z (the first hour pass of November)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -1903,6 +2002,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=17.51 last="1"
     rule-kubernetes_cluster-hour cp_replicas=5.457 last="3"
+  registry reg name="Container registry" net=151.93799 minute=1027 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=75.42 last="1"
+    rule-registry-hour size_gb=22.734 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -1945,7 +2049,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-volume-hour size=2952 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
-bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=39.8018012345678902 items=15
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=45.3071712345678902 items=16
   bucket bkt name="bkt" net=2.20959 minute=1 hour=1 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|-
     rule-bucket-minute existence=0.0157 last="1"
     rule-bucket-minute size_gb=0.00489 last="3"
@@ -1989,6 +2093,11 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=39.8018012345678902 i
     rule-kubernetes_cluster-minute cp_replicas=0.00303 last="3"
     rule-kubernetes_cluster-hour existence=1.03 last="1"
     rule-kubernetes_cluster-hour cp_replicas=0.321 last="3"
+  registry reg name="Container registry" net=5.50537 minute=1 hour=1 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|-
+    rule-registry-minute existence=0.0401 last="1"
+    rule-registry-minute size_gb=0.01227 last="3"
+    rule-registry-hour existence=4.19 last="1"
+    rule-registry-hour size_gb=1.263 last="3"
   sandbox sbx-run name="sbx-run" net=3.72616 minute=1 hour=1 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|-
     rule-sandbox-minute existence=0.0283 last="1"
     rule-sandbox-minute vcpus=0.00586 last="2"
@@ -2028,7 +2137,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 22: month at 2026-11-01T01:00:09Z (the month pass of November)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -2074,6 +2183,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=17.51 last="1"
     rule-kubernetes_cluster-hour cp_replicas=5.457 last="3"
+  registry reg name="Container registry" net=151.93799 minute=1027 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=75.42 last="1"
+    rule-registry-hour size_gb=22.734 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -2116,7 +2230,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-volume-hour size=2952 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
-bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4216.8018012345678902 items=15
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4783.2071712345678902 items=16
   bucket bkt name="bkt" net=235.50959 minute=1 hour=1 month=1 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
     rule-bucket-minute existence=0.0157 last="1"
     rule-bucket-minute size_gb=0.00489 last="3"
@@ -2176,6 +2290,13 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4216.8018012345678902
     rule-kubernetes_cluster-hour cp_replicas=0.321 last="3"
     rule-kubernetes_cluster-month existence=109 last="1"
     rule-kubernetes_cluster-month cp_replicas=33.9 last="3"
+  registry reg name="Container registry" net=566.40537 minute=1 hour=1 month=1 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
+    rule-registry-minute existence=0.0401 last="1"
+    rule-registry-minute size_gb=0.01227 last="3"
+    rule-registry-hour existence=4.19 last="1"
+    rule-registry-hour size_gb=1.263 last="3"
+    rule-registry-month existence=431 last="1"
+    rule-registry-month size_gb=129.9 last="3"
   sandbox sbx-run name="sbx-run" net=380.12616 minute=1 hour=1 month=1 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
     rule-sandbox-minute existence=0.0283 last="1"
     rule-sandbox-minute vcpus=0.00586 last="2"
@@ -2227,7 +2348,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
 == pass 23: minute at 2026-11-01T01:02:03Z (November goes on)
-bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341 items=17
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
     rule-bucket-minute existence=16.8304 last="1"
     rule-bucket-minute size_gb=5.24208 last="3"
@@ -2273,6 +2394,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-kubernetes_cluster-minute cp_replicas=2.93001 last="3"
     rule-kubernetes_cluster-hour existence=17.51 last="1"
     rule-kubernetes_cluster-hour cp_replicas=5.457 last="3"
+  registry reg name="Container registry" net=151.93799 minute=1027 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-registry-minute existence=41.1827 last="1"
+    rule-registry-minute size_gb=12.60129 last="3"
+    rule-registry-hour existence=75.42 last="1"
+    rule-registry-hour size_gb=22.734 last="3"
   sandbox sbx-ended name="sbx-ended" net=3.53715 minute=5 hour=1 month=0 marks=2026-10-31T09:25:00Z|2026-10-31T09:25:00Z|-
     rule-sandbox-minute existence=0.1415 last="1"
     rule-sandbox-minute vcpus=0.01465 last="1"
@@ -2315,7 +2441,7 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6105.7551793050482341
     rule-volume-hour size=2952 last="100"
     rule-volume-month existence=43 last="1"
     rule-volume-month size=470 last="100"
-bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4238.9753765432091924 items=15
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4808.5753165432091924 items=16
   bucket bkt name="bkt" net=236.76558 minute=62 hour=1 month=1 marks=2026-11-01T01:02:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
     rule-bucket-minute existence=0.9734 last="1"
     rule-bucket-minute size_gb=0.30318 last="3"
@@ -2375,6 +2501,13 @@ bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=4238.9753765432091924
     rule-kubernetes_cluster-hour cp_replicas=0.321 last="3"
     rule-kubernetes_cluster-month existence=109 last="1"
     rule-kubernetes_cluster-month cp_replicas=33.9 last="3"
+  registry reg name="Container registry" net=569.59994 minute=62 hour=1 month=1 marks=2026-11-01T01:02:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
+    rule-registry-minute existence=2.4862 last="1"
+    rule-registry-minute size_gb=0.76074 last="3"
+    rule-registry-hour existence=4.19 last="1"
+    rule-registry-hour size_gb=1.263 last="3"
+    rule-registry-month existence=431 last="1"
+    rule-registry-month size_gb=129.9 last="3"
   sandbox sbx-run name="sbx-run" net=382.20992 minute=62 hour=1 month=1 marks=2026-11-01T01:02:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
     rule-sandbox-minute existence=1.7546 last="1"
     rule-sandbox-minute vcpus=0.36332 last="2"

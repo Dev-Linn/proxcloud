@@ -111,7 +111,10 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 				"alert", "project_final_charge_unbilled", "id", p.ID, "billingStoppedAt", p.BillingStoppedAt, "err", err)
 		}
 	}
-	if err := j.deleter.DeleteProjectResources(ctx, p.ID); err != nil {
+	if err := j.deleter.DeleteProjectResources(ctx, p.ID); errors.Is(err, errRegistryDraining) {
+		j.log.Info("project deletion: waits for the next sweep", "id", p.ID, "reason", err)
+		return false
+	} else if err != nil {
 		j.log.Error("project deletion: cascade cloud delete failed, retrying on the next sweep", "id", p.ID, "err", err)
 		return false
 	}

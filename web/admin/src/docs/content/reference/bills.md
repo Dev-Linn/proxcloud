@@ -23,7 +23,7 @@ Read-only access to billing-cycle bills. Base path: `/admin-api/v1/bills`.
 | `name` | string | Item display name. |
 | `resource_id` | string | The billed resource. |
 | `project_id` | string | The project the resource belongs to. |
-| `resource_type` | string | The billing resource type, in lower case: `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `kubernetes_cluster`, `database_cluster`, `bucket`, `share`, `server_protection`, `server_snapshot`, `sandbox`, `sandbox_snapshot` or `function` (see [Resource types](/docs/platform-admin/billing/resource-types)). |
+| `resource_type` | string | The billing resource type, in lower case: `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `kubernetes_cluster`, `database_cluster`, `bucket`, `share`, `server_protection`, `server_snapshot`, `sandbox`, `sandbox_snapshot`, `function` or `registry` (see [Resource types](/docs/platform-admin/billing/resource-types)). |
 | `attributes` | object | The resource's attribute values at the last charge that billed the item (omitted when empty). |
 | `currency` | string | Item currency. |
 | `amount` | number | Net amount. Not rounded while the bill is `OPEN`, rounded to 2 decimals once it is sent. |

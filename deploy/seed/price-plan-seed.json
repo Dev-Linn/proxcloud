@@ -18,7 +18,8 @@
     "database_cluster is the managed-database FULL price (unlike kubernetes_cluster): the DB pods and volumes run on ops-owned nodes, so nothing else bills them. Attributes are pre-multiplied totals (vcpus_total/ram_gb_total/storage_gb_total = per-instance x replicas — see internal/cloud/billingresource/databasecluster.go). The endpoint gate DEFERS the charge while the LB ingress IP is absent and back-bills the current cycle's elapsed hours once it appears (the engine freezes the watermark at createdAt; it does not waive them). Keep in sync with the database_cluster entries in price-plan-seed.sql.",
     "database_cluster rates are DIGITALOCEAN-PARITY (managed-databases price list, read 2026-08-03; monthly/730h): PG+MySQL fit exactly at the small tiers with $2/vCPU-mo + $11/GB-RAM-mo + $0.215/GB-disk-mo -> 0.002740/0.015068/0.000295 per hour (mariadb=MySQL rates, ferretdb=Mongo rates which are within 1% of PG so PG rates reused); Valkey $2.15/$10.70/$0.215 -> 0.002945/0.014658/0.000295; OpenSearch $2/$4.50/$0.215 -> 0.002740/0.006164/0.000295 (exact on all three DO tiers); Kafka is RAM-rated only ($21/GB-RAM-mo + storage; DO prices the 3-broker cluster, vCPU does not move price across DO's two plans) -> 0.028767 ram + 0.000295 storage. One rule per engine (filter engine eq ...) because rule filters have no OR. Re-derive when DO reprices.",
     "sandbox is priced PER MINUTE (timeUnit minute, the only rules here that are not per hour) on vcpus/ram_gb and on gpu_count; billing runs from the moment the sandbox is Ready, rounded up to whole minutes, at least one (internal/cloud/billingresource/sandbox.go). The CPU + RAM rule (vcpus 0.00142, ram_gb 0.00018) is the owner's decision of 2026-11-28 and no placeholder any more. It is AWS Lambda's list price for x86 in us-east-1 (0.0000166667 USD per GB-second, read 2026-11-28) at the memory size that gives one vCPU, 1,769 MB = 1.7275 GiB: 0.00172754 per minute. That amount is split between vCPU and memory at the ratio 8, the round middle of what the vendors that price both publish (vcpus = 8 x ram_gb and vcpus + 1.7275 x ram_gb = 0.00172754), and rounded to five decimal places. No per-request price, no free tier; a sandbox has whole vCPUs and whole GiB, so the smallest one (1 vCPU, 1 GiB) is 0.00160 a minute (docs/pricing-rate-card.md; internal/platform/pricing/seed_sandbox_test.go holds the two values). The rule KEEPS ITS NAME, the word PLACEHOLDER included: seed-operator.py matches rules by name, so on a seeded site a renamed rule would be added beside the old one and both would be charged. The sandbox GPU rule (gpu_count at 0.50/h / 60) and the sandbox_snapshot rule are still PLACEHOLDERS until the owner signs a rate for them. sandbox_snapshot is per stored GB-hour like file shares; nothing writes one before phase SB7. The sandbox worker VMs sit in the platform's pool and bill nobody: the per-minute rate carries them. No SQL twin: price-plan-seed.sql does not carry the newer product rules either.",
-    "function is priced PER MINUTE like a sandbox, at the same CPU + RAM rates (vcpus 0.00142, ram_gb 0.00018: the owner's decision of 2026-11-28, modelled on AWS Lambda). vcpus and ram_gb are those of all running instances (one instance's size times the count), so the rule bills instance-minutes; a function bills only the wall minutes it had an instance, each running interval rounded up to whole minutes, at least one, and nothing at zero instances or while suspended (internal/cloud/billingresource/function.go). The smallest instance (250m, 256 MiB) is 0.0004 a minute. The rule has no PLACEHOLDER in its name: the price is decided, and no seeded site holds an older function rule. A site whose sandbox provider does not offer functions has no FUNCTION row, so the rule bills nothing there. Never filter a function rule on status and never price an attribute that is zero while the function is stopped (docs/billing.md). internal/platform/pricing/seed_function_test.go holds the two values and the name."
+    "function is priced PER MINUTE like a sandbox, at the same CPU + RAM rates (vcpus 0.00142, ram_gb 0.00018: the owner's decision of 2026-11-28, modelled on AWS Lambda). vcpus and ram_gb are those of all running instances (one instance's size times the count), so the rule bills instance-minutes; a function bills only the wall minutes it had an instance, each running interval rounded up to whole minutes, at least one, and nothing at zero instances or while suspended (internal/cloud/billingresource/function.go). The smallest instance (250m, 256 MiB) is 0.0004 a minute. The rule has no PLACEHOLDER in its name: the price is decided, and no seeded site holds an older function rule. A site whose sandbox provider does not offer functions has no FUNCTION row, so the rule bills nothing there. Never filter a function rule on status and never price an attribute that is zero while the function is stopped (docs/billing.md). internal/platform/pricing/seed_function_test.go holds the two values and the name.",
+    "registry is what a project has stored in the platform's container registry, priced per GB-hour on size_gb (used, rounded up): 0.000137 = 0.10 per GB-month over 730 h, the volume's rate. Pulls and pushes are not billed. A site without a registry has no REGISTRY row, so the rule bills nothing there (docs/pricing-rate-card.md; internal/platform/pricing/seed_registry_test.go holds the value and the name)."
   ],
   "plan": {
     "name": "Public rate card",
@@ -600,6 +601,25 @@
           "tiers": [
             {
               "value": "0.00018"
+            }
+          ]
+        }
+      ],
+      "filters": [],
+      "modifiers": []
+    },
+    {
+      "name": "Container registry (per GB)",
+      "timeUnit": "hour",
+      "resourceType": "registry",
+      "pricePlanId": "<PLAN_ID>",
+      "applyMethod": "ADD_TO_TOTAL",
+      "prices": [
+        {
+          "attributeName": "size_gb",
+          "tiers": [
+            {
+              "value": "0.000137"
             }
           ]
         }

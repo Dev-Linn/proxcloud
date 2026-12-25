@@ -28,6 +28,8 @@ async function open(page: Page, registry: object | undefined, path = "/p/p1/regi
     "GET /init/p1": { id: "p1", menu: { items: { compute: { enabled: true, newMenuItem: false }, ...(registry ? { registry } : {}) } } },
     "GET /project/p1/registry": { host: "registry.example.com", prefix: "p1", state: "READY", usedBytes: 0, quotaGiB: 10 },
     "GET /project/p1/registry/repositories": [],
+    "GET /project/p1/registry/tags": [{ name: "1.0", digest: `sha256:${"a".repeat(64)}`, sizeBytes: 1024, createdAt: "2026-01-01T00:00:00Z" }],
+    "DELETE /project/p1/registry/tags": { imageDeleted: false, cleanupPending: true },
     "GET /project/p1/registry/tokens": [token],
     "POST /project/p1/registry/tokens": { ...token, token: SECRET },
     "POST /project/p1/resource": [{ id: "row-1", externalId: "pc-c-1", type: "KUBERNETES_CLUSTER", data: { cluster: { name: "prod" } } }],
@@ -186,4 +188,16 @@ test("use in cluster: the locations cannot be read, and the dialog stays and lis
   await page.getByRole("button", { name: "Give access" }).click()
   await expect(page.getByRole("dialog", { name: "The cluster can pull" })).toBeVisible()
   expect(asked.filter((c) => c === "GET /project/p1/resource-types")).toHaveLength(locations)
+})
+
+test("the registry failed after a tag was deleted: the page says that the image is still there", async ({ page }) => {
+  await open(page, { enabled: true, newMenuItem: false })
+  await expect(page.getByText("No repositories yet")).toBeVisible()
+  await page.route(`${API}/project/p1/registry/repositories?**`, (route) => route.fulfill({ headers: CORS, json: { data: ["apps/api"] } }))
+  await page.getByRole("button", { name: "Refresh registry" }).click()
+  await page.getByRole("button", { name: "apps/api", exact: true }).click()
+  await page.getByRole("button", { name: "Delete tag 1.0" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Delete tag" }).click()
+  await expect(page.getByText("Tag deleted, its image is not yet", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Until then the image can still be pulled by its digest/)).toBeVisible()
 })

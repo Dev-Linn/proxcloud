@@ -259,7 +259,7 @@ func resourceBillingCategory(resourceType string) string {
 		return "Networking"
 	case "volume", "volume_snapshot", "volume_backup":
 		return "Block Storage"
-	case "bucket", "object_store":
+	case "bucket", "object_store", "registry":
 		return "Object Storage"
 	default:
 		return "Compute"

@@ -2018,6 +2018,8 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		// Functions that follow an image tag (none: a run is one query). A run takes up work for a minute at most; the
 		// rest of the lock's time is for the rollout it is in.
 		{Name: "functionFollow", Spec: scheduler.FunctionFollowSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.NewFunctionFollowScan(function.NewRegistryResolver()).Run},
+		// What each project has stored in the container registry, for its page and the bill (no registry: one query).
+		{Name: "registryUsage", Spec: scheduler.RegistryUsageSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.SyncRegistryUsage},
 		// Unreferenced template images (off unless a sandbox provider sets registryPrune).
 		{Name: "sandboxRegistryPrune", Spec: scheduler.SandboxRegistryPruneSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 5 * time.Minute, Fn: sandboxes.PruneSandboxRegistry},
 		{Name: "pveTaskPoll", Spec: scheduler.PVETaskPollSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: func(ctx context.Context) {
@@ -2458,6 +2460,7 @@ func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provi
 		cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
 		cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
 		cloud.TypeFunction:          billingresource.NewFunctionProvider(),
+		cloud.TypeRegistry:          billingresource.NewRegistryProvider(),
 	}
 }
 

@@ -186,9 +186,9 @@ func isGPURule(r pricePlanRuleReq) bool {
 }
 
 // defaultRules picks the rules an install gets: the base types always, GPU rules only when a provider maps GPUs,
-// share and bucket rules only when such a provider exists. A rule for something the install cannot sell is noise in
+// share, bucket and registry rules only when such a provider exists. A rule for something the install cannot sell is noise in
 // the rate table the operator has to confirm.
-func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket bool) []pricePlanRuleReq {
+func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket, registry bool) []pricePlanRuleReq {
 	var out []pricePlanRuleReq
 	for _, r := range rules {
 		keep := defaultRuleTypes[r.ResourceType]
@@ -197,6 +197,8 @@ func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket bool) []pricePlan
 			keep = share
 		case r.ResourceType == "bucket":
 			keep = bucket
+		case r.ResourceType == "registry":
+			keep = registry
 		case r.ResourceType == "instance" && isGPURule(r):
 			keep = gpu
 		}
@@ -319,16 +321,17 @@ func planPricePlan(sd *seedDefaults, st defaultsState, w *defaultsWrite) default
 		it.State, it.Message = stateBlocked, "The billing configuration has no base currency; set it first, the rates are amounts in that currency"
 		return it
 	}
-	var gpu, share, bucket bool
+	var gpu, share, bucket, registry bool
 	for i := range st.Services {
 		s := &st.Services[i]
 		gpu = gpu || s.IsProxmox() && len(s.PVEGPUAliases()) > 0
 		share = share || s.IsTrueNAS()
 		bucket = bucket || s.IsObjectStore()
+		registry = registry || s.IsRegistry()
 	}
 	w.Plan = sd.Plan.doc()
 	w.Plan["accessMode"] = pricing.AccessPublic
-	for _, r := range defaultRules(sd.Rules, gpu, share, bucket) {
+	for _, r := range defaultRules(sd.Rules, gpu, share, bucket, registry) {
 		w.Rules = append(w.Rules, r.doc())
 	}
 	it.State = stateTodo

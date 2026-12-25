@@ -206,17 +206,18 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
 6. **Catalog and pricing.** Review the three flavors, the default quota and the rate table ("Public rate card",
    placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). The default plan always includes
    `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
-   It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists and `bucket`
-   only if an object storage provider exists when you apply. Applying again leaves an existing plan alone.
+   It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists, `bucket`
+   only if an object storage provider exists and `registry` only if a container registry exists when you apply.
+   Applying again leaves an existing plan alone.
 
-   Under **System → Price plans**, add `bucket` if you added object storage later. The defaults skip
+   Under **System → Price plans**, add `bucket` if you added object storage later, and `registry` for a container registry. The defaults skip
    `kubernetes_cluster` (the control plane; workers bill as servers), `database_cluster` (check each engine),
    `sandbox`, `sandbox_snapshot` and `function`. Before offering a service, check that an enabled public plan covers
-   its provider. **Catalog and pricing** warns for each live Kubernetes, database or object storage provider
+   its provider. **Catalog and pricing** warns for each live Kubernetes, database, object storage or container registry provider
    without a public price rule, including providers attached only to chosen projects. A rule for one engine clears
    the warning, so check every engine you offer. Private plans can already cover usage. Check existing rates:
    overlapping rules can charge twice, and a new paid rule also charges matching earlier usage in the open billing
-   cycle. If the service is free on public plans, set its price to 0. The warning does not block go-live.
+   cycle (not for `registry`: there it counts from then on). If the service is free on public plans, set its price to 0. The warning does not block go-live.
 
    For sandboxes and functions, under **System → Price plans**,
    add the per-minute rules for `sandbox` and `function`. We used 0.00142 per vCPU-minute and 0.00018 per GiB-minute
@@ -255,8 +256,8 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
      takes `import` content. Then no OS image can be imported and **OS templates** cannot read **Done**: the
      `pvesm set` of step 1 closes it, and the warning `import-store` that comes with it.
    - **Catalog and pricing** needs attention for missing business details (`billingDetails`), an unpriced flavor
-     (`unpricedFlavors`), more than one enabled public price plan (`pricePlan`), or a live Kubernetes, database
-     or object storage provider without a matching public price rule (`unpriced:<serviceId>`).
+     (`unpricedFlavors`), more than one enabled public price plan (`pricePlan`), or a live Kubernetes, database,
+     object storage or container registry provider without a matching public price rule (`unpriced:<serviceId>`).
    - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
      chapter installs them, and **Needs attention** while that install runs or after it failed.
 

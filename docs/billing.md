@@ -152,6 +152,7 @@ attribute schema (`BillingResourceType`):
 | `sandbox` | `SandboxProvider` (`sandbox.go`) | `template`, `status`, `vcpus`, `ram_gb`, `gpu_count`, `gpu_model`. Priced with `minute` rules, from the minute the sandbox became RUNNING to its end rounded up to whole minutes (at least one) | while PENDING (no item at all) |
 | `sandbox_snapshot` | `SandboxSnapshotProvider` (`sandboxsnapshot.go`) | `kind` (`pause` or `snapshot`), `size_gb`. From the moment it is stored until it is deleted | — |
 | `function` | `FunctionProvider` (`function.go`) | `status`, `vcpus` and `ram_gb` (one instance's size times the running count), `instances`, `gpu_count` and `gpu_model` (always 0 and empty). Priced with `minute` rules, charged by its running intervals (below): the wall minutes with at least one instance, each interval from the minute it started to its end rounded up to whole minutes, at least one | at zero instances; while a start has not been seen serving (billed back from its start once it has); a start ended as void; a provider whose function sync has not listed its cluster for 30 minutes (written off, see *Metering staleness*) |
+| `registry` | `RegistryProvider` (`registry.go`) | `size_gb` (what the project has stored in the container registry, layers without a tag and unfinished uploads included, rounded up). The last measurement, at most about 10 minutes old; a registry that cannot be read keeps the last one. The line begins when the first bytes are measured, and follows the size up and down (`variableRate`). A pass that runs late bills the size at the moment it closes: the row keeps its changes of size for 7 days (`sizes`). Hours that no pass closed are billed at the size they had: *Resources whose values change*, below | while nothing is stored: that time is written off |
 
 Every resource additionally gets `region` and `service_id` stamped in (so plan
 filters on those resolve) and `createdAt` (drives mid-month proration) — see
@@ -523,8 +524,9 @@ stops and starts while its row lives (one that scales to zero) must be charged f
 only, on one bill item. The watermark alone cannot do that: it moves only when a pass charges or
 skips, never with the clock, so after an idle hour the next pass would count the hour. Three optional
 fields on the billing resource (`pkg/billingapi/resource.go`, copied by `pricing.FromAPIResource`)
-say what such a resource needs. The `function` provider sets them (*Functions*, below), and a bucket sets `variableRate`; a resource that sets
-none of them is charged exactly as before, and serializes as before (all three are `omitempty`).
+say what such a resource needs. The `function` provider sets them (*Functions*, below), and a bucket and a container
+registry set `variableRate`; a resource that sets none of them is charged exactly as before, and serializes as before
+(all three are `omitempty`).
 
 | Field | What it says | What the engine does with it |
 |---|---|---|
@@ -564,7 +566,7 @@ An earlier interval that no minute pass saw while the provider still reported it
 stale pass (see *Metering staleness*) writes its time off for a running interval as for any
 resource. Under `PROXCLOUD_BILLING_PROVIDER=external` a resource with `chargeFrom` or `earlierInterval` is not
 posted at all (`ResolveByProfileID`): a rating service that does not know the fields would bill every idle gap as
-running, so it bills nothing there instead. One with `variableRate` alone is posted.
+running, so it bills nothing there instead. One with `variableRate` alone (a bucket, a container registry) is posted.
 
 **The guard of this path.** `test/integration/billing_equality_test.go` charges one profile with a
 row of every billable type through 23 passes on PostgreSQL (a repeated pass, passes out of order, a
@@ -573,8 +575,8 @@ compares every bill after every pass with `testdata/billing_equality.golden.txt`
 amount as an exact decimal, each counter, each watermark. The golden was written by the engine
 before these fields existed. It is rewritten (`-update`) only when a bill is meant to change, and
 its diff is then the change to review; a new billable type adds a row to the fixture. The function,
-the one type that sets the fields, is charged to a second profile whose bills follow the first's in
-the golden: adding it added lines and changed none.
+the one type that is charged by its running intervals, is charged to a second profile whose bills follow the first's in
+the golden: adding it added lines and changed none. The container registry's row is in the first profile.
 `pricing/bill_legacy_test.go` keeps that engine's accrual as a test-only copy and compares it with
 the engine over random pass sequences.
 
@@ -624,20 +626,27 @@ charge has closed yet at the values of that time, and moves the watermark there 
 bills the rest at the values now. The minute or hour of the change counts at the new values. A `month` charge does not
 read the field.
 
-The bucket is the one type that sets it. The portal keeps up to 96 changes on the bucket's row (`data.pastUsage`,
+A bucket and a container registry set it. The portal keeps up to 96 changes on the bucket's row (`data.pastUsage`,
 `client.KeepLastUsage`), one for each clock minute the used size, the quota or the number of objects changed in, with the
 time the portal saw the change. When the list is full, older changes keep only the first of each clock hour, which is
 all an `hour` rule needs; a `minute` charge later than that bills what lies between at the next size it still knows.
-What that means:
+A registry's row keeps the changes of its billed size, in whole GB, for 7 days (`data.sizes`,
+`billingresource.RegistrySizes`), each with the time the registry measured it. What that means:
 
 - A minute or an hour is billed at the size its charge finds. Those nobody charged are billed at the size the portal knew
   in them, and a quota or a fee per bucket is owed for them as for any other.
-- A bucket is `variableRate`: one that shrank is billed on at its new size. Without it the item would stand still at a
-  month of the smaller size, and bill those hours at the larger one after the bucket grew again.
+- A registry's charge finds the size of the moment it closes, also when it runs late. Minutes and hours that end with nothing
+  stored cost nothing whatever is priced (they are `unobserved`), and a month in which nothing was stored is not billed.
+- A bucket or a registry is `variableRate`: one that shrank is billed on at its new size. Without it the item would stand
+  still at a month of the smaller size, and bill those hours at the larger one after it grew again.
+- A registry sets `skipInterval`: a charge that rates to nothing (a price of zero, or none) moves the watermark, so that
+  time stays free when a price comes. For a bucket, as for every other resource, it stays, and the first price is charged
+  for the time back to its last change too.
 - A `month` rule charges the size it finds, up to the largest size of the month: a smaller size later in the month takes
   nothing off.
-- A separate rating service (`PROXCLOUD_BILLING_PROVIDER=external`) must know `past` and `variableRate`. One that does not
-  bills all hours since its last charge at the size it is sent, and may stop at a month of that size.
+- A separate rating service (`PROXCLOUD_BILLING_PROVIDER=external`) must know `past` and `variableRate`, and for a
+  registry `unobserved` and `skipInterval` on a resource that is billed. One that does not bills all hours since its last
+  charge at the size it is sent, those with nothing stored or without a price included, and may stop at a month of that size.
 
 ### Month-end forecast
 
@@ -663,8 +672,9 @@ at the time-unit limit and the item's cap for that time unit.
   a minute it shares with them). A running function the reaper takes to zero stops at the end of its
   idle time after its last activity (`lastActiveAt` plus its idle seconds, on the charge's minute
   rounding); one kept at a floor of one instance runs to the month end.
-- A bucket is projected from its last change (`past`), at its size now. Units before it that no pass has closed are left
-  out until the next pass bills them.
+- A bucket or a container registry is projected from its last change (`past`), at its size now. Units before it that no
+  pass has closed are left out until the next pass bills them. While a registry is empty its `minute` and `hour` rules add
+  nothing, also one with a price on `existence`.
 - **Only what keeps accruing** is projected: an ineligible resource (a server in `BUILD`/`ERROR`) and a
   deleted one add nothing more; an ended or timed sandbox stops at its end. A suspended profile or a
   disabled project projects nothing: forecast = current.
@@ -1573,8 +1583,9 @@ project when nothing holds it any more: billing is unconfigured or the paying pr
 sets that flag, so the operator can keep it down past a resume.
 
 Moving a project to a `NEW` profile, or to an organization with no profile or a deleted one, disables it. The move is refused with
-a 409 while the project holds anything billing rates: a VM, volume, bucket, file share, public IP, image, Kubernetes cluster or
-managed database. Storage counts because S3 keys already issued keep working while the project sits `DISABLED` and unrated. With
+a 409 while the project holds anything billing rates: a VM, volume, bucket, file share, public IP, image, Kubernetes cluster,
+managed database, or images in the container registry (as last measured, so for up to about an hour after the last delete).
+Storage counts because S3 keys already issued keep working while the project sits `DISABLED` and unrated. With
 billing unconfigured profiles stay `NEW` for good and nothing is rated, so none of this applies and the project stays as it is.
 A provider that has been removed has nothing left to ask, so only the project's rows count. A provider that is there and cannot
 be read refuses the move with a 503, since what runs there is not known. An operator's move of an `ENABLED` or `DISABLED` project

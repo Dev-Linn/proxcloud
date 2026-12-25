@@ -106,6 +106,7 @@ func TestBillingEquality(t *testing.T) {
 	put("db", cloud.TypeDatabaseCluster, tp(at(6, 50, 0)), map[string]any{"database": map[string]any{"name": "db", "engine": "postgresql", "version": "17", "status": "READY", "replicas": 2, "cpu": 2, "memory_gib": 4, "storage_gib": 20, "endpoint": "10.0.0.9"}})
 	put("bkt", cloud.TypeBucket, tp(at(5, 0, 1)), map[string]any{"bucketName": "bkt", "sizeInBytes": 3 << 30, "objectCount": 12})
 	put("shr", cloud.TypeShare, tp(at(5, 30, 0)), map[string]any{"share": map[string]any{"name": "shr", "protocol": "nfs", "usedBytes": 1 << 30, "sizeBytes": 10 << 30}})
+	put("reg", cloud.TypeRegistry, tp(at(5, 45, 0)), map[string]any{"name": "Container registry", "usedBytes": 2<<30 + 1})
 	// A running sandbox with no timeout: with one, the provider reads the wall clock.
 	put("sbx-run", cloud.TypeSandbox, tp(at(9, 40, 50)), map[string]any{"name": "sbx-run", "status": "RUNNING", "runningSince": stamp(at(9, 41, 7)), "cpu": 2, "memoryGiB": 4, "template": "base"})
 	sbxEnded := put("sbx-ended", cloud.TypeSandbox, tp(at(9, 19, 58)), map[string]any{"name": "sbx-ended", "status": "DELETED", "runningSince": stamp(at(9, 20, 7)), "endedAt": stamp(at(9, 24, 46)), "cpu": 1, "memoryGiB": 2, "template": "base"})
@@ -162,7 +163,7 @@ func TestBillingEquality(t *testing.T) {
 	// (so a unit that moved from one rule to another cannot cancel out), on `existence` plus one of the
 	// type's own attributes where it has one; and a usage total (OVERWRITE_TOTAL) on the traffic.
 	mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "pp", Enabled: true, AccessMode: pricing.AccessPublic})
-	primes := []int64{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389, 397}
+	primes := []int64{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389, 397, 401, 409, 419, 421, 431, 433}
 	next := 0
 	price := func(exp int32) *decimal.Decimal {
 		d := decimal.New(primes[next], exp)
@@ -173,6 +174,7 @@ func TestBillingEquality(t *testing.T) {
 		"instance": "vcpus", "volume": "size", "image": "size_gb", "kubernetes_cluster": "cp_replicas",
 		"database_cluster": "vcpus_total", "bucket": "size_gb", "share": "quota_gb", "server_protection": "size_gb",
 		"server_snapshot": "size_gb", "sandbox": "vcpus", "sandbox_snapshot": "size_gb", "function": "vcpus",
+		"registry": "size_gb",
 	}
 	catalog := billingresource.Catalog()
 	for _, typ := range catalog {
@@ -217,6 +219,7 @@ func TestBillingEquality(t *testing.T) {
 			cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
 			cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
 			cloud.TypeFunction:          billingresource.NewFunctionProvider(),
+			cloud.TypeRegistry:          billingresource.NewRegistryProvider(),
 		},
 	})
 
