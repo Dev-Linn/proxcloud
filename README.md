@@ -108,6 +108,10 @@ make preflight INVENTORY=inventory/mysite
 make install INVENTORY=inventory/mysite
 ```
 
+A portal from the published images asks the project for the newest version when it first starts and then once a day, which lets
+the project count installations. [Turn it off](docs/update-check.md#before-the-first-start) before the first start or at any
+time later.
+
 The stages, options and day-2 commands are in [install.md](docs/install.md). On the portal-only paths, register your cluster in the
 operator console under **System → Platform setup**, which walks through the Proxmox token, network, storage,
 templates and prices one step at a time ([guide](docs/quickstart.md#a2-connect-an-existing-proxmox-cluster)).

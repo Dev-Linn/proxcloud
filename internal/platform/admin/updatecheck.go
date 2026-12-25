@@ -15,26 +15,32 @@ import (
 // switch. The switch is no field of the platform configuration, whose PUT replaces the document: a client that does not
 // know the field would turn the check back on.
 
-// SetUpdateCheck wires the update check. nil → its routes answer 503.
-func (h *Handler) SetUpdateCheck(c *updatecheck.Checker) { h.updateCheck = c }
+// SetUpdateCheck wires the update check, also while the API already serves. Until then its routes answer 503.
+func (h *Handler) SetUpdateCheck(c *updatecheck.Checker) { h.updateCheck.Store(c) }
 
 func (h *Handler) routeUpdateCheck(r chi.Router) {
 	r.Get("/update-check", h.updateCheckGet)
 	r.Put("/update-check", h.updateCheckPut)
 }
 
-func (h *Handler) updateCheckReady(w http.ResponseWriter) bool {
-	if h.updateCheck == nil {
+// updateCheckReady is the wired update check; nil after it answered 503.
+func (h *Handler) updateCheckReady(w http.ResponseWriter) *updatecheck.Checker {
+	c := h.updateCheck.Load()
+	if c == nil {
 		httpx.WriteError(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The update check is not available"))
 	}
-	return h.updateCheck != nil
+	return c
 }
 
 func (h *Handler) updateCheckGet(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, pcfgReadPerm) || !h.updateCheckReady(w) {
+	if !h.require(w, r, pcfgReadPerm) {
 		return
 	}
-	st, err := h.updateCheck.Status(r.Context())
+	check := h.updateCheckReady(w)
+	if check == nil {
+		return
+	}
+	st, err := check.Status(r.Context())
 	if httpx.WriteError(w, err) {
 		return
 	}
@@ -49,7 +55,11 @@ var updateCheckFixed = map[string]string{
 }
 
 func (h *Handler) updateCheckPut(w http.ResponseWriter, r *http.Request) {
-	if !h.require(w, r, pcfgUpdatePerm) || !h.updateCheckReady(w) {
+	if !h.require(w, r, pcfgUpdatePerm) {
+		return
+	}
+	check := h.updateCheckReady(w)
+	if check == nil {
 		return
 	}
 	var body struct {
@@ -63,18 +73,18 @@ func (h *Handler) updateCheckPut(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("enabled or noticeDismissed is required"))
 		return
 	}
-	before, err := h.updateCheck.Status(r.Context())
+	before, err := check.Status(r.Context())
 	if httpx.WriteError(w, err) {
 		return
 	}
-	err = h.updateCheck.Update(r.Context(), body.Enabled, body.NoticeDismissed)
+	err = check.Update(r.Context(), body.Enabled, body.NoticeDismissed)
 	if errors.Is(err, updatecheck.ErrFixed) {
 		err = httpx.NewError(http.StatusConflict, http.StatusConflict, updateCheckFixed[before.State])
 	}
 	if httpx.WriteError(w, err) {
 		return
 	}
-	after, err := h.updateCheck.Status(r.Context())
+	after, err := check.Status(r.Context())
 	if httpx.WriteError(w, err) {
 		return
 	}

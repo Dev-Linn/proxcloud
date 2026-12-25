@@ -83,8 +83,9 @@ func (c *Checker) fixed() string {
 	return ""
 }
 
-// Ensure creates the table and, in a process that may send or show a request, its one row. The defaults of the row are
-// the rule that nothing is sent in the first 24 hours, on a new installation and on an upgraded one.
+// Ensure creates the table and, in a process that may send or show a request, its one row. A new row is due at once; a
+// row that is there keeps its hour. The table is the one v0.17 made, whose default of next_at is 24 hours later, and
+// that release needs a default after a rollback: so every INSERT names next_at.
 func (c *Checker) Ensure(ctx context.Context) error {
 	return c.DB.WithTx(ctx, func(tc context.Context) error {
 		if err := c.DB.LockXact(tc, "updatecheck-schema-v1"); err != nil {
@@ -108,13 +109,14 @@ func (c *Checker) Ensure(ctx context.Context) error {
 		if s := c.fixed(); s == StateEnvOff || s == StateNoKey {
 			return nil
 		}
-		_, err = tx.Exec(tc, `INSERT INTO "updateCheck" DEFAULT VALUES ON CONFLICT DO NOTHING`)
+		_, err = tx.Exec(tc, `INSERT INTO "updateCheck" (next_at) VALUES (clock_timestamp()) ON CONFLICT DO NOTHING`)
 		return err
 	})
 }
 
-// Run asks once a day per installation until ctx ends: every replica looks whether the request is due, the scheduler's
-// lock and the claim in Check let one of them send it. It does not need the scheduler's cron, which is off by default.
+// Run asks once a day per installation until ctx ends, the first time at the first start: every replica looks whether
+// the request is due, the scheduler's lock and the claim in Check let one of them send it. It does not need the
+// scheduler's cron, which is off by default.
 func (c *Checker) Run(ctx context.Context, sched *scheduler.Scheduler, now func(context.Context) time.Time) {
 	switch c.fixed() {
 	case StateEnvOff, StateNoKey:
@@ -137,34 +139,63 @@ func (c *Checker) Run(ctx context.Context, sched *scheduler.Scheduler, now func(
 	}
 }
 
-// Check sends the request when it is due, at most once. The next one is a day away before this one leaves, so a crash,
-// a failure or a site without internet access costs a day and never a retry.
+// Check sends the request when it is due, at most once. The claim commits before the request leaves, so a crash, a failure
+// or a site without internet access costs a day and never a retry.
 func (c *Checker) Check(ctx context.Context) {
 	if c.fixed() != "" {
 		return
 	}
 	var id, before string
-	err := c.DB.Pool.QueryRow(ctx, `UPDATE "updateCheck" SET last_at = clock_timestamp(),
+	err := c.DB.Pool.QueryRow(ctx, `UPDATE "updateCheck" u SET last_at = clock_timestamp(), last_result = '',
 		 next_at = clock_timestamp() + interval '24 hours' + random() * interval '30 minutes'
-		WHERE enabled AND next_at <= clock_timestamp() RETURNING install_id::text, last_result`).Scan(&id, &before)
+		FROM (SELECT last_result FROM "updateCheck") was
+		WHERE u.enabled AND u.next_at <= clock_timestamp() RETURNING u.install_id::text, was.last_result`).Scan(&id, &before)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 			c.Log.Warn("update check: the database did not answer", "err", err)
 		}
 		return
 	}
-	result, latest := c.ask(ctx, id)
+	result, err := c.send(ctx, id)
 	if ctx.Err() != nil {
 		return // the process is stopping
 	}
-	if _, err := c.DB.Pool.Exec(ctx, `UPDATE "updateCheck" SET last_result = $1,
-		 latest_version = CASE WHEN $2 = '' THEN latest_version ELSE $2 END`, result, latest); err != nil {
+	if err != nil {
 		c.Log.Warn("update check: the result was not stored", "err", err)
 	}
-	if result != "ok" && result != before {
+	if result != "" && result != "ok" && result != before {
 		// The error text stays out: it can name the site's proxy.
 		c.Log.Info("update check: no newest version, the next try is in a day", "result", result)
 	}
+}
+
+// send asks while it holds the row, and stores the result. The switch writes the same row, in any replica: turned off
+// after the claim means no request, and turning it off waits for a request that is on its way. So once the console says
+// off, nothing leaves. The result is "" when no request left.
+func (c *Checker) send(ctx context.Context, id string) (result string, err error) {
+	err = c.DB.WithTx(ctx, func(tc context.Context) error {
+		tx, err := c.DB.Tx(tc)
+		if err != nil {
+			return err
+		}
+		// This process sends within timeout of here or not at all. The database gives the row back later than that, also
+		// when the host of this process is gone and its connection still looks open.
+		actx, cancel := context.WithTimeout(tc, timeout)
+		defer cancel()
+		if _, err := tx.Exec(actx, `SET LOCAL idle_in_transaction_session_timeout = '12s'`); err != nil {
+			return err
+		}
+		held, err := tx.Exec(actx, `SELECT FROM "updateCheck" WHERE enabled AND install_id = $1 FOR UPDATE`, id)
+		if err != nil || held.RowsAffected() == 0 {
+			return err
+		}
+		var latest string
+		result, latest = c.ask(actx, id)
+		_, err = tx.Exec(tc, `UPDATE "updateCheck" SET last_result = $1,
+		 latest_version = CASE WHEN $2 = '' THEN latest_version ELSE $2 END`, result, latest)
+		return err
+	})
+	return result, err
 }
 
 // client keeps the outbound proxy settings of the process (HTTPS_PROXY, NO_PROXY) and follows no redirect, which would
@@ -295,14 +326,14 @@ func (c *Checker) Status(ctx context.Context) (Status, error) {
 	return st, nil
 }
 
-// Update stores the switch and the dismissed notice; nil keeps a value. Off and on again keeps the installation's id:
-// a new one would count the installation twice.
+// Update stores the switch and the dismissed notice; nil keeps a value. It waits for a request that is on its way (send).
+// Off and on again keeps the installation's id: a new one would count the installation twice.
 func (c *Checker) Update(ctx context.Context, enabled, noticeDismissed *bool) error {
 	if c.fixed() != "" {
 		return ErrFixed
 	}
-	_, err := c.DB.Pool.Exec(ctx, `INSERT INTO "updateCheck" AS u (enabled, notice_dismissed)
-		VALUES (coalesce($1, true), coalesce($2, false)) ON CONFLICT (one) DO UPDATE
+	_, err := c.DB.Pool.Exec(ctx, `INSERT INTO "updateCheck" AS u (next_at, enabled, notice_dismissed)
+		VALUES (clock_timestamp(), coalesce($1, true), coalesce($2, false)) ON CONFLICT (one) DO UPDATE
 		SET enabled = coalesce($1, u.enabled), notice_dismissed = coalesce($2, u.notice_dismissed)`, enabled, noticeDismissed)
 	return err
 }

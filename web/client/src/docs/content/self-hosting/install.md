@@ -120,6 +120,8 @@ kubectl -n proxcloud get ingress
 
 The API connects to PostgreSQL before it listens and exits if it cannot, so expect a few restarts on first boot while the database comes up.
 
+When it first starts and then once a day, the API of the published images asks the ProxCloud project for the newest version, which lets the project count installations. The request carries a random id, the version and the install method, and nothing about your site. For no request at all, install with `--set-string api.updateCheck=off` (or `updateCheck: "off"` under `api:` in your values file); later there is a switch in the admin console under **System → Platform**. [Every field and what the project keeps](https://github.com/mutex-solutions/proxcloud/blob/main/docs/update-check.md).
+
 To pin application versions explicitly (otherwise the chart's `appVersion` is used):
 
 ```sh

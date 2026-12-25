@@ -57,7 +57,7 @@ This is not a read-only start. Work that was already queued in the database, suc
 
 ### Look and settings
 
-- **System → Platform** — general platform configuration. **Show the version to customers** decides whether signed-in customers see the installed ProxCloud version at the foot of their sidebar (on by default); your own console always shows it.
+- **System → Platform** — general platform configuration. **Show the version to customers** decides whether signed-in customers see the installed ProxCloud version at the foot of their sidebar (on by default); your own console always shows it. **Update check** on the same page is the switch for the daily question to the ProxCloud project for the newest version. The portal asks when it first starts and then once a day, and the project counts installations by it. The page shows the last check, its result and the exact request ([every field](https://github.com/mutex-solutions/proxcloud/blob/main/docs/update-check.md)).
 - **System → Flavors (Proxmox)** — the flavor catalog (vCPU, RAM, disk, optional GPU and storage profile).
 - **System → Instances** — the flavor tiers customers pick from.
 - **System → Custom menu** — extra entries in the customer navigation.

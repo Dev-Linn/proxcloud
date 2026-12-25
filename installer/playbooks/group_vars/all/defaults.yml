@@ -3,7 +3,7 @@
 pc_defaults:
   mode: allinone                 # allinone | split (adds the services cluster for managed K8s and DBaaS)
   namespace: proxcloud
-  update_check: "on"             # on | off | log: the portal's daily question for a newer version (docs/update-check.md)
+  update_check: "on"             # on | off | log: the portal's daily question for a newer version, first asked at the first start (docs/update-check.md)
 
   # API durable workers always run. These gates control NEW scheduled work and debug routes only.
   jobs:

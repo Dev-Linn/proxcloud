@@ -161,8 +161,9 @@ api:
       passwordKey: PROXCLOUD_MAIL_SMTP_PASSWORD
 
   # The daily update check (PROXCLOUD_UPDATE_CHECK): on, off, or log (the request goes to the API's log and is not
-  # sent). It tells the operator console about a newer version and lets the project count installations. Every field
-  # and every way to turn it off: docs/update-check.md.
+  # sent). It tells the operator console about a newer version and lets the project count installations. The first
+  # request leaves when the API first starts: set "off" at the install for none at all. Every field and every way to
+  # turn it off: docs/update-check.md.
   updateCheck: "on"
 
   # Raw extra env entries appended to the api container, e.g.:
