@@ -712,6 +712,7 @@ func TestGPUCardsPendingRemovalStaysTaken(t *testing.T) {
 			// Pending-applied config omits gpu1, keeps gpu2, and adds gpu3.
 			fmt.Fprint(w, `{"data":{"hostpci1":"mapping=gpu2,pcie=1","hostpci2":"mapping=gpu3,pcie=1"}}`)
 		},
+		"GET /api2/json/nodes/n1/qemu/110/status/current": say(`{"data":{"status":"running"}}`),
 	})
 	s := &Service{C: c, PoolPrefix: "tp-"}
 	cards, err := s.GPUCards(context.Background(), "p40", p40s, nil)
@@ -739,6 +740,72 @@ func TestGPUCardsPendingRemovalStaysTaken(t *testing.T) {
 	for _, idx := range []int{1, 2} {
 		if len(cards[idx].Holders) != 1 || cards[idx].Holders[0] != (GPUHolder{VMID: 110, Name: "train-1", UntilStop: false}) {
 			t.Fatalf("card %s holders = %+v, want normal holder", cards[idx].MappingID, cards[idx].Holders)
+		}
+	}
+}
+
+// Two reads of one VM: a stopped VM keeps no card that only its current config has, whatever the list still says, and an
+// answer without a config frees no card.
+func TestGPUCardsTwoReadsOfAVM(t *testing.T) {
+	const with, without, null = `{"data":{"hostpci0":"mapping=gpu1"}}`, `{"data":{}}`, `{"data":null}`
+	for name, tt := range map[string]struct {
+		list, live, current, merged string // current "" = the VM is gone by then
+		holders                     []GPUHolder
+		fails                       bool
+	}{
+		"runs":                           {"running", "running", with, without, []GPUHolder{{VMID: 110, Name: "train-1", UntilStop: true}}, false},
+		"runs, the list says stopped":    {"stopped", "running", with, without, []GPUHolder{{VMID: 110, Name: "train-1", UntilStop: true}}, false},
+		"off, the removal still pending": {"running", "stopped", with, without, nil, false},
+		"no current config":              {"running", "running", null, without, nil, true},
+		"no pending-applied config":      {"running", "running", without, null, nil, true},
+		"gone at the second read":        {"running", "running", "", with, []GPUHolder{{VMID: 110, Name: "train-1"}}, false},
+	} {
+		_, c := fakePVE(t, fakeRoutes{
+			"GET /api2/json/cluster/mapping/pci": say(`{"data":[{"id":"gpu1","map":["` + entry("n1", "0000:16:00.0", "1") + `"]}]}`),
+			"GET /api2/json/cluster/resources":   say(`{"data":[{"type":"qemu","vmid":110,"node":"n1","name":"train-1","status":"` + tt.list + `"}]}`),
+			"GET /api2/json/nodes/n1/qemu/110/config": func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Query().Get("current") != "1":
+					fmt.Fprint(w, tt.merged)
+				case tt.current == "":
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					fmt.Fprint(w, tt.current)
+				}
+			},
+			"GET /api2/json/nodes/n1/qemu/110/status/current": say(`{"data":{"status":"` + tt.live + `"}}`),
+		})
+		cards, err := (&Service{C: c}).GPUCards(context.Background(), "p40", p40s, nil)
+		if (err != nil) != tt.fails || !tt.fails && !slices.Equal(cards[0].Holders, tt.holders) {
+			t.Errorf("%s: %+v %v", name, cards, err)
+		}
+	}
+}
+
+// A card taken off a running server by hand goes at its next stop, which a resize brings: refused before anything changes.
+func TestResizeServerRefusesAPendingGPUChange(t *testing.T) {
+	for name, tt := range map[string]struct{ current, merged, gone string }{
+		"the last card": {`"hostpci0":"mapping=gpu1","tags":"g-p40x1"`, `"tags":"g-p40x1"`, "hostpci0"},
+		"one of two":    {`"hostpci0":"mapping=gpu1","hostpci1":"mapping=gpu2"`, `"hostpci0":"mapping=gpu1"`, "hostpci1"},
+	} {
+		for _, disk := range []int{0, 32} { // 32: no growth, but the disk's config is read
+			var form url.Values
+			routes := gpuVM("running", "", &form)
+			routes["GET "+safetyVM+"/config"] = func(w http.ResponseWriter, r *http.Request) {
+				devs := tt.merged
+				if r.URL.Query().Get("current") == "1" {
+					devs = tt.current
+				}
+				fmt.Fprintf(w, `{"data":{"scsi0":"local-zfs:root,size=32G",%s}}`, devs)
+			}
+			routes["GET "+safetyVM+"/pending"] = say(`{"data":[{"key":"` + tt.gone + `","delete":1}]}`)
+			routes["POST "+safetyVM+"/status/shutdown"] = func(http.ResponseWriter, *http.Request) { t.Errorf("%s, disk %d: stopped", name, disk) }
+			s := volCluster(t, cfgAttached, map[string][]url.Values{}, routes)
+			err := s.ResizeServer(context.Background(), "p1", "101", ServerSpec{Slug: "x", VCPUs: 2, RAMMb: 1024, DiskGb: disk, GPUModel: "p40", GPUCount: 1}, 10, p40s)
+			var ce *ConflictError
+			if !errors.As(err, &ce) || !strings.Contains(ce.Msg, "pending change") || form != nil {
+				t.Errorf("%s, disk %d: %v, config %v", name, disk, err, form)
+			}
 		}
 	}
 }

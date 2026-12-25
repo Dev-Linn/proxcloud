@@ -2080,8 +2080,8 @@ export default function CloudProviderDetailPage() {
           <p>
             The servers of these projects cannot be verified in Proxmox now. Each is billed at its last known state for 30
             minutes, then not billed until it can be verified again. Other projects are not affected. To end the wait,
-            clear the cause named here: bring the node back, unlock a VM whose lock no running task holds, or stop a
-            server with a pending change in Proxmox (or revert that change).
+            clear the cause named here: bring the node back, unlock a VM whose lock no running task holds, or end a
+            pending change of a server: stop the server (start it if it is off) to apply it, or revert it in Proxmox.
           </p>
           <ul className="mt-2 space-y-1">
             {p.meteringWaits.map((w) => (

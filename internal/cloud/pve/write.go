@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -872,6 +873,14 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return err
+	}
+	// Proxmox applies pending changes at the stop below: a card taken off or added by hand would go or come with the resize.
+	live, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(hostPCI(live), hostPCI(cfg)) {
+		return conflictf("The GPUs of this server have a pending change in Proxmox, which a resize would apply. Ask the operator to apply or revert it, then resize")
 	}
 	gpus := GPUSpecsFromConfig(cfg, aliasOf)
 	if gpus == nil {

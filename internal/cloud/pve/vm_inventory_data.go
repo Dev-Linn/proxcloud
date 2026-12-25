@@ -214,14 +214,14 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 		}
 		seen[key] = true
 		if raw, ok := row["pending"]; ok && string(raw) != "null" {
-			return nil, fmt.Errorf("pending change on %s; stop the server or revert the pending change in Proxmox", key)
+			return nil, fmt.Errorf("pending change on %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
 		}
 		if raw, ok := row["delete"]; ok && string(raw) != "0" {
 			if string(raw) != "1" && string(raw) != "2" {
 				return nil, errors.New("pending deletion or malformed flag")
 			}
 			if !pendingDeviceDelete(key) {
-				return nil, fmt.Errorf("pending deletion of %s; stop the server or revert the pending change in Proxmox", key)
+				return nil, fmt.Errorf("pending deletion of %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
 			}
 			pendingDeleted[key] = true
 		}
