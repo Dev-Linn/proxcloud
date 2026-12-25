@@ -41,7 +41,8 @@ concurrency:
 jobs:
   # Which jobs this event runs. If this job fails, every job below runs.
   changes:
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     # One output per job of test-gate's `needs` (ci_changes.py gate): whether that job had to run.
     outputs:
@@ -78,7 +79,7 @@ jobs:
   go-test:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_test == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     services:
       postgres:
@@ -151,7 +152,7 @@ jobs:
   go-integration:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_integration == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     defaults:
       run:
@@ -192,7 +193,7 @@ jobs:
     name: go-guest (${{ matrix.shard }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format(' {0}/4', matrix.rep) || '' }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_guest == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 100 || 20 }}
     strategy:
       fail-fast: false
@@ -350,7 +351,7 @@ jobs:
   go-platform:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go_platform == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     defaults:
       run:
@@ -377,7 +378,7 @@ jobs:
   sso-drill:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.sso_drill == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -394,7 +395,7 @@ jobs:
   spa-smoke:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.spa_smoke != '[]') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -421,7 +422,7 @@ jobs:
   installer:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.installer == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -472,7 +473,7 @@ jobs:
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.
   # It also checks the change log fragments, which needs the pull request's history.
   rebrand-gate:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 20
     env:
       REBRAND_PATTERN: 's[t]ratos|m[e]nlo|o[s]ie|a[c]vile|kamaji-s[y]sadmin'
@@ -527,7 +528,7 @@ jobs:
   # release branch runs the second one: the job always runs (seconds).
   # A change of the base (the event `edited`) starts no run of this workflow: release-base.yml runs the check then.
   base-check:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -555,7 +556,7 @@ jobs:
     name: test-gate
     if: always()
     needs: [changes, go-test, go-integration, go-guest, go-platform, sso-drill, spa-smoke, installer, rebrand-gate, base-check]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -576,7 +577,7 @@ jobs:
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     needs: test-gate
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7

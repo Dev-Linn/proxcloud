@@ -14,7 +14,8 @@ name: charts-mirror
 # workflow file of the tagged commit, so the "on main" step below stops a mistake, not a person with write access to
 # this repository, and GHCR moves a tag on push. Who may create a charts-mirror-v* tag and who may write to the
 # repository are repository settings. A moved version is noticed by bom-verify once the BOM pins its digest.
-# Hosted runner only: no PVE access, no secret other than the built-in token.
+# No PVE access, no secret other than the built-in token. `publish` runs on GitHub's machines only; `check` may run
+# on our own (docs/ci-release.md, "Our own runners").
 on:
   push:
     tags: ["charts-mirror-v*"]
@@ -47,7 +48,8 @@ jobs:
   # Pull requests (whose code is not reviewed yet) run with a read-only token: nothing is pushed.
   check:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     defaults:
       run:

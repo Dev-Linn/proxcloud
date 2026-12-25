@@ -16,6 +16,9 @@ branch](#the-release-procedure-on-a-release-branch).
 
 ## Workflow map
 
+"Hosted runner" in this table is a machine of GitHub. A job that publishes nothing and holds no rights can also run on
+[our own runners](#our-own-runners), when they are turned on.
+
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
@@ -570,11 +573,11 @@ Building them locally: [CONTRIBUTING.md](../CONTRIBUTING.md#the-guest-images-of-
 
 `docker.yml` keeps BuildKit layers of the five images in the repository's Actions cache
 (`type=gha`). GitHub keeps 10 GB per repository and evicts the least recently used
-entries first. Five rules; the first three were measured in #516:
+entries first. Six rules; the first three were measured in #516:
 
-- **Only a run on `main` writes; every run reads.** An entry belongs to the ref that
-  wrote it: a pull request reads its own entries and those of `main`, a tag reads its
-  own and those of `main`, and nothing else reads what a pull request or a tag wrote.
+- **Only a run on `main` writes; only pull requests and the merge queue read.** An entry belongs
+  to the ref that wrote it: a pull request reads its own entries and those of `main`, a tag could
+  read its own and those of `main`, and nothing else reads what a pull request or a tag wrote.
   Until #516 every pull request run wrote its layers (0.5 GB for the three Go images,
   1.4 GB for all five). On 2026-11-27 the cache held 714 entries and 11.1 GB, 8.5 GB of
   it written by six pull requests in the two hours before, and whatever `main` had
@@ -592,7 +595,10 @@ entries first. Five rules; the first three were measured in #516:
   images), `npm ci` (137 and 161 MB) and the Go compile (49 and 168 MB, rebuilt by
   every source change). The downloads take as long to fetch from the cache (10 to 13
   seconds) as to run again (4 to 12 seconds).
-
+- **What is pushed reads nothing.** Any job of a run of `main` can write the entries of `main`, a test job on
+  [our own runners](#our-own-runners) too, so the job `build` of a tag, of `main`, of a release line and of a manual
+  run takes no layer from there (`cache-from` is empty but for a pull request and the merge queue). It costs the
+  `proxcloud-sandbox-runtime` leg the 46 seconds of its `envd` stage.
 - **The final stage is never taken from the cache.** The last stage of each Dockerfile
   is named `runtime`, and the build passes `no-cache-filters: runtime` and `pull: true`:
   its base image is resolved again and its `apk upgrade` runs again in every build, tags
@@ -601,7 +607,7 @@ entries first. Five rules; the first three were measured in #516:
   `v0.13.0-rc.1` and the `dev-` images of `main` after it shipped `libssl3`/`libcrypto3`
   3.5.9-r1 (CVE-2026-124709 and CVE-2026-107494, high, both fixed), while
   `security-scan.yml`, which builds with `--pull` and no cache, scanned fresh packages
-  and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) still takes its build stages
+  and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) can still take its build stages
   (envd, the Go compile) from the cache; the four `mode=min` images cached nothing but
   their final stage, so they now run every stage in every build.
 - **Scanned before it is pushed.** Each leg loads its image (`load: true`, no
@@ -613,8 +619,8 @@ entries first. Five rules; the first three were measured in #516:
   matrix does not wait for every scan before the first push. The reports are kept for
   three days (artifact `docker-scan-<image>-<sha>`).
 
-What to expect: `proxcloud-sandbox-runtime` takes its build stages from the cache and
-runs only its final stage again; the four other images compile in every build, which a
+What to expect on a pull request: `proxcloud-sandbox-runtime` takes its build stages from the
+cache and runs only its final stage again; the four other images compile in every build, which a
 build whose sources changed did before too (16 to 79 seconds a leg). The scan adds about
 10 seconds a leg (Trivy and database downloads, the scan). Measured on the pull request
 that made this change: 45 to 108 seconds a leg in all, against 19 to 91 seconds on the
@@ -905,6 +911,103 @@ labels, review/cancel stale queued runs: assigning a matching runner can start a
 old workflow immediately. Runner registration must not accidentally execute an
 all-OS scheduled run when only one canary was approved.
 
+## Our own runners
+
+GitHub runs 20 jobs at a time for all repositories of the organisation together. While the repository variable
+`CI_OWN_RUNNERS` is `on`, the jobs that hold no rights run on runners of our own instead (labels `self-hosted` and
+`proxcloud-ci`), so they neither wait for those 20 places nor take them.
+
+| Run | Where |
+|---|---|
+| Push to `main` or `release/**`, merge queue, schedule, manual run, pull request from a branch of this repository | Our own runners, for the jobs in the next table |
+| Pull request from a fork | GitHub |
+| Any run of a tag (`v*` or a chart's) | GitHub |
+| Any run while the variable is not `on`, or not set | GitHub |
+
+| Workflow | Jobs that may move | Jobs that stay on GitHub's machines |
+|---|---|---|
+| `test.yml` | all but one | `nightly-issue` |
+| `security-scan.yml` | `changes`, `scan`, `template-images`, `security-gate`, `render-comment` | `base-images`, `comment`, `full-scan-issue`, `scan-release-line` |
+| `docker.yml` | `changes`, `bom-verify`, `build-check`, `docker-gate` | `build`, `release`, `release-issues`, `publish-update` |
+| `helm.yml` | `lint` | every publishing job |
+| `capmox.yml`, `clusterctl.yml`, `charts-mirror.yml`, `sandbox-templates.yml`, `vm-export-tools.yml` | `check` | `publish`, `attest`, `build` |
+| `autoscaler.yml`, `bom-verify.yml`, `release-base.yml`, `gh-source-build.yml`, `krb5-source-build.yml`, `openssh-backport.yml` | all | |
+| `disarm.yml`, `publish-update.yml`, `vm-catalog.yml`, `vm-artifacts.yml`, `vm-artifact-export.yml`, `vm-templates.yml`, `k8s-node-templates.yml` | | all, on the runners they had |
+
+**The rule.** A job stays on GitHub's machines when its token may write anything, when it reads an environment or a
+secret, or when it runs for a tag only. That is why `docker.yml` has two build jobs: `build` publishes, and `build-check`
+builds and scans the same way for a pull request and the merge queue, with a read-only token.
+
+Whoever controls a machine decides what its jobs report. So a job that may write takes nothing from a job that may move: no
+cache, no artifact and no output, except in its `if`, where the output can only skip the job (`build` names its images itself
+instead of reading the list of `changes`). The one exception is the text of the security comment on a pull request of this
+repository. What remains is the result: such a machine could call a failed test green.
+
+`base-images` holds no rights and stays all the same: it reads the manifests of ten Docker Hub images past every mirror, and
+Docker Hub limits what one address reads without a login. GitHub's machines are exempt.
+
+**The switch.** A maintainer sets the variable; no commit is needed:
+
+```sh
+gh variable set CI_OWN_RUNNERS --body on
+gh variable set CI_OWN_RUNNERS --body off
+```
+
+`off` takes effect within seconds for every run that starts after it. It does not move a job that already waits for one of
+our runners: GitHub keeps the labels of a waiting job, for up to 24 hours. This lists the runs that have one:
+
+```sh
+repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+for status in queued in_progress; do
+  gh api --paginate "repos/$repo/actions/runs?status=$status&per_page=100" --jq '.workflow_runs[].id'
+done | sort -u | while read -r run; do
+  gh api --paginate "repos/$repo/actions/runs/$run/jobs?per_page=100" \
+    --jq '.jobs[] | select(.status == "queued" and (.labels | index("proxcloud-ci"))) | .run_id'
+done | sort -u
+```
+
+- **The runners are healthy:** leave them on until the list is empty, then take them away.
+- **They are gone, or not trusted any more:** stop them first, or a waiting job can still start on one. Then, for each run
+  of the list, `gh api -X POST "repos/$repo/actions/runs/<run>/force-cancel"`. A plain cancel spares a job with
+  `if: always()`, which every gate has. Start the work again: a new push to the pull request, the pull request into the
+  merge queue again, or "Re-run all jobs". Nobody has tried yet whether a re-run, or a later job of a run that is already
+  going, reads the new value: run the list again afterwards. A cancelled nightly run of a release line needs
+  [a triage verdict](#the-nightly-run) also when the next one is green.
+
+**Why forks do not.** Anyone can open a pull request with any code in it. Each job that may move has the same
+`runs-on` expression, which names every case that may use our runners: the four events that only a maintainer or merged
+code starts, and a pull request whose head repository is this one. Everything else gets the hosted label, an event or a
+field it does not know included.
+
+The expression keeps our own files right. It is no wall: a pull request brings its own copy of the workflow files, and
+`test_ci_outside.py` runs from that copy too. What a pull request cannot change is this:
+
+1. [The approval](#every-run-waits-for-a-maintainer) and
+   [its checklist](#the-checklist-before-approve-workflows-to-run). A member of the organisation needs none for a pull
+   request from his own fork.
+2. The runner's own check. Before the first step of a job, a script in the image of the virtual machine compares the event,
+   the ref and the head repository by the same rule and ends a job that should not be there. Never turn the switch on with
+   runners that lack it (`ACTIONS_RUNNER_HOOK_JOB_STARTED`).
+3. The virtual machine around the job (below).
+
+GitHub's own lock, a runner group that is limited to named workflows, does not fit here. It names a workflow with its branch,
+and a pull request runs its own copy, so it would shut out our own pull requests with those of the forks.
+
+**What a job finds there.** A new virtual machine that is removed after the job: nothing is left for the next one, and
+there is no shared disk. It reaches the internet and no private network, which is enforced outside the machine. The
+runner is registered for one job, and no other credential is on the host. The machine ends a little after the longest time
+limit of a job, 120 minutes, so every job that may move has a `timeout-minutes` of its own.
+
+**What it means for a tag.** The nightly gate (`release_policy.py nightly`) reads the workflow, the branch, the commit,
+the result and the attempt of a run, never the machine, so a nightly run on our own runners counts. A runner that dies
+in the middle of one makes that run red, and a rerun does not clear it: it needs
+[a triage verdict](#the-nightly-run) like any other red run. Before the runs for a release, check that the runners are
+healthy, or turn the switch off.
+
+`test_ci_outside.py` holds the expression to the letter, evaluates it for each kind of run and refuses it in a job with
+rights. A new job copies the line of its neighbour (`runs-on: *runner`, or the whole expression in a file with one such
+job).
+
 ## Pull requests from outside the organisation
 
 A pull request from a fork whose author is not a member of the organisation is welcome, and its checks
@@ -923,8 +1026,9 @@ does before its checks start. The contributor's side is in
   repository. The `GITHUB_TOKEN` has read-only permissions in pull requests from forked repositories."
   ([Events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories)).
   A job that declares `packages: write` gets a read token all the same.
-- **GitHub-hosted runners**, because every workflow that runs for a pull request names `ubuntu-latest` or
-  `ubuntu-24.04` and nothing else. This is the one part GitHub does not enforce: see the checklist.
+- **GitHub-hosted runners**, because every job that runs for a pull request names `ubuntu-latest`,
+  `ubuntu-24.04` or the one expression of [Our own runners](#our-own-runners), which gives a fork the hosted
+  label. This is the one part GitHub does not enforce: see the checklist.
 - **No environment, no deployment, nothing published.** Images are built and scanned, never pushed; no
   cache of `main` is written.
 
@@ -954,8 +1058,9 @@ covers the runs that were waiting when it was given. GitHub's pages state the ru
 consequence in so many words, so do not rely on a banner: if a run of an outside pull request started
 without an approval, stop it and tell the owner.
 
-The approval is the only wall between an outside pull request and the self-hosted runners. Those two
-runners are registered at this repository for the maintainers' image builds (`vm-templates.yml`,
+The approval is the only wall between an outside pull request and the self-hosted runners. (On
+[our own runners](#our-own-runners) for tests, the runner's own check and the virtual machine around each job follow.) The other
+two are registered at this repository for the maintainers' image builds (`vm-templates.yml`,
 `k8s-node-templates.yml`, `vm-artifact-export.yml`) and for nothing else. They must never run the code of
 a pull request: they sit inside the build network, their jobs hold a build token for the Proxmox cluster,
 and they are not cleaned between jobs, so whatever one job leaves behind is there for the next image
@@ -973,11 +1078,10 @@ again that the head is still the same one when you press the button.
    `test/integration/images/`), a test or build entry point (`Makefile`, `package.json` scripts, a `go
    generate` line, a test helper that starts a process). If yes, read those parts line by line: the run
    executes them on a hosted runner as they are.
-2. **Does a workflow file in the diff name a runner that is not `ubuntu-latest` or `ubuntu-24.04`, take
-   `runs-on` from an expression or a matrix, add a trigger, an `environment:`, a `permissions:` entry
-   with `write`, a `concurrency:` group of the image builds, or a call of another workflow?** If yes,
-   **do not approve.** Ask the author to drop that
-   part, or a maintainer carries the change in a pull request of his own. The same answer when you are
+2. **Does a workflow file in the diff name a runner that is not `ubuntu-latest` or `ubuntu-24.04`, change a
+   `runs-on` expression or its anchor `&runner`, take `runs-on` from a matrix, add a trigger, an
+   `environment:`, a `permissions:` entry with `write`, a `concurrency:` group of the image builds, or a call
+   of another workflow?** If yes, **do not approve.** Ask the author to drop that part, or a maintainer carries the change in a pull request of his own. The same answer when you are
    not sure what a change under `.github/` does.
 3. **Nothing of the kind:** approve, and look at the list of jobs that started. Every job of an outside
    pull request shows a hosted runner.
@@ -989,8 +1093,8 @@ A pull request that aims at the self-hosted runners on purpose is closed, and th
 `.github/scripts/tests/test_ci_outside.py` (job `installer`) reads every workflow file and fails when a
 workflow gets a trigger that runs with our rights on outside input (`pull_request_target`,
 `workflow_run`, `issue_comment` and the like), when a workflow that runs for a pull request names a
-runner that is not hosted, declares an environment, reads a secret other than `GITHUB_TOKEN` (one exact
-exception: `UPDATE_CHECK_MASTER` and its environment in `docker.yml`, only in the expressions that ask for a tag first) or has a
+runner that is neither hosted nor the one expression of [Our own runners](#our-own-runners), declares an
+environment, reads a secret other than `GITHUB_TOKEN` (one exact exception: `UPDATE_CHECK_MASTER` and its environment in `docker.yml`, only in the expressions that ask for a tag first) or has a
 job with a write token that no condition keeps away from a pull request (and from the merge queue, where
 the workflow runs there), and when one of the three image build workflows gets a trigger other than a
 dispatch, the schedule and its one push filter. In every workflow, a secret other than `GITHUB_TOKEN` is read

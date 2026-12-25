@@ -7,7 +7,8 @@ name: clusterctl
 #   tag proxcloud-clusterctl-v<x>   -> the same, then push as tag v<x> once (replacing a tag is refused) and record
 #                                      the digest; v<x> must equal the image's org.opencontainers.image.version label
 #                                      and the tagged commit must be on main
-# Hosted runner only: no PVE access, no secret other than the built-in token.
+# No PVE access, no secret other than the built-in token. `publish` runs on GitHub's machines only; `check` may run
+# on our own (docs/ci-release.md, "Our own runners").
 on:
   push:
     tags: ["proxcloud-clusterctl-v*"]
@@ -36,7 +37,8 @@ jobs:
   # Pull requests (whose code is not reviewed yet) build with a read-only token: nothing is pushed.
   check:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     defaults:
       run:

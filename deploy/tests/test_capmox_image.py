@@ -159,9 +159,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", self.check + self.publish, flags=re.M), ["      packages: write"])
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", self.attest, flags=re.M),
                          ["      id-token: write", "      attestations: write", "      packages: write"])
+        # Everything but the runner of `check`, an expression that test_ci_outside.py holds to the letter.
+        rest = re.sub(r"(?m)^    runs-on: \$\{\{ vars\.CI_OWN_RUNNERS .*\n", "", WORKFLOW)
         for item in ("self-hosted", "secrets.", "continue-on-error", "|| true", "pull_request_target", "workflow_run",
                      "workflow_dispatch", "docker/login-action", "docker/build-push-action", ":latest", "set +e"):
-            self.assertNotIn(item, WORKFLOW)
+            self.assertNotIn(item, rest)
 
     def test_pull_request_job_cannot_log_in_or_push(self):
         self.assertTrue(self.check.startswith("    if: github.event_name == 'pull_request'\n"))

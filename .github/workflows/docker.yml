@@ -5,10 +5,10 @@ name: docker
 #                  -> tag `dev-<short-sha>` (only when image sources changed; a
 #                     docs/README/CHANGELOG/chart-only push is skipped; the first push of a new branch builds)
 #   push a git tag -> that tag name (e.g. v1.2.3) — always builds
-#   pull request   -> build only, no push — only the images whose sources the pull request
-#                     changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
-#   merge queue    -> the same for the group's changes: build only, no push (the login and push steps run on
-#                     `push` and `workflow_dispatch` only), no cache write (main only), no Release (tags only)
+#   pull request   -> build only (job `build-check`, with a read-only token), no push — only the images whose sources
+#                     the pull request changes (.github/scripts/ci_changes.py; docs/ci-release.md, "What runs when")
+#   merge queue    -> the same for the group's changes: build only, no push, no cache write (main only), no Release
+#                     (tags only)
 #   manual run     -> build + push from any branch (Actions ▸ docker ▸ Run workflow):
 #                     tag `dev-<short-sha>`, or `dev-<image_tag>` if a suffix is given.
 #                     Use it to deploy a PR branch to the test environment.
@@ -79,19 +79,23 @@ jobs:
   # Gate: on a push to main, only rebuild when image-relevant sources changed — a
   # docs / README / CHANGELOG / chart-only push skips the build (step `filter`, ignored for
   # tags, PRs, the merge queue and manual runs). Fail-safe: builds when the diff can't be computed.
-  # Output `images` is the build matrix: every image, except on a pull request or in the merge queue,
-  # where it holds the images whose sources the changes reach (all of them when in doubt).
+  # Output `images` is the matrix of `build-check`: the images whose sources a pull request or a merge group reaches
+  # (all of them when in doubt). On every other event it is every image, which `build` has written out.
   changes:
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       images: ${{ steps.classify.outputs.images }}
       # One output per job of docker-gate's `needs` (ci_changes.py gate): whether that job had to run. `build` is
-      # the condition of the build job: tags, pull requests, merge queue and manual runs build the images of their
-      # matrix; a push to main only when the filter saw image-relevant changes.
+      # the condition of the job that builds and pushes: tags and manual runs build the images of their matrix; a push
+      # to main only when the filter saw image-relevant changes. `build_check` is the condition of the job that builds
+      # and pushes nothing: pull requests and the merge queue.
       bom_verify: 'true'
-      build: ${{ (github.ref_type == 'tag' || github.event_name != 'push' || steps.filter.outputs.build == 'true') && steps.classify.outputs.images != '[]' }}
+      build: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && steps.filter.outputs.build == 'true')) && steps.classify.outputs.images != '[]' }}
+      build_check: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.classify.outputs.images != '[]' }}
       release: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
@@ -123,7 +127,7 @@ jobs:
   # (a skipped job would skip `build` too); off a tag it only runs the script's offline unit tests. Anonymous pulls,
   # no login, no secret.
   bom-verify:
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 15
     # The reads are for the nightly gate below (runs, issue and pull request comments); nothing is written.
     permissions:
@@ -160,20 +164,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/release_policy.py nightly
 
+  # Builds, scans and pushes. The steps with an anchor (&name) are those of `build-check` too, so a pull request builds
+  # and scans as this job does. It writes packages, so it always runs on GitHub's machines.
   build:
     needs: [changes, bom-verify]
     # Tags (release) and manual runs always build every image; a push to main builds only when the
-    # gate saw image-relevant changes; a pull request or a merge queue run builds the images it can affect (none:
-    # skipped). The condition is the output `build` of `changes`, which docker-gate judges this job by.
-    if: needs.changes.outputs.build == 'true'
+    # gate saw image-relevant changes; a pull request and a merge queue run never (`build-check` builds there).
+    # docker-gate judges this job by the output `build` of `changes`, which says the same. `changes` may run on our own
+    # runners, so its outputs can only skip this job: the event stands here too, and the matrix is not taken from it.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     # Only the API's leg of a tag reads a secret, so only that leg is in the environment. An empty name is no
-    # environment: every other leg, on every other event, has none.
+    # environment: every other leg, and every run off a tag, has none.
     environment: ${{ github.ref_type == 'tag' && matrix.image == 'proxcloud-api' && 'release' || '' }}
     permissions:
       contents: read
       packages: write
-    env:
+    env: &image-env
       IMAGE_REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
       # The Trivy release of security-scan.yml (test_release_policy.py keeps the pins and the scan equal).
       TRIVY_VERSION: '0.76.2'
@@ -186,18 +193,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # image, dockerfile, context, build-args per image: IMAGES in .github/scripts/ci_changes.py.
+        # The published images of IMAGES in .github/scripts/ci_changes.py (test_ci_gates.py keeps the two equal).
         # proxcloud-sandbox-proxy runs in the sandbox cluster, whose nodes reach the internet and not the
         # mgmt registry: always from here. proxcloud-sandbox-runtime is envd + sandbox-init, installed on
         # every sandbox node by node-setup's init container (SB5).
-        include: ${{ fromJSON(needs.changes.outputs.images) }}
+        include:
+          - {image: proxcloud-api, dockerfile: deploy/Dockerfile, context: ., build-args: ""}
+          - {image: proxcloud-web, dockerfile: web/Dockerfile, context: web, build-args: APP=client}
+          - {image: proxcloud-admin, dockerfile: web/Dockerfile, context: web, build-args: APP=admin}
+          - {image: proxcloud-sandbox-proxy, dockerfile: deploy/sandbox-proxy.Dockerfile, context: ., build-args: ""}
+          - {image: proxcloud-sandbox-runtime, dockerfile: deploy/sandbox-runtime.Dockerfile, context: ., build-args: ""}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Docker Buildx
+      - &buildx
+        name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Compute tag
+      - &tag
+        name: Compute tag
         id: meta
         env:
           MANUAL_TAG: ${{ github.event.inputs.image_tag }}   # kept out of the script text (no ${{ }} splice)
@@ -230,7 +245,8 @@ jobs:
 
       # Built and loaded here, scanned with the gate of security-scan.yml, and only then pushed: the image pushed is
       # the one that passed the scan (the gate checks the scanned image ID).
-      - name: Build
+      - &build
+        name: Build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
@@ -239,7 +255,8 @@ jobs:
           # REVISION: what the API shows as its version (internal/version). The consoles read it from the API: in their
           # own bundles, which anybody can fetch, it would tell the version to people who are not signed in.
           build-args: ${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && github.ref_name || github.sha) || matrix.build-args }}
-          # Empty for every image but the API of a release: that build works and never asks for updates.
+          # Empty for every image but the API of a release: that build works and never asks for updates. `build-check` has no
+          # such step, which is empty too.
           secret-files: ${{ steps.update-check-key.outputs.secret }}
           load: true
           provenance: false
@@ -248,15 +265,16 @@ jobs:
           # those of the day of the build. The cache had kept the `RUN apk upgrade` layer of proxcloud-api and the
           # whole proxcloud-sandbox-runtime image across builds, v0.13.0-rc.1 included: an OpenSSL with two fixed
           # HIGH CVEs (CVE-2026-124709, CVE-2026-107494) that security-scan.yml, which builds with --pull and no
-          # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) still takes its build stages from the
+          # cache, never saw. Only proxcloud-sandbox-runtime (mode=max below) can still take its build stages from the
           # cache; the four mode=min images cached nothing but their final stage, so they now build every stage.
           pull: true
           no-cache-filters: runtime
           # The BuildKit layer cache, in the repository's Actions cache (10 GB, least recently used evicted
-          # first). Three rules, measured in #516 (docs/ci-release.md, "The build cache of the product images"):
+          # first). Four rules, the first three measured in #516 (docs/ci-release.md, "The build cache of the
+          # product images"):
           # - One scope per image. The legs of this matrix shared the default scope, and a scope holds the
           #   entry of its last writer, so a leg mostly found the layers of another image.
-          # - Only a run on main writes. Every run reads main's entries, which keeps them in use; what a
+          # - Only a run on main writes. Pull requests and the merge queue read main's entries; what a
           #   pull request or a tag writes can be read by that pull request or that tag alone, and those
           #   writes (0.5 GB a run for the three Go images) filled the 10 GB and evicted every entry within
           #   hours, main's with them.
@@ -266,10 +284,13 @@ jobs:
           #   mode=min (the layers of the final image): what mode=max adds for them is the Go module and npm
           #   downloads (137 to 201 MB each), which take as long to fetch from the cache as to download
           #   again, and the compile, which every source change rebuilds.
-          cache-from: type=gha,scope=${{ matrix.image }}
+          # - What is pushed reads nothing: any job of a run of main can write main's entries, also one on a machine that
+          #   is not GitHub's (docs/ci-release.md, "Our own runners"). So only `build-check` has a cache-from.
+          cache-from: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('type=gha,scope={0}', matrix.image) || '' }}
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode={0},scope={1}', matrix.image == 'proxcloud-sandbox-runtime' && 'max' || 'min', matrix.image) || '' }}
 
-      - name: Record the built image
+      - &record
+        name: Record the built image
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
@@ -281,7 +302,8 @@ jobs:
           docker image inspect "$IMAGE_REF:$IMAGE_TAG" --format '{{.Id}}' > result/image-id.txt
 
       # The linker ignores an -X whose variable does not exist, so a release could silently call itself a dev build.
-      - name: The API knows the version it was built as
+      - &version
+        name: The API knows the version it was built as
         if: matrix.image == 'proxcloud-api'
         run: |
           set -euo pipefail
@@ -300,7 +322,8 @@ jobs:
           UPDATE_CHECK_MASTER: ${{ github.ref_type == 'tag' && secrets.UPDATE_CHECK_MASTER || '' }}
         run: python3 .github/scripts/update_check_key.py check "$LOCAL_IMAGE"
 
-      - name: Download and verify official Trivy release before extracting binary
+      - &trivy
+        name: Download and verify official Trivy release before extracting binary
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --retry 3 \
@@ -312,7 +335,8 @@ jobs:
           tar xzf tools/trivy.tar.gz -C tools trivy
           tools/trivy --version > result/trivy-version.txt
 
-      - name: Download fresh vulnerability database
+      - &database
+        name: Download fresh vulnerability database
         run: |
           set -euo pipefail
           tools/trivy image --config '' --ignorefile '' --disable-telemetry \
@@ -320,7 +344,8 @@ jobs:
           cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
           python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
 
-      - name: Scan actual local image including unfixed vulnerabilities
+      - &scan
+        name: Scan actual local image including unfixed vulnerabilities
         run: |
           set -euo pipefail
           tools/trivy image --config '' --ignorefile '' --disable-telemetry \
@@ -332,14 +357,16 @@ jobs:
 
       # The owner policy of security-scan.yml, unchanged: a blocking finding fails the leg before the push, and the
       # release job, which needs every leg, creates no GitHub Release.
-      - name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
+      - &verdict
+        name: Fail closed on malformed reports, stale DB, EOL, or fixable HIGH/CRITICAL
         run: |
           set -euo pipefail
           python3 .github/scripts/check_scan_report.py \
             --db-metadata result/db-metadata.json \
             --expected-image-id "$(<result/image-id.txt)" result/scan.json
 
-      - name: Preserve reports even when scan or gate fails
+      - &reports
+        name: Preserve reports even when scan or gate fails
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -361,11 +388,45 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: docker push "$LOCAL_IMAGE"
 
+  # A pull request and the merge queue: the build and the scan of `build` with a read-only token, no login, no secret and
+  # no push. A separate job, because a job's token has the same rights on every event.
+  build-check:
+    needs: changes
+    if: needs.changes.outputs.build_check == 'true'
+    runs-on: *runner
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env: *image-env
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.images) }}
+    steps:
+      - *checkout
+      - *buildx
+      - *tag
+      - *build
+      - *record
+      - *version
+      - name: The built image has no update check key
+        if: matrix.image == 'proxcloud-api'
+        run: python3 .github/scripts/update_check_key.py check "$LOCAL_IMAGE"
+      - *trivy
+      - *database
+      - *scan
+      - *verdict
+      - *reports
+
   # ---- tag v*: create the GitHub Release once every image is built -----------
   # Runs only for a tag push and only after every `build` matrix leg succeeds,
   # so a release never appears before its images exist.
   release:
-    if: needs.changes.outputs.release == 'true'
+    # The event stands here and not only in the output: `changes` may run on our own runners off a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.changes.outputs.release == 'true'
     needs: [changes, build]
     runs-on: ubuntu-latest
     permissions:
@@ -447,12 +508,13 @@ jobs:
   # The required check. `needs` is every other job of this file but `release-issues` and `publish-update`, which come
   # after it (test_ci_gates.py fails when a job is missing): a
   # failed or cancelled job blocks; a skipped job passes only as "not applicable", when `changes` succeeded and did
-  # not ask for it (ci_changes.py gate): `build` when this event has no image to build, `release` off a tag.
+  # not ask for it (ci_changes.py gate): `build` and `build-check` when this event has no image for them, `release` off
+  # a tag.
   docker-gate:
     name: docker-gate
     if: always()
-    needs: [changes, bom-verify, build, release]
-    runs-on: ubuntu-latest
+    needs: [changes, bom-verify, build, build-check, release]
+    runs-on: *runner
     timeout-minutes: 5
     permissions:
       contents: read

@@ -1,8 +1,9 @@
 name: security-scan
 
 # Inventory and gate the exact PR head (not GitHub's synthetic merge commit).
-# Builds are disposable, local-only hosted-runner images: no login, push, PVE,
-# VM build, deployment, secrets, or persistent/self-hosted runner access.
+# Builds are disposable, local-only images: no login, push, PVE, VM build, deployment,
+# secrets or persistent runner; a run of our own code may use our own runners, one new
+# VM for each job (docs/ci-release.md, "Our own runners").
 # Covers lockfiles, six product finals, eleven non-GPU template outputs and
 # thirteen deduplicated upstream bases (registry blobs only, no base execution).
 # GPU/CUDA remains SOURCE_ONLY/HOLD; raw bases are not final package evidence.
@@ -50,7 +51,8 @@ jobs:
   # Which scans this event runs. No job below runs when this one fails, and then security-gate fails.
   changes:
     name: changes
-    runs-on: ubuntu-latest
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: &runner ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       scan: ${{ steps.classify.outputs.scan }}
@@ -82,7 +84,7 @@ jobs:
     name: scan-${{ matrix.image }}
     needs: changes
     if: needs.changes.outputs.scan != '[]'
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -229,7 +231,7 @@ jobs:
     name: template-images
     needs: changes
     if: needs.changes.outputs.template_images == 'true'
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 120
     defaults:
       run:
@@ -296,6 +298,8 @@ jobs:
     name: base-images
     needs: changes
     if: needs.changes.outputs.base_images == 'true'
+    # Always GitHub's machine: it reads the manifests of ten Docker Hub images without a login and past every mirror, and only
+    # GitHub's addresses are free of Docker Hub's limit for each address.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -368,7 +372,7 @@ jobs:
     name: security-gate
     if: always()
     needs: [changes, scan, template-images, base-images]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -446,7 +450,7 @@ jobs:
     name: security-summary
     if: always() && github.event_name == 'pull_request'
     needs: [changes, scan, template-images, base-images, security-gate]
-    runs-on: ubuntu-latest
+    runs-on: *runner
     timeout-minutes: 10
     permissions:
       contents: read

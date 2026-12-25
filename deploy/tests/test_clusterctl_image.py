@@ -366,9 +366,11 @@ class WorkflowTests(unittest.TestCase):
                                    '    paths: ["deploy/clusterctl/**", ".github/workflows/clusterctl.yml"]\n')
         self.assertIn("\npermissions:\n  contents: read\n", WORKFLOW)
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", WORKFLOW, flags=re.M), ["      packages: write"])
+        # Everything but the runner of `check`, an expression that test_ci_outside.py holds to the letter.
+        rest = re.sub(r"(?m)^    runs-on: \$\{\{ vars\.CI_OWN_RUNNERS .*\n", "", WORKFLOW)
         for item in ("self-hosted", "secrets.", "continue-on-error", "|| true", "pull_request_target", "workflow_run",
                      "workflow_dispatch", "docker/login-action", "docker/build-push-action", ":latest", "set +e"):
-            self.assertNotIn(item, WORKFLOW)
+            self.assertNotIn(item, rest)
 
     def test_pull_request_job_cannot_log_in_or_push(self):
         self.assertTrue(self.check.startswith("    if: github.event_name == 'pull_request'\n"))

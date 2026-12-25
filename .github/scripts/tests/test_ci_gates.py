@@ -87,25 +87,55 @@ class GateWiringTests(unittest.TestCase):
     def test_the_docker_outputs_are_the_conditions_they_replace(self):
         jobs = workflow("docker.yml")["jobs"]
         outputs = jobs["changes"]["outputs"]
-        self.assertEqual(outputs["build"], "${{ (github.ref_type == 'tag' || github.event_name != 'push' || "
-                                           "steps.filter.outputs.build == 'true') && steps.classify.outputs.images != '[]' }}")
-        self.assertEqual(jobs["build"]["if"], "needs.changes.outputs.build == 'true'")
+        self.assertEqual(outputs["build"], "${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || "
+                                           "(github.event_name == 'push' && steps.filter.outputs.build == 'true')) && "
+                                           "steps.classify.outputs.images != '[]' }}")
+        self.assertEqual(outputs["build_check"], "${{ (github.event_name == 'pull_request' || github.event_name == "
+                                                 "'merge_group') && steps.classify.outputs.images != '[]' }}")
+        self.assertEqual(jobs["build-check"]["if"], "needs.changes.outputs.build_check == 'true'")
+        # `changes` may run on our own runners, so the jobs that write name their events themselves.
+        self.assertEqual(jobs["build"]["if"], "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
+                                              "needs.changes.outputs.build == 'true'")
         self.assertEqual(outputs["release"], "${{ github.event_name == 'push' && github.ref_type == 'tag' }}")
-        self.assertEqual(jobs["release"]["if"], "needs.changes.outputs.release == 'true'")
+        self.assertEqual(jobs["release"]["if"], "github.event_name == 'push' && github.ref_type == 'tag' && "
+                                                "needs.changes.outputs.release == 'true'")
         self.assertNotIn("if", jobs["bom-verify"])  # always runs: `build` needs it
+
+    def test_a_pull_request_builds_and_scans_an_image_as_the_publishing_job_does(self):
+        jobs = workflow("docker.yml")["jobs"]
+        build, check = jobs["build"], jobs["build-check"]
+        for key in ("env", "defaults"):
+            self.assertEqual(check[key], build[key], key)
+        # `build` never runs on a pull request, so its list is every published image, written out: a list from `changes`
+        # could be the word of a machine that is not GitHub's.
+        self.assertEqual(build["strategy"], {"fail-fast": False, "matrix": {"include": json.loads(
+            ci.classify([".github/workflows/docker.yml"])["images"])}})
+        self.assertEqual(len(build["strategy"]["matrix"]["include"]), len([name for *_, name in ci.IMAGES.values() if name]))
+        self.assertEqual(check["strategy"], {"fail-fast": False, "matrix": {
+            "include": "${{ fromJSON(needs.changes.outputs.images) }}"}})
+        self.assertEqual(check["permissions"], {"contents": "read"})
+        ours = {"The built image has no update check key"}
+        theirs = {"Derive the update check key of this release", "Check the update check key of the built image",
+                  "Log in to ghcr.io", "Push the scanned image"}
+        self.assertEqual([step for step in check["steps"] if step.get("name") not in ours],
+                         [step for step in build["steps"] if step.get("name") not in theirs])
+        self.assertEqual(len(build["steps"]) - len(check["steps"]), len(theirs) - len(ours))
 
     def test_the_gate_judges_docker_and_test_outputs(self):
         # The gate of docker.yml on a docs-only pull request: no image to build, no tag.
         out = ci.classify(["docs/install.md"])
         needs = {"changes": {"result": "success", "outputs": {"reason": out["reason"], "images": out["images"],
-                                                              "bom_verify": "true", "build": "false", "release": "false"}},
-                 "bom-verify": {"result": "success"}, "build": {"result": "skipped"}, "release": {"result": "skipped"}}
+                                                              "bom_verify": "true", "build": "false", "build_check": "false",
+                                                              "release": "false"}},
+                 "bom-verify": {"result": "success"}, "build": {"result": "skipped"},
+                 "build-check": {"result": "skipped"}, "release": {"result": "skipped"}}
         self.assertTrue(ci.gate(needs)[0])
-        for job, result in (("build", "failure"), ("bom-verify", "skipped"), ("release", "cancelled")):
+        for job, result in (("build", "failure"), ("build-check", "failure"), ("bom-verify", "skipped"), ("release", "cancelled")):
             bad = {**needs, job: {"result": result}}
             self.assertFalse(ci.gate(bad)[0], (job, result))
-        needs["changes"]["outputs"]["build"] = "true"  # an image to build, and the build was skipped
-        self.assertFalse(ci.gate(needs)[0])
+        for job in ("build", "build_check"):  # an image to build, and the build was skipped
+            asked = {**needs["changes"], "outputs": {**needs["changes"]["outputs"], job: "true"}}
+            self.assertFalse(ci.gate({**needs, "changes": asked})[0], job)
         # test.yml on a pull request that touches only internal/platform: go-guest runs with go-test, so a skipped
         # go-guest fails the gate.
         out = ci.classify(["internal/platform/project/e2b.go"])
@@ -206,7 +236,8 @@ class ReleaseIssuesTests(unittest.TestCase):
         # and a merge queue run never reach it), and after the gate: no job waits for it.
         self.assertEqual(job["if"], "${{ !cancelled() && needs.release.result == 'success' }}")
         self.assertEqual(set(needs_of(job)), {"release", "docker-gate"})
-        self.assertEqual(jobs["release"]["if"], "needs.changes.outputs.release == 'true'")
+        self.assertEqual(jobs["release"]["if"], "github.event_name == 'push' && github.ref_type == 'tag' && "
+                                                "needs.changes.outputs.release == 'true'")
         for name, other in jobs.items():
             self.assertNotIn("release-issues", needs_of(other), name)
         # The one token of the workflow that writes issues, and it writes nothing else.

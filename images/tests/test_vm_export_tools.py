@@ -145,14 +145,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^\s+[a-z-]+: write$", WORKFLOW, flags=re.M), ["      packages: write"])
         self.assertIn("    permissions:\n      contents: read\n      packages: write\n", PUBLISH)
         self.assertIn("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", WORKFLOW)
-        self.assertEqual(WORKFLOW.count("runs-on: ubuntu-24.04"), 2)
+        # Everything but the runner of `check`, an expression that test_ci_outside.py holds to the letter.
+        rest = re.sub(r"(?m)^    runs-on: \$\{\{ vars\.CI_OWN_RUNNERS .*\n", "", WORKFLOW)
+        self.assertEqual((WORKFLOW.count("runs-on: "), rest.count("runs-on: ubuntu-24.04")), (2, 1))
         self.assertEqual(WORKFLOW.count("persist-credentials: false"), 2)
         for item in ("self-hosted", "secrets.", "proxcloud-pve", "continue-on-error", "|| true", "pull_request_target",
                      "workflow_run", "schedule:", "docker/login-action", "docker/build-push-action", "set +e",
                      "exit 0"):
-            self.assertNotIn(item, WORKFLOW)
+            self.assertNotIn(item, rest)
         # Expressions never reach a shell script: this is the complete list, all in if/env/with/concurrency.
-        self.assertEqual(sorted(set(re.findall(r"\$\{\{ (.+?) \}\}", WORKFLOW))), [
+        self.assertEqual(sorted(set(re.findall(r"\$\{\{ (.+?) \}\}", rest))), [
             "github.event.pull_request.head.sha || github.sha", "github.event.pull_request.number || github.ref",
             "github.event_name == 'pull_request'", "github.sha", "github.token"])
 

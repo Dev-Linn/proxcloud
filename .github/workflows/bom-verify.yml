@@ -15,7 +15,7 @@ name: bom-verify
 # pull request's head commit, instead of running the script again. This workflow has a `paths` filter, so it reports
 # no check on most pull requests and is never a required check (a required check it does not report would wait
 # for ever).
-# Anonymous pulls only: no login, no secret, read-only token. Hosted runner.
+# Anonymous pulls only: no login, no secret, read-only token.
 on:
   pull_request:
     branches: [main, "release/**"]
@@ -37,7 +37,8 @@ concurrency:
 
 jobs:
   bom-verify:
-    runs-on: ubuntu-24.04
+    # Our own runners or GitHub's: docs/ci-release.md, "Our own runners". Every job that may move has this line.
+    runs-on: ${{ vars.CI_OWN_RUNNERS == 'on' && github.ref_type == 'branch' && (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","proxcloud-ci"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

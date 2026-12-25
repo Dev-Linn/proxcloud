@@ -51,7 +51,8 @@ class WorkflowSourceTests(unittest.TestCase):
                                   "  cancel-in-progress: false\n", text)
                 else:
                     self.assertIn("  pull_request:\n", triggers)
-                    self.assertEqual(text.count("runs-on: ubuntu-latest"), 2)
+                    self.assertEqual(text.count("runs-on: "), 2)  # which runners: test_ci_outside.py
+                    self.assertEqual(text.count("runs-on: ubuntu-latest\n"), 1)
 
 
 @unittest.skipUnless(GIT and shutil.which("bash"), "local Git and Bash required")
