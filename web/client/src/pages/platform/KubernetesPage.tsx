@@ -12,7 +12,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { AlertTriangle, ArrowLeft, Boxes, CheckCircle2, Circle, Download, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
@@ -37,7 +38,7 @@ import {
 } from "@/lib/hooks"
 import { gpuCapacityViolations, serverQuotaViolations } from "@/lib/quota"
 import type { CloudResource, Location, ProjectService, QuotaMetric } from "@/lib/types"
-import { isPrivateNetwork, networkName } from "../network/NetworksPage"
+import { isPrivateNetwork, networkName } from "../network/networkFields"
 import { ApplianceList, type ClusterCertificate, ClusterServices, type Health, type LB } from "../network/LoadBalancersPage"
 import { type BillingResource, monthlyPrice, priceError, serverName, serverStatus, serverIPs, usePricePreview } from "../servers/serverFields"
 
@@ -2109,7 +2110,8 @@ function ClusterDetail({
                   <span className="font-mono">{platformVersion}</span>. This does not migrate existing ingress traffic or convert Ingress resources to Gateway API. Components restart with a
                   rolling update; if the node template changed, worker nodes are replaced one at a
                   time (a new node comes up and is drained into before the old one is removed).
-                  The hosted API server can be replaced once: requests to it can then fail for some seconds.
+                  The hosted API server can be replaced once: requests to it can then fail for some seconds. If another
+                  cluster at this location is being updated just now, you are asked to try again in a few minutes.
                   Your Kubernetes version, workloads and data are untouched.
                 </DialogDescription>
               ) : (

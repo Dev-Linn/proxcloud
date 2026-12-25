@@ -6,8 +6,8 @@ Once a day a ProxCloud portal asks the project for the newest version. Two thing
 - the project learns how many installations run and how that number grows. Counting is all it is for. The project keeps the
   requests under a hash of a random id, and [a copy goes to PostHog](#what-the-receiver-does-with-it), an analytics service.
 
-It is **on by default**, from the first release that has it, and it is easy to [turn off](#turn-it-off). Off means no
-request at all. Customers see nothing of it.
+It is **on by default**, and the first request leaves when the portal first starts. It is easy to [turn off](#turn-it-off),
+also [before the first start](#before-the-first-start): then there is no request at all. Customers see nothing of it.
 
 ## What is sent
 
@@ -33,14 +33,18 @@ The operator console shows the exact request of your portal, id included: **Syst
 
 ## When
 
-- **Not in the first 24 hours.** The clock starts when a version that has the update check first starts, on a new
-  installation and on an upgraded one. Until then the operator console shows a notice with the exact request and a
-  "Turn off" button. A restart does not start the 24 hours again.
+- **At the first start**, so before anybody has signed in. From then on the operator console shows a notice with the last
+  check and what came of it, the request as it would leave now and a "Turn off" button. The Compose script and the installer
+  say it before they start a new installation. For no request at all, turn it off
+  [before the first start](#before-the-first-start).
+- **A site that updates** from a version before `v0.17.1` asks at the first start of the new version. One that has asked
+  before, or that `v0.17.1` made wait for its first 24 hours, keeps its hour. One that is turned off stays off.
 - Then **once every 24 hours**, plus up to 30 minutes at random and up to 10 minutes until a replica looks. It is one
   request per installation, whatever the number of API replicas.
-- A request ends after 10 seconds at the latest. When it fails there is no retry before the next day, and the API writes
-  one log line, not one a day.
-- It never delays the start of the API or a request of a user.
+- A request ends after 10 seconds at the latest. When it fails there is no retry before the next day, not for the first one
+  either, and the API writes one log line, not one a day.
+- It never delays the start of the API or a request of a user. Only the switch in the console waits for it, see
+  [below](#changing-it-later).
 
 ## The installation id
 
@@ -49,7 +53,7 @@ node, more or fewer replicas and an upgrade to another image all keep it, and al
 Only a new database makes a new id. A test holds this (`TestUpdateCheckIDOutlivesProcessesAndReleases`).
 
 - Turning the check off and on again keeps the id, because a new one would count your installation twice.
-- For a new id, delete the row and restart the API; the 24 hours start again:
+- For a new id, delete the row and restart the API, which asks at once with the new id:
 
   ```sql
   DELETE FROM "updateCheck";
@@ -66,25 +70,45 @@ Any one of these is enough:
 |---|---|
 | Operator console | **System → Platform → Update check**, or "Turn off" in the notice |
 | Docker Compose | `UPDATE_CHECK=off` in `.env`, then `docker compose up -d api` in the directory of that file |
-| Helm | `api.updateCheck: "off"` |
+| Helm | `updateCheck: "off"` under `api:` in the values file ([example](#before-the-first-start)), or `--set-string api.updateCheck=off` |
 | Installer | `update_check: "off"` in the site's configuration |
 | Environment of the API | `PROXCLOUD_UPDATE_CHECK=off` |
 | Environment of the API | `DO_NOT_TRACK=1` (Compose: in `.env`, then the same command; Helm: `api.extraEnv`). It wins over every other setting |
+
+### Before the first start
+
+The switch in the console is there only after the first start, and the first request leaves with that start. To send none,
+set one of these first, for a new installation and for a site that updates from a version before `v0.17.1`:
+
+- **Compose**: `echo UPDATE_CHECK=off >> .env` in `deploy/compose`, then `./proxcloud-up.sh` or `./proxcloud-up.sh upgrade`.
+  `DO_NOT_TRACK=1` in the shell that runs the script does the same: the script writes it to `.env`.
+- **Helm**: `--set-string api.updateCheck=off` with every install and upgrade, or once in your values file:
+
+  ```yaml
+  api:
+    updateCheck: "off"
+  ```
+
+- **Installer**: `update_check: "off"` under `proxcloud:` in the site's `group_vars`, then `make install` or `make upgrade`.
+
+### Changing it later
 
 With Compose, `docker compose restart api` is not enough: it starts the old container again, with the old setting. The
 console shows what is in force.
 
 A value of `PROXCLOUD_UPDATE_CHECK` that the API does not know also means off. When the environment turns the check off,
-the console cannot turn it on. A request that is already on its way when you use the switch ends within 10 seconds.
+the console cannot turn it on. The switch in the console holds for all replicas at once: when a request is already on its way,
+the switch waits for its end, about 10 seconds at most, and once it shows off no request leaves any more.
 
-**Log mode.** `PROXCLOUD_UPDATE_CHECK=log` (`UPDATE_CHECK=log`, `api.updateCheck: "log"`) writes the request to the API's
+**Log mode.** `PROXCLOUD_UPDATE_CHECK=log` (`UPDATE_CHECK=log`, `--set-string api.updateCheck=log`) writes the request to the API's
 log when the API starts, and sends nothing. It is set in the same places and takes effect in the same way.
 
 ## Builds that never ask
 
 The request is signed with a key that only the published images of a release (`v*` tags) hold. A build of your own, a
 fork and a development image have no key and send nothing. That includes the images the installer builds
-(`images.build`, the default), which show the version of the release when the checkout is at its tag.
+(`images.build`, the default), which show the version of the release when the checkout is at its tag. The published images of
+`v0.17.0` had no key either and sent nothing: the first that ask are those of `v0.17.1`.
 
 `proxcloud-api update-check` prints the version, whether the build has a key (never the key) and an example of the request
 it would send. It needs no database and no network.
@@ -172,8 +196,9 @@ version number only.
 
 ## When it does not get through
 
-**System → Platform → Update check** shows the last result.
+**System → Platform → Update check** shows the last check and its result.
 
+- **No result**: the check is under way, or the API stopped, or somebody turned the check off, before there was one.
 - **Not reached**: the API has no way to the internet. That is fine; nothing depends on the check. An API behind a proxy
   uses `HTTPS_PROXY` and `NO_PROXY` of its environment. Other outbound calls of the API read the same two variables, so
   list your Proxmox, Keycloak and services addresses in `NO_PROXY`.

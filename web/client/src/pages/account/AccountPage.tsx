@@ -21,7 +21,7 @@ import { apiFetch, apiFetchEnvelope, apiFetchRaw } from "@/lib/api"
 import { config } from "@/lib/config"
 import { fmtDate, fmtDateTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { identityChip } from "../org/AuditPage"
+import { identityChip } from "@/lib/identity-chip"
 
 // GET /account/details — RAW endpoint (AccountDetailsDTO, no envelope).
 type AccountDetails = {

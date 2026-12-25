@@ -55,6 +55,15 @@ type SidebarContextProps = {
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
 
+// The value of a cookie, or undefined without one (or without a document, when rendered on a server).
+function readCookie(name: string) {
+  if (typeof document === "undefined") return undefined
+  return document.cookie
+    .split("; ")
+    .find((c) => c.startsWith(`${name}=`))
+    ?.split("=")[1]
+}
+
 function useSidebar() {
   const context = React.useContext(SidebarContext)
   if (!context) {
@@ -84,10 +93,12 @@ function SidebarProvider({
 
   // Internal state for open + variant. Cookie-persisted across sessions so
   // the user's "I collapsed the sidebar" preference survives reload — same
-  // mechanism shadcn's canonical sidebar uses. Server starts with
-  // `defaultOpen`/`defaultVariant`; the mount-time effect below hydrates
-  // from cookies if present (SPA + SSR-safe both work this way).
-  const [_open, _setOpen] = React.useState(defaultOpen)
+  // mechanism shadcn's canonical sidebar uses. Read once, in the first
+  // render: a missing or malformed cookie leaves `defaultOpen`/`defaultVariant`.
+  const [_open, _setOpen] = React.useState(() => {
+    const saved = openProp === undefined ? readCookie(SIDEBAR_COOKIE_NAME) : undefined
+    return saved === "true" || saved === "false" ? saved === "true" : defaultOpen
+  })
   const open = openProp ?? _open
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
@@ -105,43 +116,16 @@ function SidebarProvider({
   )
 
   const [variant, _setVariant] =
-    React.useState<SidebarVariantContext>(defaultVariant)
+    React.useState<SidebarVariantContext>(() => {
+      const saved = readCookie(`${SIDEBAR_COOKIE_NAME}-variant`)
+      return saved === "sidebar" || saved === "floating" ? saved : defaultVariant
+    })
   const setVariant = React.useCallback((next: SidebarVariantContext) => {
     _setVariant(next)
     if (typeof document !== "undefined") {
       document.cookie = `${SIDEBAR_COOKIE_NAME}-variant=${next}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     }
   }, [])
-
-  // Hydrate from cookies on mount. Runs once (no deps) — re-hydration on
-  // re-renders would clobber user toggles. If the cookie is missing or
-  // malformed, the state stays at the `defaultOpen` / `defaultVariant`
-  // initial values. Guarded by `typeof document` so SSR doesn't crash.
-  // Depending on openProp would re-run the effect and clobber user toggles.
-  /* eslint-disable react-hooks/exhaustive-deps */
-  React.useEffect(() => {
-    if (typeof document === "undefined") return
-    const cookies = document.cookie.split("; ")
-    const openCookie = cookies.find((c) =>
-      c.startsWith(`${SIDEBAR_COOKIE_NAME}=`)
-    )
-    const variantCookie = cookies.find((c) =>
-      c.startsWith(`${SIDEBAR_COOKIE_NAME}-variant=`)
-    )
-    if (openCookie && openProp === undefined) {
-      const value = openCookie.split("=")[1]
-      if (value === "true" || value === "false") {
-        _setOpen(value === "true")
-      }
-    }
-    if (variantCookie) {
-      const value = variantCookie.split("=")[1]
-      if (value === "sidebar" || value === "floating") {
-        _setVariant(value)
-      }
-    }
-  }, [])
-  /* eslint-enable react-hooks/exhaustive-deps */
 
   const toggleSidebar = React.useCallback(() => {
     return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
@@ -675,12 +659,11 @@ function SidebarMenuSkeleton({
   showIcon?: boolean
 }) {
   // Random width 50%–90% so a stack of skeleton rows looks like real text
-  // (which doesn't end at the same column). Memoized so the row doesn't
+  // (which doesn't end at the same column). Kept in state so the row doesn't
   // re-randomize on re-render — Math.random()'s non-determinism is the
   // whole point here.
-  const width = React.useMemo(
-    () => `${Math.floor(Math.random() * 40) + 50}%`,
-    []
+  const [width] = React.useState(
+    () => `${Math.floor(Math.random() * 40) + 50}%`
   )
 
   return (
@@ -794,5 +777,4 @@ export {
   SidebarRail,
   SidebarSeparator,
   SidebarTrigger,
-  useSidebar,
 }

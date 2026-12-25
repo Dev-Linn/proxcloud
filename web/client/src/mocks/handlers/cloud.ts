@@ -295,7 +295,10 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "RESET_PASSWORD": return ok({ password: "mock-new-password-2" })
       case "RESIZE": d.cpu = data?.cpu; d.memory_gib = data?.memoryGiB; return ok()
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
-      case "RESIZE_STORAGE": d.storage_gib = data?.storageGiB; return ok()
+      case "RESIZE_STORAGE":
+        d.storage_gib = data?.storageGiB
+        if (d.disk_full) { delete d.disk_full; delete d.status_message }
+        return ok()
       case "SCALE_REPLICAS": d.replicas = data?.replicas; return ok()
       case "REBUILD_INSTANCE":
         d.stuck_instances = (d.stuck_instances ?? []).filter((i: { name: string }) => i.name !== data?.instance)
@@ -577,8 +580,42 @@ const certificates: Record<string, MockCert[]> = {
 const certUsedBy = (pid: string, id: string): string[] => db.cloud
   .filter((x) => x.type === "LOAD_BALANCER" && pid === "prj-aurora" && (x.data?.loadbalancer?.listeners ?? []).some((l: any) => (l.certificates ?? []).includes(id)))
   .map((x) => x.data?.loadbalancer?.name as string)
+// Where a certificate is in service: a replaced one is being loaded for the first two reads after it.
+const certLoading: Record<string, number> = {}
+const certGeneration: Record<string, number> = {}
+const certAnswer = (pid: string, c: MockCert) => {
+  const usedBy = certUsedBy(pid, c.id)
+  const state = (certLoading[c.id] ?? 0) > 0 ? "UPDATING" : "CURRENT"
+  if (state === "UPDATING") certLoading[c.id]--
+  return { ...c, generation: certGeneration[c.id] ?? 1, usedBy, places: usedBy.map((name) => ({ kind: "load-balancer", ref: name, name, state })) }
+}
+on("PUT /project/:pid/certificates/:certId", ({ params, opts }) => {
+  const body = (opts.body ?? {}) as { certificate?: string; privateKey?: string; acceptLostNames?: boolean; generation?: number }
+  const c = (certificates[params.pid] ?? []).find((x) => x.id === params.certId)
+  if (!c) throw new ApiError(404, 404, "Certificate not found")
+  if (!body.privateKey?.includes("PRIVATE KEY")) throw new ApiError(400, 400, "The private key is not PEM text with one key in it")
+  const generation = certGeneration[c.id] ?? 1
+  if (c.fingerprint === "5b".repeat(32)) { // the same files again: the load balancers are asked once more
+    certLoading[c.id] = 2
+    return { data: certAnswer(params.pid, c) }
+  }
+  // MIIBOTHER is somebody else, who adds a name while the first question about lost names is open.
+  if (body.certificate?.includes("MIIBOTHER") && generation === 1 && body.acceptLostNames) {
+    c.dnsNames = [...c.dnsNames, "added.example.org"]
+    certGeneration[c.id] = 2
+  }
+  const now = certGeneration[c.id] ?? 1
+  const next = [c.dnsNames[0]]
+  const lostNames = c.dnsNames.filter((n) => !next.includes(n))
+  if (lostNames.length && !(body.acceptLostNames && body.generation === now))
+    throw new ApiError(409, 409, `The new certificate is not valid for ${lostNames.join(", ")}, which the one in use is`, { lostNames, generation: now })
+  certGeneration[c.id] = now + 1
+  Object.assign(c, { dnsNames: next, notBefore: inDays(-1), notAfter: inDays(89), fingerprint: "5b".repeat(32) })
+  certLoading[c.id] = 2
+  return { data: certAnswer(params.pid, c) }
+})
 on("GET /project/:pid/certificates", ({ params }) => ({
-  data: (certificates[params.pid] ?? []).map((c) => ({ ...c, usedBy: certUsedBy(params.pid, c.id) })),
+  data: (certificates[params.pid] ?? []).map((c) => certAnswer(params.pid, c)),
 }))
 on("POST /project/:pid/certificates", ({ params, opts }) => {
   const body = (opts.body ?? {}) as { name?: string; certificate?: string; privateKey?: string }
@@ -592,7 +629,7 @@ on("POST /project/:pid/certificates", ({ params, opts }) => {
     dnsNames: ["new.example.org"], notBefore: inDays(-1), notAfter: inDays(89), fingerprint: "7a".repeat(32), keyType: "RSA 2048", chainLength: 2,
   }
   list.unshift(made)
-  return { data: { ...made, usedBy: [] } } // the answer of an upload holds what the certificate says, and no key
+  return { data: { ...made, usedBy: [], places: [] } } // the answer of an upload holds what the certificate says, and no key
 })
 on("DELETE /project/:pid/certificates/:certId", ({ params }) => {
   const used = certUsedBy(params.pid, params.certId)

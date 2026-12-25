@@ -38,8 +38,23 @@ var followFaults = []struct{ log, reason string }{
 	{"is behind recovery timeline", diverged},
 	{"is ahead of the WAL flush position of this server", diverged},
 	{"pg_rewind: error:", diverged},
-	{"has already been removed", "The primary no longer has the changes that this instance missed. It cannot catch up from it."},
+	{"has already been removed", tooFarBehind},
+	{lostSlot, tooFarBehind},
 }
+
+const (
+	tooFarBehind = "The primary no longer has the changes that this instance missed. It cannot catch up from it."
+	// lostSlot is what PostgreSQL 18 answers an instance that fell behind by more than max_slot_wal_keep_size (slot.c). It
+	// does not stream to it again, also when it has caught up from the backup store, and CloudNativePG 1.30.2 does not make
+	// the slot anew. Earlier versions stream again then.
+	lostSlot = "can no longer access replication slot"
+	// noWayBack is for one that is up and has no backup store: it looks healthy, and what it has is old.
+	noWayBack = "It fell too far behind, and the primary no longer keeps the changes that it missed. Without backups it cannot catch up: a failover to it could lose every write since. Rebuild it."
+	// readsBackups is for one that is up and has the backup store to read from (CloudNativePG's restore_command).
+	readsBackups = "It fell too far behind, and the primary no longer keeps the changes that it missed. It reads them from the backups, minutes behind the primary: a failover to it could lose the last writes. If this stays, rebuild it."
+	// fillsDisk is added for one that the primary keeps its log for without a limit (slotLimitParam).
+	fillsDisk = " Until it follows again, the primary keeps every change for it, and the disk can fill: "
+)
 
 const diverged = "Its data went another way than the primary's, as can happen when a machine loses its power. It cannot catch up by itself."
 
@@ -68,17 +83,19 @@ func behindPrimary(c map[string]any, primary, name string) bool {
 	return timeline(name) > 0 && timeline(name) < timeline(primary)
 }
 
+// limitsSlots reports that the primary drops what an instance has not read after a while (SlotWALLimit).
+func limitsSlots(c map[string]any) bool {
+	limit := digStr(c, "spec", "postgresql", "parameters", slotLimitParam)
+	return limit != "" && limit != "-1"
+}
+
 // mayNotFollow is what the Cluster alone says: whether its instances are worth a look at their pods and logs.
-// ponytail: an instance that is Ready on the primary's timeline and misses changes the primary has dropped is not
-// seen. CloudNativePG's replication slots keep those changes; its metrics (replication lag) are the upgrade path.
+// ponytail: that is every database of several instances, one log read per replica and sync, because one that lost its
+// place looks healthy, with a limit on the slots or without (a slot that is gone keeps nothing).
+// CloudNativePG's metrics (replication lag) are the upgrade path if that is ever too many.
 func mayNotFollow(c map[string]any) bool {
-	primary := steadyPrimary(c)
 	want, _ := dig(c, "spec", "instances").(float64)
-	ready, _ := dig(c, "status", "readyInstances").(float64)
-	if primary == "" || want < 2 {
-		return false
-	}
-	return ready < want || slices.ContainsFunc(instanceNames(c), func(name string) bool { return behindPrimary(c, primary, name) })
+	return want > 1 && steadyPrimary(c) != ""
 }
 
 func instanceNames(c map[string]any) []string {
@@ -130,6 +147,13 @@ func (s *Service) notFollowing(ctx context.Context, ns string, c map[string]any,
 		since := digStr(cond, "lastTransitionTime")
 		if ready {
 			if !behindPrimary(c, primary, name) {
+				if lost := s.lostPlace(ctx, ns, name, now); !lost.IsZero() {
+					reason := noWayBack
+					if ArchivesWAL(c) {
+						reason = readsBackups
+					}
+					out = append(out, map[string]any{"name": name, "since": lost.UTC().Format(time.RFC3339), "reason": reason, "rebuild": true})
+				}
 				continue
 			}
 			since = digStr(c, "status", "currentPrimaryTimestamp") // it stayed on the timeline of the primary before
@@ -145,6 +169,13 @@ func (s *Service) notFollowing(ctx context.Context, ns string, c map[string]any,
 				continue
 			}
 			reason = "It is not ready, and its log does not say why. The database's log may help your operator."
+		}
+		if !limitsSlots(c) && reason != tooFarBehind {
+			if reason += fillsDisk; rebuild {
+				reason += "rebuild it, or grow the storage."
+			} else {
+				reason += "grow the storage before it does."
+			}
 		}
 		out = append(out, map[string]any{"name": name, "since": from.UTC().Format(time.RFC3339), "reason": reason, "rebuild": rebuild})
 	}
@@ -176,6 +207,27 @@ func (s *Service) followReason(ctx context.Context, ns, pod string, now time.Tim
 	return ""
 }
 
+// lostPlace is since when, as far as the end of its log goes back, an instance that is Ready asks its primary for changes
+// that the primary has dropped. Zero when it does not, or streams again.
+func (s *Service) lostPlace(ctx context.Context, ns, pod string, now time.Time) (since time.Time) {
+	text, err := s.api.PodLogs(ctx, ns, pod, LogContainerFor(EnginePostgreSQL), followLogTail)
+	if err != nil {
+		return since
+	}
+	for _, line := range slices.Backward(strings.Split(text, "\n")) {
+		stamp, rest, _ := strings.Cut(line, " ")
+		at, err := time.Parse(time.RFC3339, stamp)
+		switch {
+		case err != nil:
+		case strings.Contains(rest, "started streaming WAL"), since.IsZero() && now.Sub(at) > followLogAge:
+			return since
+		case strings.Contains(rest, lostSlot), strings.Contains(rest, "has already been removed"):
+			since = at
+		}
+	}
+	return since
+}
+
 // RebuildInstance deletes the volume and the pod of one instance that cannot follow its primary, as `kubectl cnpg
 // destroy` does. CloudNativePG then makes a new instance, under a new name, as a copy of the primary.
 //
@@ -191,15 +243,13 @@ func (s *Service) RebuildInstance(ctx context.Context, projectID, dbID, engine, 
 		return conflict("This database is gone or being deleted")
 	}
 	ns, cluster := NamespaceFor(projectID), cnpgClusterName(engine, dbID)
-	clusters, err := s.api.ListCRs(ctx, "postgresql.cnpg.io", "v1", "clusters", ns, "")
+	c, err := s.cnpgCluster(ctx, ns, engine, dbID)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(clusters, func(c map[string]any) bool { return digStr(c, "metadata", "name") == cluster })
-	if i < 0 || !slices.Contains(instanceNames(clusters[i]), instance) {
+	if !slices.Contains(instanceNames(c), instance) {
 		return conflict("This database has no instance " + instance + " any more. Load the page again")
 	}
-	c := clusters[i]
 	primary := steadyPrimary(c)
 	switch {
 	case instance == digStr(c, "status", "currentPrimary") || instance == digStr(c, "status", "targetPrimary"):

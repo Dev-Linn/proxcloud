@@ -89,7 +89,7 @@ go test ./...
 Frontends:
 
 ```sh
-npm run lint    # oxlint
+npm run lint    # oxlint; a warning fails it, here and in CI
 npm run build   # tsc type-check + production build
 ```
 

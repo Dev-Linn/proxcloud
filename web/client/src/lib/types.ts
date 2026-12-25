@@ -142,6 +142,8 @@ export type ProjectService = {
   databaseMaxNewReplicas?: number
   // What several instances of a database do not survive at this location; absent when each has a zone of its own.
   databasePlacementNote?: string
+  // Why autoscale cannot be turned on for a database of this location; absent when it can.
+  databaseAutoscaleRefusal?: string
   // Whether the location has an S3 backup store (the whole backup surface hides otherwise) and
   // the server-side tunable catalog per engine (the configuration form renders from it).
   databaseBackupConfigured?: boolean
@@ -354,6 +356,9 @@ export type Registry = {
 // GET /project/{id}/registry/tags?repository= answers these. createdAt is the date in the image, not that of the push.
 // usedBy: the functions that keep the image.
 export type RegistryTag = { name: string; digest: string; sizeBytes: number | null; createdAt: string | null; usedBy?: string[] }
+// The DELETE of a tag. imageDeleted false: the image stays, or, with cleanupPending, it is still to be deleted because the
+// registry failed on the way. Both true: the image is gone, one that was inside it is still to go.
+export type RegistryTagDeleted = { imageDeleted: boolean; cleanupPending: boolean }
 // A registry token as listed. The secret comes once, as `token` in the answer to the create.
 export type RegistryToken = {
   id: string

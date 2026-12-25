@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -14,7 +14,8 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { apiFetch } from "@/lib/api"
 import { useProjectId } from "@/lib/hooks"
-import { useOrg } from "./MembersPage"
+import { useOnChange } from "@/lib/use-on-change"
+import { useOrg } from "./useOrg"
 
 export default function OrgSettingsPage() {
   const pid = useProjectId()
@@ -25,12 +26,12 @@ export default function OrgSettingsPage() {
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   // Prefill once the org loads (org.description may be absent — NON_NULL DTO).
-  useEffect(() => {
+  useOnChange(() => {
     if (org) {
       setName(org.name ?? "")
       setDescription((org as { description?: string }).description ?? "")
     }
-  }, [org?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [org?.id])
 
   const save = useMutation({
     // PUT /organizations/{id} {name, description} — the Go handler reads exactly these two fields.

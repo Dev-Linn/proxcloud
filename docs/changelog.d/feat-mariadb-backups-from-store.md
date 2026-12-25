@@ -14,7 +14,7 @@
   After it the portal lists only the new store: the older backups leave the list and cannot be restored from the portal.
 - **The console no longer offers to restore a MariaDB database**, neither next to a backup nor in the form for a new
   database. Such a database did not start and was billed: if you have one that never came up, delete it.
-- A site that does nothing keeps its schedules, backups and files. Other engines do not change.
+- A site that does nothing keeps its schedules, backups and files. This changes nothing for the other engines.
 - This change publishes no chart. The platform BOM keeps `database-cluster` 0.6.2 until the new one is published.
 
 ### Added

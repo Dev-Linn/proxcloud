@@ -3,25 +3,17 @@ import { Link, useNavigate } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { RefreshCw, Wallet } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader, sortableRightHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { useAdminList } from "@/lib/hooks"
 import { fmtMoney, timeAgo } from "@/lib/format"
 import { cn } from "@/lib/utils"
-
-// GET /admin/billing-profile — shaped profile doc + computed financials
-// (balance/accountCredit/promotionalCredit/currentMonth/lastMonth/forecastedMonthEnd as JSON numbers).
-type BpRow = Record<string, any>
+import { type BpRow, profileName } from "./profileName"
 
 const PAGE_SIZE = 50
-
-// web/client/src/pages/MorePage.tsx mirrors this rule for the custom menu's {{billingProfile.name}}.
-export function profileName(p: BpRow): string {
-  const full = [p.firstName, p.lastName].filter(Boolean).join(" ")
-  return (p.fullName as string) || full || (p.companyName as string) || (p.email as string) || (p.id as string)
-}
 
 /** Money cell: mono right-aligned, muted when zero, destructive when negative
  * (a negative balance is client debt — the row an operator scans for). */

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Trash2 } from "lucide-react"
@@ -28,40 +28,40 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
-import { parseSNATSources, SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
+import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
+import { parseSNATSources } from "./parseSNATSources"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
+import { KamajiProviderForm } from "./kamajiProvider"
 import {
-  KamajiProviderForm,
   kamajiConfigBlocks,
   kamajiFormFromService,
   kamajiFormValid,
   type KamajiFormState,
-} from "./kamajiProvider"
+} from "./kamajiForm"
+import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
-  ProxmoxProviderForm,
   proxmoxNetworkConfig,
   proxmoxFormFromService,
   proxmoxFormToBody,
   proxmoxFormValid,
   type ProxmoxFormState,
-} from "./proxmoxProvider"
+} from "./proxmoxForm"
+import { DbaasProviderForm } from "./dbaasProvider"
 import {
-  DbaasProviderForm,
   dbaasConfigBlocks,
   dbaasFormFromService,
   dbaasFormValid,
   type DbaasFormState,
-} from "./dbaasProvider"
+} from "./dbaasForm"
+import { SandboxProviderForm, SandboxReleaseGates } from "./sandboxProvider"
 import {
-  SandboxProviderForm,
-  SandboxReleaseGates,
   sandboxConfigBlocks,
   sandboxSecret,
   sandboxFormFromService,
   sandboxFormValid,
   type SandboxFormState,
-} from "./sandboxProvider"
+} from "./sandboxForm"
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 type Obj = Record<string, any>
@@ -91,8 +91,12 @@ function useEsSave(id: string, onDone?: () => void) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (v: { path: string; body?: unknown; method?: string }) =>
-      apiFetch(v.path, { method: v.method ?? "PUT", body: v.body }),
-    onSuccess: () => {
+      apiFetch<CloudProvider | undefined>(v.path, { method: v.method ?? "PUT", body: v.body }),
+    onSuccess: (saved) => {
+      // The answer is the stored provider: show it now, not after the next read, which adds what only a read has.
+      if (saved?.id === id) {
+        qc.setQueryData<CloudProvider>(["admin-get", `/admin/service/${id}`], (old) => ({ ...old, ...saved }))
+      }
       qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}`] })
       qc.invalidateQueries({ queryKey: ["es-live", id] })
       toast.success("Saved")
@@ -415,18 +419,42 @@ function KamajiClustersCard({ id }: { id: string }) {
     },
     onError: (e: Error) => toast.error(e.message),
   })
+  // Clusters move to a chart that replaces their API servers one after the other: the answer counts those that wait, and
+  // the same call moves the next one once the one before has its new API servers. Each call names the version of the
+  // click, so a pin changed meanwhile ends it (409), and so does leaving the page.
+  const [waiting, setWaiting] = useState(0)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => {
+      here.current = false
+    }
+  }, [])
   const bumpAll = useMutation({
-    mutationFn: () =>
-      apiFetch<{ bumped?: number; errors?: Record<string, string> }>(
-        `/admin/service/${id}/k8s-clusters/bump-chart`, { method: "POST" },
-      ),
-    onSuccess: (d) => {
-      const failed = Object.keys(d?.errors ?? {}).length
-      if (failed) toast.warning(`${d?.bumped ?? 0} re-pinned, ${failed} failed`)
-      else toast.success(`${d?.bumped ?? 0} cluster(s) re-pinned to ${pin}`)
-      invalidate()
+    mutationFn: async (chartVersion: string) => {
+      for (let bumped = 0; ; ) {
+        const d = await apiFetch<{ bumped?: number; waiting?: number; errors?: Record<string, string> }>(
+          `/admin/service/${id}/k8s-clusters/bump-chart`, { method: "POST", body: { chartVersion } },
+        )
+        bumped += d?.bumped ?? 0
+        const left = d?.waiting ?? 0
+        setWaiting(left)
+        if (!left) return { bumped, left, failed: Object.keys(d?.errors ?? {}).length }
+        invalidate()
+        await new Promise((next) => setTimeout(next, 15_000))
+        if (!here.current) return { bumped, left, failed: 0 }
+      }
+    },
+    onSuccess: ({ bumped, left, failed }, chartVersion) => {
+      if (left) toast.warning(`${bumped} re-pinned to ${chartVersion}, ${left} not: the page was left`)
+      else if (failed) toast.warning(`${bumped} re-pinned, ${failed} failed`)
+      else toast.success(`${bumped} cluster(s) re-pinned to ${chartVersion}`)
     },
     onError: (e: Error) => toast.error(e.message),
+    onSettled: () => {
+      setWaiting(0)
+      invalidate()
+    },
   })
 
   return (
@@ -436,7 +464,7 @@ function KamajiClustersCard({ id }: { id: string }) {
         <Button
           size="sm"
           variant="outline"
-          onClick={() => bumpAll.mutate()}
+          onClick={() => bumpAll.mutate(pin)}
           disabled={!pin || behind.length === 0 || bumpAll.isPending}
         >
           {bumpAll.isPending ? "Bumping…" : `Bump all to ${pin || "—"}`}
@@ -457,6 +485,13 @@ function KamajiClustersCard({ id }: { id: string }) {
           Update controller, or Bump all, sets its image to the portal's, which restarts the controller's pod and
           replaces no machine.
         </p>
+        {waiting > 0 ? (
+          <p role="status" className="text-sm">
+            {waiting} cluster(s) wait for their turn. This chart replaces their API servers, and that goes one cluster at a
+            time, so that the APIs of the others keep answering. Stay on this page: leaving it stops after the cluster under
+            way. You can press Bump all again later.
+          </p>
+        ) : null}
         {Object.keys(spread).length > 0 ? (
           <div role="alert" className="grid gap-2 border border-warning/40 bg-warning/5 p-3 text-sm" data-testid="spread-clusters">
             <p className="font-medium">Clusters whose workers cannot all reach each other</p>
@@ -1123,7 +1158,7 @@ function ServicesTab({ id, provider }: TabProps) {
   const stored: ServicesMap = (provider.config?.services as ServicesMap) ?? {}
   const [edits, setEdits] = useState<ServicesMap | null>(null)
   const services = edits ?? stored
-  const save = useEsSave(id, () => setEdits(null))
+  const save = useEsSave(id)
 
   const regionSet = new Set<string>(Object.keys(provider.config?.regions ?? {}))
   for (const perRegion of Object.values(services)) for (const r of Object.keys(perRegion ?? {})) regionSet.add(r)
@@ -1173,7 +1208,11 @@ function ServicesTab({ id, provider }: TabProps) {
       <div className="flex items-center gap-3">
         <Button
           // PUT /service/{id} merges config.services wholesale → must send the FULL map.
-          onClick={() => edits && save.mutate({ path: `/admin/service/${id}?provisioning=false`, body: { config: { services: edits } } })}
+          // A switch turned while the save runs is a new map: it stays an unsaved change.
+          onClick={() => edits && save.mutate(
+            { path: `/admin/service/${id}?provisioning=false`, body: { config: { services: edits } } },
+            { onSuccess: () => setEdits((now) => (now === edits ? null : now)) },
+          )}
           disabled={!edits || save.isPending}
         >
           {save.isPending ? "Saving…" : "Save services"}

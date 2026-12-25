@@ -197,11 +197,29 @@ func pruneCandidates(arts []registryArtifact, live map[string]bool, now time.Tim
 	return out
 }
 
-// ociRegistry is a minimal OCI distribution API client (catalog, tags, manifests, delete) with basic auth.
+// ociRegistry is a minimal OCI distribution API client (catalog, tags, manifests, delete) with basic auth, or with a pass
+// of the portal's token service.
 type ociRegistry struct {
 	base string // https://<host>
 	cred sandbox.RegistryCredential
+	pass string // when set, sent in place of cred
 	http *http.Client
+}
+
+// ociStatus is a registry's answer that is not the one that was asked for.
+type ociStatus struct {
+	what string // "GET <path>"
+	code int
+}
+
+func (e ociStatus) Error() string {
+	return fmt.Sprintf("registry %s: %d %s", e.what, e.code, http.StatusText(e.code))
+}
+
+// isOCIStatus reports that the registry answered err with this status.
+func isOCIStatus(err error, code int) bool {
+	var e ociStatus
+	return errors.As(err, &e) && e.code == code
 }
 
 func newOCIRegistry(host, caPEM string, cred sandbox.RegistryCredential) *ociRegistry {
@@ -222,7 +240,11 @@ func (o *ociRegistry) do(ctx context.Context, method, path, accept string) (*htt
 	if err != nil {
 		return nil, err
 	}
-	req.SetBasicAuth(o.cred.User, o.cred.Password)
+	if o.pass != "" {
+		req.Header.Set("Authorization", "Bearer "+o.pass)
+	} else {
+		req.SetBasicAuth(o.cred.User, o.cred.Password)
+	}
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
@@ -237,7 +259,7 @@ func (o *ociRegistry) getJSON(ctx context.Context, path, accept string, out any)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil, fmt.Errorf("registry GET %s: %s", path, resp.Status)
+		return nil, ociStatus{"GET " + path, resp.StatusCode}
 	}
 	return resp.Header, json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
 }
@@ -326,16 +348,29 @@ func (o *ociRegistry) artifacts(ctx context.Context, prefix string) ([]registryA
 
 // delete removes a manifest by digest, which drops every tag on it (absent = success).
 func (o *ociRegistry) delete(ctx context.Context, a registryArtifact) error {
-	resp, err := o.do(ctx, http.MethodDelete, "/v2/"+a.Repo+"/manifests/"+a.Digest, "")
-	if err != nil {
+	return o.remove(ctx, a.Repo, a.Digest)
+}
+
+// remove deletes what ref names (absent = success): a tag alone, or a digest with every tag on it.
+func (o *ociRegistry) remove(ctx context.Context, repo, ref string) error {
+	if _, err := o.head(ctx, http.MethodDelete, "/v2/"+repo+"/manifests/"+ref); err != nil && !isOCIStatus(err, http.StatusNotFound) {
 		return err
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
-		return nil
+	return nil
+}
+
+// head is a request whose answer's body does not matter; anything but a 200 or 202 is an ociStatus.
+func (o *ociRegistry) head(ctx context.Context, method, path string) (http.Header, error) {
+	resp, err := o.do(ctx, method, path, manifestAccept)
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Errorf("registry DELETE %s@%s: %s", a.Repo, a.Digest, resp.Status)
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return nil, ociStatus{method + " " + path, resp.StatusCode}
+	}
+	return resp.Header, nil
 }
 
 // registryLive is every key some record or workload still references. It reads the clusters, then the database, then

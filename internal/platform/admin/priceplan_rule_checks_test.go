@@ -26,7 +26,7 @@ func TestPricePlanRuleChecksRefuseUnknownTimeUnit(t *testing.T) {
 }
 
 const pricePlanRuleChecksTypes = "Resource type must be one of instance, instance_traffic, volume, floating_ip, image, " +
-	"kubernetes_cluster, database_cluster, bucket, share, server_protection, server_snapshot, sandbox, sandbox_snapshot, function"
+	"kubernetes_cluster, database_cluster, bucket, share, server_protection, server_snapshot, sandbox, sandbox_snapshot, function, registry"
 
 // The charge matches a rule's resource type to the resource's ignoring letter case: a type that is no catalog type in
 // any letter case (a plural, a name an earlier release used) is refused with 400 naming the types of the catalog.
@@ -67,7 +67,7 @@ func TestPricePlanRuleChecksAcceptCaseVariantStoredAsCatalogType(t *testing.T) {
 func TestPricePlanRuleChecksAcceptKnownValues(t *testing.T) {
 	for _, unit := range []string{"minute", "hour", "month"} {
 		for _, typ := range []string{"instance", "instance_traffic", "volume", "floating_ip", "image", "kubernetes_cluster",
-			"database_cluster", "bucket", "share", "server_protection", "server_snapshot", "sandbox", "sandbox_snapshot", "function"} {
+			"database_cluster", "bucket", "share", "server_protection", "server_snapshot", "sandbox", "sandbox_snapshot", "function", "registry"} {
 			if e := validatePricePlanRule(&pricePlanRuleReq{Name: "n", TimeUnit: unit, ResourceType: typ}); e != nil {
 				t.Errorf("timeUnit %q resourceType %q refused: %v", unit, typ, e)
 			}

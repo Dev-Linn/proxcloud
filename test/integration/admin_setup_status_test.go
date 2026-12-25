@@ -160,7 +160,7 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 					!strings.Contains(item.Message, "Lab "+id) || !strings.Contains(item.Message, want[id]) ||
 					!strings.Contains(item.Message, "no price rule for "+want[id]+" in an enabled public plan") || !strings.Contains(item.Message, "private plans") ||
 					!strings.Contains(item.Message, "at 0") ||
-					!strings.Contains(item.Message, "earlier usage in the open billing cycle") {
+					strings.Contains(item.Message, "earlier usage in the open billing cycle") != (want[id] != "registry") {
 					t.Fatalf("unexpected warning: %+v", item)
 				}
 				seen[id] = true
@@ -171,7 +171,7 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 		}
 	}
 	check(nil)
-	for id, provider := range map[string]string{"k8s": "kamaji", "db": "dbaas", "store": "ceph-s3", "second": "rustfs", "off": "dbaas"} {
+	for id, provider := range map[string]string{"k8s": "kamaji", "db": "dbaas", "store": "ceph-s3", "second": "rustfs", "images": "registry", "off": "dbaas"} {
 		status := "PUBLIC"
 		if id == "off" {
 			status = "DISABLED"
@@ -180,7 +180,7 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 		}
 		insert("externalService", pgdoc.M{"_id": id, "name": "Lab " + id, "type": "CLOUD", "status": status, "config": pgdoc.M{"provider": provider, "region": "eu"}})
 	}
-	want := map[string]string{"k8s": "kubernetes_cluster", "db": "database_cluster", "store": "bucket", "second": "bucket"}
+	want := map[string]string{"k8s": "kubernetes_cluster", "db": "database_cluster", "store": "bucket", "second": "bucket", "images": "registry"}
 	check(want)
 	if counts := setupDefaultsCounts(t, db); counts["pricePlan"] != 1 || counts["pricePlanRule"] != 7 {
 		t.Fatalf("status changed the defaults: %v", counts)
@@ -201,7 +201,7 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 		insert("pricePlanRule", pgdoc.M{"pricePlanId": plan["_id"], "resourceType": "bucket", "timeUnit": "month", "prices": prices("size_gb", "1")})
 	}
 	check(want)
-	for _, typ := range []string{"bucket", "database_cluster", "kubernetes_cluster"} {
+	for _, typ := range []string{"bucket", "database_cluster", "kubernetes_cluster", "registry"} {
 		insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": typ, "timeUnit": "hour", "prices": prices("existence", "1"),
 			"filters": []any{pgdoc.M{"attributeName": "region", "operator": "eq", "value": "us"}}})
 	}
@@ -216,6 +216,9 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 	insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": "bucket", "timeUnit": "month", "prices": prices("size_gb", "1"),
 		"filters": []any{pgdoc.M{"attributeName": "service_id", "operator": "eq", "value": "store"}, pgdoc.M{"attributeName": "region", "operator": "eq", "value": "EU"}}})
 	delete(want, "store")
+	check(want)
+	insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": "registry", "timeUnit": "hour", "prices": prices("size_gb", "0")})
+	delete(want, "images")
 	check(want)
 	insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": "database_cluster", "timeUnit": "hour", "prices": prices("unknown", "1")})
 	insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": "database_cluster", "timeUnit": "hour"})

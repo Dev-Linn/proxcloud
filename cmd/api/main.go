@@ -495,7 +495,7 @@ func run() error {
 		}
 		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
 		return s, nil
-	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).Hold)
+	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).HoldWork)
 	kamajiFactory := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		ks, err := newKamaji(es)
 		if err == nil {
@@ -820,7 +820,7 @@ func run() error {
 	suspensionJob.SetNotifier(mailSvc)
 	suspensionJob.SetAudit(auditSvc) // writes a system audit trail for CREATE/NOTIFY/SUSPEND/UNSUSPEND
 	cloudSuspender := billingCloudSuspender{orgs: orgRepo, projects: projectRepo, cloud: cloudRepo, services: esSvc, log: log, allowsEnabled: projectSvc.BillingAllowsEnabled,
-		deleteSandboxes: projectH.DeleteProjectSandboxes, kamajiFor: kamajiFactory}
+		deleteSandboxes: projectH.DeleteProjectSandboxes, waitForLoadBalancers: projectH.WaitForLoadBalancers, kamajiFor: kamajiFactory}
 	suspensionJob.SetCloudSuspender(cloudSuspender)
 	// ActivationService (billing/activation): the DIRECT activate/suspend/resume driven by
 	// the admin status transitions + the public Admin API. Activating a profile provisions
@@ -1173,7 +1173,7 @@ func run() error {
 		reader.Run(readerCtx)
 		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
 	}
-	defer startUpdateCheck(ctx, pg, cfg, sched, adminH, log)()
+	defer startUpdateCheck(ctx, pg, updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log), sched, adminH, log)()
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {
@@ -1239,6 +1239,18 @@ func run() error {
 				PlaceLock:         projectH.PlaceLock,
 				Capacity:          adminH.PlatformCapacity,
 				ProjectName:       adminH.PlatformProjectName,
+				// Under the name of the timed sync, whose pass would rebuild what this one has half made.
+				FenceSandbox: func(ctx context.Context, serviceID string) error {
+					work, release, acquired, err := lock.New(pg).HoldWork(ctx, servicesSyncLock, 30*time.Second, 20*time.Second)
+					if err != nil {
+						return err
+					}
+					if !acquired {
+						return errors.New("a provider sync is running, and the machines are changed after it")
+					}
+					defer release()
+					return syncJob.FenceSandbox(work, serviceID)
+				},
 				Provider: func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
 					es, err := esSvc.Get(ctx, id)
 					if errors.Is(err, externalservice.ErrNotFound) {
@@ -1271,6 +1283,7 @@ func run() error {
 				},
 			}
 			wireFunctionRecords(prRunner, adminH.SetPlatformFunctions, projectH)
+			adminH.SetRegistryFunctions(projectH.FunctionsOfRegistry)
 			prCtx, stopPR := context.WithCancel(ctx)
 			prDone := make(chan struct{})
 			go func() { defer close(prDone); prRunner.Run(prCtx) }()
@@ -1818,29 +1831,35 @@ func run() error {
 	return nil
 }
 
-// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. It never stops the start:
-// without its table there is no request, and the console has no switch to show.
-func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, cfg *config.Config, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
-	uc := updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log)
-	err := uc.Ensure(ctx)
-	var st updatecheck.Status
-	if err == nil {
-		st, err = uc.Status(ctx)
-	}
-	if err != nil {
-		log.Warn("update check: off, its state could not be read", "err", err)
-		return func() {}
-	}
-	if st.State == updatecheck.StateOn {
-		log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
-			"noRequestBefore", st.NextAt, "docs", "docs/update-check.md")
-	} else {
-		log.Info("update check: nothing is sent", "state", st.State)
-	}
-	adminH.SetUpdateCheck(uc)
-	ucCtx, stop := context.WithCancel(ctx)
+// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. All of it, its table included,
+// is in a goroutine of its own: neither the database nor the first request, which a new installation sends now, holds the
+// start up or stops it. Without its table there is no request, and the console has no switch to show.
+func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, uc *updatecheck.Checker, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
+	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); uc.Run(ucCtx, sched, lock.New(pg).Now) }()
+	go func() {
+		defer close(done)
+		err := uc.Ensure(ctx)
+		var st updatecheck.Status
+		if err == nil {
+			st, err = uc.Status(ctx)
+		}
+		if ctx.Err() != nil {
+			return // the process is stopping
+		}
+		if err != nil {
+			log.Warn("update check: off, its state could not be read", "err", err)
+			return
+		}
+		if st.State == updatecheck.StateOn {
+			log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
+				"nextRequest", st.NextAt, "docs", "docs/update-check.md")
+		} else {
+			log.Info("update check: nothing is sent", "state", st.State)
+		}
+		adminH.SetUpdateCheck(uc)
+		uc.Run(ctx, sched, lock.New(pg).Now)
+	}()
 	return func() { stop(); <-done }
 }
 
@@ -1985,7 +2004,7 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 				log.Info("bills collected via card", "paid", n)
 			}
 		}},
-		{Name: "servicesSync", Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
+		{Name: servicesSyncLock, Spec: scheduler.ServicesSyncSpec, AtMostFor: 14 * time.Minute, AtLeastFor: 30 * time.Second, Fn: func(ctx context.Context) {
 			if n, err := sync.Run(ctx); err != nil {
 				log.Error("services sync job", "err", err)
 			} else if n > 0 {
@@ -2018,6 +2037,8 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		// Functions that follow an image tag (none: a run is one query). A run takes up work for a minute at most; the
 		// rest of the lock's time is for the rollout it is in.
 		{Name: "functionFollow", Spec: scheduler.FunctionFollowSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.NewFunctionFollowScan(function.NewRegistryResolver()).Run},
+		// What each project has stored in the container registry, for its page and the bill (no registry: one query).
+		{Name: "registryUsage", Spec: scheduler.RegistryUsageSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.SyncRegistryUsage},
 		// Unreferenced template images (off unless a sandbox provider sets registryPrune).
 		{Name: "sandboxRegistryPrune", Spec: scheduler.SandboxRegistryPruneSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 5 * time.Minute, Fn: sandboxes.PruneSandboxRegistry},
 		{Name: "pveTaskPoll", Spec: scheduler.PVETaskPollSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: func(ctx context.Context) {
@@ -2112,6 +2133,9 @@ type billingCloudSuspender struct {
 	// deleteSandboxes ends a project's running sandboxes (D9: a suspension deletes them, keeps snapshots, and a resume
 	// brings none back). Nil: sandboxes are left alone.
 	deleteSandboxes func(ctx context.Context, p *project.Project) (int, error)
+	// waitForLoadBalancers returns when no change of the project's load balancers that began before the suspension is at
+	// work any more: one may be starting a stopped VM. Nil: nothing is waited for.
+	waitForLoadBalancers func(ctx context.Context, p *project.Project) error
 	// kamajiFor reaches the project's Kubernetes clusters, whose autoscalers a suspension stops before it pauses the
 	// workers. Nil: they are left alone.
 	kamajiFor func(*externalservice.ExternalService) (*kamaji.Service, error)
@@ -2226,6 +2250,13 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 	}
 	if pause {
 		s.pauseAutoscalers(ctx, p)
+	}
+	// Only once the project is stored as not enabled: before that a change may begin at any time (an operator's disable walks
+	// again after the status).
+	if pause && s.waitForLoadBalancers != nil && !p.IsEnabled() {
+		if err := s.waitForLoadBalancers(ctx, p); err != nil {
+			s.log.Error("suspender: a load balancer may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
+		}
 	}
 	for _, serviceID := range p.ServiceIDs() {
 		es, err := s.services.Get(ctx, serviceID)
@@ -2417,6 +2448,9 @@ type functionRecords interface {
 	ForgetFunctionTokens()
 }
 
+// servicesSyncLock is the name of the timed provider sync, and of its lock.
+const servicesSyncLock = "servicesSync"
+
 // wireFunctionRecords gives a platform run the read and the end of function records (functions off, sandboxes off,
 // Remove: a run that finds them nil refuses), and the admin handler the same read for the save of functions off and
 // the drop of the cached wake tokens after a run stored a new one.
@@ -2458,6 +2492,7 @@ func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provi
 		cloud.TypeSandbox:           billingresource.NewSandboxProvider(),
 		cloud.TypeSandboxSnapshot:   billingresource.NewSandboxSnapshotProvider(),
 		cloud.TypeFunction:          billingresource.NewFunctionProvider(),
+		cloud.TypeRegistry:          billingresource.NewRegistryProvider(),
 	}
 }
 

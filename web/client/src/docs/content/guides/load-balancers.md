@@ -69,17 +69,19 @@ Pick one or more certificates on the listener. A client gets the certificate tha
 
 Upload a certificate on the **Certificates** page: a name, the certificate chain as PEM text (your server's certificate first, then each intermediate; this is `fullchain.pem` from most tools) and its private key (RSA of 2048 bits or more, or ECDSA P-256 or P-384, without a passphrase). Every certificate of the chain must be signed with SHA-256 or stronger: one signed with SHA-1 or MD5 is refused, and the answer names it by its place in the chain. A root certificate, which signed itself, is not held to that. The page then shows the names the certificate is valid for, when it expires, its SHA-256 fingerprint and which load balancers use it. An expired certificate is accepted with a warning: clients will refuse it.
 
-The page and each listener warn from 30 days before a certificate expires. Nothing renews a certificate for you.
+The page and each listener warn from 30 days before a certificate expires. Nothing renews an uploaded certificate for you.
 
 ### Replace a certificate
 
-A certificate does not change after its upload. Before it expires:
+Before a certificate expires, choose **Replace** beside it on the **Certificates** page and give the new chain and its key. The certificate keeps its name, and you change no listener: every load balancer that uses it gets the new one by itself, usually within a minute. Open connections are not closed; new connections get the new certificate.
 
-1. Upload the new certificate under a new name.
-2. On each listener that uses the old one, add the new certificate and take the old one off, then **Save configuration**.
-3. Delete the old certificate. One that a listener still uses cannot be deleted.
+- **Used by** says how far it is, for each load balancer. Nothing beside the name means that every VM of the load balancer was seen with the new certificate. **Being loaded** means that it is on its way. **Confirmed on some appliances** means that one of the two VMs was not seen with it yet, or is down, and **Not confirmed** that none was. Another change of the load balancer that waits there shows the same way; the reason below it says which it is.
+- The platform tries again by itself for two minutes. When it is still not confirmed then, choose **Replace** again with the same files, or save any change of the load balancer (**Save configuration** is available once you changed something): both start another two minutes of tries and load what is missing, and a VM that has it already is left alone. A site whose operator turned the scheduled jobs on also tries again at its regular check.
+- A certificate that is expired, not valid yet or a certificate authority's own is refused here, since your clients would get it a moment later. A certificate you signed yourself counts as an authority's when it was made without the extension `basicConstraints=CA:FALSE` (`openssl req -x509` does that). Make it again with the extension, or upload it as a new certificate, put it on the listeners and delete the old one.
+- When the new certificate is not valid for a name the old one had, the page lists the names and asks you to confirm. Clients that ask for such a name refuse the connection afterwards. If somebody else replaced the certificate in the meantime, the page asks again with the names of now.
+- While your project is suspended, a certificate cannot be replaced.
 
-The load balancer takes the change within seconds. Open connections are not closed; new connections get the new certificate.
+A certificate that a listener still uses cannot be deleted.
 
 ### Where your private key is kept
 

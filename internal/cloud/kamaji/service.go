@@ -1,6 +1,7 @@
 package kamaji
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -66,9 +67,9 @@ type Service struct {
 	finalizeGrace time.Duration
 	onClusterGone func(ctx context.Context, computeServiceID, projectID, clusterID string) error
 	onClusterLive func(ctx context.Context, computeServiceID, projectID, clusterID string) error
-	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.Hold), see lockApp.
-	// Nil = no lock: tools and tests.
-	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.HoldWork), see lockApp, and
+	// the turns of a provider's clusters (TakeChartTurn), whose work ends with the lock. Nil = no lock: tools and tests.
+	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (work context.Context, release func(), acquired bool, err error)
 	// ProjectEnabled says, on a fresh read, whether a project is enabled. Only then does settleAutoscale start an
 	// autoscaler again that a suspension paused (PauseAutoscalers). Nil: it never does.
 	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
@@ -91,7 +92,8 @@ func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Durat
 	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
 		return func() {}, true, nil
 	}
-	return s.AppLock(ctx, name, appLockLease, wait)
+	_, release, acquired, err = s.AppLock(ctx, name, appLockLease, wait)
+	return release, acquired, err
 }
 
 func (s *Service) appLockName(clusterID string) string {
@@ -741,6 +743,13 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 			meta[k] = v
 		}
 	}
+	if turn, _ := ctx.Value(chartTurn{}).(turnOf); turn.cluster == clusterID {
+		had, _ := meta["annotations"].(map[string]any)
+		notes := map[string]any{}
+		maps.Copy(notes, had)
+		notes[AnnotationTurn] = turn.note
+		meta["annotations"] = notes
+	}
 	patch := map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",
@@ -947,6 +956,42 @@ func (s *Service) UnreadyReplicas(ctx context.Context, projectID, clusterID stri
 			out[group] = map[string]int{}
 		}
 		out[group][node] = max(want-ready, 0)
+	}
+	return out, nil
+}
+
+// BuiltTemplates are the node templates the cluster's worker machines were made from, as "<node>=<vmid>", and whether a
+// machine of each ever came up as a node (Cluster API does not take a Machine's nodeRef away again). It is an error when
+// the template of a machine that did cannot be told.
+func (s *Service) BuiltTemplates(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+	ns := NamespaceFor(projectID)
+	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	infra, err := s.api.ListCRs(ctx, infraGroup, infraVersion, "proxmoxmachines", ns, "")
+	if err != nil {
+		return nil, err
+	}
+	pins := map[string]string{}
+	for _, pm := range infra {
+		node := digStr(pm, "spec", "sourceNode")
+		if vmid, ok := intAt(pm, "spec", "templateID"); ok && node != "" {
+			pins[digStr(pm, "metadata", "name")] = fmt.Sprintf("%s=%d", node, vmid)
+		}
+	}
+	out := map[string]bool{}
+	for _, m := range machines {
+		if digStr(m, "metadata", "labels", labelClusterName) != clusterID {
+			continue
+		}
+		pin, up := pins[digStr(m, "spec", "infrastructureRef", "name")], digStr(m, "status", "nodeRef", "name") != ""
+		switch {
+		case pin != "":
+			out[pin] = out[pin] || up
+		case up:
+			return nil, fmt.Errorf("machine %s: the template it was made from is not known", digStr(m, "metadata", "name"))
+		}
 	}
 	return out, nil
 }
@@ -1384,6 +1429,11 @@ func (s *Service) SetChartVersion(ctx context.Context, clusterID, version string
 	if version == "" {
 		return fmt.Errorf("kamaji: chart version is required")
 	}
+	ctx, release, err := s.HoldChart(ctx, clusterID, version)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return s.PatchClusterApp(ctx, clusterID, func(app map[string]any) error {
 		src, _ := dig(app, "spec", "source").(map[string]any)
 		if src == nil {
@@ -1458,6 +1508,15 @@ type ClusterPin struct {
 	// StorageClasses are the block classes, the default first; RWX says whether it also has the NFS one.
 	StorageClasses []string `json:"storageClasses"`
 	RWX            bool     `json:"rwx"`
+	// Replicas is how many API servers its hosted control plane has. MoveOrder goes by it.
+	Replicas int `json:"-"`
+}
+
+// MoveOrder sorts pins into the order in which a bump of all clusters moves them: one API server before three. Three
+// that start take the CPU of their machines from an API server without a CPU request, and a cluster that has no other
+// one is away for that long. Once it has moved, its own request protects it.
+func MoveOrder(pins []ClusterPin) {
+	slices.SortStableFunc(pins, func(a, b ClusterPin) int { return cmp.Compare(a.Replicas, b.Replicas) })
 }
 
 // Behind says whether a bump onto the provider's chart pin would change the cluster: its chart, or its load balancer
@@ -1493,7 +1552,10 @@ func (s *Service) ListClusterPins(ctx context.Context) ([]ClusterPin, error) {
 		case s.cfg.Defaults.Shared != nil:
 			block = "shared"
 		}
+		cp, _ := values["kamajiControlPlane"].(map[string]any)
+		replicas, _ := intAt(cp, "replicas")
 		out = append(out, ClusterPin{
+			Replicas:     replicas,
 			BlockVolumes: block, StorageClasses: names, RWX: rwx,
 			ID:                 id,
 			Name:               digStr(app, "metadata", "annotations", AnnotationDisplayName),

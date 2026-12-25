@@ -49,6 +49,12 @@ func TestBuildDeployment(t *testing.T) {
 	if got := dig(dep, "spec", "template", "metadata", "annotations"); !reflect.DeepEqual(got, map[string]any{"proxcloud.io/function-port": "3000", "kubernetes.io/egress-bandwidth": "100M"}) {
 		t.Errorf("pod annotations: %v", got)
 	}
+	// The deployment's id is on the Deployment alone: on the pod template it would replace every instance.
+	f.DeploymentID = "dep-1"
+	named := BuildDeployment(testConfig(), "svc-1", f, snap)
+	if digStr(named, "metadata", "annotations", AnnotationDeployment) != "dep-1" || !reflect.DeepEqual(named["spec"], dep["spec"]) {
+		t.Errorf("a Deployment that names its deployment: %v", named)
+	}
 	if got := dig(dep, "spec", "selector", "matchLabels"); !reflect.DeepEqual(got, map[string]any{"proxcloud.io/function-id": f.ID}) {
 		t.Errorf("selector: %v", got)
 	}

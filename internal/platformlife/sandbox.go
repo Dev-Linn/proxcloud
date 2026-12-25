@@ -627,6 +627,9 @@ type RenderSandbox struct {
 	// Functions is spec.sandbox.functions as a run renders it (nil: the settings ask for none, and nothing of them is
 	// rendered anywhere).
 	Functions *RenderFunctions
+	// Registry is the address of the platform's registry that the machines' firewall opens, "" for none
+	// (Installation.registryOpening).
+	Registry string
 }
 
 func anyList(in []string) []any {

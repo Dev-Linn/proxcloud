@@ -108,7 +108,10 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 				}
 				ready, _ := dig(c, "status", "readyInstances").(float64) // left out while it is 0
 				d["replicas_ready"] = ready
-				if mayNotFollow(c) {
+				if diskFull(c) {
+					// Said alone: an instance that does not follow cannot be rebuilt before the primary is back.
+					d["disk_full"], d["status_message"] = true, diskFullMessage
+				} else if mayNotFollow(c) {
 					if pods == nil {
 						pods, _ = s.api.ListPods(ctx, ns, "")
 						pods = append([]map[string]any{}, pods...)

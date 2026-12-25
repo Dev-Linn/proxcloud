@@ -14,7 +14,7 @@ npm run dev:mock     # Vite on http://localhost:5274 with VITE_MOCK=1
   `enableMocks()` before rendering. Production builds never include it.
 - `enabled.ts` — the flag (`MOCK_ENABLED`) plus a canned always-authenticated
   master-realm session (`mockAuthState`, admin@example.com / Ops Admin).
-  `lib/auth.tsx` swaps its provider/`useAuth` on this flag; nothing else in
+  `lib/auth.tsx` swaps `useAuth` and `lib/auth-provider.tsx` its provider on this flag; nothing else in
   the app knows mocks exist. `GET /admin/me` is mocked to a SUPER_ADMIN with
   the `admin:*` wildcard grant, so every nav item is visible. Append
   `?logged-out` to any URL to preview the login page.

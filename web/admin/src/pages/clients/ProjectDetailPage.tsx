@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Building2, CircuitBoard, CreditCard, Pause, Play, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react"
@@ -41,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate, fmtDateTime } from "@/lib/format"
 import { useAdminGet, useAdminList, useTabParam } from "@/lib/hooks"
+import { useOnChange } from "@/lib/use-on-change"
 
 // GET /admin/project/{id} (handler.go rawByID "project") — the project doc shaped (_id→id).
 type ProjectDoc = {
@@ -235,7 +236,7 @@ export default function ProjectDetailPage() {
   const [allPublicNets, setAllPublicNets] = useState(true)
   const [publicNetChoice, setPublicNetChoice] = useState<string[]>([])
   const [publicNetsVisible, setPublicNetsVisible] = useState(false)
-  useEffect(() => {
+  useOnChange(() => {
     setAllPublicNets(!project?.publicNetworkIds)
     setPublicNetChoice(project?.publicNetworkIds ?? [])
     setPublicNetsVisible(project?.publicNetworksVisible === true)
@@ -251,7 +252,7 @@ export default function ProjectDetailPage() {
   )
   const [quotaRows, setQuotaRows] = useState<Array<{ model: string; limit: string }>>([])
   const [resourceQuota, setResourceQuota] = useState<Record<string, string>>({})
-  useEffect(() => {
+  useOnChange(() => {
     const next: Record<string, string> = {}
     for (const { key } of RESOURCE_QUOTA_KEYS) {
       const v = project?.quota?.[key]
@@ -269,7 +270,7 @@ export default function ProjectDetailPage() {
   )
   const functionQuotaOffered = !!functionsProvider || !!project?.functionQuota
   const [functionQuota, setFunctionQuota] = useState<Record<string, string>>({})
-  useEffect(() => {
+  useOnChange(() => {
     setFunctionQuota(Object.fromEntries(FUNCTION_QUOTA_KEYS.map(({ key }) => [key, project?.functionQuota?.[key] != null ? String(project.functionQuota[key]) : ""])))
   }, [project?.functionQuota])
   const functionQuotaValid = FUNCTION_QUOTA_KEYS.every(
@@ -277,7 +278,7 @@ export default function ProjectDetailPage() {
   )
   const [quotaModel, setQuotaModel] = useState("")
   const [quotaLimit, setQuotaLimit] = useState("")
-  useEffect(() => {
+  useOnChange(() => {
     const canonical = new Map<string, { limit: string; source: string; exact: boolean }>()
     for (const [model, limit] of Object.entries(project?.quota?.gpu ?? {})) {
       const normalized = normalizeGPUModel(model)
@@ -300,7 +301,7 @@ export default function ProjectDetailPage() {
     return result
   }, [rawGPUUsage])
   const [gpuCapVisible, setGpuCapVisible] = useState(false)
-  useEffect(() => {
+  useOnChange(() => {
     setGpuCapVisible(project?.gpuCapacityVisible === true)
   }, [project?.gpuCapacityVisible])
   const gpuModelOptions = [

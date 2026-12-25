@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react"
 
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -16,22 +17,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
+import { copy } from "@/lib/copy"
 import { fmtDate, timeAgo } from "@/lib/format"
-import type { Registry, RegistryToken } from "@/lib/types"
-import { copy, Snippet } from "@/pages/platform/SandboxApiKeys"
+import type { RegistryToken } from "@/lib/types"
+import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { UseInCluster } from "./UseInCluster"
-
-// The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
-// shell's history.
-export const loginCommand = (host: string) => `docker login ${host} --username token`
-
-export function useRegistry(pid: string) {
-  return useQuery({
-    queryKey: ["registry", pid, "info"],
-    queryFn: () => apiFetch<Registry>(`/project/${pid}/registry`),
-    enabled: !!pid,
-  })
-}
+import { loginCommand, useRegistry } from "./useRegistry"
 
 export function LoadError({ subject, error, retry }: { subject: string; error: Error; retry: () => void }) {
   return (

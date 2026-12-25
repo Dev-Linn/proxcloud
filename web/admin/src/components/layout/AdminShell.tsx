@@ -25,7 +25,7 @@ import { adminRoleLabel } from "@/lib/roles"
 import { cn } from "@/lib/utils"
 import SearchModal from "@/components/search-modal"
 import { ConsoleVersion } from "./ConsoleVersion"
-import { SETUP_READ_PERMS } from "@/pages/setup/common"
+import { SETUP_READ_PERMS } from "@/pages/setup/shared"
 import { NewerVersion, UpdateCheckNotice } from "./UpdateCheck"
 
 // Mirrors the OLD admin's structure: Dashboard · Client Area (users → cloud

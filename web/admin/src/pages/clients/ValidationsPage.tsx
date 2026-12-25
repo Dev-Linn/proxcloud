@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { BadgeCheck, Check, RefreshCw, X } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -15,7 +16,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { useAdminList } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
-import { profileName } from "./BillingProfilesPage"
+import { profileName } from "./profileName"
 
 // GET /admin/billing-profile/validations — PENDING billingProfileValidation docs, each joined
 // with its shaped billing profile under `billingProfile` (billingprofile.go billingProfileValidations).
@@ -126,7 +127,6 @@ export default function ValidationsPage() {
       },
     ],
     // decide.isPending drives the disabled state on the row buttons.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [decide.isPending],
   )
 

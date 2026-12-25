@@ -346,7 +346,7 @@ func SeedBackupCheck(ctx context.Context, portal, capi *pve.Client, in *Installa
 			for _, r := range rows {
 				switch {
 				case r.VMID != st.VMID:
-				case r.CTime < since || (strings.TrimSpace(r.Notes) != "" && !strings.Contains(r.Notes, name)):
+				case int64(r.CTime) < since || (strings.TrimSpace(r.Notes) != "" && !strings.Contains(r.Notes, name)):
 					foreign++
 				case r.CTime > newest.CTime:
 					newest, on = r, s.Storage
@@ -362,7 +362,7 @@ func SeedBackupCheck(ctx context.Context, portal, capi *pve.Client, in *Installa
 			blind = append(blind, s)
 		}
 	}
-	taken := time.Unix(newest.CTime, 0).UTC()
+	taken := time.Unix(int64(newest.CTime), 0).UTC()
 	note := ""
 	if on != "" {
 		note = fmt.Sprintf(" The newest it sees, on store %s, is of %s.", on, taken.Format("2006-01-02 15:04 UTC"))

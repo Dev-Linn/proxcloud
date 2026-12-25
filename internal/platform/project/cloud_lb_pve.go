@@ -43,7 +43,6 @@ const (
 	// lbLockMaxFor is the longest anyone waits for a balancer's lock (lbEdit: a replace or a build that has to
 	// write its step down).
 	lbLockMaxFor = 3 * time.Minute
-	lbLockWait   = 30 * time.Second
 	// lbBuildTimeout is how long a new appliance gets to boot and install HAProxy.
 	lbBuildTimeout = 20 * time.Minute
 	// lbConvergeEvery paces the first config push after a create.
@@ -55,6 +54,9 @@ const (
 // when it stopped went live 190 to 209 s later (v0.11.0-rc.2 drill, N3-9). With the cluster's converge lease
 // (lbcLease) the same minute, both are free a minute after the stop.
 var lbLease = time.Minute
+
+// lbLockWait is how long an apply and a change wait for the lock.
+var lbLockWait = 30 * time.Second
 
 // lbLock takes a balancer's lock, waiting up to wait for it.
 func (h *Handler) lbLock(ctx context.Context, externalID string, wait time.Duration) (release func(), acquired bool, err error) {
@@ -95,6 +97,8 @@ type loadBalancer struct {
 	PrivateIP       string `json:"privateIp,omitempty"`
 	PrivatePrefix   int    `json:"privatePrefix,omitempty"`
 	AppliedHash     string `json:"appliedHash,omitempty"`
+	// CertGenerations, of a balancer on one VM: lbAppliance has what it says.
+	CertGenerations map[string]int `json:"certGenerations,omitempty"`
 	// HA: the balancer runs on two appliances (cloud_lb_pair_pve.go). A row without it is a single appliance.
 	HA         bool          `json:"ha,omitempty"`
 	NetworkRef string        `json:"networkRef,omitempty"` // the NETWORK the tenant picked, for a rebuild
@@ -117,6 +121,8 @@ type loadBalancer struct {
 	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now: the
 	// platform tries again by itself (lbRetry).
 	waiting bool
+	// certGens is the generation of each certificate the last apply read for its config (lbApplyCerts).
+	certGens map[string]int
 }
 
 // lbRender is the HAProxy config of the balancer: a cluster's gets the cluster's idle timeout (C5).
@@ -251,7 +257,11 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Public network "+pn.ID+" has no gateway"))
 		return
 	}
-	bridge := h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{strAny(data["networkId"])}})
+	bridge, herr := h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{strAny(data["networkId"])}})
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	if bridge == "" {
 		h.fail(w, httpx.BadRequest("Select one of this project's networks for the load balancer"))
 		return
@@ -387,10 +397,6 @@ func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalSe
 	ctx, cancel := context.WithTimeout(ctx, lbBuildTimeout)
 	defer cancel()
 	for {
-		// A project suspended meanwhile: the sync's reconcile takes over after the resume.
-		if cur, err := h.svc.GetProjectByID(ctx, proj.ID); err == nil && (cur.Deleting() || cur.Status != StatusEnabled) {
-			return
-		}
 		status, err := h.pveLBApply(ctx, es, proj, externalID)
 		if err != nil {
 			slog.Warn("load balancer: apply", "project", proj.ID, "lb", externalID, "err", err)
@@ -426,9 +432,6 @@ func (h *Handler) ReconcileLoadBalancers(ctx context.Context, _ *pve.Service, es
 		proj, err := h.svc.GetProjectByID(ctx, rows[i].ProjectID)
 		if err != nil {
 			slog.Warn("load balancer: reconcile project", "project", rows[i].ProjectID, "err", err)
-			continue
-		}
-		if proj.Deleting() || proj.Status != StatusEnabled {
 			continue
 		}
 		if _, err := h.pveLBApply(ctx, es, proj, rows[i].ExternalID); err != nil {
@@ -537,11 +540,11 @@ func lbHash(config string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// pveLBApply brings one balancer in line with its row, and returns the status it ends on ("" = no such
-// row). It is the only writer of what an appliance runs, one at a time per balancer. A change an appliance could not
-// take now is tried again by the platform itself, every 20 s for two minutes (lbRetry), and after that at the next
-// services sync or change: the caller is answered at once, and the row says what waits and when it is tried again
-// (lbRetrySays).
+// pveLBApply brings one balancer in line with its row, and returns the status it ends on ("" = no such row, or a
+// project that is not enabled). It is the only writer of what an appliance runs, one at a time per balancer. A change
+// an appliance could not take now is tried again by the platform itself, every 20 s for two minutes (lbRetry), and
+// after that at the next services sync or change: the caller is answered at once, and the row says what waits and when
+// it is tried again (lbRetrySays).
 func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (string, error) {
 	status, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
 	if waiting {
@@ -549,12 +552,6 @@ func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalSe
 			// It builds nothing, so it is bound as an apply's lock is.
 			ctx, cancel := context.WithTimeout(ctx, lbLockMaxFor)
 			defer cancel()
-			// A project suspended or deleted meanwhile: the sync's reconcile takes over after the resume.
-			if h.svc != nil {
-				if cur, err := h.svc.GetProjectByID(ctx, proj.ID); err != nil || cur.Deleting() || cur.Status != StatusEnabled {
-					return false
-				}
-			}
 			_, waiting, err := h.lbApplyOnce(ctx, es, proj, externalID)
 			if err != nil {
 				slog.Warn("load balancer: retry of a change that waits", "project", proj.ID, "lb", externalID, "err", err)
@@ -565,16 +562,76 @@ func (h *Handler) pveLBApply(ctx context.Context, es *externalservice.ExternalSe
 	return status, err
 }
 
-// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now.
+// lbEnabledProject is the project as it is now, nil when it is suspended or on its way out: its appliances are not
+// started and get no push. What the row holds by then is applied after the resume. Every apply asks it under the
+// balancer's lock, so that no caller can forget to.
+func (h *Handler) lbEnabledProject(ctx context.Context, proj *Project) (*Project, error) {
+	if h.svc == nil {
+		return proj, nil
+	}
+	cur, err := h.svc.GetProjectByID(ctx, proj.ID)
+	if err != nil || cur.Status != StatusEnabled {
+		return nil, err
+	}
+	return cur, nil
+}
+
+// errLBProjectOff ends an apply whose project was suspended, or began to be deleted, while it was at work.
+var errLBProjectOff = errors.New("the project of the load balancer is not enabled any more")
+
+// lbStillEnabled is asked again before each start of an appliance and each push: the reads before it can take long. A
+// suspension committed right after it is no gap: the walk that pauses the VMs waits for the balancer's lock first
+// (WaitForLoadBalancers), and a delete takes that lock itself.
+func (h *Handler) lbStillEnabled(ctx context.Context, proj *Project) error {
+	cur, err := h.lbEnabledProject(ctx, proj)
+	if err == nil && cur == nil {
+		err = errLBProjectOff
+	}
+	return err
+}
+
+// WaitForLoadBalancers returns when no apply that saw the project enabled is at work on one of its load balancers any
+// more. The caller has stored that the project is not enabled: an apply that comes later finds that. So a VM that such
+// an apply started is up by now, and a suspension that lists the VMs next pauses it too.
+func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
+	if h.sdnLock == nil {
+		return nil
+	}
+	rows, err := h.cloud.FindByProjectAndType(ctx, p.ID, cloud.TypeLoadBalancer)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for i := range rows {
+		release, ok, err := h.lbLock(ctx, rows[i].ExternalID, lbLockMaxFor)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case !ok:
+			errs = append(errs, fmt.Errorf("load balancer %s stayed locked", rows[i].ExternalID))
+		default:
+			release()
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now, or
+// another apply holds the lock, which may have read a certificate before its new content was stored.
 func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (status string, waiting bool, err error) {
 	release, ok, err := h.lbLock(ctx, externalID, lbLockWait)
 	if err != nil {
 		return lbStatusBuild, false, err
 	}
 	if !ok {
-		return lbStatusBuild, false, nil // another apply is on it
+		return lbStatusBuild, true, nil // another apply is on it
 	}
 	defer release()
+	if proj, err = h.lbEnabledProject(ctx, proj); err != nil {
+		return lbStatusBuild, false, err
+	} else if proj == nil {
+		return "", false, nil
+	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, externalID)
 	if err != nil {
 		return lbStatusBuild, false, err
@@ -590,10 +647,17 @@ func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalS
 	h.lbOwnAddressRows(ctx, es, proj, lb)
 	before, _ := json.Marshal(lb)
 	err = h.lbApplyLocked(ctx, es, proj, cr, lb)
-	if after, _ := json.Marshal(lb); string(after) != string(before) {
+	off := errors.Is(err, errLBProjectOff)
+	if off {
+		err = nil
+	}
+	if after, _ := json.Marshal(lb); string(after) != string(before) { // what an appliance took is on the row either way
 		if serr := h.lbSave(ctx, cr, lb); serr != nil && err == nil {
 			err = serr
 		}
+	}
+	if off {
+		return "", false, err
 	}
 	return lb.Status, lb.waiting, err
 }
@@ -636,6 +700,9 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	switch vm.Status {
 	case "running":
 	case "stopped":
+		if err := h.lbStillEnabled(ctx, proj); err != nil {
+			return err
+		}
 		lb.Status, lb.StatusMessage = lbStatusDown, "The load balancer's VM is stopped; starting it"
 		if up, serr := ps.C.StartVM(ctx, vm.Node, vm.VMID); serr != nil {
 			return serr
@@ -680,11 +747,14 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
 			return nil
 		case serving:
-			lb.Status, lb.StatusMessage = lbStatusActive, ""
+			lb.Status, lb.StatusMessage, lb.CertGenerations = lbStatusActive, "", lb.certGens
 			return nil
 		}
 		slog.Warn("load balancer: the appliance does not serve what its row records; pushing it again", "project", proj.ID, "lb", lb.ID, "why", why)
 		lb.Status, lb.StatusMessage = lbStatusDown, why+". The platform is loading the configuration again."
+	}
+	if err := h.lbStillEnabled(ctx, proj); err != nil {
+		return err
 	}
 	if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, pve.LBListenerRules(lb.Listeners, nil)); err != nil {
 		return err
@@ -719,7 +789,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		return nil
 	}
 	slog.Info("load balancer: push taken", "lb", lb.ID, "vm", lb.ServerID, "push", "haproxy", "role", "single", "position", 1, "of", 1)
-	lb.AppliedHash, lb.Status, lb.StatusMessage = hash, lbStatusActive, ""
+	lb.AppliedHash, lb.Status, lb.StatusMessage, lb.CertGenerations = hash, lbStatusActive, "", lb.certGens
 	return nil
 }
 
@@ -738,6 +808,13 @@ func (h *Handler) pveLoadBalancerAction(w http.ResponseWriter, r *http.Request, 
 		}
 		if _, err := h.pveLBApply(ctx, es, proj, cr.ExternalID); err != nil {
 			slog.Warn("load balancer: apply", "project", proj.ID, "lb", cr.ExternalID, "err", err)
+		}
+		// The one apply may have started a stopped appliance, which nothing looks at again on a site without the services
+		// sync: a certificate that is not in service everywhere is brought as a replaced one is (lbCertTryNow says so).
+		if due, err := h.lbCertsDue(ctx, proj.ID, es.ID, cr.ExternalID); err != nil {
+			slog.Warn("load balancer: certificates after a change", "project", proj.ID, "lb", cr.ExternalID, "err", err)
+		} else if due {
+			h.lbCertDeliverSoon(context.WithoutCancel(ctx), proj, es.ID, cr.ExternalID)
 		}
 		fresh, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, cr.ExternalID)
 		if err != nil || fresh == nil {
@@ -800,7 +877,7 @@ func (h *Handler) pveLoadBalancerAction(w http.ResponseWriter, r *http.Request, 
 			return true
 		}
 		out := map[string]any{"result": health}
-		lbHealthNotLoaded(out, notLoaded)
+		lbHealthNotLoaded(out, lb.LBSpec, notLoaded)
 		httpx.OK(w, out)
 		return true
 	}
@@ -888,19 +965,32 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	if why := lbUDPNeedsPair(spec, lb.HA); why != "" {
 		return httpx.BadRequest(why)
 	}
-	// The certificates a listener names must be the project's; their files' names go into the spec for the size check.
-	if _, why, err := h.lbResolveCerts(ctx, proj.ID, &spec, false); err != nil {
-		return err
-	} else if why == lbCertNoKeyMsg {
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, why)
-	} else if why != "" {
-		return httpx.BadRequest(why)
+	save := func(ctx context.Context) error {
+		// The certificates a listener names must be the project's; their files' names go into the spec.
+		_, certs, why, err := h.lbResolveCerts(ctx, proj.ID, &spec, false)
+		switch {
+		case err != nil:
+			return err
+		case why == lbCertNoKeyMsg:
+			return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, why)
+		case why != "":
+			return httpx.BadRequest(why)
+		}
+		if why, err := h.lbWaitingRefusal(ctx, proj.ID, lb.LBSpec, spec, certs); err != nil {
+			return err
+		} else if why != "" {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, why)
+		}
+		if len(pve.RenderHAProxyOn(lbSpecOnceIssued(spec, certs), lb.VIPs)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, lb.VIPs)) > pve.LBMaxConfig {
+			return httpx.BadRequest("This configuration is too large for a load balancer. Use fewer members")
+		}
+		lb.LBSpec = spec
+		return h.lbSave(ctx, fresh, lb)
 	}
-	if len(pve.RenderHAProxyOn(spec, lb.VIPs)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, lb.VIPs)) > pve.LBMaxConfig {
-		return httpx.BadRequest("This configuration is too large for a load balancer. Use fewer members")
+	if spec.HasTLS() && h.lbCerts != nil { // no certificate it names is deleted between the check and the save
+		return h.lbCertsLocked(ctx, proj.ID, save)
 	}
-	lb.LBSpec = spec
-	return h.lbSave(ctx, fresh, lb)
+	return save(ctx)
 }
 
 // pveDeleteLoadBalancer destroys the appliance and what hangs off it; the caller archives the row. Only

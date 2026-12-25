@@ -1,0 +1,31 @@
+export const NODE_STATE: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+  published: { label: "Published", variant: "default" },
+  ready_to_publish: { label: "Smoke test passed", variant: "secondary" },
+  publish_failed: { label: "Publish refused", variant: "destructive" },
+  smoke_running: { label: "Smoke test running", variant: "outline" },
+  smoke_queued: { label: "Smoke test queued", variant: "outline" },
+  staged: { label: "Imported, waits its turn", variant: "outline" },
+  smoke_not_started: { label: "Smoke test not started", variant: "destructive" },
+  smoke_failed: { label: "Smoke test failed", variant: "destructive" },
+  importing: { label: "Importing", variant: "outline" },
+  import_queued: { label: "Import queued", variant: "outline" },
+  import_failed: { label: "Import failed", variant: "destructive" },
+  missing: { label: "Not imported, waits its turn", variant: "outline" },
+  present_unmanaged: { label: "Copy not made by the portal", variant: "secondary" },
+  skipped: { label: "Skipped", variant: "secondary" },
+}
+
+export const STATE: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+  importing: { label: "Importing", variant: "outline" },
+  import_failed: { label: "Import failed", variant: "destructive" },
+  staged: { label: "Staged", variant: "outline" },
+  smoke_running: { label: "Smoke running", variant: "outline" },
+  smoke_failed: { label: "Smoke failed", variant: "destructive" },
+  ready_to_publish: { label: "Ready to publish", variant: "secondary" },
+  published_default: { label: "Published (default)", variant: "default" },
+  published_older: { label: "Published (older)", variant: "secondary" },
+  withdrawn: { label: "Withdrawn", variant: "destructive" },
+  withdraw_incomplete: { label: "Withdraw incomplete", variant: "destructive" },
+  template_missing: { label: "Template missing", variant: "destructive" },
+  unknown: { label: "Unknown (cluster unreadable)", variant: "outline" },
+}

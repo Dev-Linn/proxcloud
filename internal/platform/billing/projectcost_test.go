@@ -33,6 +33,7 @@ func TestProjectCostInfoMap(t *testing.T) {
 		Items: []pricing.BillItem{
 			{ProjectID: "projA", Name: "vmA", ResourceID: "r1", ResourceType: "instance", NetAmount: mustDec("0.40")},
 			{ProjectID: "projA", Name: "volA", ResourceID: "r2", ResourceType: "volume", NetAmount: mustDec("0.10")},
+			{ProjectID: "projA", Name: "Container registry", ResourceID: "r5", ResourceType: "registry", NetAmount: mustDec("0.03")},
 			{ProjectID: "projB", Name: "vmB", ResourceID: "r3", ResourceType: "instance", NetAmount: mustDec("1.00")},
 			{ProjectID: "", Name: "orphan", ResourceID: "r4", ResourceType: "instance", NetAmount: mustDec("9.99")}, // no projectId → skipped
 		},
@@ -46,10 +47,11 @@ func TestProjectCostInfoMap(t *testing.T) {
 	if a == nil {
 		t.Fatal("projA missing")
 	}
-	numEq(t, "projA.currentMonthCosts", a["currentMonthCosts"], "0.50")
+	numEq(t, "projA.currentMonthCosts", a["currentMonthCosts"], "0.53")
 	abt, _ := a["currentMonthCostsByType"].(map[string]any)
 	numEq(t, "projA.byType.Compute", abt["Compute"], "0.40")
 	numEq(t, "projA.byType.Block Storage", abt["Block Storage"], "0.10")
+	numEq(t, "projA.byType.Object Storage", abt["Object Storage"], "0.03")
 
 	b, _ := m["projB"].(map[string]any)
 	if b == nil {

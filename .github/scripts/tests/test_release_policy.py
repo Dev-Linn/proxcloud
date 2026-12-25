@@ -1218,8 +1218,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.17.0")
-        self.assertEqual(chart["appVersion"], "v0.17.0")
+        self.assertEqual(chart["version"], "0.17.1")
+        self.assertEqual(chart["appVersion"], "v0.17.1")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -1238,7 +1238,7 @@ class ReleaseContractTests(unittest.TestCase):
 
     def test_managed_chart_versions_stay_independent(self):
         self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.4")
-        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.0")
+        self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.1")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-registry/Chart.yaml")["version"], "0.1.0")
@@ -1356,6 +1356,66 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertLess(derive, build)
         self.assertLess(names.index("Record the built image"), check)  # it sets LOCAL_IMAGE
         self.assertLess(check, names.index("Push the scanned image"))
+
+    def test_our_own_runs_never_count_as_installations(self):
+        """The API image of a tag has the key of the update check, and its first start asks (docs/update-check.md): whatever
+        a workflow starts has no network or has the check off, on the command line itself. A variable of the job or the
+        step does not reach the API: Docker and Helm do not hand it on, and proxcloud-up.sh drops UPDATE_CHECK. The one
+        exception starts other images."""
+        shell = r"\bDO_NOT_TRACK=1 (\w+=\S+ |bash )*"  # the one variable that passes through Compose and the script
+        starts = {  # a command that starts something: what must be on its line
+            r"\bdocker (container )?(run|create)\b":
+                r" --network[ =]none\b| (-e|--env)[ =]\"?(PROXCLOUD_UPDATE_CHECK=off|DO_NOT_TRACK=1)\b",
+            r"\bhelm (install|upgrade)\b": r" --set(-string)?[ =]\"?(\S+,)?api\.updateCheck=off\b",
+            r"\bdocker[ -]compose\b.*\b(up|run|create)\b": shell + r"docker[ -]compose\b",
+            r"\bproxcloud-up\.sh( install\b| upgrade\b| -|\s*$)": shell + r"\S*proxcloud-up\.sh\b",
+        }
+        others = {'docker run --rm "$image" cat /etc/proxcloud-lb-test-image'}
+
+        def counted(workflow):
+            found = []
+            for job in workflow["jobs"].values():
+                images = [service["image"] for service in job.get("services", {}).values()] + [str(job.get("container", ""))]
+                found += [image for image in images if "proxcloud-api" in image]
+                for step in job.get("steps", []):
+                    script = re.sub(r"\\\n\s*", " ", step.get("run", ""))
+                    for command in re.split(r"\n|&&|\|\||;", re.sub(r"(?m)(^|\s)#.*$", "", script)):
+                        if any(re.search(start, command) and not re.search(off, command) for start, off in starts.items()):
+                            found.append(command.strip())
+            return [command for command in found if command not in others]
+
+        def scan(directory):
+            files = sorted(path for path in directory.iterdir() if path.suffix in (".yml", ".yaml"))
+            return {path.name: found for path in files if (found := counted(yaml.safe_load(path.read_text())))}
+        self.assertEqual(scan(ROOT / ".github/workflows"), {})
+
+        def step(run, **env):
+            return {"jobs": {"a": {"env": env, "steps": [{"run": run, "env": env}]}}}
+        for run, off in (
+                ('docker run --rm "$LOCAL_IMAGE"', 'docker run --rm --network none "$LOCAL_IMAGE"'),
+                ("docker run -d \\\n  -p 8080:8080 \\\n  ghcr.io/mutex-solutions/proxcloud-api:v1.2.3",
+                 "docker run -d \\\n  -e PROXCLOUD_UPDATE_CHECK=off \\\n  ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"),
+                ("docker create x", "docker create --env=DO_NOT_TRACK=1 x"),
+                ("docker compose -p x up -d", "DO_NOT_TRACK=1 docker compose -p x up -d"),
+                ("helm upgrade --install proxcloud deploy/charts/proxcloud",
+                 "helm upgrade --install proxcloud deploy/charts/proxcloud --set-string api.updateCheck=off"),
+                ("cd deploy/compose && ./proxcloud-up.sh", "cd deploy/compose && DO_NOT_TRACK=1 ./proxcloud-up.sh"),
+                ("./proxcloud-up.sh install --tls internal", "DO_NOT_TRACK=1 bash proxcloud-up.sh install --tls internal"),
+                # What the command does not hand on to the API.
+                ("PROXCLOUD_UPDATE_CHECK=off docker run x", "docker run --network=none x"),
+                ("UPDATE_CHECK=off ./proxcloud-up.sh install", "DO_NOT_TRACK=1 UPDATE_CHECK=on ./proxcloud-up.sh install"),
+                ("docker run --network none x; docker run x # --network none", "docker run --network none x # docker run x")):
+            self.assertEqual(len(counted(step(run))), 1, run)
+            self.assertEqual(len(counted(step(run, PROXCLOUD_UPDATE_CHECK="off", UPDATE_CHECK="off", DO_NOT_TRACK="1"))), 1, run)
+            self.assertEqual(counted(step(off)), [], off)
+        self.assertEqual(counted({"jobs": {"a": {"services": {"api": {"image": "ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"}}}}}),
+                         ["ghcr.io/mutex-solutions/proxcloud-api:v1.2.3"])
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "a.yaml").write_text(yaml.safe_dump(step("docker run x")))
+            self.assertEqual(scan(Path(directory)), {"a.yaml": ["docker run x"]})
+        # The one script that starts the API: DRILL_API_BIN may name the binary of a release, and Compose turns the check on.
+        api = read_yaml("test/sso-drill/compose.yaml")["services"]["api"]
+        self.assertEqual(api["environment"]["PROXCLOUD_UPDATE_CHECK"], "off")
 
     def test_images_and_release_wait_for_the_bom_gate(self):
         jobs = read_yaml(".github/workflows/docker.yml")["jobs"]

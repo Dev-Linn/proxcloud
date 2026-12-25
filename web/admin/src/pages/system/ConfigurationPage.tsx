@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ImageIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -178,12 +178,8 @@ export default function ConfigurationPage() {
   const cfg = platformQ.data
 
   const [form, setForm] = useState<PlatformForm | null>(null)
-  useEffect(() => {
-    // cfg.id guard: an empty envelope ({} — nothing stored yet) unwraps to a truthy object.
-    if (cfg?.id && !form) {
-      setForm(platformConfigToForm(cfg))
-    }
-  }, [cfg, form])
+  // cfg.id guard: an empty envelope ({} — nothing stored yet) unwraps to a truthy object.
+  if (cfg?.id && !form) setForm(platformConfigToForm(cfg))
 
   const save = useMutation({
     mutationFn: () => {

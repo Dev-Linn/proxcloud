@@ -63,6 +63,8 @@ type RenderInput struct {
 	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
 	// Never the credential itself.
 	StoreRootSums map[string]string
+	// Registry is spec.registry with what was built of it; nil: the settings ask for none.
+	Registry *RenderRegistry
 	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
 	Etcd RenderEtcd
 }
@@ -809,6 +811,11 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		}
 		v, err := gatewayChartValues(b, c, in)
 		return part{values: v}, err
+	case "workload/" + FeatureRegistry:
+		if in.Registry == nil {
+			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.registry enabled", c.Cluster, c.Name)
+		}
+		return part{values: registryChartValues(in.Registry), pin: group}, nil
 	case "workload/" + platformComponent:
 		metallb := map[string]any{"addresses": []any{in.Cluster.MetalLBRange}}
 		// Never sent to a chart that would drop it without a word.

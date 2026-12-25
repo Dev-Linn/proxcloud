@@ -55,6 +55,19 @@ What our site had before the first command:
 
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
 
+**DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
+a server and a load balancer are given the DNS servers of their Proxmox node, unless their OS template sets some in
+Proxmox (those ProxCloud builds set none). The tenant networks must reach the ones they are given:
+ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
+site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
+from its public address. Otherwise names do not resolve and load balancers stay in `BUILD`. A loopback address
+(`127.0.0.1`) does not work, because the server then asks itself. Read them on every node with
+`pvesh get /nodes/<node>/dns` before the first customer server. When you change a node's DNS, new servers get it. An
+existing one on PVE's own cloud-init drive gets it at its next cold start and runs cloud-init's first-boot steps again,
+new SSH host keys among them (read in PVE's source, not tried on a lab). One with a platform seed gets it when that
+seed is written again, at a rebuild for example. More, and the other way out:
+[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
+
 If you use a `simple` tenant zone, set [gateway MAC announcements](cloud-integration.md#gateway-mac-changes-on-simple-zones)
 on every Proxmox node before putting workloads on it.
 
@@ -193,17 +206,18 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
 6. **Catalog and pricing.** Review the three flavors, the default quota and the rate table ("Public rate card",
    placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). The default plan always includes
    `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
-   It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists and `bucket`
-   only if an object storage provider exists when you apply. Applying again leaves an existing plan alone.
+   It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists, `bucket`
+   only if an object storage provider exists and `registry` only if a container registry exists when you apply.
+   Applying again leaves an existing plan alone.
 
-   Under **System → Price plans**, add `bucket` if you added object storage later. The defaults skip
+   Under **System → Price plans**, add `bucket` if you added object storage later, and `registry` for a container registry. The defaults skip
    `kubernetes_cluster` (the control plane; workers bill as servers), `database_cluster` (check each engine),
    `sandbox`, `sandbox_snapshot` and `function`. Before offering a service, check that an enabled public plan covers
-   its provider. **Catalog and pricing** warns for each live Kubernetes, database or object storage provider
+   its provider. **Catalog and pricing** warns for each live Kubernetes, database, object storage or container registry provider
    without a public price rule, including providers attached only to chosen projects. A rule for one engine clears
    the warning, so check every engine you offer. Private plans can already cover usage. Check existing rates:
    overlapping rules can charge twice, and a new paid rule also charges matching earlier usage in the open billing
-   cycle. If the service is free on public plans, set its price to 0. The warning does not block go-live.
+   cycle (not for `registry`: there it counts from then on). If the service is free on public plans, set its price to 0. The warning does not block go-live.
 
    For sandboxes and functions, under **System → Price plans**,
    add the per-minute rules for `sandbox` and `function`. We used 0.00142 per vCPU-minute and 0.00018 per GiB-minute
@@ -235,14 +249,15 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
      listed in the step with its id and message: read each, then fix it or accept it. On our site the two warnings
      of step 2: **Connect** for `privileges:/mapping/pci` and **Storage** for `csi-vmid`. On another site these
      steps can also warn about a privilege the token lacks on another path (**Connect**), a `cidrPool` that overlaps
-     a node's management network or a network store that tenant networks reach (`store-reach`, **Network**), or an
+     a node's management network, a network store that tenant networks reach (`store-reach`) or, from v0.18.0, DNS
+     servers of a node that customer servers may not reach (`tenant-dns`; all three **Network**), or an
      import store or Kubernetes boot ISO store that does not fit (`import-store`, `boot-iso`, **Storage**). One item
      of **Storage** that is no warning of the connection test can need attention too: `importStore`, while no store
      takes `import` content. Then no OS image can be imported and **OS templates** cannot read **Done**: the
      `pvesm set` of step 1 closes it, and the warning `import-store` that comes with it.
    - **Catalog and pricing** needs attention for missing business details (`billingDetails`), an unpriced flavor
-     (`unpricedFlavors`), more than one enabled public price plan (`pricePlan`), or a live Kubernetes, database
-     or object storage provider without a matching public price rule (`unpriced:<serviceId>`).
+     (`unpricedFlavors`), more than one enabled public price plan (`pricePlan`), or a live Kubernetes, database,
+     object storage or container registry provider without a matching public price rule (`unpriced:<serviceId>`).
    - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
      chapter installs them, and **Needs attention** while that install runs or after it failed.
 

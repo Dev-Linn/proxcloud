@@ -507,10 +507,13 @@ type RestoreSource struct {
 	TargetTime string
 	// OSBase is the source's PostgresOSBase. CreateDatabase reads it off the source; customers never send it.
 	OSBase string
+	// MaxConnections is the source's max_connections, at least 100, "" when it has none. Read like OSBase: recovery
+	// pauses for good when the source's log asks for more connections than the copy allows.
+	MaxConnections string
 	// BackupName pins WHICH backup to start from. CNPG finds the right base backup itself. For
 	// mariadb it is optional and names a file in the store; MariaDBRestorePoint sets it, with its
-	// time in TargetTime, which is what the operator reads. REQUIRED for mysql, whose restore CR names a specific PerconaServerMySQLBackup
-	// object rather than searching the object store.
+	// time in TargetTime, which is what the operator reads. REQUIRED for mysql, whose restore CR
+	// names a specific PerconaServerMySQLBackup object rather than searching the object store.
 	BackupName string
 }
 

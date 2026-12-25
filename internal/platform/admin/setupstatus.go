@@ -122,6 +122,7 @@ var checkSteps = map[string]struct{ step, replaces string }{
 	"other-clusters":  {stepNetwork, ""},
 	"public-networks": {stepNetwork, ""},
 	"store-reach":     {stepNetwork, ""},
+	"tenant-dns":      {stepNetwork, ""},
 	"storage-profile": {stepStorage, "defaultProfile"},
 	"import-store":    {stepStorage, ""},
 	"boot-iso":        {stepStorage, ""},
@@ -371,9 +372,13 @@ func catalogStep(s setupSnapshot) setupStep {
 		items = append(items, setupItem{ID: "unpricedFlavors", State: stateAttention, Message: "Flavors that match no price rule (or no GPU rule) are billed as zero: " + strings.Join(names, ", ")})
 	}
 	for _, provider := range s.UnpricedProviders {
+		later := "A paid rule added later also charges matching earlier usage in the open billing cycle."
+		if provider.ResourceType == "registry" { // its watermark moves while it is free (pricing.updateBillItems)
+			later = "A paid rule added later charges from then on."
+		}
 		items = append(items, setupItem{ID: "unpriced:" + provider.ID, State: stateAttention,
 			Message: fmt.Sprintf("%s has no price rule for %s in an enabled public plan. Usage is free on public plans; private plans may already cover it. "+
-				"In System → Price plans, add a rule at 0 if intentionally free. A paid rule added later also charges matching earlier usage in the open billing cycle.", provider.Name, provider.ResourceType)})
+				"In System → Price plans, add a rule at 0 if intentionally free. %s", provider.Name, provider.ResourceType, later)})
 	}
 	if p == nil {
 		items = append(items, setupItem{ID: "quota", State: stateBlocked, Message: "Needs a saved Proxmox provider"}, setupItem{ID: "region", State: stateBlocked, Message: "Needs a saved Proxmox provider"})
@@ -478,6 +483,8 @@ func readSetupPrices(ctx context.Context, cloud []externalservice.ExternalServic
 			typ, region = "database_cluster", es.DbaasRegion()
 		case es.IsObjectStore():
 			typ, region = "bucket", es.CephRegion()
+		case es.IsRegistry():
+			typ, region = "registry", es.CephRegion()
 		default:
 			continue
 		}

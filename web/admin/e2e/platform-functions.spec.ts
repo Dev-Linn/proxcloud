@@ -44,7 +44,7 @@ async function fillSettings(page: Page, placement: "shared" | "separate") {
 const save = (page: Page) => page.getByRole("button", { name: /^Save (draft|settings)$/ }).click()
 const adds = (page: Page) => page.getByRole("note", { name: "What functions add" })
 const tick = (page: Page) => page.getByRole("checkbox", { name: /^Functions: I have read this/ })
-const MODEL = "/src/pages/platform/model.ts", PROVIDER = "/src/pages/system/sandboxProvider.tsx"
+const MODEL = "/src/pages/platform/model.ts", PROVIDER = "/src/pages/system/sandboxForm.ts"
 
 // ── The forms' rules ──────────────────────────────────────────────────────────
 

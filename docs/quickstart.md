@@ -1,6 +1,6 @@
 # Quick start
 
-**Release prerequisite:** broker-free deployment targets the stable **v0.17.0**
+**Release prerequisite:** broker-free deployment targets the stable **v0.17.1**
 release, not the older Rabbit-dependent API. Its tag publishes the images and app
 chart; until you have verified them pullable, use the source installer's default
 `images.build: true` or build/load known compatible images for Helm. The image/chart
@@ -223,7 +223,7 @@ VM. Then follow [After any install](#5-after-any-install).
            mgmt1: {ansible_host: 192.0.2.10, ansible_user: debian}
        pve:
          hosts:
-           pve1: {ansible_host: 192.0.2.11, ansible_user: root}  # optional: fio storage benchmark, add-node
+           pve1: {ansible_host: 192.0.2.11, ansible_user: root}  # optional: fio storage benchmark, add-node, remove-node
    ```
 
 3. `vault.yml` as in B, then encrypt it: `.venv/bin/ansible-vault encrypt inventory/mysite/group_vars/all/vault.yml`
@@ -265,6 +265,7 @@ VM. Then follow [After any install](#5-after-any-install).
    | `network.kind` | `evpn` | `evpn` (needs FRR), `simple` (one node), `vlan` (`network.bridge`, `vlan_min`, `vlan_max`) |
    | `network.cidr_pool` | `10.100.0.0/16` | Tenant subnets are carved from it; must not overlap your networks |
    | `provider.quota` | 20 servers, 80 vCPU, 100 GiB RAM, 2000 GB disk | Default quota of each new project |
+   | `update_check` | `on` | With published images the portal asks the project for the newest version at its first start and then once a day, which counts installations. `off`: no request ([update check](update-check.md)) |
 
 5. Install:
 
@@ -492,6 +493,9 @@ retain runbook](postgres-jobs-migration.md); do not let Helm/Argo prune the old 
 
    Keep the encryption key: stored provider secrets cannot be read without it.
 
+   The API asks the project for the newest version when it first starts and then once a day, which lets the project
+   count installations. For no request, add `--set-string api.updateCheck=off` here ([update check](update-check.md)).
+
 4. Register a Proxmox provider, then seed the customer basics from any machine that reaches the API:
 
    ```sh
@@ -535,6 +539,9 @@ pointing at the host (`app.`, `admin.`, `api.` and `id.` under your domain, or a
    | `acme-http` | Let's Encrypt, HTTP-01 | Public DNS records and port 80 reachable from the internet |
    | `acme-dns-cloudflare` | Let's Encrypt, DNS-01 | The zone on Cloudflare and an API token; the host may be private |
    | `internal` | A certificate from the site's own CA (`deploy/compose/portal-ca.crt`, made once) | Clients trust `portal-ca.crt`; until then browsers warn. For a LAN |
+
+   The portal asks the project for the newest version when it first starts and then once a day, which lets the project
+   count installations. For no request, run `echo UPDATE_CHECK=off >> .env` first ([update check](update-check.md)).
 
 2. **Success** is the script printing the four URLs. It generated every secret into `deploy/compose/.env`
    (mode 600) and wrote the first operator's temporary password to `deploy/compose/operator-password`; Keycloak
@@ -666,7 +673,7 @@ Versions are pinned in `installer/playbooks/group_vars/all/versions.yml`; every 
 | Network create answers 403, or Test connection lists missing `SDN.*` privileges, after an ACL was added by hand | A role on a child path (for example `/sdn/zones`) replaces what the parent grants that user or token | Grant `ProxCloudPlatform` on that same path too, then read the effective rights: `pveum user token permissions proxcloud@pve platform --path /sdn/zones` |
 | Stage 05 fails adding `nas-*`, or a node cannot mount it | The TrueNAS NFS share does not allow the PVE nodes, or squashes root | Allow the nodes' management subnet on each export in `nas.exports` and map root to root (PVE writes as root). Tenant shares are separate: [NAT and exports](cloud-integration.md#truenas-file-shares) |
 | Stage 55 stops on `sandbox.network.snat is required` or on the exit node | The sandbox needs its own egress address, placed on exactly one exit node over root SSH | Set `sandbox.network.snat` (or `node`), give the zone one exit node, put it in the inventory group `pve` |
-| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.17.0`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
+| Sandbox stages cannot pull `proxcloud-sandbox-proxy` or `proxcloud-sandbox-runtime` on an `images.build` site | Stage 35 builds only API/web/admin; sandbox stages default to the BOM release tag (`v0.17.1`), which exists only after its tag's image workflow succeeds. Public development images do not create release tags | Pin `sandbox.proxy.image` and `sandbox.runtime_image` to exact compatible images/digests your nodes can pull; verify the BOM tag is pullable before relying on it |
 | Template build fails downloading the vendor image | No store with `import` content | Add `import` to a store's content, or set `templates.import_storage` |
 
 Still stuck: review the failed stage and migration gates before a verbose re-run, `make install INVENTORY=inventory/mysite ARGS=-v` (this can reconcile resources, not just read them),

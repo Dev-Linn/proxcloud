@@ -311,6 +311,32 @@ func TestVariableRateIsNotFrozenByTheCap(t *testing.T) {
 	}
 }
 
+// Time that rates to nothing is billed at the first price that comes, but not for a resource that skips what it is not
+// billed for.
+func TestFreeTimeOfASkippingResourceStaysFree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		skip bool
+		free []PricePlanRuleResult
+		want string
+	}{
+		"skips, a price of zero": {true, perUnit("0"), "10"},
+		"skips, no price":        {true, nil, "10"},
+		"a price of zero":        {false, perUnit("0"), "20"},
+		"no price":               {false, nil, "20"},
+	} {
+		res, created := billRes("r", nil), hms(10, 0, 0)
+		res.CreatedAt, res.VariableRate, res.SkipInterval = &created, true, tc.skip
+		b := newIntervalBill(t)
+		b.charge(res, TimeUnitHour, hms(11, 0, 0), perUnit("5"))
+		b.charge(res, TimeUnitHour, hms(12, 0, 0), tc.free)
+		b.charge(res, TimeUnitHour, hms(13, 0, 0), tc.free)
+		b.charge(res, TimeUnitHour, hms(14, 0, 0), perUnit("5"))
+		if it := onlyItem(t, b.bill); !it.NetAmount.Equal(mustDec(tc.want)) {
+			t.Errorf("%s: an hour paid, two free, one paid: %s, want %s", name, it.NetAmount, tc.want)
+		}
+	}
+}
+
 // The month charge runs every hour and counts one unit each time; only the cap makes a month rule
 // charge once. So VariableRate does not lift it there.
 func TestVariableRateKeepsTheCapOnMonthCharges(t *testing.T) {

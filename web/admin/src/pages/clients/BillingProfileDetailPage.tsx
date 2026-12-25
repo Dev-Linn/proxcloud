@@ -1626,6 +1626,16 @@ function Notice({ children }: { children: React.ReactNode }) {
   )
 }
 
+// The same reading as the API's (billing.TaxTable): a pinned rule that is gone or outside its window is passed over
+// for the automatic rates. It reads the clock in each render on purpose, so the notice follows the time.
+function taxRuleInForce(rule: Doc | undefined, now = Date.now()) {
+  return (
+    !!rule &&
+    (!rule.startDateEnabled || (!!rule.startDate && Date.parse(rule.startDate) < now)) &&
+    (!rule.endDateEnabled || (!!rule.endDate && now < Date.parse(rule.endDate)))
+  )
+}
+
 function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
   const qc = useQueryClient()
   const cfg = (raw?.taxConfiguration ?? {}) as Doc
@@ -1634,14 +1644,8 @@ function TaxTab({ bpId, raw }: { bpId: string; raw: Doc | null }) {
 
   const ratesQ = useAdminList<Doc>(`/admin/tax`)
   const rates = ratesQ.data?.data ?? []
-  // The same reading as the API's (billing.TaxTable): a pinned rule that is gone or outside its window is passed over
-  // for the automatic rates.
   const rule = rates.find((t) => t.id === ruleId)
-  const now = Date.now()
-  const inForce =
-    !!rule &&
-    (!rule.startDateEnabled || (!!rule.startDate && Date.parse(rule.startDate) < now)) &&
-    (!rule.endDateEnabled || (!!rule.endDate && now < Date.parse(rule.endDate)))
+  const inForce = taxRuleInForce(rule)
 
   const save = useMutation({
     mutationFn: () =>

@@ -76,6 +76,10 @@ const (
 	// tags that functions follow are read, and a function whose tag moved is rolled out.
 	FunctionFollowSpec = "25,55 * * * * *"
 
+	// RegistryUsageSpec — every 5 minutes, at :50 of minute 4, 9, …: what each project has stored in the container
+	// registry, which measures itself as often. The last run before the hour is read by the hourly charge.
+	RegistryUsageSpec = "50 4/5 * * * *"
+
 	// PVETaskPollSpec — every 20 seconds (Proxmox task log poller).
 	PVETaskPollSpec = "*/20 * * * * *"
 

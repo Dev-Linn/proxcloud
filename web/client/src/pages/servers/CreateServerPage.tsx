@@ -25,7 +25,7 @@ import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import {
-  useCloudList, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
+  sameService, useCloudList, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
   useProjectQuota, usePublicNetworks, useUIMenu,
 } from "@/lib/hooks"
 import type { FlavorCategory, ImageGrouping } from "@/lib/hooks"
@@ -35,7 +35,7 @@ import { gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatc
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { isPrivateNetwork } from "../network/NetworksPage"
+import { isPrivateNetwork } from "../network/networkFields"
 
 type Section<T> = { label: string; items: T[] }
 
@@ -232,9 +232,13 @@ export default function CreateServerPage() {
     [flavors.data],
   )
   const flavorSections = useMemo(() => buildFlavorSections(bootableFlavors, flavorCats.data ?? []), [bootableFlavors, flavorCats.data])
-  // The project's own images (made from a server) are cloned by their template id.
+  // The project's own images (made from a server) are cloned by their template id, a VM number of their own location.
   const { data: ownImages } = useCloudList(pid, "IMAGE")
-  const projectImages = useMemo<TemplateImage[]>(() => ownProjectImages(ownImages), [ownImages])
+  const serviceId = scope?.serviceId
+  const projectImages = useMemo<TemplateImage[]>(
+    () => ownProjectImages(ownImages?.filter((im) => sameService(im, { serviceId }))),
+    [ownImages, serviceId],
+  )
   const allImages = useMemo<TemplateImage[]>(() => [...(images.data ?? []), ...projectImages], [images.data, projectImages])
   // Curated groups only hold the catalog, so the project's images get a section of their own.
   const imageSections = useMemo(() => {

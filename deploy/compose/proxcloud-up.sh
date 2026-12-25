@@ -9,7 +9,7 @@ export LC_ALL=C
 
 # Release pin of the proxcloud-{api,web,admin} images. Kept equal to the chart appVersion by
 # .github/scripts/tests/test_release_policy.py.
-DEFAULT_VERSION="v0.17.0"
+DEFAULT_VERSION="v0.17.1"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$DIR"
@@ -75,8 +75,9 @@ Common:
 
 Environment, same meaning as the flags: PROXCLOUD_DOMAIN, PROXCLOUD_APP_HOST, PROXCLOUD_ADMIN_HOST,
 PROXCLOUD_API_HOST, PROXCLOUD_AUTH_HOST, PROXCLOUD_TLS_MODE, PROXCLOUD_ACME_EMAIL,
-PROXCLOUD_OPERATOR_EMAIL, PROXCLOUD_VERSION, CF_DNS_API_TOKEN. No other variable of the calling shell
-reaches Compose: the stack runs with the values in .env.
+PROXCLOUD_OPERATOR_EMAIL, PROXCLOUD_VERSION, CF_DNS_API_TOKEN. DO_NOT_TRACK=1 is written to .env and
+turns the update check off. No other variable of the calling shell reaches Compose: the stack runs with
+the values in .env.
 EOF
 }
 
@@ -511,6 +512,36 @@ create_operator() {
   env_set OPERATOR_EMAIL "$email"
 }
 
+# ---- the update check (docs/update-check.md) ----
+# A value as Compose reads it from a line written by hand: "export", quotes, blanks and a comment are not part of it.
+# Lower case. What only Compose can work out ($NAME) stays as it is.
+hand_value() { # KEY
+  lower "$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[=:]//p" "$ENV_FILE" | tail -n 1 \
+    | sed -E "s/[[:space:]]+#.*//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^\"(.*)\"$/\\1/; s/^'(.*)'$/\\1/")"
+}
+
+# DO_NOT_TRACK exported in the calling shell is an opt-out for good: in .env it also holds for the next run, whose shell
+# may not have it.
+keep_do_not_track() {
+  case "$(lower "${DO_NOT_TRACK:-}")" in ""|0|false) return 0 ;; esac
+  case "$(hand_value DO_NOT_TRACK)" in ""|0|false) ;; *) return 0 ;; esac
+  env_set DO_NOT_TRACK 1
+  echo "DO_NOT_TRACK is set in this shell: written to $DIR/.env. The update check is off."
+}
+
+# Said before a new installation starts the API, unless it is sure that nothing will be asked: the check is turned off, or
+# the images have no key (a dev build, a release before v0.17.1).
+say_update_check() {
+  local value when="when it first starts"
+  value="$(hand_value UPDATE_CHECK)"
+  case "$value" in ""|on|true|1|yes|*[!a-z0-9_-]*) ;; *) return 0 ;; esac
+  value="$(hand_value DO_NOT_TRACK)"
+  case "$value" in ""|0|false|*[!a-z0-9_-]*) ;; *) return 0 ;; esac
+  ! is_dev_version "$VERSION" && [ "$(printf '%s\n' v0.17.1 "${VERSION%%-*}" | sort -V | head -n 1)" = v0.17.1 ] || return 0
+  [ "$(printf '%s\n' v0.18.0 "${VERSION%%-*}" | sort -V | head -n 1)" = v0.18.0 ] || when="24 hours after its first start"
+  echo "Update check: the portal asks the ProxCloud project for the newest version $when and then once a day, and the project counts installations by it. To turn it off before the first request, press Ctrl-C now, add the line UPDATE_CHECK=off to $DIR/.env and run install again; later, use the operator console (System, Platform)."
+}
+
 cmd_install() {
   local domain missing="" key value previous_project previous_version recorded_operator token="" operator_email
   local previous_gateway
@@ -751,6 +782,8 @@ EOF
   fi
 
   [ "$TLS_MODE" != internal ] || internal_tls
+  keep_do_not_track
+  [ -n "$recorded_operator" ] || say_update_check
   bring_up
   [ -n "$recorded_operator" ] || create_operator "$operator_email"
 
@@ -859,6 +892,7 @@ cmd_upgrade() {
   # Pull before .env changes, so a release that cannot be pulled leaves the running install as it is.
   PULL_VERSION="$version" dc pull
   env_set PROXCLOUD_VERSION "$version"
+  keep_do_not_track
   bring_up
   echo "ProxCloud is now $version."
   if [ "$(env_get PLATFORM_ENABLED)" = true ] && [ -z "$(env_get CLUSTER_GATEWAY_ADDRESS)" ]; then

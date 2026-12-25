@@ -180,6 +180,13 @@ spec:
       readiness: {timeoutSeconds: 15}
     # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
+    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
+    # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.1"}}
+    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
+    # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
   apiServer:
     # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the
     # Service soon, and 15s for an answer and not 1s, so one that is only slow stays in it.

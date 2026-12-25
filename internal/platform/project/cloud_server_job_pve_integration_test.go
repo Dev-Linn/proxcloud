@@ -837,7 +837,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 		t.Fatalf("768 MiB on %q, where 3 GiB of 4 are used and 512 MiB are promised", node)
 	}
 	// A server named by the row of a create still building answers 409, as it will exist, not 404.
-	if _, herr := h.pveServerRef(ctx, proj1, row.ID); herr == nil || herr.Status != http.StatusConflict || herr.Msg != errServerBuilding.Msg {
+	if _, herr := h.pveServerRef(httptest.NewRequest("POST", "/", nil), proj1, es, row.ID); herr == nil || herr.Status != http.StatusConflict || herr.Msg != errServerBuilding.Msg {
 		t.Fatalf("a volume, an image or an attach naming a server in BUILD: %v", herr)
 	}
 
@@ -869,7 +869,7 @@ func TestServerCreateJobFailures(t *testing.T) {
 	if evs := createEvents(ctx, t, db, row.ExternalID, 1); len(evs) != 1 || !strings.HasPrefix(evs[0], `FAILURE Image "debian" is no longer available`) {
 		t.Fatalf("create events of the failed create: %q, want one FAILURE with its reason", evs)
 	}
-	if _, herr := h.pveServerRef(ctx, proj1, row.ID); herr == nil || herr.Status != http.StatusConflict {
+	if _, herr := h.pveServerRef(httptest.NewRequest("POST", "/", nil), proj1, es, row.ID); herr == nil || herr.Status != http.StatusConflict {
 		t.Fatalf("a server named by the row of a failed create: %v", herr)
 	}
 	answer, _ := json.Marshal(map[string]any{"data": row})

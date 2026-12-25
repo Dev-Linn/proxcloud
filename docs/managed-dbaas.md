@@ -362,12 +362,14 @@ this database; …` and change nothing.
   CloudNativePG replaces the pods: a database of one instance is down while it restarts, usually for about half a
   minute ([Planned restarts](#planned-restarts)). With replicas, the replicas
   restart first and then the primary in place, without a switchover: the database accepts no writes until
-  the primary is back. Open connections are closed after 5 seconds with chart 0.6.1, which the next point brings, and after 180
-  where the provider still has an older one. The console says which before the click. For mysql the
+  the primary is back. Open connections are closed after 5 seconds with chart 0.6.1, which the next point brings, and usually after 180
+  where the provider still has an older one or the database keeps its own. The console says which before the click. For mysql the
   Percona operator adds its backup sidecar to the pods; for mariadb the chart adds the backup objects and leaves
   the `MariaDB` object as it is. Neither was tried on a cluster, so the console says that the database can restart.
 - **A postgresql or ferretdb database takes the provider's chart in the same change**, if that is newer than its own:
-  it restarts anyway, and only chart 0.6.1 and later have the short restart and the right first backup. mysql and
+  it restarts anyway, and only chart 0.6.1 and later have the short restart and the right first backup. From 0.6.4 it also
+  gets the [limit of the log](#when-the-disk-is-full), with several instances. One with several instances on a chart before 0.5.1 keeps its chart: the newer one
+  changes its image too, which CloudNativePG refuses together with the limit. mysql and
   mariadb keep their chart, because a newer one can restart them. An operator-configured store changes no chart:
   `bump-chart` first.
 - **Recovery reaches back to the first completed backup**, not further. With a schedule, the first backup of a
@@ -451,6 +453,30 @@ POST /api/v1/project/{projectId}/cloud
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
 | mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. The new database does not start yet ([below](#what-mysql-and-mariadb-still-lack)). Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
+
+A restored postgresql database takes the `max_connections` that the source has when the restore is requested, but at
+least 100, PostgreSQL's default. The other settings start at their defaults. `SET_PARAMETERS` replaces the whole set,
+so when you set them again, include `max_connections`: left out, it returns to the default of 100. Wait until the new
+database is ready before you change its settings. Until then `SET_PARAMETERS` can answer `409` and offer only `{}`: do
+not send it, it removes `max_connections` and the restore can pause. A smaller restored database gets the value too,
+and the portal checks only that it is from 10 to 5000, whatever the size: give the new database enough memory for it.
+
+PostgreSQL's recovery pauses for good, and the new database stays in progress, when the archive says that the source
+allowed more connections than the new database does. **Three cases still do that**:
+
+- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready. If
+  it was raised and the restore is paused, delete the new database and restore again.
+- It was raised and then lowered or cleared again after the base backup that the restore starts from. Delete the new
+  database, set `max_connections` of the source to the highest value it had since that backup, sending the source's other
+  settings with it because `SET_PARAMETERS` replaces the whole set. Wait until that is applied (the source restarts) and
+  restore again, with the same `targetTime` if you had one. Or take a new backup of the source
+  with `CREATE_BACKUP`, wait until it is completed and restore without a `targetTime`: this recovers only the latest
+  state. If the source can do neither, restore to a `targetTime` before the last transaction that the source committed
+  before the raise. Everything committed after `targetTime` is missing from the new database. A time between that
+  transaction and the raise does not work: recovery reads on to the raise and pauses.
+- The base backup was taken while the source was below 100, and `max_connections` was cleared since. The source then has
+  no value to take, and recovery runs with the lower one of the backup. Delete the new database, set `max_connections`
+  of the source to 100, together with its other settings, wait until that is applied and restore again.
 
 Select the source database's **service and region**, whatever the engine.
 The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
@@ -655,8 +681,12 @@ database's row names such an instance in `database.stuck_instances`, and the dat
   longer has the changes the instance missed.
 
 An instance is named after five minutes. Without a reason in the log it is named after 15, with no rebuild on offer: it
-may still be replaying. The key is absent when there is nothing to name, and while the primary changes. **Not seen:** an
-instance that is Ready on the primary's timeline and still gets no changes.
+may still be replaying. The key is absent when there is nothing to name, while the primary changes, and while the disk is
+full. An instance that is Ready on the primary's timeline is named too, at once, when its log says that the primary dropped the
+changes it needs, which happens with the [limit of the log](#when-the-disk-is-full) or when its replication slot is gone;
+`since` is then the oldest such line of those 200, so it can be later than the real start. For this the sync reads the end
+of the log of every replica. Where the log has no limit, as without backups, `reason` also says that the disk can fill, and
+to rebuild the instance or grow the storage.
 
 `REBUILD_INSTANCE {instance}`, **Rebuild** on the page, deletes the volume and the pod of that one instance, as
 `kubectl cnpg destroy` does. CloudNativePG then makes a new one under a new name, as a copy of the primary. It reads the
@@ -672,6 +702,88 @@ The provider's credential needs `delete` on pods and `get` and `delete` on volum
 platform gets them with platform chart 0.1.6. On a database cluster you run yourself, apply
 [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again. Until then the action answers `409` and says so.
 None of this has run on a lab.
+
+### When the disk is full
+
+This is about postgresql and ferretdb. PostgreSQL stops when it has no room for its next log file. CloudNativePG then
+waits (`Not enough disk space`), fails over to no other instance, and enlarges no volume.
+
+- **The row says it**: `database.disk_full: true`, and `status_message` "The disk is full. Grow the storage, and the
+  database goes on by itself, usually within a few minutes." The customer's page shows it with the button **Grow
+  storage**. The operator sees the sentence under **Clients → Cloud resources**, in the list and on the resource's page.
+- **`RESIZE_STORAGE` enlarges the volume claim of every instance**, which it leaves to CloudNativePG at any other time.
+  First it asks the cluster for each claim, as a dry run. When one is refused the action answers `409` with the reason and
+  nothing changes: the storage class does not allow expansion, or the provider's credential may not patch claims. It
+  answers `409` too while the claims of the instances cannot all be read. Then the size is stored, and only then
+  the claims grow. So no volume is larger than the size that is stored and billed, also when two API replicas grow the
+  database at once or the caller goes away, and a claim never gets smaller.
+- **It can be repeated.** While the disk is full the size the database has already is taken too, and enlarges the claims
+  that are still smaller. A growth by a release before v0.18.0 leaves such claims, and so does one that the cluster refused
+  halfway, for example at a quota: that answers `409` and says that the size is stored. Once the database runs,
+  CloudNativePG enlarges such claims itself. When there are none the answer is `409`: choose a larger size, or wait.
+- **[Autoscale](#vertical-autoscale-opt-in-surcharge-priced)** does the same when its disk leg is on. It stores no size that the
+  cluster refuses, and no larger one before the volumes have the one before.
+- **The right it needs:** `patch` on volume claims. A managed-services platform gets it with platform chart 0.1.7. On a
+  database cluster you run yourself, apply [rbac.yaml](../deploy/dbaas-cluster/rbac.yaml) again.
+
+**With backups, the log kept for an instance that does not follow has a limit.** The primary keeps its log for every other
+instance until that one has read it, before v0.18.0 without a limit, until its disk was full. Now `max_slot_wal_keep_size` is a
+quarter of the disk, and 512 MB at least, which CloudNativePG keeps anyway: 5 GiB of a disk of 20. It applies with several
+instances and backups only. **It is no hard bound on the disk.** PostgreSQL drops the log at a checkpoint, so until the next one there
+is more, usually up to `max_wal_size` (1 GB unless set), which PostgreSQL aims at and can exceed under heavy writes. A disk
+of 1 or 2 GiB can still fill that way.
+
+- **Without backups there is no limit, on purpose.** Nothing else has the log then: an instance that lost its place could
+  not catch up, would stay Ready with old data, and a failover to it could lose every write since. So one that does not
+  follow can fill the disk. The page names it and says so: rebuild it, or grow the storage. A full disk can grow again.
+- **Turning backups on brings the limit**, with a reload, on database chart 0.6.4 or later. The log in the store begins
+  then, so an instance that was behind already can miss a part of it: rebuild it if the page still names it. The portal never takes a
+  database off its store again; a chart rendered without the backup block has no limit either.
+- **A new database** has it from database chart 0.6.4. **A running one** gets it from `bump-chart`, or from the
+  upgrade of a managed-services platform where the `Cluster` names none. PostgreSQL reloads it: nothing restarts. On a
+  new chart it grows with the storage; what the platform upgrade wrote stays until the database takes the chart. One that
+  had one instance at that upgrade and backups gets it with its next instances, because `SCALE_REPLICAS`
+  [takes the provider's chart](#several-instances-on-a-small-site). With a backup store the operator configured it keeps its chart: use `bump-chart` first.
+- **An instance that falls behind by more than that** reads the log from the backup store when the database has
+  backups: CloudNativePG gives every instance a `restore_command` that asks the backup plugin, and the plugin reads
+  the database's own store. PostgreSQL 15 to 17 then follows the primary directly again. **PostgreSQL 18 does not**:
+  the instance goes on reading the store, some minutes behind, until it is rebuilt, because CloudNativePG 1.30.2 does
+  not make its replication slot anew. Both are named on the page with **Rebuild**.
+- **If all other instances fall that far behind at once, on PostgreSQL 18**, for example because their machines were
+  away for long, writes on a database of three instances wait once they are back: they count as ready, and none
+  confirms a write. Rebuild one, and writes go on.
+- **A replication slot that a customer made**, for a change data capture tool for example, has the same limit on a database
+  with several instances and backups. When its reader falls further behind the slot is lost, and the reader must start with a new copy.
+- **What else fills the disk is not limited**: data, and the log that waits for a backup store that does not answer.
+
+Tried with plain PostgreSQL containers (17.12 and 18.7): the limit takes effect with a reload, a replica that was
+stopped for less than it follows again, and one that fell further behind reads the archive and then behaves as said
+for its version. The rest is read in the sources of CloudNativePG 1.30.2 and its backup plugin 0.15.1. On a test site
+a full database went on within a minute after its claims were enlarged by hand; the action itself has not run on a
+lab.
+
+### A larger disk for mysql
+
+`RESIZE_STORAGE` and the autoscale tick grow a mysql database from database chart 0.6.4, which turns on
+`enableVolumeExpansion` on its `PerconaServerMySQL`. Before that Percona's operator left the volumes as they were, while
+the new size was stored and billed. On an older chart the action now answers `409` and changes nothing, and the tick
+leaves the disk alone: use [`bump-chart`](#chart-pin--platform-update) first.
+
+- **What the operator does:** it enlarges the volume claims of all instances at once, while they run, also when the
+  database is not ready. Until they all have the size it makes no other change to the instances. Then it replaces the
+  StatefulSet, whose volume size cannot be changed, and the pods stay.
+- **It can restart the instances, one after another**, after that: when the new StatefulSet differs from the one the pods
+  came from, for example after a parameter that needed a restart. The operator's own tests count with it. A database of one
+  instance is away while it restarts. Grow it when that is acceptable.
+- **The storage class must allow expansion.** Otherwise the operator writes an event on the claim, takes the size back
+  on its own object and reports an error, and ArgoCD writes the size again. The database serves on and reads `DEGRADED`, and
+  the size stays stored and billed. A quota that is used up does the same. Allow it on the class, or raise the quota.
+- **`bump-chart` by itself restarts nothing** from chart 0.6.2 or 0.6.3; from an older one it replaces the pods. The
+  upgrade of a managed-services platform changes no chart of a mysql database. A database whose size was raised on an older
+  chart gets it on its volumes with the bump, as above.
+
+Read in the source of Percona Operator for MySQL 1.3.1 (`pkg/controller/ps/volumes.go`), not run on a cluster. The field is
+there in every version with the `ps.percona.com/v1` API that the chart uses.
 
 ### When the CloudNativePG operator is lost too
 
@@ -710,7 +822,8 @@ what is there; `machines` is the group's count, and its minimum when it autoscal
   chart's default. A lower count changes no placement.
 - **A postgresql or ferretdb database on a chart older than 0.6.2 takes the provider's chart in the same change**, when
   that is 0.6.2 or later: with the older one its primary restarts in place, without a switchover, and its instances cannot share a
-  machine. The new chart by itself restarts neither engine. Three cases keep the chart: a lower count, a database with a
+  machine. So does one with backups on a chart older than 0.6.4 when the provider's is that or later: the older one has no
+  [limit of the log](#when-the-disk-is-full). The new chart by itself restarts neither engine. Three cases keep the chart: a lower count, a database with a
   backup block on a store the operator configured, and a database on a chart before 0.5.1, which named older PostgreSQL
   images. For the last two use `bump-chart` first, the last with
   [parameters set by hand](#silent-connections) if it has several instances. Every other engine keeps its chart.
@@ -730,7 +843,7 @@ what is there; `machines` is the group's count, and its minimum when it autoscal
 
 ### Actions a database does not take now
 
-Both answer `409` and change nothing. They are decided on the database's Application as it is at that moment.
+All of these answer `409` and change nothing. They are decided on the database's Application as it is at that moment.
 
 - **`UPGRADE` and `SET_PARAMETERS` wait for an earlier change**: `An earlier change of this database is not applied
   yet. Wait until it is, then try again`. With several instances and chart 0.6.2 or later CloudNativePG refuses a new
@@ -739,6 +852,13 @@ Both answer `409` and change nothing. They are decided on the database's Applica
   `SET_PARAMETERS` with exactly the parameters that were applied last is taken whatever else waits, except for the MariaDB
   databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
   send. Set the right ones after that.
+- **`RESIZE_STORAGE`, `SCALE_REPLICAS` and turning backups on wait for a new version of a postgresql or ferretdb database**
+  (`A new version of this database is not applied yet`), for the same reason: from chart 0.6.4 the
+  [limit of the log](#when-the-disk-is-full) moves with the storage and comes with the second instance and with backups. The autoscale tick leaves the disk alone meanwhile. They wait only
+  until the `Cluster` has the version, not until the database is healthy. A database with a full disk is grown also when ArgoCD tried
+  the new version and failed: waiting does not help it.
+- **`RESIZE_STORAGE` of a mysql database** is refused on a chart before 0.6.4, where its volumes
+  [would not grow](#a-larger-disk-for-mysql).
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
   `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and
   memory alone. On an older chart the application's user may write on a read-only server, and writes that reach the old primary while the
@@ -773,14 +893,32 @@ MariaDB database carries `replicas_ready` and, while it is not ready, what its o
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 
-`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
+`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — for every engine, on a DB cluster that you set up
+yourself with the prerequisites below.
+
+**Not on a managed-services platform.** A platform run installs no VerticalPodAutoscaler. From v0.17.1 on
+`enabled: true` answers `400` with the reason on a provider that a platform run registered, for every engine, and the
+console says so on the database's page (`databaseAutoscaleRefusal` in the project's service list). It is refused also
+where you added the VPA to the platform cluster by hand, and for new ceilings of a database that has autoscale on.
+Before v0.17.1 it could be turned on: without the VPA the sync of the database's Application then fails on the
+VerticalPodAutoscaler, every later change of the database waits behind it, and the surcharge is billed. Such a
+database takes its changes again once its owner presses **Turn off autoscale** on its page (`enabled: false`). Every
+change that waited, such as a new size, then takes effect and can restart the database. ProxCloud does not turn it off
+by itself. On the platform cluster, this prints the id and the project of each database that has it on:
+
+```bash
+kubectl get applications.argoproj.io -A -l proxcloud.io/project -o jsonpath='{range .items[?(@.spec.source.helm.valuesObject.autoscale.enabled==true)]}{.metadata.name}{"\t"}{.metadata.labels.proxcloud\.io/project}{"\n"}{end}'
+```
+
 Design: **the VPA is the brain, ProxCloud is the hand**. The chart renders a
 VerticalPodAutoscaler in `updateMode: Off` (recommendation only — a VPA that evicts database
 pods on its own schedule is a data-safety hazard); each sync cycle ProxCloud reads the
 recommendation, clamps it into the customer's ceilings and applies it through the SAME values
 patch RESIZE uses, so the operator performs its own safe rolling change. Disk rides the same
 tick: when any of the database's PVCs passes 80% full (kubelet volume-stats via the provider's
-Prometheus metrics config), the volume grows 20% (grow-only), up to `maxStorageGiB`.
+Prometheus metrics config), the volume grows 20% (grow-only), up to `maxStorageGiB`. A postgresql or ferretdb database
+whose [disk is full](#when-the-disk-is-full) already is grown too. A mysql database grows from
+[chart 0.6.4](#a-larger-disk-for-mysql) on.
 `maxCpu` and `maxMemoryGiB` are whole numbers from 1, `maxStorageGiB` from 0 (0 turns the disk leg
 off), each up to the provider's limit (by default 32, 128 and 2048); outside that the answer is a
 `400` such as `maxStorageGiB must be a whole number from 0 to 2048`. A ceiling set before the
@@ -877,12 +1015,14 @@ or the address moves to a machine that does not know the connection, nobody is l
 `keepalives_idle=60 keepalives_interval=10 keepalives_count=3` in the connection string; most other drivers and pools have
 the same. Not measured on a lab.
 
-On a database cluster you run yourself, bump the databases to 0.6.3 before a later chart that changes the PostgreSQL
-image: with several instances CloudNativePG refuses a new image and new parameters in one change. A database with several
-instances on a chart before 0.5.1, which named older images, meets that already on the way to 0.6.3: ArgoCD's sync fails
-and nothing changes. Set the parameters on its `Cluster` before the bump, which restarts nothing: `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
-'{"spec":{"postgresql":{"parameters":{"tcp_keepalives_idle":"60","tcp_keepalives_interval":"10","tcp_keepalives_count":"3"}}}}'`
-(`<id>-pg` for ferretdb). ArgoCD leaves them. The upgrade of a managed-services platform does this by itself.
+On a database cluster you run yourself, bump postgresql and ferretdb databases to 0.6.4 before a later chart that changes
+the PostgreSQL image: with several instances CloudNativePG refuses a new image and new parameters in one change. A database with several
+instances on a chart before 0.5.1, which named older images, meets that already on the way there: ArgoCD's sync fails
+and nothing changes. Set the parameters on its `Cluster` before the bump, which restarts nothing, with 256 times the GiB
+of its storage as the [limit of the log](#when-the-disk-is-full) (here 20 GiB; 512MB at least; leave it out for 0.6.3, and for a database without backups): `kubectl -n pc-db-<project> patch clusters.postgresql.cnpg.io <id> --type merge -p
+'{"spec":{"postgresql":{"parameters":{"tcp_keepalives_idle":"60","tcp_keepalives_interval":"10","tcp_keepalives_count":"3","max_slot_wal_keep_size":"5120MB"}}}}'`
+(`<id>-pg` for ferretdb). ArgoCD leaves them. The upgrade of a managed-services platform does this by itself. If such a
+database got more storage after that, set the limit again before the bump.
 
 ## Chart pin / platform update
 
@@ -903,7 +1043,9 @@ From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodD
 waited without limit, because the budget of a single instance allows no eviction; that blocks
 every replacement of the node. Without it the drain evicts the pod and the database restarts on
 another node of the group: it is down for that restart. Databases of more than one instance keep
-their budget. The platform BOM pins 0.5.2: a managed-services platform installed from this release
+their budget. The platform BOM names the chart version (`tenantCharts.database` in
+`deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running portal):
+a managed-services platform installed from this release
 registers its database provider with it, and an upgrade to this BOM writes it on the provider. An
 existing database takes the change with `bump-chart`, once the provider pins
 0.5.2 or later; until then it keeps its budget. On CloudNativePG 1.30.1 the bump of a database of
@@ -966,6 +1108,9 @@ Application CR is readable by anyone with argocd read).
 - **MariaDB with several instances: the HAProxy pods are missing or keep their old configuration (chart 0.6.2 or later)** —
   they are applied after the database's users, databases and grants. One of those that is not Ready stops the sync before
   them: `kubectl -n pc-db-<project> get users.k8s.mariadb.com,databases.k8s.mariadb.com,grants.k8s.mariadb.com`.
+- **"The disk is full"** — [grow the storage](#when-the-disk-is-full). If the row still says so after some minutes, look at
+  the claims (`kubectl -n pc-db-<project> get pvc -l cnpg.io/cluster=<id>`, `<id>-pg` for ferretdb): `CAPACITY` below the
+  new size means that the storage has not enlarged the volume; the claim's events say why.
 - **Database shows PROGRESSING with sync `OutOfSync` and backups on (postgresql)** — the
   `barmancloud.cnpg.io` `ObjectStore` CRD is missing: install `plugin-barman-cloud`.
 - **Application Degraded on first create (ferretdb)** — frontend crash-loops until the CNPG

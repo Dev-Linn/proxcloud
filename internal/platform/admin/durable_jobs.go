@@ -92,6 +92,11 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, 409, 409, "A power task is not replayed: run the power action again")
 		return
 	}
+	// A certificate order is never replayed: its runner starts over with a dead one itself (acme.Engine.Sweep).
+	if kind == durablejobs.CertificateIssue {
+		httpx.Err(w, 409, 409, "A certificate order is not replayed: the portal goes on with it by itself")
+		return
+	}
 	// A smoke test is never replayed: its result is per run (a new one is queued from the page).
 	if kind == durablejobs.TemplateUpdateSmoke {
 		httpx.Err(w, 409, 409, "A smoke test is not replayed: run a new smoke test from Template updates")

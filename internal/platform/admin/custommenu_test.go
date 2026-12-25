@@ -39,7 +39,7 @@ func TestMenuURLPlaceholders(t *testing.T) {
 	if string(b1) != string(b2) {
 		t.Errorf("placeholders=%s want %s", b1, b2)
 	}
-	// The client portal's list (web/client/src/pages/MorePage.tsx reads it, and its build fails when a name of
+	// The client portal's list (web/client/src/lib/menu-url.ts reads it, and its build fails when a name of
 	// the file has no value there): the same names as the API's answer.
 	raw, err := os.ReadFile("../../../web/client/src/lib/menu-url-placeholders.json")
 	if err != nil {

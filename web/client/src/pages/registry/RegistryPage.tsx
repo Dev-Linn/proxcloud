@@ -17,10 +17,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { fmtBytes, fmtDateTime, timeAgo } from "@/lib/format"
 import { useCursorList, useProjectId } from "@/lib/hooks"
-import type { Registry, RegistryTag } from "@/lib/types"
+import type { Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
-import { LoadError, loginCommand, RegistryTokens, useRegistry } from "./RegistryTokens"
+import { LoadError, RegistryTokens } from "./RegistryTokens"
+import { loginCommand, useRegistry } from "./useRegistry"
 
 function Loading({ subject }: { subject: string }) {
   return (
@@ -117,13 +118,28 @@ function TagList({ pid, repository, onDelete }: { pid: string; repository: strin
   )
 }
 
+// The tag is gone in every case; what became of the image differs.
+function deletedToast({ imageDeleted, cleanupPending }: RegistryTagDeleted) {
+  if (cleanupPending) {
+    toast.warning(imageDeleted ? "Tag and image deleted, one inside it is not yet" : "Tag deleted, its image is not yet", {
+      description: `The registry failed on the way. The portal goes on by itself every few minutes. Until then the image${
+        imageDeleted ? " that was inside" : ""} can still be pulled by its digest and takes space.`,
+      duration: 30_000,
+    })
+  } else if (imageDeleted) {
+    toast.success("Tag and image deleted")
+  } else {
+    toast.success("Tag deleted", { description: "The image stays: another tag, another image or a function needs it." })
+  }
+}
+
 function DeleteTagDialog({ pid, repository, tag, onClose }: { pid: string; repository: string; tag: RegistryTag; onClose: () => void }) {
   const qc = useQueryClient()
   const remove = useMutation({
     mutationFn: () =>
-      apiFetch(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}&tag=${encodeURIComponent(tag.name)}`, { method: "DELETE" }),
-    onSuccess: () => {
-      toast.success("Tag deleted")
+      apiFetch<RegistryTagDeleted>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}&tag=${encodeURIComponent(tag.name)}`, { method: "DELETE" }),
+    onSuccess: (result) => {
+      deletedToast(result)
       void qc.invalidateQueries({ queryKey: ["registry", pid] })
       onClose()
     },
@@ -135,13 +151,16 @@ function DeleteTagDialog({ pid, repository, tag, onClose }: { pid: string; repos
         <DialogHeader>
           <DialogTitle>Delete tag?</DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {`"${repository}:${tag.name}" is deleted. When no other tag names the image, the image is deleted too and cannot be pulled again.`}
+            {`"${repository}:${tag.name}" is deleted. When no other tag or image needs the image, it is deleted too and cannot be pulled again.`}
           </DialogDescription>
         </DialogHeader>
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
           <li>The portal does not know which clusters or servers use the image. Check them first.</li>
           <li>Only space that no other tag or image uses comes back, within about an hour. Shared layers stay.</li>
-          <li>The images inside a multi-platform image are deleted later, once their push is more than 7 days old.</li>
+          <li>
+            The images inside a multi-platform image are deleted with it, also for pulls by digest, unless they have a tag of
+            their own or belong to another image.
+          </li>
           <li>A push to this repository at the same moment may have to be repeated.</li>
         </ul>
         {remove.error && (

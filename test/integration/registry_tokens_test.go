@@ -547,13 +547,14 @@ func TestNewProjectGetsTheRegistry(t *testing.T) {
 // zotImage is the registry the passes are made for.
 const zotImage = "ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568"
 
-// The real registry, with nothing in front of it, takes the portal's passes for what they grant and refuses the rest.
-func TestRegistryPassesOnZot(t *testing.T) {
-	f := newRegFixture(t)
+// startZot runs the real registry, which takes the passes of the fixture's registry provider, and answers its address.
+func (f *regFixture) startZot(ctx context.Context) (base string) {
+	t := f.t
+	t.Helper()
 	// The pull by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
 	for try := 1; ; try++ {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-		out, err := exec.CommandContext(ctx, "docker", "pull", "-q", zotImage).CombinedOutput()
+		pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		out, err := exec.CommandContext(pullCtx, "docker", "pull", "-q", zotImage).CombinedOutput()
 		cancel()
 		if err == nil {
 			break
@@ -562,14 +563,12 @@ func TestRegistryPassesOnZot(t *testing.T) {
 			t.Fatalf("docker pull %s: %v\n%s", zotImage, err, out)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
-	defer cancel()
 	der, err := x509.MarshalPKIXPublicKey(f.pub)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := `{"distSpecVersion":"1.1.1","storage":{"rootDirectory":"/tmp/registry","dedupe":false},"log":{"level":"info"},
-		"http":{"address":"0.0.0.0","port":"5000","auth":{"bearer":{"realm":"https://` + regHost + `/token","service":"` + regHost + `",
+		"http":{"address":"0.0.0.0","port":"5000","compat":["docker2s2"],"auth":{"bearer":{"realm":"https://` + regHost + `/token","service":"` + regHost + `",
 		"cert":"/etc/zot/pass.pub","issuer":"` + registry.Issuer + `"}}}}`
 	zot, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
 		Image: zotImage, ExposedPorts: []string{"5000/tcp"},
@@ -585,10 +584,18 @@ func TestRegistryPassesOnZot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := zot.PortEndpoint(ctx, "5000/tcp", "http")
-	if err != nil {
+	if base, err = zot.PortEndpoint(ctx, "5000/tcp", "http"); err != nil {
 		t.Fatal(err)
 	}
+	return base
+}
+
+// The real registry, with nothing in front of it, takes the portal's passes for what they grant and refuses the rest.
+func TestRegistryPassesOnZot(t *testing.T) {
+	f := newRegFixture(t)
+	base := f.startZot(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
 	send := func(pass, method, path, contentType string, body []byte) (int, http.Header, string) {
 		t.Helper()
 		target := path

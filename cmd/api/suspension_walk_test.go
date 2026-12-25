@@ -550,3 +550,35 @@ func TestSuspensionStopsTheAutoscalersFirst(t *testing.T) {
 		t.Fatalf("the next pass: %v, paused %v", c, kube.paused())
 	}
 }
+
+// A load balancer change that began before the suspension may be starting a stopped VM. The walk waits for it once the project
+// is stored as disabled, and lists the VMs after it: the VM that came up is paused too. The first walk of an operator's
+// disable, with the project still enabled, waits for nothing: there is no end to wait for.
+func TestSuspensionWaitsForLoadBalancerChanges(t *testing.T) {
+	e := newWalkEnv(t)
+	e.project("p1", project.StatusEnabled, 101, 102)
+	e.pve.set(func() { e.pve.status[102] = "stopped" })
+	waited := []string{}
+	e.sus.waitForLoadBalancers = func(_ context.Context, p *project.Project) error {
+		waited = append(waited, p.Status+" "+e.projectStatus(p.ID)+" "+e.pve.st(101))
+		e.pve.set(func() { e.pve.status[102] = "running" }) // the change ends with the start it had asked for
+		return nil
+	}
+	p, err := e.proj.FindByID(context.Background(), "p1")
+	if err != nil || p == nil {
+		t.Fatal(p, err)
+	}
+	e.sus.pauseProjectServers(context.Background(), p, true)
+	if len(waited) != 0 || e.pve.st(101) != "paused" || e.pve.st(102) != "stopped" {
+		t.Fatalf("an enabled project: waited %v, 101 %s, 102 %s", waited, e.pve.st(101), e.pve.st(102))
+	}
+	e.sus.pauseProjectServers(context.Background(), p, false)
+	e.suspend()
+	if !slices.Equal(waited, []string{"DISABLED DISABLED running"}) || e.pve.st(101) != "paused" || e.pve.st(102) != "paused" || !e.marked(102) {
+		t.Fatalf("waited %v, 101 %s, 102 %s marked %v", waited, e.pve.st(101), e.pve.st(102), e.marked(102))
+	}
+	e.unsuspend(context.Background())
+	if len(waited) != 1 || e.pve.st(102) != "running" {
+		t.Fatalf("a resume: waited %v, 102 %s", waited, e.pve.st(102))
+	}
+}

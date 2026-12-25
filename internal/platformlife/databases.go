@@ -8,6 +8,7 @@ package platformlife
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -220,7 +221,9 @@ var databaseKeepalive = map[string]string{"tcp_keepalives_idle": "60", "tcp_keep
 // The operator reads both when it stops an instance, so the patch restarts nothing, and ArgoCD does not take them back:
 // the older chart names neither field. A value somebody else set stays.
 //
-// The same patch turns on TCP keepalive (databaseKeepalive) where the Cluster names none, which PostgreSQL reloads.
+// The same patch turns on TCP keepalive (databaseKeepalive) where the Cluster names none, and with several instances and
+// backups limits the log that the primary keeps for one that does not read it (dbaas.SlotWALLimit; without backups such an
+// instance could not catch up). PostgreSQL reloads both.
 //
 // The operator admits every write to a Cluster. With operatorDown (databaseOperatorDown) a refused patch does not hold
 // the run, which may be what repairs the operator: the stage asks again after the operator's wave.
@@ -241,14 +244,18 @@ func (x *acq) shortDatabaseStops(ctx context.Context, wl *kamajik8s.Client, oper
 		if n, _ := dig(d, "spec", "instances").(float64); n > 1 && slices.Contains([]string{"", "restart"}, str(d, "spec", "primaryUpdateMethod")) {
 			spec["primaryUpdateMethod"] = "switchover"
 		}
-		keepalive := map[string]any{}
-		for k, v := range databaseKeepalive {
-			if dig(d, "spec", "postgresql", "parameters", k) == nil {
-				keepalive[k] = v
+		want := maps.Clone(databaseKeepalive)
+		if n, _ := dig(d, "spec", "instances").(float64); n > 1 && dbaas.ArchivesWAL(d) {
+			want["max_slot_wal_keep_size"] = dbaas.SlotWALLimit(str(d, "spec", "storage", "size"))
+		}
+		params := map[string]any{}
+		for k, v := range want {
+			if v != "" && dig(d, "spec", "postgresql", "parameters", k) == nil {
+				params[k] = v
 			}
 		}
-		if len(keepalive) > 0 {
-			spec["postgresql"] = map[string]any{"parameters": keepalive}
+		if len(params) > 0 {
+			spec["postgresql"] = map[string]any{"parameters": params}
 		}
 		if len(spec) == 0 {
 			continue
@@ -262,7 +269,7 @@ func (x *acq) shortDatabaseStops(ctx context.Context, wl *kamajik8s.Client, oper
 			x.r.Log.Warn("platform run: the database operator was down before the upgrade, so its databases are asked again after its wave", "run", x.runID, "err", err)
 			return nil
 		}
-		return classify(CodeWorkloadUnreachable, fmt.Errorf("set the short restart and TCP keepalive on database %s/%s: %w", ns, name, err))
+		return classify(CodeWorkloadUnreachable, fmt.Errorf("set the short restart and the PostgreSQL parameters on database %s/%s: %w", ns, name, err))
 	}
 	return nil
 }

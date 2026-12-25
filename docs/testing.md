@@ -82,9 +82,11 @@ reach. Representative areas (one file each, `test/integration/`):
 ## Frontend, installer and image-pipeline checks
 
 Each frontend has `npm run build`, `npm run lint` and Playwright scripts; use
-`npm ci` with its lockfile. Hosted `test:smoke` opens the built sign-in surface and
+`npm ci` with its lockfile. A lint warning fails `npm run lint`, in the hosted job too: repair its
+cause, or turn the rule off for that one line with the reason beside it. Hosted `test:smoke` opens the built sign-in surface and
 checks runtime errors; the admin console's also walks object storage on **Managed
-services** (settings, Check, apply, upgrade, Remove) against the mock app. It does
+services** (settings, Check, apply, upgrade, Remove) against the mock app, and counts the
+token renewals of a signed-in page against a provider the test answers for. It does
 **not** prove authenticated client/admin workflows, external IdP setup, payment delivery
 or PVE resource lifecycle.
 

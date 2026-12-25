@@ -223,9 +223,6 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 					return err
 				}
 			}
-			if !prepared {
-				return errBackupUnwired
-			}
 			// What CREATE writes, in one patch: the marker and the block.
 			meta := app["metadata"].(map[string]any)
 			annotations, _ := meta["annotations"].(map[string]any)
@@ -234,14 +231,22 @@ func (s *Service) setPlatformBackup(ctx context.Context, projectID, dbID string,
 				meta["annotations"] = annotations
 			}
 			annotations[backupPolicyAnnotation] = platformBackupPolicy
-			values := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+			values, held := appValues(app), holdForImage(app, false)
 			values["backup"] = backupValues(s.cfg, engine, dbID, projectID, on)
 			s.cfg.setStaging(values)
 			// The sidecar restarts these two anyway, so they take the provider's chart if it is newer: an older one starts
 			// the first backup before that restart, and it fails. The other engines keep their pin: a newer chart can restart them.
+			// So do several instances on a chart before postgresImagesChart: the newer one changes the image, and it now comes
+			// with the limit of the log, which CloudNativePG refuses together.
 			src := dig(app, "spec", "source").(map[string]any)
-			if pin := digStr(src, "targetRevision"); (engine == EnginePostgreSQL || engine == EngineFerretDB) && ValidateUpgradePath(pin, s.cfg.ChartVersion) == nil {
+			if pin := digStr(src, "targetRevision"); (chartAtLeast(pin, postgresImagesChart) || intAt(values, "instances") < 2) && (engine == EnginePostgreSQL || engine == EngineFerretDB) && ValidateUpgradePath(pin, s.cfg.ChartVersion) == nil {
 				src["targetRevision"] = s.cfg.ChartVersion
+			}
+			if err := held(); err != nil {
+				return err
+			}
+			if !prepared { // nothing is written before every refusal was asked
+				return errBackupUnwired
 			}
 			return nil
 		}

@@ -307,7 +307,8 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 		{"the provider's chart has no switchover", EnginePostgreSQL, "0.5.3", "0.6.1", 1, 3, "0.5.3"},
 		{"the first chart with the images of today", EnginePostgreSQL, "0.5.1", "0.6.2", 1, 3, "0.6.2"},
 		{"a chart with older images: the operator refuses image and parameters in one change", EnginePostgreSQL, "0.5.0", "0.6.3", 1, 3, "0.5.0"},
-		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.7.0", 1, 3, "0.6.2"},
+		{"on a chart with it", EnginePostgreSQL, "0.6.2", "0.6.3", 1, 3, "0.6.2"},
+		{"no backups, so the newer chart brings no limit of the log", EnginePostgreSQL, "0.6.2", "0.6.4", 1, 3, "0.6.2"},
 		{"mariadb, whose pods a newer chart restarts", EngineMariaDB, "0.5.3", "0.6.2", 1, 3, "0.5.3"},
 	} {
 		api := newFakeAPI()
@@ -325,7 +326,7 @@ func TestSetInstancesTakesTheChart(t *testing.T) {
 		if got := digStr(after, "spec", "source", "targetRevision"); err != nil || got != tc.want || appValues(after)["instances"] != tc.to {
 			t.Errorf("%s: chart %s with %v (%v), want %s", tc.name, got, appValues(after), err, tc.want)
 		}
-		if soft := digStr(appValues(after), "scheduling", "antiAffinity"); tc.to > tc.from && (soft == AntiAffinityPreferred) != (tc.want == "0.6.2") {
+		if soft := digStr(appValues(after), "scheduling", "antiAffinity"); tc.to > tc.from && (soft == AntiAffinityPreferred) != chartAtLeast(tc.want, haChart) {
 			t.Errorf("%s: antiAffinity %q on chart %s", tc.name, soft, tc.want)
 		}
 	}
@@ -344,21 +345,27 @@ func TestSetInstancesTakesTheChartWithBackups(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name           string
+		pin, provider  string
 		created        bool // on the platform's store, else on the operator's
 		marker         string
 		operatorBackup bool // SET_BACKUP while the provider has the operator's store
 		now            bool // the provider has the platform's store
 		moves          bool
 	}{
-		{"platform's store", true, platformBackupPolicy, false, true, true},
-		{"platform's store, marked by an older release", true, legacyPlatformBackupPolicy, false, true, true},
-		{"operator's store", false, "", false, false, false},
-		{"operator's store, the platform's came later", false, "", false, true, false},
-		{"platform's store, the operator's came later", true, platformBackupPolicy, true, false, false},
-		{"platform's store, moved to the operator's, the platform's is back", true, platformBackupPolicy, true, true, false},
+		{"platform's store", "0.5.3", "0.6.2", true, platformBackupPolicy, false, true, true},
+		{"platform's store, marked by an older release", "0.5.3", "0.6.2", true, legacyPlatformBackupPolicy, false, true, true},
+		{"operator's store", "0.5.3", "0.6.2", false, "", false, false, false},
+		{"operator's store, the platform's came later", "0.5.3", "0.6.2", false, "", false, true, false},
+		{"platform's store, the operator's came later", "0.5.3", "0.6.2", true, platformBackupPolicy, true, false, false},
+		{"platform's store, moved to the operator's, the platform's is back", "0.5.3", "0.6.2", true, platformBackupPolicy, true, true, false},
+		// One instance at the platform upgrade, which writes the limit of the log only where there are several.
+		{"a chart without the limit of the log", "0.6.3", "0.6.4", true, platformBackupPolicy, false, true, true},
+		{"a chart with the limit", "0.6.4", "0.7.0", true, platformBackupPolicy, false, true, false},
 	} {
 		api, spec := newFakeAPI(), testSpec(EnginePostgreSQL, "17")
-		if _, err := NewWithAPI(api, config(tc.created), "svc").CreateDatabase(t.Context(), spec); err != nil {
+		made := config(tc.created)
+		made.ChartVersion = tc.pin
+		if _, err := NewWithAPI(api, made, "svc").CreateDatabase(t.Context(), spec); err != nil {
 			t.Fatal(tc.name, err)
 		}
 		if tc.marker != "" {
@@ -372,11 +379,12 @@ func TestSetInstancesTakesTheChartWithBackups(t *testing.T) {
 		meta := api.apps[key("argocd", spec.ID)]["metadata"].(map[string]any)
 		meta["uid"], meta["resourceVersion"] = "u", "7"
 		cfg := config(tc.now)
-		cfg.ChartVersion = "0.6.2"
+		cfg.ChartVersion = tc.provider
 		err := NewWithAPI(api, cfg, "svc").SetInstances(t.Context(), spec.ID, 3, func(map[string]any) error { return nil })
 		after := api.apps[key("argocd", spec.ID)]
 		pin, n := digStr(after, "spec", "source", "targetRevision"), intAt(appValues(after), "instances")
-		if tc.moves && (err != nil || pin != "0.6.2" || n != 3) || !tc.moves && (!isConflict(err) || pin != "0.5.3" || n != 1) {
+		refused := !tc.moves && !chartAtLeast(tc.pin, haChart) // the kept chart takes no three instances on one machine
+		if tc.moves && pin != tc.provider || !tc.moves && pin != tc.pin || refused != isConflict(err) || (err == nil) != (n == 3) {
 			t.Errorf("%s: chart %s, %d instances (%v), want the chart to move: %t", tc.name, pin, n, err, tc.moves)
 		}
 	}

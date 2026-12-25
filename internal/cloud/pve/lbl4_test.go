@@ -1,7 +1,10 @@
 package pve
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -356,5 +359,24 @@ func TestListenerProtocolsShareOneModel(t *testing.T) {
 	_, notLoaded, err = ParseHAProxyStat("# pxname,svname,status\nl53,FRONTEND,OPEN\nl443,FRONTEND,OPEN\nl8443,FRONTEND,OPEN\n", s)
 	if err != nil || len(notLoaded) != 0 {
 		t.Errorf("listeners read as not loaded: %q %v", notLoaded, err)
+	}
+}
+
+// LBConfigBefore is, to the byte, what v0.17.1 rendered: the sums are of its own goldens. With another text the
+// certificates of every balancer would read as not confirmed after an update.
+func TestLBConfigBeforeIsThatOfV017(t *testing.T) {
+	for file, want := range map[string]string{
+		"lb-legacy.cfg":  "d5f19f186f17de33c8577bd0bf936823564836a23381de5c77053c0c2121b88c",
+		"lb-l4.cfg":      "b983fe266b947ca3cf5911c40e764da7ab07785d40347eb215476735f0c5f8f3",
+		"lb-pair.cfg":    "b4af7e6300fab8f5d2782fd301fa929040242b594200cc36e56332b67cc248c1",
+		"lb-l4-pair.cfg": "bd907430a0b8cd938280e16f755bde922ac423c1baeb052baf4b2a1a0e4c159d",
+	} {
+		now, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(LBConfigBefore(string(now))))); got != want {
+			t.Errorf("%s: %s, want %s", file, got, want)
+		}
 	}
 }

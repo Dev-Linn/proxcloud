@@ -66,6 +66,14 @@ class GateWiringTests(unittest.TestCase):
                 self.assertEqual([step["run"] for step in runs], ["python3 .github/scripts/ci_changes.py gate"])
                 self.assertEqual(runs[0]["env"], {"NEEDS": "${{ toJSON(needs) }}"})
 
+    def test_a_lint_warning_in_a_console_fails_its_job(self):
+        steps = [step.get("run") for step in workflow("test.yml")["jobs"]["spa-smoke"]["steps"]]
+        self.assertIn("npm run lint", steps)
+        for app in ("client", "admin"):
+            with self.subTest(app=app):
+                scripts = json.loads((ROOT / "web" / app / "package.json").read_text(encoding="utf-8"))["scripts"]
+                self.assertIn("--deny-warnings", scripts["lint"].split())
+
     def test_changes_says_for_every_gated_job_whether_it_had_to_run(self):
         # Each job of `needs` has an output of `changes` under its name (- as _), and that output is what the job
         # runs by: its `if` reads it, or the job has no `if` and the output is the literal 'true' (it always runs).

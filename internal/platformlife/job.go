@@ -124,7 +124,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		// installation. Check under the same lock as PUT, before any write.
 		// Only the operator's deleteData approval lets a Remove, or an apply whose
 		// settings turned the store pair off, delete the store's data and records.
-		if err := in.storeRefusal(kind, deleteData); err != nil {
+		if err := in.dataRefusal(kind, deleteData); err != nil {
 			return err
 		}
 		if kind == RunRemove && targetBOM != "" {
@@ -399,7 +399,7 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 				return err
 			}
 		}
-		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 && sec.StoreACME == nil {
+		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 && sec.StoreACME == nil && sec.Registry == nil {
 			_, err := s.secrets().DeleteByID(tc, in.ID)
 			return err
 		}

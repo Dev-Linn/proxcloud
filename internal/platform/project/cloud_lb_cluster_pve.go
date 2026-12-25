@@ -642,6 +642,10 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		return false, false, err // another apply is on it
 	}
 	defer release()
+	// Asked again: the build before this can take many minutes, and the project may be suspended by now.
+	if proj, err = h.lbEnabledProject(ctx, proj); err != nil || proj == nil {
+		return false, false, err
+	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext)
 	if err != nil || cr == nil {
 		return false, false, err
@@ -742,6 +746,9 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	}
 	settled = err == nil && lb.Status == lbStatusActive && len(lb.Cluster.Releasing) == 0 && !lb.waiting &&
 		!slices.ContainsFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.State == lbgw.StateBuilding })
+	if errors.Is(err, errLBProjectOff) { // the state is applied after the resume
+		return false, false, nil
+	}
 	return settled, lb.waiting, err
 }
 
@@ -1284,9 +1291,9 @@ func (h *Handler) lbControllerSecret(ctx context.Context, cred lbgw.Credential) 
 func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.ExternalService, ks *kamaji.Service, clusterID string) (any, error) {
 	// Under the cluster's lock from the start: the new credential stops the old one at once, so a busy cluster must
 	// refuse the action (409) before the mint, not after it.
-	ctx, release, err := ks.HoldApp(context.WithoutCancel(ctx), clusterID)
+	ctx, release, err := ks.HoldChart(context.WithoutCancel(ctx), clusterID, ks.Config().ChartVersion)
 	if err != nil {
-		return nil, err
+		return nil, clusterErr(err)
 	}
 	defer release()
 	cfg := ks.Config()

@@ -155,6 +155,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, "run_active", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrObjectStorePreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
+	case errors.Is(err, platformlife.ErrRegistryPreserved):
+		platformErr(w, http.StatusConflict, platformlife.CodeRegistryPreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadConfirm):
@@ -217,6 +219,8 @@ type installationView struct {
 	ObjectStoreHeldBy []string `json:"objectStoreHeldBy,omitempty"`
 	// StoreACME names whether an ACME solver token is stored (provider only, never the token).
 	StoreACME *storeACMEView `json:"storeAcme,omitempty"`
+	// RegistryACME is the same for the registry's own token; without one the registry uses the gateway's.
+	RegistryACME *storeACMEView `json:"registryAcme,omitempty"`
 	// Live is set with ?live=1 only: read from the seed at request time, never stored.
 	Live *platformlife.LiveState `json:"live,omitempty"`
 	// SchedulerNote is platformlife.SchedulerOffNote while the job scheduler is off, else absent.
@@ -264,6 +268,9 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 	}
 	if sec.StoreACME != nil && sec.StoreACME.CloudflareToken != "" {
 		v.StoreACME = &storeACMEView{Provider: sec.StoreACME.Provider, Stored: true}
+	}
+	if sec.Registry != nil && sec.Registry.CloudflareToken != "" {
+		v.RegistryACME = &storeACMEView{Provider: "cloudflare", Stored: true}
 	}
 	return v, nil
 }
@@ -382,6 +389,7 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	problems = append(problems, in.ControlPlaneCountProblems()...)
 	problems = append(problems, in.SandboxProblems()...)
 	problems = append(problems, in.DatabaseProblems()...)
+	problems = append(problems, in.RegistryProblems()...)
 	problems = append(problems, in.AutoscaleProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	if sec == nil {
@@ -389,6 +397,16 @@ func (h *Handler) checked(r *http.Request, in *platformlife.Installation, preset
 	}
 	problems = append(problems, in.SandboxTLSProblems(sec.Certificates, time.Now())...)
 	problems = append(problems, in.ObjectStoreTLSProblems(sec, time.Now())...)
+	problems = append(problems, in.RegistryTLSProblems(sec, time.Now())...)
+	if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
+		rows, err := h.repo.ListRaw(r.Context(), externalServiceCollection)
+		if err != nil {
+			return err
+		}
+		if why := platformlife.RegistryHostTaken(rows, in.ID, in.Spec.Registry.Host); why != "" {
+			problems = append(problems, "spec.registry.host: "+why)
+		}
+	}
 	problems = append(problems, in.SiteProblems(platformlife.SiteOf(es))...)
 	// One TLS connection to the portal while functions are asked for: refused when sandbox-proxy could not verify it.
 	problems = append(problems, in.Spec.FunctionsPortalRefusal(r.Context())...)
@@ -482,6 +500,7 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			platformlife.KeepMachines(&old.Spec, &next.Spec)
 			platformlife.KeepSandbox(&old.Spec, &next.Spec)
 			platformlife.KeepDatabases(&old.Spec, &next.Spec)
+			platformlife.KeepRegistry(&old.Spec, &next.Spec)
 			platformlife.KeepAutoscale(&old.Spec, &next.Spec)
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
@@ -748,7 +767,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if sec == nil {
 		sec = &platformlife.Secrets{}
 	}
-	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME,
+	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
 		Portal: portal, ProviderDisabled: es.IsDisabled(),
 		TemplateUpdatesVM: h.templateUpdates != nil && h.templateUpdates.VMEnabled, SchedulerOff: !h.jobsScheduler}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)
@@ -1018,7 +1037,7 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	run, err := h.platform.StartRun(r.Context(), h.platformJobs, chi.URLParam(r, "id"), req.Kind, adminActor(r), req.Confirm, req.TargetBOM, req.Part, backup, roll, req.RotateFunctionWakeToken, deleteData)
-	if platformStoreErr(w, err) {
+	if platformStoreErr(w, h.namesRegistryFunctions(r.Context(), chi.URLParam(r, "id"), err)) {
 		return
 	}
 	before, after := map[string]any{}, map[string]any{}
@@ -1264,6 +1283,12 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 				return err
 			}
 		}
+		// Two installations that register one registry host at once: the second sees the row of the first.
+		if reg, _ := cfg["registry"].(map[string]any); reg != nil {
+			if err := h.repo.db.LockXact(ctx, fmt.Sprint("registry-host:", reg["host"])); err != nil {
+				return err
+			}
+		}
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
@@ -1299,7 +1324,7 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		// credential follows the same rule. A body without config.database.backup (object storage off, or before its
 		// credential exists) clears the backup secret keys along with the block: an adopted row must not keep a
 		// stale backup credential.
-		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey"}
+		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey", "signingKey", "pullKey"}
 		bodyCfg, _ := body["config"].(map[string]any)
 		bodyDB, _ := bodyCfg["database"].(map[string]any)
 		if _, has := bodyDB["backup"].(map[string]any); has {

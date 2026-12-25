@@ -10,21 +10,12 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
-import { useAdminGet } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
-import { CopyBlock, LINK, errMsg } from "@/pages/setup/common"
+import { CopyBlock, LINK } from "@/pages/setup/common"
+import { errMsg } from "@/pages/setup/shared"
+import { type BlockVolumesState, useBlockVolumes } from "./useBlockVolumes"
 
 export const BLOCK_VOLUMES_DOCS = "/docs/platform-admin/cloud/kubernetes-clusters#block-volumes"
-
-type ProviderState = { id: string; name: string; tokenId: string; available: boolean; code: string; message: string }
-// GET and POST /admin/service/{id}/block-volumes. A Proxmox provider answers for itself; a Kubernetes provider for the
-// Proxmox providers its clusters' workers can be on. leftToken: in the POST's answer only.
-export type BlockVolumesState = {
-  available: boolean; code: string; message: string; url?: string; providers?: ProviderState[]; leftToken?: string
-}
-
-export const useBlockVolumes = (serviceId?: string) =>
-  useAdminGet<BlockVolumesState>(`/admin/service/${serviceId}/block-volumes`, !!serviceId)
 
 // The Proxmox providers behind a Kubernetes provider's state, each a link to the page that has the buttons.
 export function BlockVolumeProviders({ state }: { state: BlockVolumesState }) {

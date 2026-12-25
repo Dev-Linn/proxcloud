@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/mailoutbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -174,8 +175,9 @@ func TestTeardownRemovesTheRegistryTokens(t *testing.T) {
 	e := newTeardownEnv(t)
 	for _, id := range []string{"p1", "p2"} {
 		mustInsert(t, e.db, "project", pgdoc.M{"_id": id, "name": id, "status": project.StatusEnabled})
-		mustInsert(t, e.db, "registry_tokens", pgdoc.M{"_id": "user-" + id, "projectId": id, "kind": "user"})
-		mustInsert(t, e.db, "registry_tokens", pgdoc.M{"_id": "build-" + id, "projectId": id, "kind": "build"})
+		for _, kind := range []string{registry.KindUser, registry.KindCluster, registry.KindBuild} {
+			mustInsert(t, e.db, "registry_tokens", pgdoc.M{"_id": kind + "-" + id, "projectId": id, "kind": kind})
+		}
 	}
 	if _, err := e.db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": project.StatusScheduledForDeletion,
 		"scheduledForDeletionAt": time.Now().UTC().Add(-time.Hour)}, nil); err != nil {
@@ -190,7 +192,7 @@ func TestTeardownRemovesTheRegistryTokens(t *testing.T) {
 		t.Fatalf("a sweep that left the tokens deleted %d projects (%v)", n, err)
 	}
 	e.status(t, "p1", project.StatusDeleteInProgress)
-	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 2)
+	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 3)
 	if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER no_delete ON registry_tokens`); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,7 @@ func TestTeardownRemovesTheRegistryTokens(t *testing.T) {
 	}
 	e.count(t, "project", pgdoc.M{"_id": "p1"}, 0)
 	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p1"}, 0)
-	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p2"}, 2)
+	e.count(t, "registry_tokens", pgdoc.M{"projectId": "p2"}, 3)
 }
 
 // No invitation gets into a project that is being deleted: refused when it is asked for, and when the deletion starts

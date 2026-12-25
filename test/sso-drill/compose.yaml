@@ -79,6 +79,8 @@ services:
       AUTH_ADMIN_API_OAUTH2_ISSUER_URI: http://localhost:18082/realms/master
       PROXCLOUD_SSO_ALLOW_INTERNAL_IDP: "true"
       PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE: "true"
+      # DRILL_API_BIN may be the binary of a release, which has a key: a drill is no installation to count.
+      PROXCLOUD_UPDATE_CHECK: "off"
     volumes:
       - ${DRILL_DIR}/proxcloud-api:/drill/proxcloud-api:ro
     ports:

@@ -50,6 +50,7 @@ type fnCluster struct {
 	uids       int
 	fail       map[string]error // by method (ApplyCR, MergePatchCR, MergePatchCore, DeleteNamespace): what it fails with
 	failOnce   map[string]error // like fail, for the next call of the method only
+	die        string           // the method whose next call the portal does not survive (fnEnv.dies)
 	// patched are the labels and annotations a merge patch set ("ns/name/labels/key"): they have another field owner
 	// than the apply, which therefore leaves them as they are.
 	patched map[string]bool
@@ -110,6 +111,10 @@ func newFnCluster() *fnCluster {
 // called counts a call and returns what the method is set to fail with. The caller holds the lock.
 func (c *fnCluster) called(method string) error {
 	c.calls[method]++
+	if c.die == method {
+		c.die = ""
+		panic(errPortalDied)
+	}
 	if err := c.failOnce[method]; err != nil {
 		delete(c.failOnce, method)
 		return err
@@ -1601,7 +1606,7 @@ func TestFunctionSecretsAfterFailedApply(t *testing.T) {
 	// A deploy that raced the function's delete and failed half way: no record is left to clean up after it, so the
 	// apply does.
 	e.cluster.fail = map[string]error{"ApplyCR": down}
-	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.Snapshot, fn.Network); !errors.Is(err, function.ErrNotFound) || len(secretOf(fn.ID)) != 0 {
+	if err := e.h.applyFunction(e.ctx, e.fs(), &fn, fn.CurrentDeploymentID, fn.Snapshot, fn.Network); !errors.Is(err, function.ErrNotFound) || len(secretOf(fn.ID)) != 0 {
 		t.Fatalf("failed apply of a deleted function: %v, Secret %v", err, secretOf(fn.ID))
 	}
 }

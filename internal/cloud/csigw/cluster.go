@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -61,7 +62,8 @@ func (s *Store) ControllerSecret(ctx context.Context, c Credential, ep Endpoint)
 // ReleaseCluster runs once a deleted cluster's workers are gone: it revokes the credential, then deletes every disk the
 // registry still holds for the cluster and marks its row deleted. gw builds the gateway's client of a compute provider.
 // A provider that no longer exists has nothing left to delete on. Any other error leaves the remaining rows as they are,
-// so the caller's sweep runs it again: a disk still attached somewhere answers in-use until it is not.
+// so the caller's sweep runs it again: a disk a running VM uses may answer in-use until it does not. Which VM a disk is
+// attached to is not asked, so one attached by hand to another VM goes too.
 // A PersistentVolume with the Retain policy goes too: with the cluster gone, nothing can mount it again.
 func (s *Store) ReleaseCluster(ctx context.Context, clusterID string, gw func(context.Context, string) (*pve.Client, error)) error {
 	if err := s.RevokeCredential(ctx, clusterID); err != nil {
@@ -99,7 +101,8 @@ func (s *Store) ReleaseCluster(ctx context.Context, clusterID string, gw func(co
 
 // deleteDisk removes v's disk when its store still lists it. Asking first keeps "already gone" from being read off an
 // error message. The disk is matched by name: a creating row on a file store holds "<s>:<name>" while PVE lists
-// "<s>:<vmid>/<name>", and the delete takes the listed one.
+// "<s>:<vmid>/<name>", and the delete takes the listed one. The log names the
+// disk before each try, so an operator can tell later what went.
 func deleteDisk(ctx context.Context, cl *pve.Client, v *Volume) error {
 	disks, err := listDisks(ctx, cl, v.Node, v.Storage)
 	if err != nil {
@@ -110,6 +113,7 @@ func deleteDisk(ctx context.Context, cl *pve.Client, v *Volume) error {
 		return nil
 	}
 	_, name, _ := strings.Cut(d.VolID, ":")
+	slog.Info("csi gateway: deleting a disk of a deleted cluster", "cluster", v.ClusterID, "project", v.ProjectID, "volume", d.VolID)
 	return cl.DeleteStorageVolume(ctx, v.Node, v.Storage, name)
 }
 

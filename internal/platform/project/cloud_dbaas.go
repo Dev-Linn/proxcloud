@@ -171,7 +171,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - GET_CONNECTION_INFO      → {result:{host,port,dbname,username,password,uri,engine}} —
 //     fetched on demand (secret + LB Service), never stored
 //   - RESIZE {cpu,memoryGiB}   → per-instance resources; the operator rolls the pods
-//   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values)
+//   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values); also for a postgresql/ferretdb
+//     database whose disk is full, which its operator leaves alone (dbaas.Service.ResizeStorage)
 //   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated; added instances get
 //     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
@@ -264,7 +265,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	cfg := ds.Config()
 	switch action {
 	case "RESIZE":
-		cpu, memory := intAny(data["cpu"]), intAny(data["memoryGiB"])
+		cpu, memory := dbaasWhole(data["cpu"]), dbaasWhole(data["memoryGiB"])
 		if cpu < 1 || (cfg.Limits.MaxCPU > 0 && cpu > cfg.Limits.MaxCPU) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("cpu", 1, cfg.Limits.MaxCPU)))
 			return true
@@ -285,24 +286,12 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "RESIZE_STORAGE":
-		size := intAny(data["storageGiB"])
+		size := dbaasWhole(data["storageGiB"])
 		if size < 1 || (cfg.Limits.MaxStorageGiB > 0 && size > cfg.Limits.MaxStorageGiB) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("storageGiB", 1, cfg.Limits.MaxStorageGiB)))
 			return true
 		}
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
-			// Grow-only, validated against the LIVE values, not the cache — a stale sync must
-			// not let a shrink (data loss via PVC semantics) through.
-			storage, _ := values["storage"].(map[string]any)
-			if storage == nil {
-				return fmt.Errorf("dbaas: database %s: values carry no storage block", cr.ExternalID)
-			}
-			if current := intAny(storage["sizeGi"]); size <= current {
-				return httpx.BadRequest(fmt.Sprintf("storage can only grow (currently %d GiB)", current))
-			}
-			storage["sizeGi"] = size
-			return nil
-		})
+		err := ds.ResizeStorage(r.Context(), proj.ID, cr.ExternalID, size)
 		if err != nil {
 			h.fail(w, err)
 			return true
@@ -311,7 +300,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "SCALE_REPLICAS":
-		replicas := intAny(data["replicas"])
+		replicas := dbaasWhole(data["replicas"])
+		if replicas < 1 {
+			h.fail(w, httpx.BadRequest(dbaas.LimitText("replicas", 1, 0)))
+			return true
+		}
 		err := ds.SetInstances(r.Context(), cr.ExternalID, replicas, func(values map[string]any) error {
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
@@ -439,8 +432,13 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			}
 			enabled = b
 		}
-		maxCPU, maxMem, maxStorage := intAny(data["maxCpu"]), intAny(data["maxMemoryGiB"]), intAny(data["maxStorageGiB"])
+		maxCPU, maxMem, maxStorage := dbaasWhole(data["maxCpu"]), dbaasWhole(data["maxMemoryGiB"]), dbaasWhole(data["maxStorageGiB"])
 		if enabled {
+			// Turning it off stays possible: that is what frees a database that has it on.
+			if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+				h.fail(w, httpx.BadRequest(msg))
+				return true
+			}
 			if maxCPU < 1 || (cfg.Limits.MaxCPU > 0 && maxCPU > cfg.Limits.MaxCPU) {
 				h.fail(w, httpx.BadRequest(dbaas.LimitText("maxCpu", 1, cfg.Limits.MaxCPU)))
 				return true
@@ -866,15 +864,30 @@ func (h *Handler) dbaasLiveEngine(ctx context.Context, ds *dbaas.Service, dbID s
 // errDbaasReadOnly aborts a PatchDatabaseApp walk that only wanted to read.
 var errDbaasReadOnly = fmt.Errorf("dbaas: read-only")
 
+// dbaasWhole reads a size or an instance count of a request: 0 when absent, -1 when it is not a whole number (1.5, "2"),
+// which every range check refuses. 2.0 is 2.
+func dbaasWhole(v any) int {
+	switch n := v.(type) {
+	case nil:
+		return 0
+	case int:
+		return n
+	case float64:
+		if n == float64(int(n)) {
+			return int(n)
+		}
+	}
+	return -1
+}
+
 // dbaasSpecFromData maps the client create body → DatabaseSpec. Body shape:
 //
 //	{name, engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?,
 //	 allowedCidrs:[...], beta?, readEndpoint?, dashboards?, sso?,
 //	 restoreFrom?: {sourceDatabaseId, targetTime?, backupName?}}
 //
-// Strict on what it reads (numbers must be numbers — intAny's zero would otherwise turn a typo
-// into "replicas 0" and a confusing catalog error); unknown keys are ignored like every other
-// create body.
+// Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
+// are ignored like every other create body.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
 	name, nerr := displayName(d["name"], "database")
 	spec := dbaas.DatabaseSpec{
@@ -899,13 +912,13 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !has || v == nil {
 			return spec, fmt.Errorf("%s is required", key)
 		}
-		n := intAny(v)
-		if n == 0 {
-			if _, isNum := v.(float64); !isNum {
-				return spec, fmt.Errorf("%s must be a number", key)
-			}
+		if _, isNum := v.(float64); !isNum {
+			return spec, fmt.Errorf("%s must be a number", key)
 		}
-		*dst = n
+		*dst = dbaasWhole(v)
+	}
+	if spec.Replicas < 1 {
+		return spec, errors.New(dbaas.LimitText("replicas", 1, 0))
 	}
 	if cidrs, has := d["allowedCidrs"]; has && cidrs != nil {
 		list, err := dbaasCIDRsStrings(cidrs)

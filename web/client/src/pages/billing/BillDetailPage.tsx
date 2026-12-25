@@ -24,11 +24,11 @@ import { fmtDate, fmtDateTime, fmtMoney } from "@/lib/format"
 import { useBillingSummary, useProjectId, useProjects } from "@/lib/hooks"
 import type { Bill, CreditCard, Gateway, Transaction } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { downloadPdf } from "./HistoryPage"
-import {
-  BankTransferPanel, PendingBankTransfers, transferFromDeposit, type DepositResponse,
-} from "./BankTransferPanel"
-import { NewCardDepositDialog, cardGateways } from "./NewCardDepositDialog"
+import { downloadPdf } from "./downloadPdf"
+import { BankTransferPanel, PendingBankTransfers } from "./BankTransferPanel"
+import { transferFromDeposit, type DepositResponse } from "./bankTransfers"
+import { NewCardDepositDialog } from "./NewCardDepositDialog"
+import { cardGateways } from "./cardGateways"
 
 // POST /payment/{bp}/bill/{billId}/collect result (CollectTransaction DTO).
 type CollectResult = { id?: string; status?: string; errorMessage?: string; grossAmount?: number; currency?: string }

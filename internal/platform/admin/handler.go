@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -139,8 +140,8 @@ type Handler struct {
 	durableValidate      func(*durablejobs.Job) error
 	// templateUpdates is the GHCR template update service (SetTemplateUpdates; nil → 503).
 	templateUpdates *templateupdates.Service
-	// updateCheck is the daily update check (SetUpdateCheck; nil → 503).
-	updateCheck *updatecheck.Checker
+	// updateCheck is the daily update check (SetUpdateCheck, which may come after the API listens; nil → 503).
+	updateCheck atomic.Pointer[updatecheck.Checker]
 	// dnsCreds keeps the site's own DNS tokens (SetDNSCredentials; nil → 503).
 	dnsCreds *dnsnames.Credentials
 	// maintenanceOff: the maintenance jobs are switched off (SetMaintenanceOff); every operator is told.
@@ -165,6 +166,8 @@ type Handler struct {
 	// platformFunctionsExist reports whether a sandbox provider holds a function record (SetPlatformFunctions; nil =
 	// no read: functions a run built are then not switched off).
 	platformFunctionsExist func(ctx context.Context, providerID string) (bool, error)
+	// registryFunctions names the functions whose image lies in a registry (SetRegistryFunctions); nil: not read.
+	registryFunctions func(ctx context.Context, host string) ([]string, error)
 	// platformForgetFunctionTokens drops the function wake tokens the project handler keeps in memory (SetPlatformFunctions).
 	platformForgetFunctionTokens func()
 	// platformSDNLock is the SDN apply lock the tenant path test takes (SetPlatformSDNLock; nil in tests).

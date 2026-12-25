@@ -431,10 +431,26 @@ nothing for 60 seconds is probed, and closed after three probes without an answe
 default is over two hours. A reload applies them. The platform upgrade writes the same three on the Clusters that run
 (internal/platformlife/databases.go, databaseKeepalive): with switchover CloudNativePG refuses a chart that changes the
 image and a parameter at once.
+
+With several instances and backups also max_slot_wal_keep_size: the primary keeps its log for a replica until the replica
+has read it, and one that never reads on would fill the disk, which stops the primary too. The log is dropped at a
+checkpoint, so this is no hard bound: about max_wal_size can come on top. A quarter of the disk, and not under the 512 MB
+CloudNativePG keeps anyway (wal_keep_size), so a normal restart costs a replica nothing. One that falls further behind
+reads the log from the backup store. A reload applies it, also after a new size, which the portal therefore never stores
+over an image that is not applied yet (internal/cloud/dbaas/holds.go, holdForImage). The portal computes the same
+(diskfull.go, chartSlotLimit), and the platform upgrade writes it like the keepalive. See docs/managed-dbaas.md, "When the
+disk is full".
+
+Not without backups: nothing else has the log, so a replica that lost its place stays Ready with old data, and a failover
+to it could lose every write since. A full disk is the smaller harm, because the storage can grow. Not with one instance,
+which has no replica: there it would only end a replication slot the customer made.
 */}}
 {{- define "database-cluster.cnpgParameters" -}}
-{{- $keepalive := dict "tcp_keepalives_idle" "60" "tcp_keepalives_interval" "10" "tcp_keepalives_count" "3" -}}
-{{- merge (dict) (.Values.postgresql.parameters | default dict) $keepalive | toYaml -}}
+{{- $defaults := dict "tcp_keepalives_idle" "60" "tcp_keepalives_interval" "10" "tcp_keepalives_count" "3" -}}
+{{- if and (gt (int .Values.instances) 1) (include "database-cluster.backupEnabled" .) -}}
+{{- $_ := set $defaults "max_slot_wal_keep_size" (printf "%dMB" (max 512 (mul 256 (int .Values.storage.sizeGi)))) -}}
+{{- end -}}
+{{- merge (dict) (.Values.postgresql.parameters | default dict) $defaults | toYaml -}}
 {{- end -}}
 
 {{/*

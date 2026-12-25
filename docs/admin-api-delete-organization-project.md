@@ -241,7 +241,16 @@ existing routes.
    Proxmox backups/pool/networks/seeds/public IPs;
 8. project invitations (`projectinvite.DeleteForProject`, under the invite
    decision lock, cancelling persisted outbox rows in the same transaction): a
-   failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`;
+   failure joins the retry decision, so the project stays `DELETE_IN_PROGRESS`.
+   The container registry in the same way (`teardownRegistry`): the project's
+   tokens (those of its members, its clusters and its builds), then every tag and
+   image, then the row that bills them. A pass from just before the deletion lets a
+   push end for up to 5 minutes more, and nothing would ever remove its image, so a
+   project that was `ENABLED` less than 6 minutes ago stays `DELETE_IN_PROGRESS`
+   until a sweep after that has looked again. When the registry fails on an image
+   whose tags are gone already, the deletion does not wait for it: a warning is
+   logged, nobody pays for it, and the registry's clean-up takes it once its push is
+   more than 7 days old;
 9. after the pass is marked `DELETED`: sandbox API keys, load-balancer
    certificates, and the four other rows this design adds (`server_egress_policies`,
    the `sandbox_safety` abuse rows, `dns_ownership`, `cloudIdempotency`), best-effort

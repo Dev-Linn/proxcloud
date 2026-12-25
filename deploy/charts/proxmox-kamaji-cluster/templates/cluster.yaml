@@ -108,11 +108,22 @@ spec:
     # The autoscaler of the cluster these pods run on removes no machine that holds one: its API would be away.
     podAdditionalMetadata: {annotations: {cluster-autoscaler.kubernetes.io/safe-to-evict: "false"}}
     {{- end }}
+    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
+    # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: {{ .Chart.Version | quote }}}}
+    {{- /* No `strategy`: Kamaji's default starts all new pods beside the old ones, and a platform run that replaces the API
+      servers counts on it (platformlife, etcd_switch.go). It holds the Deployment paused with all old and all new pods, and a
+      paused Deployment with less room than that stops old ones that serve, before a new one is Ready. */}}
     {{- if $several }}
     # Kamaji fills in its own pods as the selector. An update runs the new pods beside the old ones: by the template hash
     # only the new ones count, or they would end up on one machine.
     topologySpreadConstraints:
       - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, matchLabelKeys: [pod-template-hash]}
+    {{- else }}
+    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
+    # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
     {{- end }}
   apiServer:
     # From chart 0.2.1. kubeadm's times here too: asked every second and not every ten, so one that refuses leaves the

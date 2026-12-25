@@ -19,7 +19,8 @@ type BillingResource struct {
 	Values                map[string]any
 	NotEligibleForBilling bool
 	// SkipInterval, with NotEligibleForBilling, advances the watermark so the interval is never
-	// back-billed (the cloud state behind it could not be observed).
+	// back-billed (the cloud state behind it could not be observed). On an eligible resource it does the
+	// same for a charge that rates to nothing: time without a price stays free.
 	SkipInterval        bool
 	BillingResourceType *BillingResourceType
 	// ChargeFrom, VariableRate and EarlierInterval describe a resource charged by its running

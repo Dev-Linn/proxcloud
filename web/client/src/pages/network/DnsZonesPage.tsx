@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Globe, ListTree, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -19,6 +20,7 @@ import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useCloudList, useLocations, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
+import { useOnChange } from "@/lib/use-on-change"
 
 const zone = (r: CloudResource) => (r.data?.zone as Record<string, any>) ?? {}
 type RRSet = { name: string; type: string; ttl?: number; records: Array<{ content: string }> }
@@ -42,14 +44,14 @@ export default function DnsZonesPage() {
   const [name, setName] = useState("")
   const [ownership, setOwnership] = useState<Ownership | null>(null)
   const [proofError, setProofError] = useState("")
-  const [clock, setClock] = useState(Date.now())
+  const [clock, setClock] = useState(() => Date.now())
   useEffect(() => {
     if (!createOpen) return
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [createOpen])
   // A project/provider switch cannot reuse an in-memory proof or its token.
-  useEffect(() => { setOwnership(null); setProofError(""); setName("") }, [pid, scope.serviceId])
+  useOnChange(() => { setOwnership(null); setProofError(""); setName("") }, [pid, scope.serviceId])
   const expired = !!ownership && clock >= Date.parse(ownership.state === "VERIFIED" ? ownership.verifiedUntil ?? "" : ownership.expiresAt)
   const canVerify = ownership?.state === "PENDING" && !expired && (!ownership.nextVerifyAt || clock >= Date.parse(ownership.nextVerifyAt))
   const canCreate = ownership?.state === "VERIFIED" && !expired

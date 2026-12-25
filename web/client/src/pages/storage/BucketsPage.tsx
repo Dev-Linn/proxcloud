@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Database, FolderOpen, MoreHorizontal, Plus, RefreshCw, Settings } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
 import { Button } from "@/components/ui/button"
@@ -27,14 +28,11 @@ import { useCloudCursorList, useProjectId } from "@/lib/hooks"
 import { isS3Location, useBucketLocations } from "@/lib/objectstore"
 import type { CloudResource, Location } from "@/lib/types"
 import { BucketSettingsDialog } from "./BucketSettingsDialog"
-
-export function bucketName(r: CloudResource): string {
-  return (r.data?.bucketName as string) || r.externalId || r.name || r.id
-}
+import { bucketName } from "./bucketFields"
 
 // The exact byte count when the row has it (a few KiB must not read "0 GiB"), else sizeInGb (GiB), which may
 // arrive as a number or a decimal string — tolerate both (and a legacy {$numberDecimal} wrapper).
-export function bucketGb(r: CloudResource): string {
+function bucketGb(r: CloudResource): string {
   const bytes = Number(r.data?.sizeInBytes)
   if (r.data?.sizeInBytes != null && Number.isFinite(bytes)) return fmtBytes(bytes)
   const v = r.data?.sizeInGb
@@ -71,11 +69,7 @@ export default function BucketsPage() {
   const s3Selected = isS3Location(selectedLoc)
   const multipleStores = locations.length > 1
 
-  useEffect(() => {
-    if (locations.length && !locations.some((l) => locKeyOf(l) === locKey)) {
-      setLocKey(locKeyOf(locations[0]))
-    }
-  }, [locations, locKey])
+  if (locations.length && !locations.some((l) => locKeyOf(l) === locKey)) setLocKey(locKeyOf(locations[0]))
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "BUCKET"] })
 

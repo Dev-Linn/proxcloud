@@ -113,20 +113,24 @@ func (x *acq) removeCluster(ctx context.Context) error {
 		}
 	}
 	// The workload answers: its volumes are read again, against the BOM that named its namespaces (the installed
-	// one, else this release's). Otherwise the recorded ones stand. A recorded store component's volume stays: the
-	// BOM of a build without the store feature names no store namespace, and the operator's deleteData approval
+	// one, else this release's). Otherwise the recorded ones stand. A recorded volume of a store or of the registry
+	// stays: the BOM of a build without the feature does not name its namespace, and the operator's deleteData approval
 	// deletes exactly the recorded volumes.
 	bom, err := bomOf(x.in)
 	if wl != nil && err == nil {
-		if vols, err := platformVolumes(ctx, bom, wl); err == nil {
+		if vols, err := platformVolumes(ctx, bom, x.in, wl); err == nil {
 			for _, v := range x.in.Status.Volumes {
-				if isStoreComponent(v.Component) && !slices.Contains(vols, v) {
+				if asksForDeleteData(v.Component) && !slices.Contains(vols, v) {
 					vols = append(vols, v)
 				}
 			}
-			// A store's volume no run recorded: found now, before anything is deleted, and refused like a recorded one.
+			// A store's or the registry's volume no run recorded: found now, before anything is deleted, and refused like a
+			// recorded one.
 			if !x.run.DeleteData && slices.ContainsFunc(vols, func(v Volume) bool { return isStoreComponent(v.Component) }) {
 				return permanent(CodeObjectStorePreserved, "%s", errStoreRemove.Error())
+			}
+			if !x.run.DeleteData && slices.ContainsFunc(vols, func(v Volume) bool { return asksForDeleteData(v.Component) }) {
+				return permanent(CodeRegistryPreserved, "%s", ErrRegistryPreserved.Error())
 			}
 			if !slices.Equal(vols, x.in.Status.Volumes) {
 				if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {

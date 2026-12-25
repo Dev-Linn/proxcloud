@@ -72,13 +72,19 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 			values["opensearch"] = osBlock
 		}
 	}
-	if spec.Engine == EnginePostgreSQL && chartReadsOSBase(cfg.ChartVersion) {
-		base := PostgresOSBase
+	if spec.Engine == EnginePostgreSQL {
+		pg, base := map[string]any{}, PostgresOSBase
 		if spec.RestoreFrom != nil {
 			base = spec.RestoreFrom.OSBase
+			if spec.RestoreFrom.MaxConnections != "" {
+				pg["parameters"] = map[string]any{"max_connections": spec.RestoreFrom.MaxConnections}
+			}
 		}
-		if base != "" {
-			values["postgresql"] = map[string]any{"osBase": base}
+		if base != "" && chartReadsOSBase(cfg.ChartVersion) {
+			pg["osBase"] = base
+		}
+		if len(pg) > 0 {
+			values["postgresql"] = pg
 		}
 	}
 	if spec.RestoreFrom != nil {

@@ -100,5 +100,11 @@ type: application
 # operator's webhook refuses a change of either on an existing object, and ArgoCD never got past such a change: the
 # database stayed out of sync and took no later one. An existing mariadb with backups takes one full backup with the chart
 # bump, under the new name, and keeps its files; its proxies are replaced, as by every bump, and the database does not
-# restart. Every other engine renders what 0.6.3 did. test/mariadb/drill.py runs both charts against the real operator.
+# restart. test/mariadb/drill.py runs both charts against the real operator.
+#
+# 0.6.4 also sets max_slot_wal_keep_size, a quarter of the disk, on every CloudNativePG Cluster of several instances with
+# backups (_helpers.tpl, database-cluster.cnpgParameters), and enableVolumeExpansion on every mysql, without which its
+# volumes never grew. The first is a reload; with the second the bump alone restarts nothing, but the volumes of a database
+# whose storage was raised before grow then, and its instances can restart one after another. The portal counts 0.6.4 as the
+# first chart with either (internal/cloud/dbaas/diskfull.go). valkey, opensearch and kafka render what 0.6.3 did.
 version: 0.6.4

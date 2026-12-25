@@ -909,6 +909,9 @@ func (h *Handler) kamajiNetwork(ctx context.Context, proj *Project, compute *ext
 	if err != nil || cr == nil || cr.ProjectID != proj.ID || cr.Type != cloud.TypeNetwork {
 		return "", "", httpx.BadRequest("Select one of this project's networks for the worker nodes")
 	}
+	if herr := h.otherLocationErr(ctx, proj, compute, cr); herr != nil {
+		return "", "", herr
+	}
 	n, _ := cr.Data["network"].(map[string]any)
 	return strAny(n["vnet"]), strAny(n["zone"]), nil
 }
@@ -1271,8 +1274,8 @@ func kamajiDeleteDataset(ctx context.Context, services serviceGetter, shares sha
 // lb, when set, releases the cluster's load balancer (Handler.LBReleaseCluster) alongside the rest: its parts are its
 // own, so a step of one never holds back the other, and both run again until each succeeds. lbImage is the portal's
 // image, which carries the load balancer controller (PROXCLOUD_LB_CONTROLLER_IMAGE, kamaji.Config.LBControllerImage).
-// appLock is the lock of one cluster's Application (kamaji.Service.AppLock).
-func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor func(*externalservice.ExternalService) (*pve.Service, error), ips *PublicIPRepo, csi *CSIGateway, lb func(ctx context.Context, computeID, projectID, clusterID string) error, lbImage string, appLock func(ctx context.Context, name string, lease, wait time.Duration) (func(), bool, error)) func(*externalservice.ExternalService) (*kamaji.Service, error) {
+// appLock is the lock of one cluster's Application and of a provider's chart turns (kamaji.Service.AppLock).
+func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor func(*externalservice.ExternalService) (*pve.Service, error), ips *PublicIPRepo, csi *CSIGateway, lb func(ctx context.Context, computeID, projectID, clusterID string) error, lbImage string, appLock func(ctx context.Context, name string, lease, wait time.Duration) (context.Context, func(), bool, error)) func(*externalservice.ExternalService) (*kamaji.Service, error) {
 	var release func(ctx context.Context, clusterID string) error
 	if csi != nil {
 		release = func(ctx context.Context, clusterID string) error {

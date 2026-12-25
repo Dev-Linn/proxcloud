@@ -5,7 +5,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -15,17 +16,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { config } from "@/lib/config"
+import { copy } from "@/lib/copy"
 import { timeAgo } from "@/lib/format"
 import type { SandboxApiKey } from "@/lib/types"
-
-export async function copy(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value)
-    toast.success(`${label} copied`)
-  } catch {
-    toast.error(`Couldn't copy ${label}. Select and copy it manually.`)
-  }
-}
 
 export function Snippet({ label, text }: { label: string; text: string }) {
   return (
@@ -40,7 +33,7 @@ export function Snippet({ label, text }: { label: string; text: string }) {
 }
 
 // The E2B API lives next to /api/v1 on the same host.
-export function e2bApiUrl(apiUrl = config.apiUrl): string {
+function e2bApiUrl(apiUrl = config.apiUrl): string {
   return apiUrl.replace(/\/api\/v1\/?$/, "") + "/e2b"
 }
 

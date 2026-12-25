@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query"
 import type { Column, ColumnDef } from "@tanstack/react-table"
 import { Wallet } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,

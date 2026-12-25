@@ -7,7 +7,9 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -237,7 +239,9 @@ func writeReportErr(w http.ResponseWriter, rep any, err error) bool {
 
 // kamajiClusterBumpAll re-pins EVERY managed cluster onto the provider's current chartVersion, and moves the load
 // balancer controller of a cluster that is already on it onto the portal's image (kamaji.ClusterPin.Behind).
-// Best-effort per cluster; the response reports how many moved and any per-cluster errors.
+// Best-effort per cluster; the response reports how many moved, any per-cluster errors, and how many wait for their turn
+// (kamaji.ErrChartTurn): call it again for those. The optional body {"chartVersion"} says which version the caller means: when the
+// provider's is another one by now, a 409 before anything is written, so a repeated call cannot move clusters to a pin nobody chose for them.
 // ADMIN_SERVICE_MANAGE.
 func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
@@ -252,23 +256,43 @@ func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("the provider has no pinned chart version"))
 		return
 	}
+	var body struct {
+		ChartVersion string `json:"chartVersion"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteError(w, httpx.BadRequest("the body must be JSON: {\"chartVersion\": \"<version>\"} or empty"))
+		return
+	}
+	if body.ChartVersion != "" && body.ChartVersion != pin {
+		httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The provider's chart version is "+pin+" now, not "+body.ChartVersion+". No further cluster was moved. Look at the version, then start again."))
+		return
+	}
 	pins, err := ks.ListClusterPins(r.Context())
 	if writeClusterErr(w, err) {
 		return
 	}
-	bumped := 0
+	kamaji.MoveOrder(pins)
+	bumped, waiting := 0, 0
 	errs := map[string]string{}
 	for _, p := range pins {
 		if !p.Behind(pin) {
 			continue
 		}
-		if err := ks.SetChartVersion(r.Context(), p.ID, pin); err != nil {
-			errs[p.ID] = err.Error()
+		if waiting > 0 && p.ChartVersion != pin { // somebody has the turn: no need to ask for each
+			waiting++
 			continue
 		}
-		bumped++
+		switch err := ks.SetChartVersion(r.Context(), p.ID, pin); {
+		case errors.Is(err, kamaji.ErrChartTurn):
+			waiting++
+		case err != nil:
+			errs[p.ID] = err.Error()
+		default:
+			bumped++
+		}
 	}
-	httpx.OK(w, map[string]any{"chartVersion": pin, "bumped": bumped, "errors": errs})
+	httpx.OK(w, map[string]any{"chartVersion": pin, "bumped": bumped, "waiting": waiting, "errors": errs})
 }
 
 // A PVE API token as CAPMOX and the Proxmox client print it: "PVEAPIToken=user@pve!id=<secret>". RedactBuildText's

@@ -191,7 +191,7 @@ func (x *acq) renderInput() RenderInput {
 		store = sp.ObjectStore.clone()
 		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
-	in := RenderInput{Etcd: x.in.renderEtcd(), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	in := RenderInput{Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
@@ -212,7 +212,7 @@ func (x *acq) renderInput() RenderInput {
 		}
 	}
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
-		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain}
+		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
 		if len(rs.DNS) == 0 {
 			rs.DNS = sp.Network.DNS
 		}
@@ -2004,6 +2004,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	if err := x.storeMintRoots(ctx); err != nil {
 		return err
 	}
+	if err := x.registryKeys(ctx); err != nil {
+		return err
+	}
 	if err := x.keepAnnouncers(ctx, seed); err != nil {
 		return err
 	}
@@ -2034,7 +2037,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	}
 	// Also at every look, not only once the stateful wave is Healthy: a run that fails inside that wave has made the
 	// volume already, and a Remove that cannot ask the cluster deletes only what is recorded.
-	if vols, err := platformVolumes(ctx, x.bom, wl); err != nil {
+	if vols, err := platformVolumes(ctx, x.bom, x.in, wl); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
 	} else if len(vols) > 0 && !slices.Equal(vols, x.in.Status.Volumes) {
 		if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols }); err != nil {
@@ -2050,6 +2053,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 	}
 	if err := x.databaseOperators(ctx, wl); err != nil {
+		return err
+	}
+	if err := x.registryPrepare(ctx, seed, wl); err != nil {
 		return err
 	}
 	if err := x.sandboxCertificate(ctx, wl); err != nil {
@@ -2131,7 +2137,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		if wave != stateful {
 			return nil
 		}
-		vols, err := platformVolumes(ctx, x.bom, wl)
+		vols, err := platformVolumes(ctx, x.bom, x.in, wl)
 		if err != nil {
 			return classify(CodeWorkloadUnreachable, err)
 		}
@@ -2140,6 +2146,9 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 		}
 		return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Volumes = vols })
 	})
+	if err == nil {
+		err = x.registryApplied(ctx, wl)
+	}
 	if err == nil && x.in.Spec.ObjectStore.enabled() {
 		err = x.storeTLSPostSync(ctx, wl)
 	}
@@ -2157,7 +2166,7 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 			return aerr
 		}
 	}
-	return err
+	return x.registryWait(ctx, wl, err)
 }
 
 // keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
@@ -2668,8 +2677,10 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 }
 
 // platformVolumes are the proxmox-csi volumes bound to claims in the namespaces of the workload's own components
-// (tenant claims live in tenant namespaces), each with the component that owns its namespace, the stateful one first.
-func platformVolumes(ctx context.Context, b *BOM, wl *kamajik8s.Client) ([]Volume, error) {
+// (tenant claims live in tenant namespaces), each with the component that owns its namespace, the stateful one first. Of
+// the registry's namespace only the volume that is proven to be the platform's (registryVolume): a Remove deletes what is
+// listed here.
+func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8s.Client) ([]Volume, error) {
 	pvs, err := wl.ListPersistentVolumes(ctx)
 	if err != nil {
 		return nil, err
@@ -2684,7 +2695,15 @@ func platformVolumes(ctx context.Context, b *BOM, wl *kamajik8s.Client) ([]Volum
 	for _, pv := range pvs {
 		ns := str(pv, "spec", "claimRef", "namespace")
 		if handle := str(pv, "spec", "csi", "volumeHandle"); owner[ns] != "" && handle != "" && str(pv, "spec", "csi", "driver") == csiDriver {
-			out = append(out, Volume{Handle: handle, Component: owner[ns], PVC: ns + "/" + str(pv, "spec", "claimRef", "name")})
+			v := Volume{Handle: handle, Component: owner[ns], PVC: ns + "/" + str(pv, "spec", "claimRef", "name")}
+			if v.Component == FeatureRegistry && !slices.Contains(in.Status.Volumes, v) {
+				if ours, err := in.registryVolume(ctx, wl, pv); err != nil {
+					return nil, err
+				} else if !ours {
+					continue
+				}
+			}
+			out = append(out, v)
 		}
 	}
 	slices.SortFunc(out, func(a, b Volume) int { return strings.Compare(a.Handle, b.Handle) })
@@ -2722,6 +2741,7 @@ func (x *acq) register(ctx context.Context) error {
 	var ids ProviderIDs
 	if p := x.in.Status.Providers; p != nil {
 		ids.Sandbox = p.Sandbox // kept while sandboxes are off: the row is adopted again when they come back
+		ids.Registry = p.Registry
 	}
 	var items []StageItem
 	// A node image is offered only where it is published; a cluster that cannot be read offers none in this run. A
@@ -2794,11 +2814,7 @@ func (x *acq) register(ctx context.Context) error {
 		}
 		items = append(items, it)
 	}
-	choice, applied := x.in.Spec.Tenants.AttachChoice(), x.in.Status.TenantsAttach
-	actor := x.run.RequestedBy
-	if actor == "" {
-		actor = templateupdates.PlatformRunActor + x.run.ID
-	}
+	choice, applied, actor := x.in.Spec.Tenants.AttachChoice(), x.in.Status.TenantsAttach, x.actor()
 	// The same choice for the sandbox provider, recorded apart (Status.SandboxAttach): it is disabled until the
 	// operator sets it live, so "every project" waits there, and that wait must not make the next apply attach the two
 	// other providers again.
@@ -2849,13 +2865,21 @@ func (x *acq) register(ctx context.Context) error {
 	if err := x.saveStage(ctx, func(s *Stage) { s.Items = items }); err != nil {
 		return err
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+	if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		in.Status.Providers, in.Status.TenantsAttach, in.Status.SandboxAttach = &ids, applied, sandboxApplied
 		in.Status.ObjectStoreAttach = storeApplied
 		if v := x.bom.Kubernetes.Version; offered && !slices.Contains(in.Status.KubernetesOffered, v) {
 			in.Status.KubernetesOffered = append(in.Status.KubernetesOffered, v)
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	return x.registerRegistry(ctx)
+}
+
+// actor is who the run acts for: the operator who started it, else the run itself.
+func (x *acq) actor() string {
+	return cmp.Or(x.run.RequestedBy, templateupdates.PlatformRunActor+x.run.ID)
 }
 
 // done is stage 11: what was applied, and the BOM it came from. An upgrade ends here: only now, with every stage
@@ -2922,11 +2946,13 @@ var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "
 	{"database", "engines", "postgresql", "replicas"}, // [1] before 0.17 where the dbaas group spans fewer than three PVE nodes
 	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
 	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
-	{"sandbox", "mode"}, {"sandbox", "domain"}}
+	{"sandbox", "mode"}, {"sandbox", "domain"},
+	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's
 // config.provider that carries its marker, and rewrites the owned keys on it. nil = there is none: create it. Two rows
-// with the marker, or a row without it under the body's name, are ErrProviderConflict. A row a Remove disabled gets
+// with the marker, or a row without it under the body's name, are ErrProviderConflict, and so is another registry of the
+// same host. A row a Remove disabled gets
 // the status it had before. The caller stores the row and the body's secret.
 func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, error) {
 	var found map[string]any
@@ -2941,6 +2967,11 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 		case str(row, "name") == str(body, "name"):
 			return nil, fmt.Errorf("%w: a provider named %q exists and is not this installation's: rename it or the installation",
 				ErrProviderConflict, str(body, "name"))
+		}
+	}
+	if str(body, "config", "provider") == "registry" {
+		if why := RegistryHostTaken(rows, str(body, "config", ProviderMarker), str(body, "config", "registry", "host")); why != "" {
+			return nil, fmt.Errorf("%w: %s", ErrProviderConflict, why)
 		}
 	}
 	if found == nil {

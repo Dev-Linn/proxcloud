@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -679,6 +680,10 @@ func (w *etcdWorld) kamaji() {
 			extra, _ := dig(kcp, "spec", "apiServer", "extraArgs").([]any)
 			spec := d["spec"].(map[string]any)
 			spec["replicas"] = deployment["replicas"]
+			spec["strategy"] = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "100%", "maxUnavailable": 0.0}} // Kamaji's default
+			if s := dig(kcp, "spec", "deployment", "strategy"); s != nil {
+				spec["strategy"] = s
+			}
 			c := map[string]any{"name": "kube-apiserver", "args": append(args, extra...)}
 			if app := w.requests[ns+"/"+name]; app != "" {
 				c["resources"] = dig(objs[appsPath+app], "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "resources", "apiServer")
@@ -708,8 +713,8 @@ func kamajiSays(d map[string]any) string {
 	return "Ready"
 }
 
-// rollout is the Deployment controller of Kubernetes 1.36 (rolling.go, sync.go) with Kamaji's maxSurge 100% and maxUnavailable
-// 0, its ReplicaSets, the kubelets and the EndpointSlice of the Service.
+// rollout is the Deployment controller of Kubernetes 1.36 (rolling.go, sync.go) with a maxSurge of 100% or a number, its
+// ReplicaSets, the kubelets and the EndpointSlice of the Service.
 func (w *etcdWorld) rollout(ns, name string, d map[string]any) {
 	objs, want := w.p.wl.objs, int(number(dig(d, "spec", "replicas")))
 	const revision = "deployment.kubernetes.io/revision"
@@ -777,7 +782,13 @@ func (w *etcdWorld) rollout(ns, name string, d map[string]any) {
 		return n
 	}
 	whole := func(set map[string]any) int { return int(number(dig(set, "spec", "replicas"))) }
-	scaleTo := func(set map[string]any, n int) { set["spec"].(map[string]any)["replicas"] = float64(n) }
+	surge := want // 100%
+	if s := dig(d, "spec", "strategy", "rollingUpdate", "maxSurge"); s != "100%" {
+		surge = int(number(s))
+	}
+	scaleTo := func(set map[string]any, n int) {
+		set["spec"].(map[string]any)["replicas"], set["max"] = float64(n), want+surge
+	}
 	total := func() (n int) {
 		for _, set := range all {
 			n += whole(set)
@@ -793,20 +804,54 @@ func (w *etcdWorld) rollout(ns, name string, d map[string]any) {
 		}
 		return done
 	}
+	var active []map[string]any
+	for _, set := range all {
+		if whole(set) > 0 {
+			active = append(active, set)
+		}
+	}
 	switch {
+	case paused && len(active) == 1: // scale, FindActiveOrLatest
+		scaleTo(active[0], want)
 	case paused && newest != nil && whole(newest) == want && available(newest) == want: // scale, IsSaturated
 		scaleDown(total(), whole)
-	case !paused: // rolloutRolling
-		if n := whole(newest); n < want {
-			scaleTo(newest, n+max(0, min(2*want-total(), want-n)))
+	case paused && len(active) > 1: // scale, in proportion: also a paused one stops pods, the older ones first, where the strategy allows fewer
+		add, done, size := want+surge-total(), 0, make([]int, len(active))
+		slices.SortStableFunc(active, func(a, b map[string]any) int {
+			newerFirst := byAge(b, a)
+			if add < 0 {
+				newerFirst = -newerFirst
+			}
+			return cmp.Or(whole(b)-whole(a), newerFirst)
+		})
+		for i, set := range active {
+			share := 0
+			if add != done {
+				share = int(math.Round(float64(whole(set)*(want+surge))/float64(set["max"].(int)))) - whole(set) // GetReplicaSetProportion
+				if add > 0 {
+					share = min(share, add-done)
+				} else {
+					share = max(share, add-done)
+				}
+			}
+			size[i], done = whole(set)+share, done+share
 		}
-		if most := total() - want - (whole(newest) - available(newest)); most > 0 {
+		size[0] = max(0, size[0]+add-done)
+		for i, set := range active {
+			scaleTo(set, size[i])
+		}
+	case !paused: // rolloutRolling
+		least := want - int(number(dig(d, "spec", "strategy", "rollingUpdate", "maxUnavailable")))
+		if n := whole(newest); n < want {
+			scaleTo(newest, n+max(0, min(want+surge-total(), want-n)))
+		}
+		if most := total() - least - (whole(newest) - available(newest)); most > 0 {
 			scaleDown(most, func(set map[string]any) int { return whole(set) - available(set) })
 			serving := 0
 			for _, set := range all {
 				serving += min(available(set), whole(set))
 			}
-			scaleDown(serving-want, whole)
+			scaleDown(serving-least, whole)
 		}
 	}
 	for _, set := range all {

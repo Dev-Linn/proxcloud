@@ -5,7 +5,8 @@ import { Cloud, Plus } from "lucide-react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
@@ -22,34 +23,30 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch } from "@/lib/api"
 import { useAdminList } from "@/lib/hooks"
+import { KamajiProviderForm } from "./kamajiProvider"
 import {
-  KamajiProviderForm,
   emptyKamajiForm,
   kamajiFormToBody,
   kamajiFormValid,
   type KamajiFormState,
-} from "./kamajiProvider"
+} from "./kamajiForm"
+import { DbaasProviderForm } from "./dbaasProvider"
+import { emptyDbaasForm, dbaasFormToBody, dbaasFormValid, type DbaasFormState } from "./dbaasForm"
+import { SandboxProviderForm } from "./sandboxProvider"
 import {
-  DbaasProviderForm,
-  emptyDbaasForm,
-  dbaasFormToBody,
-  dbaasFormValid,
-  type DbaasFormState,
-} from "./dbaasProvider"
-import {
-  SandboxProviderForm,
   emptySandboxForm,
   sandboxFormToBody,
   sandboxFormValid,
   type SandboxFormState,
-} from "./sandboxProvider"
+} from "./sandboxForm"
+import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
-  ProxmoxProviderForm,
   emptyProxmoxForm,
   proxmoxFormToBody,
   proxmoxFormValid,
   type ProxmoxFormState,
-} from "./proxmoxProvider"
+} from "./proxmoxForm"
+import { parseSNATSources } from "./parseSNATSources"
 
 const LIST_PATH = "/admin/service"
 
@@ -116,8 +113,6 @@ const trueNASFormValid = (f: TrueNASFormState) =>
   [f.name, f.apiUrl, f.username, f.apiKey, f.parentDataset, f.region].every((v) => v.trim() !== "") &&
   f.apiUrl.trim().startsWith("https://") &&
   cephQuotaValid(f.defaultQuotaGiB)
-
-export const parseSNATSources = (v: string) => v.split(",").map((a) => a.trim()).filter(Boolean)
 
 export const SNAT_SOURCES_HELP =
   "Leave empty unless a NAT sits between tenants and this NAS, so that the NAS sees the NAT's address instead of the " +

@@ -129,7 +129,7 @@ func (p *platform) newApply(id string) {
 	}
 }
 
-// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.7 (pending until its tag publishes it), and may
+// The sandbox chart has functions from 0.2.0 on. This build's BOM pins 0.2.7, and may
 // move a platform there from 0.1.0, from 0.2.1 (the pin of the candidate 0.13.0-rc.1), from 0.2.2 (the pin of every
 // release from 0.13.0-rc.2 to 0.14.2), from 0.2.3 (the pin of 0.14.3), from 0.2.4 (the pin of 0.15.0-rc.1), from
 // 0.2.5 (the pin of 0.15.0-rc.2 to 0.15.3) and from 0.2.6 (the pin of 0.16.0-rc.1 to 0.16.1) and from nothing else: a new installation and
@@ -138,7 +138,7 @@ func (p *platform) newApply(id string) {
 // 0.13.0-rc.1 pins 0.2.1, which has functions too, those of 0.13.0-rc.2, 0.13.0, 0.14.0-rc.1, 0.14.0, 0.14.1-rc.1,
 // 0.14.1 and 0.14.2 pin 0.2.2, that of 0.14.3 pins 0.2.3, that of 0.15.0-rc.1 pins 0.2.4, those of 0.15.0-rc.2,
 // 0.15.0, 0.15.1, 0.15.2-rc.1, 0.15.2, 0.15.3-rc.1 and 0.15.3 pin 0.2.5, those of 0.16.0-rc.1, 0.16.0 and
-// 0.16.1 pin 0.2.6, and those of 0.17.0-rc.1 and 0.17.0 pin 0.2.7, this build's own: these twenty-two kept BOMs accept the
+// 0.16.1 pin 0.2.6, and those of 0.17.0-rc.1, 0.17.0 and 0.17.1 pin 0.2.7, this build's own: these twenty-three kept BOMs accept the
 // functions block.
 // Without the tick the block changes nothing of what a BOM takes.
 func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
@@ -163,7 +163,7 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
-	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true, "0.16.0": true, "0.16.1": true, "0.17.0-rc.1": true, "0.17.0": true}
+	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true, "0.16.0": true, "0.16.1": true, "0.17.0-rc.1": true, "0.17.0": true, "0.17.1": true}
 	for release, sha := range previousSHA256 {
 		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
 		if probs := in.SandboxProblems(); (len(probs) == 0) != takes[release] {

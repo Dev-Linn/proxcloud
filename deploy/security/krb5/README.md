@@ -11,11 +11,10 @@ ABI/GSS and runtime integration remain NOT_READY; no default image uses this.
 
 - `krb5-1.22.3.tar.gz`: 8758584 bytes, SHA256
   `fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b`
-- `.tar.gz.asc`: 833 bytes, SHA256
-  `818d8e52d8602c6fb2a53b4d456fdb7caf217aab89f917a3a3d014610fcba193`
+- `.tar.gz.asc`: not pinned (MIT signed the same archive again on 2026-12-10);
+  gpgv must find it valid and made by the key below.
 
-Hashes are independently computed HTTPS content observations, NOT published MIT
-checksums or verified signatures. [MIT trust page](https://web.mit.edu/kerberos/dist/)
+The hash is our own HTTPS observation, NOT a published MIT checksum. [MIT trust page](https://web.mit.edu/kerberos/dist/)
 publishes `C4493CB739F4A89F9852CBC20CBA08575F8372DF`; the signature's issuer
 metadata matches. Offline isolated GnuPG verified self/binding signatures, key
 validity and the release signature. The builder repeats exact fingerprint,

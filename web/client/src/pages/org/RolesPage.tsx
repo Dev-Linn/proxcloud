@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Lock, MoreHorizontal, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,7 +22,7 @@ import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api"
 import { roleLabel } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
-import { useOrg } from "./MembersPage"
+import { useOrg } from "./useOrg"
 
 // GET /organizations/{id}/roles → RoleDto (built-ins OWNER/ADMIN/MEMBER + custom roleDefinitions).
 export type OrgRole = {

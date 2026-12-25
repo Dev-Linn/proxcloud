@@ -2,6 +2,7 @@ package billingjob
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -10,6 +11,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 // forecastTimeUnits are the cadences the charge job runs (minutelyCharge / hourlyCharge /
@@ -25,10 +27,11 @@ var forecastTimeUnits = []string{pricing.TimeUnitMinute, pricing.TimeUnitHour, p
 //   - each resource rated by the Engine against the price-plan rules ChargeRules selects for its
 //     service and time unit, at `now`.
 //
-// A resource the charge does not bill now (NotEligibleForBilling) is left out; one the rules fail to
-// rate is reported unrated (the charge would fail on it too). Nothing is written. More than
-// billing.ForecastMaxResources billable resources (ended snapshots and protections not counted) → billing.ErrForecastTooLarge. The request path
-// wraps this in billing.CachedForecaster (cache, singleflight, timeout).
+// A resource the charge does not bill now (NotEligibleForBilling) is left out. One whose time is written off now (an empty
+// container registry, Unobserved) has no minute or hour rate. One the rules fail to rate is reported unrated (the charge
+// would fail on it too). Nothing is written. More than billing.ForecastMaxResources billable resources (ended snapshots and
+// protections not counted) → billing.ErrForecastTooLarge. The request path wraps this in billing.CachedForecaster (cache,
+// singleflight, timeout).
 func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.Time) (billing.ForecastInput, error) {
 	in := billing.ForecastInput{}
 	now = now.UTC()
@@ -120,6 +123,7 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 			if fr.EndsAt == nil && res.ResourceType == "function" {
 				fr.EndsAt = s.functionIdleEnd(ctx, es, res.ResourceID)
 			}
+			writtenOff := slices.ContainsFunc(res.Unobserved, func(u billingapi.Interval) bool { return u.Covers(now) })
 			rated := true
 			for _, tu := range forecastTimeUnits {
 				if len(rules[tu]) == 0 {
@@ -130,7 +134,7 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 					rated = false
 					break
 				}
-				if len(results) > 0 {
+				if len(results) > 0 && (tu == pricing.TimeUnitMonth || !writtenOff) {
 					fr.Rates = append(fr.Rates, billing.ForecastRate{TimeUnit: tu, Results: results})
 				}
 			}

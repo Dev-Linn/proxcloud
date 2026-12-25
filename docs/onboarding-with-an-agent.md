@@ -34,7 +34,8 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 - What [onboarding.md, Starting point](onboarding.md#starting-point) lists: one Proxmox VE 9.2 or later node with the
   datacenter firewall and the nftables firewall on, an import store that takes `import` content (ours: `local`; on a
   fresh node you add it in 5.4), a Linux host with Docker for the portal, four DNS names, a platform network, a GitHub
-  token (classic) with `read:packages`, room for the Homelab preset.
+  token (classic) with `read:packages`, room for the Homelab preset, and DNS servers on the nodes that customer servers
+  can reach.
 - An agent with a shell on your workstation, and `ssh`, `curl` 7.76.0 or later (`--aws-sigv4`, and the
   `--fail-with-body` of the `pc` helper in section 4), `kubectl` (5.12), `python3` and `openssl` there. An MCP client
   for the customer steps. Every signed call below writes its query parameters in sorted order
@@ -107,9 +108,9 @@ than one parameter goes with its parameters in sorted order, as written here (se
 Each step: who does it, the exact command or call, the check after it, our time.
 
 **Reading the setup status.** `GET $API/admin/setup/status?live=1&serviceId=<id>` also runs the connection test, and
-every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks` and
-`store-reach` go to `network`; `storage-profile`, `import-store`, `boot-iso` and `csi-vmid` to `storage`; every
-other row, `token` and `privileges:…` among them, to `connect`
+every row of it becomes an item of the step it is about: `zone`, `cidr-pool`, `frr`, `public-networks`,
+`store-reach`, `other-clusters` and `tenant-dns` go to `network`; `storage-profile`, `import-store`, `boot-iso` and
+`csi-vmid` to `storage`; every other row, `token` and `privileges:…` among them, to `connect`
 ([api.md, Platform setup](api.md#platform-setup--apiv1adminsetup)). A row keeps its id, except `zone`, `cidr-pool`
 and `storage-profile`, which take the place and the id of the items `zone`, `cidrPool` and `defaultProfile`. A `warn`
 row is an item in state `attention` and makes its step `attention`; a `fail` row is an item in state `todo`. So a
@@ -117,9 +118,10 @@ step a check below wants `done` also passes when it is `attention` and each of i
 `warn` row of the connection test (ours: `privileges:/mapping/pci` in `connect`, `csi-vmid` in `storage`): list
 those warnings to the person, with their messages, and go on. One warning is not to go on with: `import-store` is
 about the store the OS image imports of 5.6 write to, and when it says a store does not take `import` content an
-import is refused. Stop on it and show it to the person (5.4). Any other item that is not `done` is a failed row or
-work a step of this guide does (`importStore` in 5.4, `seeds` in 5.6, `billingDetails` in 5.7, `scheduler` in 5.8):
-stop there.
+import is refused. Stop on it and show it to the person (5.4). A `tenant-dns` warning (from v0.18.0)
+does not stop the setup, but settle it with the person before the first customer server and load balancer (5.5). Any
+other item that is not `done` is a failed row or work a step of this guide does (`importStore` in 5.4, `seeds` in 5.6,
+`billingDetails` in 5.7, `scheduler` in 5.8): stop there.
 
 ### 5.1 Portal (agent)
 
@@ -213,13 +215,30 @@ certificate (ours did: the node's certificate names no IP address), the answer c
 on a stock node, the `pveproxy-ssl.pem` entry on a node with its own certificate (ours). Only when they are equal the
 agent adds `"fingerprint"` to `connect.json` and runs the checks again. Then the provider save the page sends,
 `POST /api/v1/admin/service` with the provider document of `proxmoxFormToBody` in
-`web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with `attachToNewProjects: false`, `secret.tokenSecret`
+`web/admin/src/pages/system/proxmoxForm.ts`, `config` with `attachToNewProjects: false`, `secret.tokenSecret`
 from the file. Delete `connect.json` and the body file.
 **Check:** no `fail` row; `import-store` is `ok` (when it warns that no storage takes `import` content, the person
 runs the `pvesm set` of 5.4, then the checks run again); the other warnings are ones you can name (ours:
 `privileges:/mapping/pci`, no GPUs chosen; `csi-vmid`, VM 9999 in use);
 `GET $API/admin/setup/status?live=1&serviceId=<id>`: `connect` done, or `attention` from warnings only (with ours,
 `attention` from `privileges:/mapping/pci`).
+
+**DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
+a server and a load balancer are given the DNS servers of their Proxmox node, unless their OS template sets some in
+Proxmox (those ProxCloud builds set none). The tenant networks must reach the ones they are given:
+ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
+site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
+from its public address. Otherwise names do not resolve and load balancers stay in `BUILD`. A loopback address
+(`127.0.0.1`) does not work, because the server then asks itself. Read them on every node with
+`pvesh get /nodes/<node>/dns` before the first customer server. When you change a node's DNS, new servers get it. An
+existing one on PVE's own cloud-init drive gets it at its next cold start and runs cloud-init's first-boot steps again,
+new SSH host keys among them (read in PVE's source, not tried on a lab). One with a platform seed gets it when that
+seed is written again, at a rebuild for example. More, and the other way out:
+[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
+
+**You** run that command and choose: a change of the nodes' DNS is yours, not the agent's. From v0.18.0 the agent reads
+the row `tenant-dns` of the checks too, once the zone of 5.6 is saved; it is an item of the step `network`. It came
+after our run.
 
 ### 5.6 Network, storage, OS templates (agent)
 

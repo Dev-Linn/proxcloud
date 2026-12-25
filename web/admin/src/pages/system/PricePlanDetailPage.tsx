@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { BarChart3, MoreHorizontal, Pencil, Plus, Ruler, SlidersHorizontal, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
@@ -719,7 +720,7 @@ export default function PricePlanDetailPage() {
       },
     ],
     // useState setters are stable; helpers are module scope.
-    [],
+    [setUsageRule, setEditRule, setToDelete],
   )
 
   const canSubmit = name.trim() && resourceType && attribute && price !== "" && !Number.isNaN(parseFloat(price))

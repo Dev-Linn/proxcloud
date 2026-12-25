@@ -19,7 +19,8 @@ import { apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
-import { useOrg } from "./MembersPage"
+import { useOrg } from "./useOrg"
+import { identityChip } from "@/lib/identity-chip"
 
 type AuditEvent = {
   id?: string
@@ -41,25 +42,6 @@ const LIMIT = 50
 // full set visible to the scanner until a proper safelist (@source inline in
 // index.css) or literal map in status-badge.tsx lands:
 // status-dot-ok status-dot-warn status-dot-error status-dot-muted
-
-// Identity hues for actor chips — fixed per-actor assignment via a stable
-// hash (design-system identity-* tokens; full literals so Tailwind emits them).
-const IDENTITY_CHIP = [
-  "bg-identity-1/15 text-identity-1",
-  "bg-identity-2/15 text-identity-2",
-  "bg-identity-3/15 text-identity-3",
-  "bg-identity-4/15 text-identity-4",
-  "bg-identity-5/15 text-identity-5",
-  "bg-identity-6/15 text-identity-6",
-  "bg-identity-7/15 text-identity-7",
-  "bg-identity-8/15 text-identity-8",
-  "bg-identity-9/15 text-identity-9",
-]
-export function identityChip(seed: string) {
-  let h = 0
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0
-  return IDENTITY_CHIP[Math.abs(h) % IDENTITY_CHIP.length]
-}
 
 /** Initial-avatar chip + display name; the initial's hue is decorative
  * (per-actor identity color), the adjacent name carries the information. */

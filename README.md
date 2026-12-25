@@ -108,6 +108,10 @@ make preflight INVENTORY=inventory/mysite
 make install INVENTORY=inventory/mysite
 ```
 
+A portal from the published images asks the project for the newest version when it first starts and then once a day, which lets
+the project count installations. [Turn it off](docs/update-check.md#before-the-first-start) before the first start or at any
+time later.
+
 The stages, options and day-2 commands are in [install.md](docs/install.md). On the portal-only paths, register your cluster in the
 operator console under **System → Platform setup**, which walks through the Proxmox token, network, storage,
 templates and prices one step at a time ([guide](docs/quickstart.md#a2-connect-an-existing-proxmox-cluster)).
@@ -126,7 +130,7 @@ scheduler. It's off by default; turning it on starts scheduled resource sync and
   planes and databases. See [placement options and verification limits](docs/managed-services.md#sandboxes-on-the-platform).
   On stable v0.17, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
   lack caller authentication and rate limiting: **do not expose the proxy to the internet**.
-  See the [v0.17 release limits](docs/releases/v0.17.0.md#known-issues).
+  See the [v0.17 release limits](docs/releases/v0.17.1.md#known-issues).
 - **Billing.** Follow the [billing accuracy checklist](docs/billing-accuracy.md#check-before-charging-customers)
   to compare metered usage and an invoice against your cluster before charging customers.
 

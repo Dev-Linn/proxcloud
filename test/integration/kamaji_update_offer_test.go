@@ -310,6 +310,49 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 		t.Errorf("offered after bump all: %v", offered)
 	}
 
+	// 3b. A chart by which control planes request CPU: one cluster at a time. "Bump all" moves the first and counts the others, also
+	// when it is sent again, and the tenant's own update of one of them is refused with nothing written.
+	if _, err := db.C("externalService").SetByID(context.Background(), "k8s", pgdoc.M{"config.argocd.chartVersion": "0.3.1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The first in the list has three API servers: a cluster of one goes before it.
+	kube.mu.Lock()
+	kube.apps["pc-c-behind"]["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["kamajiControlPlane"] = map[string]any{"replicas": float64(3)}
+	kube.mu.Unlock()
+	for i, want := range []struct{ answer, applied string }{{`"bumped":1`, "pc-c-current"}, {`"bumped":0`, ""}, {`"bumped":1`, "pc-c-z"}} {
+		if i == 2 { // on the chart already, its controller's image behind: that needs no turn, also behind the ones that wait
+			kube.mu.Lock()
+			kube.apps["pc-c-z"] = app("pc-c-z", "0.3.1", "portal:v1")
+			kube.mu.Unlock()
+		}
+		if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", ""); code != http.StatusOK || !strings.Contains(body, want.answer) || !strings.Contains(body, `"waiting":3`) || !strings.Contains(body, `"errors":{}`) {
+			t.Errorf("bump all to the CPU requests: %d %s, want %s", code, body, want.answer)
+		}
+		if got := kube.appliedNow(); got != want.applied {
+			t.Errorf("bump all to the CPU requests applied %q, want %q", got, want.applied)
+		}
+	}
+	kube.mu.Lock()
+	delete(kube.apps, "pc-c-z")
+	kube.mu.Unlock()
+	code, body = call(owner, http.MethodPost, "/project/p1/cloud/"+rows["pc-c-plain"].id+"/action", `{"action":"APPLY_PLATFORM_UPDATE"}`)
+	if code != http.StatusConflict || !strings.Contains(body, "one cluster at a time") || strings.Contains(body, "pc-c-") || kube.appliedNow() != "" {
+		t.Errorf("the tenant's update out of turn: %d %s", code, body)
+	}
+	// Sent again after the provider's version changed: it moves no cluster to the version nobody chose for it, and says so.
+	if _, err := db.C("externalService").SetByID(context.Background(), "k8s", pgdoc.M{"config.argocd.chartVersion": "0.1.19"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":"0.3.1"}`); code != http.StatusConflict || !strings.Contains(body, "is 0.1.19 now, not 0.3.1") || kube.appliedNow() != "" {
+		t.Errorf("bump all to a version that is not the provider's any more: %d %s", code, body)
+	}
+	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":`); code != http.StatusBadRequest || kube.appliedNow() != "" {
+		t.Errorf("bump all with half a body: %d %s", code, body)
+	}
+	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":"0.1.19"}`); code != http.StatusOK || kube.appliedNow() != "pc-c-current" {
+		t.Errorf("bump all to the provider's version by name: %d %s", code, body)
+	}
+
 	// 4. A cluster gone from the management cluster: the read's refresh archives its row, and the read answers 404
 	// like a read of any missing resource. It used to answer 200 with the row it had just archived. The row is the
 	// first list's, seconds old, and the refresh keeps a row that young (VanishGrace): it gets an old creation date.

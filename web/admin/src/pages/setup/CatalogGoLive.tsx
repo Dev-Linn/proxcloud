@@ -11,7 +11,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
-import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard, errMsg, useInvalidateSetup, type SetupStatus, type SetupStep } from "./common"
+import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard } from "./common"
+import { errMsg, useInvalidateSetup, type SetupStatus, type SetupStep } from "./shared"
 
 type Doc = Record<string, any>
 type DefaultsItem = { id: string; state: string; message: string; preview?: any }

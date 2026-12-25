@@ -6,6 +6,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -95,7 +96,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	// Rows of functions that could not be removed are none of the legs' below: no leg can delete a function, the
 	// sweep would wait on them between its passes, and one archived there would hide instances that still run.
-	resources = slices.DeleteFunc(resources, func(res cloud.CloudResource) bool { return res.Type == cloud.TypeFunction })
+	// Nor are the container registry's: they are archived with its images (teardownRegistry).
+	var registryRows []cloud.CloudResource
+	resources = slices.DeleteFunc(resources, func(res cloud.CloudResource) bool {
+		if res.Type == cloud.TypeRegistry {
+			registryRows = append(registryRows, res)
+		}
+		return res.Type == cloud.TypeFunction || res.Type == cloud.TypeRegistry
+	})
 	SortCloudResourcesForDeletion(resources)
 
 	// Sandboxes first: they run customer code and bill by the minute, and nothing else depends on them. Their rows end
@@ -494,14 +502,10 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		}
 	}
 
-	// Before DELETED, after which no pass comes back for them. None can be added behind this: newRegistryToken refuses a
-	// project that is being deleted, under its row lock.
-	registryTokensLeft := false
-	if h.regTokens != nil {
-		if _, err := h.regTokens.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
-			slog.Error("teardown: registry tokens", "project", p.ID, "err", err)
-			registryTokensLeft = true
-		}
+	// Before DELETED, after which no pass comes back for it, and behind the functions, which pull its images.
+	registryErr := h.teardownRegistry(ctx, p, registryRows)
+	if registryErr != nil && !errors.Is(registryErr, errRegistryDraining) {
+		slog.Error("teardown: container registry", "project", p.ID, "err", registryErr)
 	}
 
 	// DNS tokens, after the test records they may have left at a provider: the row is all that names those.
@@ -517,7 +521,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
 	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryTokensLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || registryErr != nil || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -527,8 +531,8 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if invitesLeft {
 		return fmt.Errorf("teardown could not remove the project's invitations; the deletion job retries")
 	}
-	if registryTokensLeft {
-		return fmt.Errorf("teardown could not remove the project's registry tokens; the deletion job retries")
+	if registryErr != nil {
+		return fmt.Errorf("teardown has not ended with the project's container registry; the deletion job retries: %w", registryErr)
 	}
 	if dnsTokensLeft {
 		return fmt.Errorf("teardown could not remove the project's DNS tokens or a test record they left at the provider; the deletion job retries")

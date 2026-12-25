@@ -578,7 +578,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; so does
   an id that is not a number, also one that reads like a Proxmox lock message (before v0.15.0 that was 409 "busy"). A
   server of the project that cannot be used for another reason keeps its own answer. `serverId` is a JSON string:
-  the id of the server's row, or its VM number written as one (`"113"`). An attach, a volume create and an image
+  the id of the server's row, or its VM number written as one (`"113"`; in a project on several Proxmox providers see
+  "Naming a server" in `docs/api.md`). An attach, a volume create and an image
   made from a server refuse any other type, `null` included, with 400 `serverId must be a string`, and change
   nothing (before v0.15.0 such a value was read as no server named: the attach went to the volume's own server and
   the volume create made a standalone volume). A volume create reads its `type`, `name` and `availabilityZone` as
@@ -620,10 +621,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 
 ### Server seeds
 
-A server with user-data, instance metadata or a provider `vendorData` gets a NoCloud seed from the
-platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
-drive. PVE's drive cannot carry them: its only input is cicustom snippets, and the API cannot upload a
-snippet.
+A server with a create password, user-data, instance metadata or a provider `vendorData` gets a NoCloud seed
+from the platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
+drive. PVE's drive sets a password but does not allow it over SSH, and it cannot carry the other three: its only
+input for them is cicustom snippets, and the API cannot upload a snippet.
 
 | Vnet | Seed | Why |
 |---|---|---|
@@ -649,7 +650,9 @@ Both carry the same files. `meta-data` holds the instance id, hostname and tenan
 (`cloud-init query ds.meta_data.meta`), so a tenant key can never set `instance-id`, `dsmode` or
 `seedfrom`. `user-data` is the tenant's, passed through. `vendor-data` is the platform's cloud-config
 (a bcrypt hash of the create password, SSH keys) joined with the operator's: a tenant's user-data wins on
-the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP.
+the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP. Its DNS servers are the
+VM's cloud-init `nameserver`, which a clone takes over from its template, in the order set there, else the node's; with
+DHCP on the first NIC always the node's.
 
 - **Token.** Per VM, 256 bits, only its hash is stored (`pveServerSeed`). It is the only credential of
   `GET /api/v1/nocloud/{token}/{meta-data,user-data,vendor-data,network-config}`. Deleting the server or
@@ -695,6 +698,56 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   of `ide0`, `ide1`, `ide3`, `sata0` and `scsi30`. A disk is never replaced: with a disk on each of them the answer is 409.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
+
+### DNS servers of customer servers
+
+No setting of the provider names them. What a server is given depends on its network:
+
+| Machine | DNS servers it is given |
+|---|---|
+| Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
+| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node; the same on PVE's own cloud-init drive and, from v0.17.1, with a platform seed (above) |
+| A load balancer's appliance | as a server without DHCP |
+
+The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. Kubernetes
+workers, sandbox machines and the smoke-test VM have DNS settings of their own.
+
+**The DNS servers a server is given must be reachable from tenant networks.** The isolation rules drop what tenant
+networks send to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and
+simple zones). So a node there that resolves through a router in its own management network gives customer servers
+without a `nameserver` a DNS server that does not answer them: they reach the internet by address and resolve no name.
+On a VLAN zone the site's router decides whether that DNS server answers, and the check below cannot know: it warns
+either way. The public network needs a way to the DNS servers too: a single load balancer asks from its public address,
+a pair's appliances ask through the tenant network at first boot. An appliance that resolves no name cannot install its
+packages, and the load balancer stays in `BUILD`.
+
+**A loopback DNS server on a node** (`127.0.0.1`, a local cache for example) is no use to a customer server. PVE hands
+on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
+it, names can resolve through that one. Read in the code of qemu-server 9.2.26 (PVE 9.3.1); not tried on a guest.
+
+The connection test warns about this (row `tenant-dns` of `?checks=all`, from v0.18.0; in Platform setup it is an item
+of the step **Network**). It compares addresses only: `ok` does not say that the DNS servers answer. What an operator
+can do today:
+
+- **Change the DNS servers of the nodes** (node, System, DNS) to ones that tenant networks and the public network
+  reach. This changes what the node itself resolves with, so the new ones must know every name the node needs. New
+  servers and load balancers get them. One with a `nameserver` keeps that. The other existing ones do not change at once:
+  - On PVE's own drive a server gets them at its next cold start. PVE builds the drive again there, with a new instance
+    id, so cloud-init runs its first-boot steps again: new SSH host keys, for example. That is read in PVE's
+    source; not tried on a lab.
+  - With a platform seed a server keeps the old ones until its seed is written again: at a rebuild, or when a public
+    address is attached or detached.
+  - On a server with the outbound filter on `deny`, the next provider sync opens port 53 to the new ones and closes it
+    to the old ones, whichever the guest still uses.
+- **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New
+  servers and load balancers on a network without DHCP get them, and nothing about the nodes changes. Not tried on a
+  lab.
+  - Existing servers do not get them, also not at a rebuild: a server has the setting on its own Cloud-Init tab.
+  - A server with a platform seed that was made before v0.17.1 has the node's DNS servers in its seed, also when it has a
+    `nameserver`, until the seed is written again. With the outbound filter on `deny`, port 53 is open to its
+    `nameserver` only, so it resolves no name when the two differ.
+  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only. For
+    the same reason it does not warn about a DNS server on a template that tenant networks do not reach.
 
 ### Server power actions
 
@@ -780,6 +833,16 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   rollback task and for the start task, so what held the lock was not found in the code; it has to be read off a
   node (`qm` tasks and `/var/lock/qemu-server/lock-<vmid>.conf` right after a rollback). With Proxmox's own wait the
   delete now waits up to about 30 s and then answers 409 busy as before. Tested against a fake Proxmox API only.
+  On a protected server with replication, Proxmox refuses to delete a snapshot at two moments: until the replication
+  job has run (after protection is turned on, and again after a rollback that removed the replication snapshot;
+  `snapshot '...' needed by replication job '...' - run replication first`), and while the job runs (`Failed to obtain
+  guest migration lock - replication running?`, after a wait of 10 s). The delete answers 409 for both and says that
+  the snapshot cannot be deleted until the next copy is done and that Protection shows its state (before v0.17.1, 502).
+  When the server has no replication job, or one that is being removed, the same refusals answer 409 busy: a migration
+  or a rollback holds the lock too. A protected server that is being moved keeps its job, so a delete then gets the
+  sentence about the next copy as well. The first refusal was seen on a site before the first copy (4 of 4 deletes, and
+  0 of 3 after it). The second, and what a rollback does, are read from Proxmox's source and tested against a fake
+  Proxmox API only.
 - **Console state** (`GET_CONSOLE_STATE` on a SERVER, v0.8.2): `{status, uptime, serialDisplay}` from the VM's
   status and config. `serialDisplay` is true when `vga` is a serial port in the values in effect (`current=1`, so a
   `vga: std` an operator set by hand on a running VM does not count before its next stop and start; the portal
@@ -796,8 +859,13 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
   actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
-  cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
+  cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
+  (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
+  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
+  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
+  portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
@@ -1176,8 +1244,9 @@ The cache is the `cloudResource` document (`internal/cloud/resource.go`). `type`
 is the discriminator for the free-form `data` sub-document. The types produced
 today are `SERVER`, `VOLUME`, `IMAGE`, `KEYPAIR`, `NETWORK`, `SECURITY_GROUP`,
 `FLOATING_IP`, `LOAD_BALANCER`, `BUCKET`, `SHARE`, `DNS_ZONE`, `KUBERNETES_CLUSTER`,
-`DATABASE_CLUSTER`, `SANDBOX` and `SANDBOX_SNAPSHOT` (a paused sandbox's or an E2B
-snapshot's stored filesystem). `resource.go` still
+`DATABASE_CLUSTER`, `SANDBOX`, `SANDBOX_SNAPSHOT` (a paused sandbox's or an E2B
+snapshot's stored filesystem), `FUNCTION` and `REGISTRY` (what the project has
+stored in the container registry, `SyncRegistryUsage`). `resource.go` still
 declares the wider type list of the previous backend; nothing produces the
 other types.
 
@@ -1192,6 +1261,7 @@ External ids per type:
 | `SECURITY_GROUP` | firewall group name | — |
 | `KEYPAIR` | platform-only row (no cluster object; injected through cloud-init) | — |
 | `BUCKET` | bucket name | — |
+| `REGISTRY` | project id, one row per project and registry | — |
 
 ### Providers
 
@@ -2220,6 +2290,12 @@ Suspension: the VM is paused with the project's other VMs and the sync leaves it
   - **A balancer without a TLS listener is asked nothing more**: its state read is the command of before, to the byte, and a balancer with one sends no further command either (`TestStateReadProvesTheCertificateFiles`; the call counts of `TestLBSingleRecordsOnlyWhatIsServed`, `TestLBPairRecordsOnlyWhatIsServed` and `TestLBCertificatesReachThePair`).
   - **Tests.** In a real guest of both images (`TestLBApplianceTLS`, step 8): a file truncated, a file deleted, a file opened to all and the directory opened to all, each found by the read while the question of v0.11.1-rc.1 still answered "serving", each put right by one push with one reload, no handshake failed meanwhile, and a restart of HAProxy afterwards took its config. Against PostgreSQL and the wire fake (`TestLBCertificatesReachThePair`): the same on a pair, where only the appliance with the damage is pushed and the standby goes first when both have it, and on one VM. **Not run on a lab.**
 - **A change of certificate drops nothing.** The apply ends in the master socket's `reload`: a new worker loads the new files, the old one keeps its connections until they end (the config sets no `hard-stop-after`). Container test on both images: over 300 new handshakes made while HAProxy was reloaded three times with a changed certificate, none failed, and a connection open since before the first reload still echoed after the last.
+- **New content under the same id** (`PUT .../certificates/{certId}`, `lbCertNewContent`). A listener names the id, and `lbResolveCerts` turns it into the file of the content of now at every apply, so new content is a new file and one push per appliance, and no listener is edited. `lbCertDeliver` starts an apply of every balancer that names it, in the background, after every accepted `PUT`, and `lbCertDeliverTo` repeats it at the pace of `lbRetry` until every appliance that is not gone is in order with the certificates of now, by the test the page uses (`lbCertsSeen`): an apply can end well and leave one without (it started a stopped VM, or HAProxy's reload failed), and one that was seen with them before it stopped is looked at again after its start. It ends with a suspension, a delete, or a balancer that serves no certificate any more. After the last try the same content sent again starts another round (one that serves it already is read and gets no push), and so does a saved change of the balancer (`UPDATE_CONFIG`, when `lbCertsDue`); the services sync brings it too where the site runs one. Beside the checks of an upload it is held to `LBCertificate.Unfit` (valid now, a server's certificate), and `LBCertificate.Lacks` names what it would no longer cover: a listener does not know the names its clients ask for, so the certificate is the only place where that shows. A row from before v0.18 has no `generation` and is served as it was, without a push.
+- **Seen, not sent** (`lbCertPlaces`, `lbCertStateOn`). The state of a certificate on a balancer is worked out from the row: the config is rendered with the files of now, and an appliance counts when it is up, waits for no change and its own `haproxyHash` is that config's (one VM: `appliedHash` and `ACTIVE`). The hash alone is not enough: content A, then B, then A again has the hash of the first A. So each pass that finds an appliance serving its config records the generations of the certificates it had read before (`certGenerations`), and a certificate with a generation counts only when it was seen with that one; a certificate from before v0.18 has none and goes by the hash. The config an appliance took from v0.17 counts too (`pve.LBConfigBefore`: the same without the keepalive lines): on a site without the services sync it stays until the balancer's next change, and its certificates are in service all the while. In a project that is not enabled nothing counts: its VMs may be paused since. `appliedHash` of a pair says that *some* appliance serves the config: with the standby on the new certificate and the holder on the old one it would read as done.
+- **A certificate that is still being issued** (status `ISSUING` or `WAITING`, no blob) may be named by a listener. `lbResolveCerts` leaves it out, a listener with no other certificate gets no frontend, and its first content is a push as any other. A row that is missing, or a blob that does not open, stays the error it was. `lbWaitingRefusal` keeps it from taking the place of what serves, and from coming before the certificate that is the listener's default, and the size check of a save counts its file name.
+- **A save against a delete.** A save that names certificates and the delete of one each read the other's side and commit under one advisory lock per project (`lbCertsLocked`), inside a transaction with no call to the outside.
+- **The project is asked by the apply itself** (`lbEnabledProject` in `lbApplyOnce` and `lbClusterApply`), under the balancer's lock: a project that is suspended or being deleted gets no push and no appliance started, whoever calls. It is asked again before each start and each push (`lbStillEnabled`), since the reads before them can take long. The suspension does its part: once the project is stored as disabled, `pauseProjectServers` takes each balancer's lock once (`WaitForLoadBalancers`, three minutes for each at most) and lists the VMs after that, so an appliance an earlier apply had started is paused too. A delete holds the lock itself. Until v0.18 each caller asked, and one that forgot would have started a stopped appliance.
+- **Tests.** `TestLBCertificateNewContent`, `TestLBListenerWaitsForACertificate`, `TestLBCertificateAttachAgainstDelete` (100 rounds), `TestLBCertStateOn`, `TestLBConfigBeforeIsThatOfV017`, `TestLBApplyStopsWithTheProject`, `TestLBCertificateThatComesBack`, `TestLBCertificateDeliveryGoesOn`, `TestLBCertificateNewContentOnOneVM`, `TestLBCertificateSameFilesAfterAStop`, `TestLBCertificateLossIsAcceptedForWhatWasShown`, `TestSuspensionWaitsForLoadBalancerChanges`; against PostgreSQL and the wire fake. **Not run on a lab.**
 - **Where a private key is, plainly.** (1) In the portal's database, sealed. (2) **In the portal's backups**: `proxcloud-up.sh backup`, which every upgrade runs, writes the database dump and a copy of `.env` with `ENCRYPTION_KEY` side by side in `backups/`; whoever holds that directory opens every tenant's key, as every provider credential. (3) In transit: in the body of a POST to the Proxmox API over its TLS (`agent/file-write`, which runs inline and starts no task, so no task log holds the content), then over the guest agent's channel. (4) **On the appliance's disk in clear**, in a file only root reads: a Proxmox backup, snapshot, clone or replica of an appliance VM holds it, and so does whoever is root on the node or reads the storage. A node-level backup job that includes the pool's VMs includes these files. A tenant cannot snapshot, back up, image or attach a disk of an appliance (`pveApplianceGuard`, `refuseAppliance`).
 - **On a lab.** The change itself ran in the container tests (`TestLBApplianceTLS`, HAProxy 3.0.11 on Debian 13 and 3.2.25 on Ubuntu 26.04) and against the wire fake; the lab spike of 2026-11-22 ran SNI, the version floor and a reload under load by hand on Ubuntu 26.04 only. Drill Q3 of v0.11.1-rc.1 then ran a balancer on one VM (Ubuntu 26.04, HAProxy 3.2.25): the upload's checks, SNI, the policy, HTTP/2, the two headers, PROXY protocol versions 1 and 2, a change of certificate under load, a 16 KiB bundle, a reboot of the appliance, and a search for the keys in the database dump, the portal's logs, the audit trail, the three nodes' journals and Proxmox access logs and every file of the appliance, which found them in the sealed rows and in the root-only files alone. A pair with TLS listeners ran on the lab under v0.11.1-rc.2: SNI, a rotation under 50 requests a second (2052 requests, 0 failed, the standby first), and a damaged certificate file healed in one pass, only where it was damaged. **Not run on a lab:** Debian 13 with a TLS listener, the refused-config path with a TLS listener, and a damaged file at a start of HAProxy.
 

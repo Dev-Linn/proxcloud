@@ -3,34 +3,21 @@ import { useNavigate } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Download, FileText, Receipt } from "lucide-react"
-import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader, sortableRightHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtDateTime, fmtMoney } from "@/lib/format"
 import { useBillingBills, useBillingSummary, useCursorList, useProjectId } from "@/lib/hooks"
 import type { Bill, Transaction } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { useBankTransfers } from "./BankTransferPanel"
+import { useBankTransfers } from "./bankTransfers"
 import { BillingSection } from "./BillingLayout"
-
-// Fetch an authed endpoint as a blob and trigger a browser download.
-export async function downloadPdf(path: string, filename: string) {
-  const resp = await apiFetch<Response>(path, { raw: true })
-  if (!resp.ok) throw new Error(`Download failed (${resp.status})`)
-  const blob = await resp.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
+import { downloadPdf } from "./downloadPdf"
 
 export default function HistoryPage() {
   const pid = useProjectId()

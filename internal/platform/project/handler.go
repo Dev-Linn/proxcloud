@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -132,7 +133,8 @@ type Handler struct {
 	// lbChanged marks the clusters a converge was asked for while another one held the cluster's lock
 	// (lbClusterConverge).
 	lbChanged sync.Map
-	// lbRetries holds the balancers whose apply the platform is trying again by itself (lbRetry), by key.
+	// lbRetries holds the balancers whose apply the platform is trying again by itself (lbRetry), by key, and under
+	// "certs-" the last delivery of certificates to each (lbCertDeliver).
 	lbRetries sync.Map
 	// sandboxFor builds the sandbox service for a sandbox provider (sandbox-cluster client from
 	// the provider's kubeconfig). SetSandbox; nil = sandbox provisioning and writes are off.
@@ -169,6 +171,8 @@ type Handler struct {
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
 	// every login).
 	regTokens *pgdoc.Store
+	regImages registryImages
+	regHTTP   *http.Client // SetRegistryHTTPForTest; nil outside tests
 	// sbTemplates holds the projects' custom templates and their builds (SetSandboxTemplates; nil = off).
 	sbTemplates   *pgdoc.Store
 	sbBuildPinsDB *pgdoc.DB
@@ -378,6 +382,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/certificates", h.lbCertList)
 	r.Post("/project/{id}/certificates", h.lbCertCreate)
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
+	r.Put("/project/{id}/certificates/{certId}", h.lbCertReplace)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)
 	// Serverless functions (cloud_function.go, cloud_function_public.go). Nothing else of them is registered: no
 	// hostnames, no builds, no repository links.
@@ -403,6 +408,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/registry/tokens", h.registryTokenCreate)
 	r.Delete("/project/{id}/registry/tokens/{tokenId}", h.registryTokenDelete)
 	r.Post("/project/{id}/registry/cluster-access", h.registryClusterAccess) // registry_cluster.go
+	// The registry itself: what is stored there, and the delete of a tag (registry.go).
+	r.Get("/project/{id}/registry", h.registryGet)
+	r.Get("/project/{id}/registry/repositories", h.registryRepositories)
+	r.Get("/project/{id}/registry/tags", h.registryTags)
+	r.Delete("/project/{id}/registry/tags", h.registryTagDelete)
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)
@@ -649,6 +659,7 @@ var billableRows = []struct{ rowType, what string }{
 	{cloud.TypeShare, "a file share"},
 	{cloud.TypeFloatingIP, "a public IP"},
 	{cloud.TypeImage, "an image"},
+	{cloud.TypeRegistry, "images in the container registry"},
 }
 
 // billableResource names one thing the project holds that billing would rate, "" when there is none. Live for VMs as well as
@@ -660,7 +671,8 @@ func (h *Handler) billableResource(ctx context.Context, proj *Project) (string, 
 		if err != nil {
 			return "", err
 		}
-		if len(rows) > 0 {
+		// A project that emptied its registry keeps the row, which bills nothing for the time since.
+		if slices.ContainsFunc(rows, func(r cloud.CloudResource) bool { return r.Type != cloud.TypeRegistry || registryUsedBytes(&r) > 0 }) {
 			return b.what, nil
 		}
 	}

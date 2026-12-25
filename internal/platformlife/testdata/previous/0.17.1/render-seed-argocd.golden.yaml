@@ -1,0 +1,1103 @@
+applications:
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: cert-manager
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: cert-manager
+      namespace: argocd
+    spec:
+      destination:
+        namespace: cert-manager
+        server: https://kubernetes.default.svc
+      project: proxcloud-platform
+      source:
+        chart: cert-manager
+        helm:
+          releaseName: cert-manager
+          valuesObject:
+            crds:
+              enabled: true
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: v1.21.4
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: capi
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: capi
+      namespace: argocd
+    spec:
+      destination:
+        namespace: proxcloud-system
+        server: https://kubernetes.default.svc
+      project: proxcloud-platform
+      source:
+        chart: proxcloud-platform
+        helm:
+          releaseName: capi
+          valuesObject:
+            clusterctl:
+              enabled: true
+              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-3@sha256:bd48a4a6954c0f5c9a91a870dcbc021ef4e63b6ddbb0e56f01c2b5fb33601dce
+              providers:
+                bootstrap: kubeadm:v1.14.4
+                controlPlane: kubeadm:v1.14.4
+                core: cluster-api:v1.14.4
+                infrastructure: proxmox:v0.9.2
+                ipam: in-cluster:v1.1.1
+        repoURL: ghcr.io/mutex-solutions/charts
+        targetRevision: 0.1.5
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: pc-platform
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform
+      namespace: argocd
+    spec:
+      destination:
+        namespace: pc-platform
+        server: https://kubernetes.default.svc
+      project: proxcloud-platform
+      source:
+        chart: proxmox-kamaji-cluster
+        helm:
+          releaseName: pc-platform
+          valuesObject:
+            cloudCredentialsSecretName: pc-platform-pve
+            clusterNetwork:
+              pods: 10.244.0.0/16
+              services: 10.96.0.0/16
+            controlPlane:
+              kind: kubeadm
+              kubeadm:
+                endpoint: 192.0.2.10
+                kubeVipImage: ghcr.io/kube-vip/kube-vip:v1.3.2@sha256:50b25c001fe19628a932b42ec6f8ec31bb65a5e1811a723a57ceddbc5cd5aade
+                machineCores: 2
+                machineImageId: pve1=9100
+                machineMemoryMiB: 4096
+                machineRootVolume:
+                  diskSize: 30
+                machineTags:
+                  - proxcloud
+                  - pc-platform
+                  - pc-platform-pi-0123abcd
+            kubernetesVersion: 1.36.8
+            nodeGroups:
+              - machineCores: 2
+                machineCount: 3
+                machineImageId: pve1=9100,pve2=9101
+                machineLabels:
+                  node-restriction.kubernetes.io/proxcloud-node-group: system
+                machineMemoryMiB: 4096
+                machineRootVolume:
+                  diskSize: 30
+                machineTags:
+                  - proxcloud
+                  - pc-platform
+                  - pc-platform-pi-0123abcd
+                name: system
+              - machineCores: 2
+                machineCount: 1
+                machineImageId: pve2=9101
+                machineLabels:
+                  node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+                machineMemoryMiB: 4096
+                machineRootVolume:
+                  diskSize: 30
+                machineTags:
+                  - proxcloud
+                  - pc-platform
+                  - pc-platform-pi-0123abcd
+                name: kamaji
+                taints:
+                  - effect: NoSchedule
+                    key: proxcloud.io/node-group
+                    value: kamaji
+              - machineCores: 2
+                machineCount: 3
+                machineImageId: pve1=9100,pve2=9101,pve3=9102
+                machineLabels:
+                  node-restriction.kubernetes.io/proxcloud-node-group: dbaas
+                machineMemoryMiB: 4096
+                machineRootVolume:
+                  diskSize: 30
+                machineTags:
+                  - proxcloud
+                  - pc-platform
+                  - pc-platform-pi-0123abcd
+                name: dbaas
+                taints:
+                  - effect: NoSchedule
+                    key: proxcloud.io/node-group
+                    value: dbaas
+            proxmox:
+              network:
+                addresses:
+                  - 192.0.2.20-192.0.2.39
+                bridge: vmbr1
+                dnsServers:
+                  - 192.0.2.53
+                gateway: 192.0.2.1
+                mtu: 0
+                prefix: 24
+              pool: proxcloud-system
+              region: az1
+              storage: local-zfs
+        repoURL: ghcr.io/mutex-solutions/charts
+        targetRevision: 0.2.1
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: cilium
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-cilium
+      namespace: argocd
+    spec:
+      destination:
+        namespace: kube-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: cilium
+        helm:
+          releaseName: cilium
+          valuesObject:
+            hubble:
+              enabled: false
+            ipam:
+              mode: kubernetes
+            operator:
+              replicas: 1
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 1.19.12
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: cert-manager
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-cert-manager
+      namespace: argocd
+    spec:
+      destination:
+        namespace: cert-manager
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: cert-manager
+        helm:
+          releaseName: cert-manager
+          valuesObject:
+            crds:
+              enabled: true
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: v1.21.4
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        managedNamespaceMetadata:
+          annotations:
+            scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=system
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: metallb
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-metallb
+      namespace: argocd
+    spec:
+      destination:
+        namespace: metallb-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: metallb
+        helm:
+          releaseName: metallb
+          valuesObject:
+            controller:
+              nodeSelector:
+                node-restriction.kubernetes.io/proxcloud-node-group: system
+            frrk8s:
+              enabled: false
+            speaker:
+              frr:
+                enabled: false
+              tolerations:
+                - effect: NoSchedule
+                  key: proxcloud.io/node-group
+                  operator: Exists
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 0.16.2
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: argocd
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-argocd
+      namespace: argocd
+    spec:
+      destination:
+        namespace: argocd
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: argo-cd
+        helm:
+          releaseName: argocd
+          valuesObject:
+            applicationSet:
+              replicas: 0
+            configs:
+              cm:
+                resource.customizations.health.addons.cluster.x-k8s.io_ClusterResourceSet: |
+                  hs = {}
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for ResourcesApplied"
+                  if obj.status ~= nil and obj.status.conditions ~= nil then
+                    for _, c in ipairs(obj.status.conditions) do
+                      if c.type == "ResourcesApplied" and c.status == "True" then
+                        hs.status = "Healthy"
+                        hs.message = "ResourcesApplied"
+                      end
+                    end
+                  end
+                  return hs
+                resource.customizations.health.addons.cluster.x-k8s.io_HelmChartProxy: |
+                  hs = {}
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for Ready"
+                  if obj.status ~= nil and obj.status.conditions ~= nil then
+                    for _, c in ipairs(obj.status.conditions) do
+                      if c.type == "Ready" and c.status == "True" then
+                        hs.status = "Healthy"
+                        hs.message = "Ready"
+                      end
+                    end
+                  end
+                  return hs
+                resource.customizations.health.cluster.x-k8s.io_Cluster: |
+                  hs = {}
+                  if obj.status ~= nil then
+                    if obj.status.failureReason ~= nil or obj.status.failureMessage ~= nil then
+                      hs.status = "Degraded"
+                      hs.message = tostring(obj.status.failureMessage or obj.status.failureReason)
+                      return hs
+                    end
+                    local phase = obj.status.phase
+                    if phase == "Provisioned" then
+                      hs.status = "Healthy"
+                      hs.message = "Cluster provisioned"
+                      return hs
+                    end
+                    if phase == "Failed" then
+                      hs.status = "Degraded"
+                      hs.message = "Cluster failed"
+                      return hs
+                    end
+                    if phase ~= nil then
+                      hs.status = "Progressing"
+                      hs.message = "Cluster " .. tostring(phase)
+                      return hs
+                    end
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for Cluster status"
+                  return hs
+                resource.customizations.health.cluster.x-k8s.io_MachineDeployment: |
+                  hs = {}
+                  if obj.status ~= nil and obj.status.phase ~= nil then
+                    local phase = obj.status.phase
+                    if phase == "Failed" then
+                      hs.status = "Degraded"
+                      hs.message = "MachineDeployment failed"
+                      return hs
+                    end
+                    if phase == "Running" then
+                      local desired = obj.spec ~= nil and obj.spec.replicas or nil
+                      local ready = obj.status.readyReplicas or 0
+                      if desired == nil or ready >= desired then
+                        hs.status = "Healthy"
+                        hs.message = tostring(ready) .. " ready"
+                        return hs
+                      end
+                      hs.status = "Progressing"
+                      hs.message = tostring(ready) .. "/" .. tostring(desired) .. " ready"
+                      return hs
+                    end
+                    -- ScalingUp / ScalingDown / Unknown
+                    hs.status = "Progressing"
+                    hs.message = "MachineDeployment " .. tostring(phase)
+                    return hs
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for MachineDeployment status"
+                  return hs
+                resource.customizations.health.k8s.mariadb.com_MariaDB: |
+                  hs = {}
+                  if obj.status ~= nil and obj.status.conditions ~= nil then
+                    for _, c in ipairs(obj.status.conditions) do
+                      if c.type == "Ready" then
+                        if c.status == "True" then
+                          hs.status = "Healthy"
+                          hs.message = c.message or "MariaDB ready"
+                          return hs
+                        end
+                        hs.status = "Progressing"
+                        hs.message = c.message or ("MariaDB " .. tostring(c.reason))
+                        return hs
+                      end
+                    end
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for MariaDB status"
+                  return hs
+                resource.customizations.health.kafka.strimzi.io_Kafka: |
+                  hs = {}
+                  if obj.status ~= nil then
+                    if obj.status.observedGeneration ~= nil and obj.metadata ~= nil and obj.metadata.generation ~= nil and obj.status.observedGeneration < obj.metadata.generation then
+                      hs.status = "Progressing"
+                      hs.message = "Waiting for Strimzi to observe generation " .. tostring(obj.metadata.generation)
+                      return hs
+                    end
+                    if obj.status.conditions ~= nil then
+                      for _, c in ipairs(obj.status.conditions) do
+                        if c.type == "NotReady" and c.status == "True" then
+                          hs.status = "Degraded"
+                          hs.message = tostring(c.reason or "NotReady") .. ": " .. tostring(c.message or "")
+                          return hs
+                        end
+                        if c.type == "Ready" and c.status == "True" then
+                          hs.status = "Healthy"
+                          hs.message = "Kafka ready"
+                          return hs
+                        end
+                      end
+                    end
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for Kafka status"
+                  return hs
+                resource.customizations.health.kamaji.clastix.io_TenantControlPlane: |
+                  hs = {}
+                  if obj.status ~= nil and obj.status.kubernetesResources ~= nil and obj.status.kubernetesResources.version ~= nil then
+                    local s = obj.status.kubernetesResources.version.status
+                    local v = obj.status.kubernetesResources.version.current or ""
+                    if s == "Ready" then
+                      hs.status = "Healthy"
+                      hs.message = "TenantControlPlane ready " .. v
+                      return hs
+                    end
+                    if s == "NotReady" then
+                      hs.status = "Degraded"
+                      hs.message = "TenantControlPlane not ready"
+                      return hs
+                    end
+                    -- Provisioning / Upgrading / Migrating / CertificateRotating / anything transitional
+                    hs.status = "Progressing"
+                    hs.message = "TenantControlPlane " .. tostring(s)
+                    return hs
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for TenantControlPlane status"
+                  return hs
+                resource.customizations.health.opensearch.opster.io_OpenSearchCluster: |
+                  hs = {}
+                  if obj.status ~= nil and obj.status.health ~= nil and obj.status.health ~= "" then
+                    local health = obj.status.health
+                    if health == "green" then
+                      hs.status = "Healthy"
+                      hs.message = "OpenSearch cluster green"
+                      return hs
+                    end
+                    if health == "yellow" then
+                      hs.status = "Progressing"
+                      hs.message = "OpenSearch cluster yellow (shard allocation in progress)"
+                      return hs
+                    end
+                    if health == "red" then
+                      hs.status = "Degraded"
+                      hs.message = "OpenSearch cluster red"
+                      return hs
+                    end
+                    hs.status = "Progressing"
+                    hs.message = "OpenSearch cluster health " .. tostring(health)
+                    return hs
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for OpenSearchCluster status"
+                  return hs
+                resource.customizations.health.postgresql.cnpg.io_Cluster: |
+                  hs = {}
+                  -- NO string library: ArgoCD's Lua sandbox does not expose it, and calling string.lower here
+                  -- crashed the check — every CNPG database then reported health Unknown, which is how a
+                  -- database with no pods still looked fine. Match the operator's phase values exactly.
+                  local healthy = "Cluster in healthy state"
+                  local broken = {
+                    ["Cluster in unrecoverable state"] = true,
+                    ["Cluster upgrade failed"] = true,
+                    ["Failing over"] = false,
+                  }
+                  if obj.status ~= nil then
+                    local phase = obj.status.phase
+                    if phase ~= nil and broken[phase] then
+                      hs.status = "Degraded"
+                      hs.message = phase
+                      return hs
+                    end
+                    local desired = nil
+                    if obj.spec ~= nil then
+                      desired = obj.spec.instances
+                    end
+                    local ready = obj.status.readyInstances or 0
+                    if desired ~= nil and ready >= desired and phase == healthy then
+                      hs.status = "Healthy"
+                      hs.message = tostring(ready) .. " ready"
+                      return hs
+                    end
+                    hs.status = "Progressing"
+                    hs.message = tostring(ready) .. "/" .. tostring(desired) .. " ready — " .. tostring(phase)
+                    return hs
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for Cluster status"
+                  return hs
+                resource.customizations.health.ps.percona.com_PerconaServerMySQL: |
+                  hs = {}
+                  if obj.status ~= nil and obj.status.state ~= nil then
+                    local state = obj.status.state
+                    if state == "ready" then
+                      hs.status = "Healthy"
+                      hs.message = "PerconaServerMySQL ready"
+                      return hs
+                    end
+                    if state == "error" then
+                      hs.status = "Degraded"
+                      hs.message = "PerconaServerMySQL error"
+                      return hs
+                    end
+                    hs.status = "Progressing"
+                    hs.message = "PerconaServerMySQL " .. tostring(state)
+                    return hs
+                  end
+                  hs.status = "Progressing"
+                  hs.message = "Waiting for PerconaServerMySQL status"
+                  return hs
+              params:
+                server.insecure: true
+            dex:
+              enabled: false
+            notifications:
+              enabled: false
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 10.14.0
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        managedNamespaceMetadata:
+          annotations:
+            scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=system
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: cnpg
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-cnpg
+      namespace: argocd
+    spec:
+      destination:
+        namespace: cnpg-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: cloudnative-pg
+        helm:
+          releaseName: cnpg
+          valuesObject:
+            config:
+              data:
+                ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 0.29.2
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        managedNamespaceMetadata:
+          annotations:
+            scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=system
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: barman-cloud
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-barman-cloud
+      namespace: argocd
+    spec:
+      destination:
+        namespace: cnpg-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: plugin-barman-cloud
+        helm:
+          releaseName: barman-cloud
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 0.8.1
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: proxmox-csi
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-proxmox-csi
+      namespace: argocd
+    spec:
+      destination:
+        namespace: csi-proxmox
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: proxmox-csi-plugin
+        helm:
+          releaseName: proxmox-csi
+          valuesObject:
+            existingConfigSecret: proxmox-csi-plugin
+            node:
+              tolerations:
+                - operator: Exists
+            nodeSelector:
+              node-restriction.kubernetes.io/proxcloud-node-group: system
+            storageClass:
+              - annotations:
+                  storageclass.kubernetes.io/is-default-class: "true"
+                fstype: ext4
+                name: std
+                reclaimPolicy: Delete
+                storage: local-zfs
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 0.5.17
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: capi-tenant
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-capi-tenant
+      namespace: argocd
+    spec:
+      destination:
+        namespace: proxcloud-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: proxcloud-platform
+        helm:
+          releaseName: capi-tenant
+          valuesObject:
+            clusterctl:
+              clusterResourceSet: true
+              enabled: true
+              image: ghcr.io/mutex-solutions/proxcloud-clusterctl:v1.14.4-3@sha256:bd48a4a6954c0f5c9a91a870dcbc021ef4e63b6ddbb0e56f01c2b5fb33601dce
+              nodeSelector:
+                node-restriction.kubernetes.io/proxcloud-node-group: system
+              providers:
+                addon: helm:v0.6.4
+                bootstrap: kubeadm:v1.14.4
+                controlPlane: kamaji:v0.22.0
+                core: cluster-api:v1.14.4
+                infrastructure: proxmox:v0.9.2
+                ipam: in-cluster:v1.1.1
+        repoURL: ghcr.io/mutex-solutions/charts
+        targetRevision: 0.1.5
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: kamaji-crds
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-kamaji-crds
+      namespace: argocd
+    spec:
+      destination:
+        namespace: kamaji-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: kamaji-crds
+        helm:
+          releaseName: kamaji-crds
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 26.12.4-edge
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: true
+        managedNamespaceMetadata:
+          annotations:
+            scheduler.alpha.kubernetes.io/defaultTolerations: '[{"effect":"NoSchedule","key":"proxcloud.io/node-group","operator":"Equal","value":"kamaji"}]'
+            scheduler.alpha.kubernetes.io/node-selector: node-restriction.kubernetes.io/proxcloud-node-group=kamaji
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: kamaji-etcd
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-kamaji-etcd
+      namespace: argocd
+    spec:
+      destination:
+        namespace: kamaji-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: kamaji-etcd
+        helm:
+          releaseName: kamaji-etcd
+          valuesObject:
+            datastore:
+              defragmentation:
+                image: ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5
+                nodeSelector:
+                  node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+                rule: dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9
+                schedule: 0 3 * * 0
+                timeZone: Etc/UTC
+                tolerations:
+                  - effect: NoSchedule
+                    key: proxcloud.io/node-group
+                    operator: Equal
+                    value: kamaji
+              enabled: true
+              name: default
+            image:
+              repository: quay.io/coreos/etcd
+              tag: v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f
+            jobs:
+              nodeSelector:
+                node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+              tolerations:
+                - effect: NoSchedule
+                  key: proxcloud.io/node-group
+                  operator: Equal
+                  value: kamaji
+            nodeSelector:
+              node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+            podAnnotations:
+              cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+            replicas: 3
+            resources:
+              requests:
+                memory: 256Mi
+            tolerations:
+              - effect: NoSchedule
+                key: proxcloud.io/node-group
+                operator: Equal
+                value: kamaji
+            topologySpreadConstraints:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/instance: kamaji-etcd
+                    app.kubernetes.io/name: kamaji-etcd
+                maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: ScheduleAnyway
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 0.19.0
+      syncPolicy:
+        automated:
+          prune: false
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: kamaji
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-kamaji
+      namespace: argocd
+    spec:
+      destination:
+        namespace: kamaji-system
+        server: https://192.0.2.10:6443
+      project: proxcloud-platform
+      source:
+        chart: kamaji
+        helm:
+          releaseName: kamaji
+          skipCrds: true
+          valuesObject:
+            defaultDatastoreName: default
+            kamaji-etcd:
+              deploy: false
+            nodeSelector:
+              node-restriction.kubernetes.io/proxcloud-node-group: kamaji
+            resources:
+              limits:
+                cpu: "1"
+                memory: 1Gi
+              requests:
+                cpu: 100m
+                memory: 128Mi
+            telemetry:
+              disabled: true
+            tolerations:
+              - effect: NoSchedule
+                key: proxcloud.io/node-group
+                operator: Equal
+                value: kamaji
+        repoURL: ghcr.io/mutex-solutions/charts-mirror
+        targetRevision: 26.12.4-edge
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/component: platform
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-platform-platform
+      namespace: argocd
+    spec:
+      destination:
+        namespace: proxcloud-system
+        server: https://192.0.2.10:6443
+      ignoreDifferences:
+        - jsonPointers:
+            - /data
+            - /metadata/annotations/kubernetes.io~1service-account.uid
+          kind: Secret
+          name: proxcloud-token
+          namespace: proxcloud-system
+      project: proxcloud-platform
+      source:
+        chart: proxcloud-platform
+        helm:
+          releaseName: platform
+          valuesObject:
+            platform:
+              chartRepository: ghcr.io/mutex-solutions/charts
+              enabled: true
+              metallb:
+                addresses:
+                  - 192.0.2.240-192.0.2.250
+                nodeSelectors:
+                  - matchExpressions:
+                      - key: node-restriction.kubernetes.io/proxcloud-node-group
+                        operator: In
+                        values:
+                          - system
+        repoURL: ghcr.io/mutex-solutions/charts
+        targetRevision: 0.1.5
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        retry:
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
+          limit: 10
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+helmChart:
+  apiVersion: helm.cattle.io/v1
+  kind: HelmChart
+  metadata:
+    labels:
+      app.kubernetes.io/managed-by: proxcloud-platform
+      proxcloud.io/bom-release: 0.17.1
+      proxcloud.io/component: argocd
+      proxcloud.io/platform-installation: pi-0123abcd
+    name: argocd
+    namespace: kube-system
+  spec:
+    chart: oci://ghcr.io/mutex-solutions/charts-mirror/argo-cd
+    createNamespace: true
+    targetNamespace: argocd
+    valuesContent: |
+      {
+        "applicationSet": {
+          "replicas": 0
+        },
+        "configs": {
+          "params": {
+            "server.insecure": true
+          }
+        },
+        "dex": {
+          "enabled": false
+        },
+        "notifications": {
+          "enabled": false
+        }
+      }
+    version: 10.14.0
+projects:
+  - apiVersion: argoproj.io/v1alpha1
+    kind: AppProject
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: proxcloud-platform
+      namespace: argocd
+    spec:
+      clusterResourceWhitelist:
+        - group: '*'
+          kind: '*'
+      description: The managed-services platform's own components, from the BOM of ProxCloud 0.17.1.
+      destinations:
+        - namespace: '*'
+          server: https://kubernetes.default.svc
+        - namespace: '*'
+          server: https://192.0.2.10:6443
+      sourceRepos:
+        - ghcr.io/mutex-solutions/charts-mirror
+        - ghcr.io/mutex-solutions/charts
+  - apiVersion: argoproj.io/v1alpha1
+    kind: AppProject
+    metadata:
+      name: default
+      namespace: argocd
+    spec:
+      clusterResourceWhitelist: []
+      destinations: []
+      sourceRepos: []
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        argocd.argoproj.io/secret-type: repository
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-repo-ghcr-io-mutex-solutions-charts-mirror
+      namespace: argocd
+    stringData:
+      enableOCI: "true"
+      name: pc-repo-ghcr-io-mutex-solutions-charts-mirror
+      type: helm
+      url: ghcr.io/mutex-solutions/charts-mirror
+    type: Opaque
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: proxcloud-platform
+        argocd.argoproj.io/secret-type: repository
+        proxcloud.io/bom-release: 0.17.1
+        proxcloud.io/platform-installation: pi-0123abcd
+      name: pc-repo-ghcr-io-mutex-solutions-charts
+      namespace: argocd
+    stringData:
+      enableOCI: "true"
+      name: pc-repo-ghcr-io-mutex-solutions-charts
+      type: helm
+      url: ghcr.io/mutex-solutions/charts
+    type: Opaque

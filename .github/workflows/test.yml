@@ -367,6 +367,7 @@ jobs:
           go test -json -race -tags=integration ./internal/platform/project -run '^TestFunction' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/admin -run '^TestProviderSaveHandsOverTheFunctionFloors$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/syncjob -run '^TestSweptBuildAddressesFreedRightAfterTheDestroy$' 2>&1 | python3 .github/scripts/go_test_report.py
+          go test -json -race -tags=integration ./internal/cloud/pve -run '^TestFenceGateReadsAMixAgain$' 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/cloud/dbaascred 2>&1 | python3 .github/scripts/go_test_report.py
           go test -json -tags=integration ./internal/platform/project -run '^TestDatabaseStorageClassOfItsOwnLocation$' 2>&1 | python3 .github/scripts/go_test_report.py
 
@@ -411,6 +412,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/${{ matrix.app }}/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm run build
       # No --with-deps: the runner image already has the libraries, and apt fetched the fonts at 20 kB/s.
       - run: npx playwright install --only-shell chromium

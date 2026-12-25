@@ -77,3 +77,29 @@ func TestPVEReservedPlatformMemory(t *testing.T) {
 		t.Fatalf("reserved %v, want 16384 MiB on pve1 alone", got)
 	}
 }
+
+// The registry of a managed platform changes nothing of the site's isolation rules: its address lies in the platform's
+// load balancer range, which no DROP names, and a rewrite of the rules would refuse sandboxes meanwhile. The installer's
+// registry, which may sit on a blocked network, stays in the list. Both are in the machines' own firewall.
+func TestPVESandboxEndpointsLeaveThePlatformsRegistryOut(t *testing.T) {
+	of := func(owner, registry bool) *ExternalService {
+		sb := map[string]any{"pool": "proxcloud-sbx", "controlPlane": "10.90.0.10:6443", "peers": []any{"10.90.0.20/30"},
+			"portal": map[string]any{"address": "10.88.0.10", "port": 443}}
+		if owner {
+			sb["platformInstallationId"] = "pi-1"
+		}
+		if registry {
+			sb["registry"] = map[string]any{"address": "10.90.0.206", "port": 443}
+		}
+		return &ExternalService{Config: map[string]any{"sandbox": sb}}
+	}
+	if got, want := of(true, true).PVESandboxEndpoints(), of(true, false).PVESandboxEndpoints(); len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("a platform's registry changes the isolation rules: %v, before %v", got, want)
+	}
+	if got := of(false, true).PVESandboxEndpoints(); !slices.Contains(got, "10.90.0.206:443") {
+		t.Errorf("the installer's registry is missing: %v", got)
+	}
+	if cfg, _ := of(true, true).PVESandboxConfig(); cfg.Registry != (PVESandboxRegistry{Address: "10.90.0.206", Port: 443}) {
+		t.Errorf("the machines' firewall does not see the registry: %+v", cfg.Registry)
+	}
+}

@@ -251,6 +251,14 @@ A restart of a Proxmox node stops the platform machines on it, and what ran on t
 - **One `system` machine:** object storage and access to sandboxes stop, and no database fails over meanwhile. When `kamaji` and `dbaas` both autoscale, it can be the only machine that answers for the addresses of clusters and databases: then none of them is reached. Give `system` two machines.
 - **One control plane machine:** nothing is created, repaired or failed over until it is back. In a replacement on a lab, customer APIs and databases went on answering.
 
+### When the disk of a database is full
+
+A PostgreSQL or FerretDB database stops when its disk is full. Its owner sees it on the database's page and grows the storage there; nothing else brings it back. **Clients → Cloud resources** shows you the same sentence on the database: filter by *database cluster*. When the owner is told that the portal has no permission to enlarge the disk, upgrade the platform. On a database cluster you run yourself, apply `deploy/dbaas-cluster/rbac.yaml` again.
+
+With backups, a database with several instances keeps only a part of its log for an instance that does not follow. Without backups it keeps all of it, because the instance could not catch up otherwise, and the disk can fill. The owner's page names the instance: rebuild it, or grow the storage.
+
+The storage of a MySQL database grows from database chart 0.6.4 on. On an older chart the owner is told that its volumes cannot grow. Move the database to the newer chart; from 0.6.2 or 0.6.3 that restarts nothing by itself.
+
 ### Make services highly available
 
 A service goes on through a restart of one machine only when it has several replicas and the platform has several machines for them.

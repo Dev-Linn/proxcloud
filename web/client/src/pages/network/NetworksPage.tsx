@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { MoreHorizontal, Network, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
@@ -24,20 +25,7 @@ import { apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useCloudCursorList, useCloudScope, useProject, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-
-export function networkName(r: CloudResource): string {
-  return (r.data?.networkName as string) || (r.data?.network?.name as string) || r.name || r.id
-}
-export function networkStatus(r: CloudResource): string | undefined {
-  return (r.data?.network?.status as string) ?? r.status
-}
-// A private (own) network — not a shared or router:external cloud network. When the external-network
-// picker is hidden (publicNetworksVisible=false), the Networks page + create-server network step show
-// only these; external/shared pools stay in the FIP/router pickers.
-export function isPrivateNetwork(r: CloudResource): boolean {
-  const net = (r.data?.network ?? {}) as Record<string, unknown>
-  return !net.shared && !net["router:external"]
-}
+import { networkName, networkStatus, isPrivateNetwork } from "./networkFields"
 
 export default function NetworksPage() {
   const pid = useProjectId()

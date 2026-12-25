@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CircleAlert, HardDrive, MoreHorizontal, Plus, RefreshCw } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { LoadMore } from "@/components/load-more"
 import { StatusBadge } from "@/components/status-badge"
@@ -24,7 +25,7 @@ import {
 import { apiFetch } from "@/lib/api"
 import { fmtGiB, timeAgo } from "@/lib/format"
 import {
-  useCloudCursorList, useCloudFeatures, useCloudList, useCloudScope, useProjectId, useProjectQuota,
+  sameService, useCloudCursorList, useCloudFeatures, useCloudList, useProjectId, useProjectQuota, useServiceScope,
 } from "@/lib/hooks"
 import { volumeCreateQuotaViolations } from "@/lib/quota"
 import type { CloudResource } from "@/lib/types"
@@ -55,18 +56,16 @@ function isBootVolume(r: CloudResource): boolean {
 
 export default function VolumesPage() {
   const pid = useProjectId()
-  const scope = useCloudScope(pid)
   const qc = useQueryClient()
   const {
     rows: data, isLoading, refetch, isFetching, error, hasNextPage, fetchNextPage, isFetchingNextPage,
   } = useCloudCursorList(pid, "VOLUME")
-  const projectQuota = useProjectQuota(pid, scope)
   const canRetype = useCloudFeatures(pid).has("volumeRetype")
 
   const { data: servers } = useCloudList(pid, "SERVER")
 
   const [createOpen, setCreateOpen] = useState(false)
-  // serverId = the server externalId: a Proxmox disk is created on (and belongs to) a server.
+  // serverId = the id of the server's row: its VM number can be another server's in another location.
   const [form, setForm] = useState({ name: "", size: "10", type: "", serverId: "" })
   const [extendTarget, setExtendTarget] = useState<CloudResource | null>(null)
   const [extendSize, setExtendSize] = useState("")
@@ -77,6 +76,11 @@ export default function VolumesPage() {
   const [retypeTarget, setRetypeTarget] = useState<CloudResource | null>(null)
   const [newType, setNewType] = useState("")
 
+  // An open dialog works in the location of its server or volume: volume types, quota and the request itself.
+  const picked = createOpen ? servers?.find((s) => s.id === form.serverId) : (retypeTarget ?? attachTarget)
+  const scope = useServiceScope(pid, picked?.serviceId)
+  const projectQuota = useProjectQuota(pid, scope)
+
   const requestedSize = Number(form.size)
   // Aggregate and per-type volume quota checks use the selected admin-published type.
   const quotaCheckPending = createOpen && projectQuota.isLoading
@@ -85,8 +89,8 @@ export default function VolumesPage() {
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
 
-  const serverName = (extId: string) => {
-    const s = (servers ?? []).find((x) => x.externalId === extId)
+  const serverName = (volume: CloudResource, extId: string) => {
+    const s = (servers ?? []).find((x) => x.externalId === extId && sameService(x, volume))
     return (s?.data?.server?.name as string) || s?.name || extId
   }
 
@@ -107,7 +111,7 @@ export default function VolumesPage() {
   const attachTargets = useQuery({
     queryKey: ["volume-attach-targets", pid, attachTarget?.id],
     queryFn: async () => {
-      const res = await apiFetch<{ result?: Array<{ externalId: string; name?: string; node?: string }> }>(
+      const res = await apiFetch<{ result?: Array<{ id?: string; externalId: string; name?: string; node?: string }> }>(
         `/project/${pid}/cloud/${attachTarget?.id}/action`,
         { method: "POST", cloud: scope, body: { action: "LIST_ATTACH_TARGETS" } },
       )
@@ -138,8 +142,6 @@ export default function VolumesPage() {
   )
 
   const attach = useMutation({
-    // Go VOLUME ATTACH reads data.serverId as the server's externalId (NOT the cache id — no
-    // resolveExtID).
     mutationFn: (r: CloudResource) =>
       apiFetch(`/project/${pid}/cloud/${r.id}/action`, {
         method: "POST",
@@ -156,11 +158,11 @@ export default function VolumesPage() {
   })
 
   const detach = useMutation({
-    mutationFn: ({ r, serverId }: { r: CloudResource; serverId: string }) =>
+    mutationFn: (r: CloudResource) =>
       apiFetch(`/project/${pid}/cloud/${r.id}/action`, {
         method: "POST",
         cloud: scope,
-        body: { action: "DETACH", data: { serverId } },
+        body: { action: "DETACH" },
       }),
     onSuccess: () => {
       toast.success("Volume detached")
@@ -281,7 +283,7 @@ export default function VolumesPage() {
         id: "attached",
         accessorFn: (r) =>
           attachments(r)
-            .map((a) => serverName(a.serverId))
+            .map((a) => serverName(r, a.serverId))
             .join(", "),
         header: "Attached to",
         cell: ({ getValue }) => (
@@ -496,7 +498,7 @@ export default function VolumesPage() {
                     {(servers ?? [])
                       .filter((s) => !!s.externalId && !s.data?.server?.loadBalancerId)
                       .map((s) => (
-                        <SelectItem key={s.id} value={s.externalId as string}>
+                        <SelectItem key={s.id} value={s.id}>
                           {(s.data?.server?.name as string) || s.name || s.externalId}
                         </SelectItem>
                       ))}
@@ -613,7 +615,7 @@ export default function VolumesPage() {
                 </SelectTrigger>
                 <SelectContent>
                   {attachTargets.data.map((t) => (
-                    <SelectItem key={t.externalId} value={t.externalId}>
+                    <SelectItem key={t.externalId} value={t.id || t.externalId}>
                       {t.name || t.externalId}
                     </SelectItem>
                   ))}
@@ -641,7 +643,7 @@ export default function VolumesPage() {
             <DialogTitle>Detach volume</DialogTitle>
             <DialogDescription>
               Detach {detachTarget ? vol(detachTarget).name || detachTarget.id : ""} from{" "}
-              {detachTarget ? attachments(detachTarget).map((a) => serverName(a.serverId)).join(", ") : ""}? The
+              {detachTarget ? attachments(detachTarget).map((a) => serverName(detachTarget, a.serverId)).join(", ") : ""}? The
               server loses access to the volume's data.
             </DialogDescription>
           </DialogHeader>
@@ -651,11 +653,7 @@ export default function VolumesPage() {
             </Button>
             <Button
               variant="destructive"
-              onClick={() => {
-                if (!detachTarget) return
-                const first = attachments(detachTarget)[0]
-                if (first) detach.mutate({ r: detachTarget, serverId: first.serverId })
-              }}
+              onClick={() => detachTarget && detach.mutate(detachTarget)}
               disabled={detach.isPending}
             >
               {detach.isPending ? "Detaching…" : "Detach volume"}

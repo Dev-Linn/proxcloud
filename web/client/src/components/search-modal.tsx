@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/command"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { apiFetch } from "@/lib/api"
+import { useOnChange } from "@/lib/use-on-change"
 
 // GET /search/{projectId} → {data:[{type, data:{name,…,id,region}}]} (Go clientcloud.go search).
 // The set is prefilled — the FE filters client-side; there is no query param.
@@ -85,7 +86,7 @@ export default function SearchModal({
   }, [raw])
 
   // Reset on every open.
-  useEffect(() => {
+  useOnChange(() => {
     if (open) {
       setRaw("")
       setQuery("")

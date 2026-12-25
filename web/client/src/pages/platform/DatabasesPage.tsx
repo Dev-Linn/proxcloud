@@ -21,7 +21,8 @@ import {
   ArrowLeft, Check, Copy, DatabaseZap, Eye, EyeOff, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2,
 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
@@ -595,6 +596,7 @@ export function DatabaseClusterDetailPage() {
           limits={serviceFor(rowServiceId(resource))?.databaseLimits}
           maxNewReplicas={serviceFor(rowServiceId(resource))?.databaseMaxNewReplicas}
           placementNote={serviceFor(rowServiceId(resource))?.databasePlacementNote}
+          autoscaleRefusal={serviceFor(rowServiceId(resource))?.databaseAutoscaleRefusal}
           platformVersion={platformVersionFor(rowServiceId(resource))}
           backupService={backupService}
           backupScope={backupScope}
@@ -1156,7 +1158,7 @@ type ConnectionInfo = {
 }
 
 function DatabaseDetail({
-  pid, scope, resource, engines, limits, maxNewReplicas, placementNote, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
+  pid, scope, resource, engines, limits, maxNewReplicas, placementNote, autoscaleRefusal, platformVersion, backupService, backupScope, paramCatalog, onDeleted, onPatch,
 }: {
   pid: string
   scope: CloudScope | undefined
@@ -1165,6 +1167,7 @@ function DatabaseDetail({
   limits?: DatabaseLimits
   maxNewReplicas?: number // databaseMaxNewReplicas
   placementNote?: string
+  autoscaleRefusal?: string
   platformVersion: string
   backupService?: ProjectService
   backupScope?: CloudScope
@@ -1190,6 +1193,7 @@ function DatabaseDetail({
   const ready = fewerReady(d)
   const growing = replicas > 1 && ready != null
   const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
+  const diskFull = d.disk_full === true
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -1202,6 +1206,7 @@ function DatabaseDetail({
   const [ssoOpen, setSsoOpen] = useState(false)
   const [domainOpen, setDomainOpen] = useState(false)
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
+  const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
   const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
@@ -1294,8 +1299,9 @@ function DatabaseDetail({
         </div>
 
         {typeof d.status_message === "string" && d.status_message !== "" && (
-          <div className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
-            {d.status_message}
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">{d.status_message}</p>
+            {diskFull && <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Grow storage</Button>}
           </div>
         )}
 
@@ -1310,7 +1316,7 @@ function DatabaseDetail({
           </div>
         ))}
 
-        {busy && (
+        {busy && !diskFull && (
           <div className="flex items-center gap-2 border bg-card p-4">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
             <span className="text-sm">
@@ -1377,12 +1383,20 @@ function DatabaseDetail({
                 {supports(engine, "SCALE_REPLICAS") && (
                   <Button size="sm" variant="outline" onClick={() => setReplicasOpen(true)}>Scale replicas</Button>
                 )}
-                <Button size="sm" variant="outline" onClick={() => setAutoscaleOpen(true)}>Autoscale</Button>
+                {(!autoscaleRefusal || autoscaleOn) && (
+                  <Button size="sm" variant="outline" onClick={() => setAutoscaleOpen(true)}>{autoscaleRefusal ? "Turn off autoscale" : "Autoscale"}</Button>
+                )}
                 {supports(engine, "UPGRADE") && (
                   <Button size="sm" variant="outline" onClick={() => setUpgradeOpen(true)}>Upgrade version</Button>
                 )}
                 {supports(engine, "RESTART") && (
                   <Button size="sm" variant="outline" onClick={() => setRestartOpen(true)}>Restart</Button>
+                )}
+                {autoscaleRefusal && (
+                  <p className={`basis-full text-sm ${autoscaleOn ? "text-warning-text" : "text-muted-foreground"}`} data-testid="db-autoscale-message">
+                    {autoscaleRefusal}
+                    {autoscaleOn && " It is still on for this database: it costs a fee and can keep other changes from taking effect. Turn it off."}
+                  </p>
                 )}
               </CardContent>
             </Card>
@@ -1568,6 +1582,7 @@ function DatabaseDetail({
       {storageOpen && (
         <ResizeStorageDialog
           current={Number(d.storage_gib) || 1}
+          diskFull={diskFull}
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
@@ -1617,6 +1632,7 @@ function DatabaseDetail({
           engine={engine}
           d={d}
           limits={limits}
+          refusal={autoscaleRefusal}
           onClose={() => setAutoscaleOpen(false)}
           onSubmit={async (data) => {
             await act("SET_AUTOSCALE", data)
@@ -1958,16 +1974,20 @@ function ResizeDialog({
 }
 
 function ResizeStorageDialog({
-  current, onClose, onSubmit,
+  current, diskFull, onClose, onSubmit,
 }: {
   current: number
+  diskFull: boolean
   onClose: () => void
   onSubmit: (storageGiB: number) => Promise<void>
 }) {
-  const [storage, setStorage] = useState(String(current))
+  // Empty while the disk is full: sending the size it has is the exception there, never what one click does.
+  const [storage, setStorage] = useState(diskFull ? "" : String(current))
   const [pending, setPending] = useState(false)
-  // Grow-only is STRICT server-side — a value equal to current is always rejected.
-  const valid = Number(storage) > current
+  // Grow-only is STRICT server-side: the current value is taken only while the disk is full, when an earlier growth may
+  // not have reached the volumes. The server says so when it has.
+  const min = diskFull ? current : current + 1
+  const valid = Number(storage) >= min
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -1975,11 +1995,12 @@ function ResizeStorageDialog({
           <DialogTitle>Resize storage</DialogTitle>
           <DialogDescription>
             Grows the database volume online. Storage can only grow — shrinking is not possible.
+            {diskFull && ` The disk is full: enter a larger size. If you grew it to ${current} GiB just now, wait a few minutes first. If nothing happened since, send ${current} again.`}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 py-2">
           <Label htmlFor="rs-storage">Storage (GiB, current: {current})</Label>
-          <Input id="rs-storage" type="number" min={current + 1} value={storage} onChange={(e) => setStorage(e.target.value)} />
+          <Input id="rs-storage" type="number" min={min} value={storage} onChange={(e) => setStorage(e.target.value)} />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -2178,12 +2199,14 @@ function CidrsDialog({
 // All engines — opt-in vertical autoscale (SET_AUTOSCALE) with customer-set ceilings.
 // Ceilings sit in [current size, provider databaseLimits]; the disk leg only exists where
 // RESIZE_STORAGE does (valkey/opensearch hide it), and 0/empty storage = disk leg off.
+// With a refusal (the location cannot autoscale) all it does is turn autoscale off.
 function AutoscaleDialog({
-  engine, d, limits, onClose, onSubmit,
+  engine, d, limits, refusal, onClose, onSubmit,
 }: {
   engine: string
   d: Db
   limits?: DatabaseLimits
+  refusal?: string
   onClose: () => void
   onSubmit: (data: { enabled: boolean; maxCpu: number; maxMemoryGiB: number; maxStorageGiB: number }) => Promise<void>
 }) {
@@ -2195,7 +2218,9 @@ function AutoscaleDialog({
   const capStorage = limits?.maxStorageGiB || 0
   const hasDisk = supports(engine, "RESIZE_STORAGE")
 
-  const [enabled, setEnabled] = useState(Number(d.autoscale_enabled) === 1)
+  // The refusal can arrive with the service list while the dialog is open, so it is read on every render.
+  const [wanted, setWanted] = useState(Number(d.autoscale_enabled) === 1)
+  const enabled = wanted && !refusal
   const [maxCpu, setMaxCpu] = useState(String(Number(d.autoscale_max_cpu) || curCpu))
   const [maxMemory, setMaxMemory] = useState(String(Number(d.autoscale_max_memory_gib) || curMemory))
   const [maxStorage, setMaxStorage] = useState(Number(d.autoscale_max_storage_gib) ? String(d.autoscale_max_storage_gib) : "")
@@ -2211,18 +2236,26 @@ function AutoscaleDialog({
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Autoscale</DialogTitle>
+          <DialogTitle>{refusal ? "Turn off autoscale" : "Autoscale"}</DialogTitle>
           <DialogDescription>
-            Scales up automatically within your limits (VPA-guided, never scales down; storage
-            grows at 80% full). Billed at the size actually scaled to, plus a small hourly fee
-            while enabled.
+            {refusal ? (
+              "The hourly fee for autoscale ends. Changes that waited, such as a new size, take effect now and can restart the database. Autoscale cannot be turned on again at this location."
+            ) : (
+              <>
+                Scales up automatically within your limits (VPA-guided, never scales down; storage
+                grows at 80% full). Billed at the size actually scaled to, plus a small hourly fee
+                while enabled.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-2">
-          <div className="flex items-center justify-between">
-            <Label htmlFor="as-enabled">Enable autoscale</Label>
-            <Switch id="as-enabled" checked={enabled} onCheckedChange={setEnabled} />
-          </div>
+          {!refusal && (
+            <div className="flex items-center justify-between">
+              <Label htmlFor="as-enabled">Enable autoscale</Label>
+              <Switch id="as-enabled" checked={enabled} onCheckedChange={setWanted} />
+            </div>
+          )}
           {enabled && (
             <>
               <div className="grid grid-cols-2 gap-3">
@@ -2288,7 +2321,7 @@ function AutoscaleDialog({
             }}
             disabled={!valid || pending}
           >
-            {pending ? "Applying…" : "Apply"}
+            {pending ? "Applying…" : refusal ? "Turn off" : "Apply"}
           </Button>
         </DialogFooter>
       </DialogContent>

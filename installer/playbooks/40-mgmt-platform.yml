@@ -85,6 +85,22 @@
           - pc.jobs_migration.mode != 'retain' or pc.jobs_migration.legacy_cluster_name in (pc_legacy_brokers | map(attribute='metadata.name') | list)
         fail_msg: Retain must name the existing RabbitmqCluster, never create one.
 
+    # The API asks for the first time when it first starts, some minutes from here; v0.17.x waits 24 hours. Images built
+    # here, and those of a release before v0.17.1, have no key and never ask (docs/update-check.md).
+    - name: Say what the update check of a new installation does
+      when:
+        - pc_migration_app.stdout | default('') | length == 0
+        - not pc.images.build
+        - pc_ver.proxcloud is match('v[0-9]+\.[0-9]+\.[0-9]+') and pc_ver.proxcloud.split('-')[0] is version('v0.17.1', '>=')
+        - pc.update_check | string | lower in ['', 'on', 'true', '1', 'yes']
+      ansible.builtin.debug:
+        msg: >-
+          Update check: the portal asks the ProxCloud project for the newest version
+          {{ 'when it first starts' if pc_ver.proxcloud.split('-')[0] is version('v0.18.0', '>=') else '24 hours after its first start' }}
+          and then once a day, and the project counts installations by it. To turn it off before the first request, press
+          Ctrl-C now, set update_check: "off" under proxcloud: in the site's group_vars and run again; later, use the operator console
+          (System, Platform).
+
     - name: Install ArgoCD through the k3s helm controller
       ansible.builtin.template: {src: templates/argocd-helmchart.yml.j2, dest: /var/lib/rancher/k3s/server/manifests/proxcloud-argocd.yaml, mode: "0600"}
     - name: Wait for ArgoCD

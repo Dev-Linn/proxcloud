@@ -3,7 +3,8 @@ import { Link, useNavigate } from "react-router-dom"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Cloud, RefreshCw } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -12,38 +13,9 @@ import {
 } from "@/components/ui/select"
 import { useAdminList } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
-
-// GET /admin/cloud-resource (handler.go cloudResourcesAll) — single(list), NO paging:
-// [{id, data, createdAt, externalId, info, region, type, serviceId, project:{id,name}}].
-// The live object sits under data.<typeKey> (data.server / data.network / …).
-export type CloudResourceRow = Record<string, any>
-
-// The display name lives on the type-keyed object inside `data` (data.server.name, …);
-// buckets are flat (data.bucketName).
-export function resourceName(cr: CloudResourceRow): string {
-  const d = (cr.data ?? {}) as Record<string, any>
-  if (typeof d.bucketName === "string" && d.bucketName) return d.bucketName
-  for (const v of Object.values(d)) {
-    if (v && typeof v === "object" && typeof (v as any).name === "string" && (v as any).name) {
-      return (v as any).name as string
-    }
-  }
-  return (cr.externalId as string) || (cr.id as string) || "—"
-}
-
-export function resourceStatus(cr: CloudResourceRow): string | undefined {
-  const d = (cr.data ?? {}) as Record<string, any>
-  for (const v of Object.values(d)) {
-    if (v && typeof v === "object" && typeof (v as any).status === "string" && (v as any).status) {
-      return (v as any).status as string
-    }
-  }
-  return undefined
-}
-
-export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
-  return (cr.info?.createdAt as string) ?? (cr.createdAt as string)
-}
+import {
+  type CloudResourceRow, resourceMessage, resourceName, resourceStatus, resourceCreatedAt,
+} from "./resourceFields"
 
 const PAGE_SIZE = 25
 
@@ -52,7 +24,7 @@ const PAGE_SIZE = 25
 const RESOURCE_TYPES = [
   "SERVER", "VOLUME", "VOLUME_SNAPSHOT", "IMAGE", "NETWORK", "PORT", "ROUTER", "FLOATING_IP",
   "SECURITY_GROUP", "KEYPAIR", "SERVER_GROUP", "LOAD_BALANCER", "DNS_ZONE",
-  "STACK", "BUCKET", "SHARE",
+  "STACK", "BUCKET", "SHARE", "DATABASE_CLUSTER",
 ]
 
 export default function CloudResourcesPage() {
@@ -65,7 +37,7 @@ export default function CloudResourcesPage() {
   const { data, isLoading, isError, error, refetch, isFetching } =
     useAdminList<CloudResourceRow>(listPath)
   const rows = data?.data ?? []
-  const total = data?.paging?.total ?? 0
+  const total = data?.paging?.total ?? rows.length
 
   const onTypeChange = (t: string) => {
     setType(t)
@@ -127,7 +99,12 @@ export default function CloudResourcesPage() {
         id: "status",
         accessorFn: (r) => resourceStatus(r) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ getValue }) => <StatusBadge status={getValue() || undefined} />,
+        cell: ({ row, getValue }) => (
+          <div>
+            <StatusBadge status={getValue() || undefined} />
+            {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
+          </div>
+        ),
       },
       {
         id: "region",

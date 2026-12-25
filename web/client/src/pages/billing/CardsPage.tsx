@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { CreditCard as CreditCardIcon, MoreHorizontal, Plus, Star, Trash2 } from "lucide-react"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -18,10 +19,10 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate, fmtMoney } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { CreditCard, Gateway } from "@/lib/types"
+import { useOnChange } from "@/lib/use-on-change"
 import { BillingSection } from "./BillingLayout"
-import {
-  GatewaySelect, cardGateways, defaultGatewayId, errMsg, gatewaySlug, useCardElement,
-} from "./NewCardDepositDialog"
+import { GatewaySelect } from "./NewCardDepositDialog"
+import { cardGateways, defaultGatewayId, errMsg, gatewaySlug, useCardElement } from "./cardGateways"
 
 type AddCardResponse = {
   transactionId?: string
@@ -246,14 +247,13 @@ function AddCardDialog({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  useOnChange(() => {
     setSetup(null)
     setError(null)
-    if (!open) {
-      setGwId(defaultGatewayId(gateways, preferredGatewayId))
-      return
-    }
-    if (!gwId) return
+    if (!open) setGwId(defaultGatewayId(gateways, preferredGatewayId))
+  }, [open, bp, gwId])
+  useEffect(() => {
+    if (!open || !gwId) return
     let cancelled = false
     ;(async () => {
       try {
@@ -275,7 +275,6 @@ function AddCardDialog({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, bp, gwId])
 
   const confirm = async () => {

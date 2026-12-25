@@ -504,17 +504,20 @@ func TestUpgradeThatInstallsADatabaseOperatorReachesItsWave(t *testing.T) {
 // An upgrade gives the customers' CloudNativePG databases a short next restart before its first wave: 5 seconds for open
 // connections, and with several instances a switchover, each only where the field has CloudNativePG's default and each by
 // itself (own set its timeout by hand and still gets the switchover). TCP keepalive goes on where the Cluster names
-// none of it. Only a database of the product is written to, and
+// none of it, and the limit of the log kept for a replica on one that has replicas and backups and names none. Only a database of the product is written to, and
 // an apply that is no upgrade writes to none.
 func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
 	const clusters = "/apis/postgresql.cnpg.io/v1/namespaces/pc-db-1/clusters/"
-	names := []string{"unset", "default", "own", "manual", "foreign"}
+	names := []string{"unset", "default", "nobackup", "own", "manual", "foreign"}
+	plugins := []any{map[string]any{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": true}}
 	put := func(p *platform) {
 		for name, spec := range map[string]map[string]any{
-			"unset":   {"instances": 0.0},
-			"default": {"instances": 3.0, "smartShutdownTimeout": 180.0, "primaryUpdateMethod": "restart"},
-			"own":     {"instances": 3.0, "smartShutdownTimeout": 60.0},
-			"manual": {"instances": 1.0, "smartShutdownTimeout": 60.0, "primaryUpdateMethod": "restart",
+			"unset":    {"instances": 0.0},
+			"default":  {"instances": 3.0, "smartShutdownTimeout": 180.0, "primaryUpdateMethod": "restart", "storage": map[string]any{"size": "20Gi"}, "plugins": plugins},
+			"nobackup": {"instances": 3.0, "smartShutdownTimeout": 5.0, "primaryUpdateMethod": "switchover", "storage": map[string]any{"size": "20Gi"}},
+			"own": {"instances": 3.0, "smartShutdownTimeout": 60.0, "storage": map[string]any{"size": "20Gi"}, "plugins": plugins,
+				"postgresql": map[string]any{"parameters": map[string]any{"max_slot_wal_keep_size": "1GB"}}},
+			"manual": {"instances": 1.0, "smartShutdownTimeout": 60.0, "primaryUpdateMethod": "restart", "storage": map[string]any{"size": "20Gi"}, "plugins": plugins,
 				"postgresql": map[string]any{"parameters": map[string]any{"tcp_keepalives_idle": "300", "work_mem": "8MB"}}},
 			"foreign": {"instances": 3.0, "smartShutdownTimeout": 180.0},
 		} {
@@ -531,16 +534,20 @@ func TestUpgradeShortensDatabaseStopsFirst(t *testing.T) {
 		for _, name := range names {
 			c := p.wl.obj(clusters + name)
 			params := dig(c, "spec", "postgresql", "parameters")
-			out = append(out, strings.TrimSuffix(fmt.Sprintf("%v %v %v/%v", dig(c, "spec", "smartShutdownTimeout"), dig(c, "spec", "primaryUpdateMethod"),
-				dig(params, "tcp_keepalives_idle"), dig(params, "tcp_keepalives_count")), " <nil>/<nil>"))
+			one := strings.TrimSuffix(fmt.Sprintf("%v %v %v/%v", dig(c, "spec", "smartShutdownTimeout"), dig(c, "spec", "primaryUpdateMethod"),
+				dig(params, "tcp_keepalives_idle"), dig(params, "tcp_keepalives_count")), " <nil>/<nil>")
+			if limit := dig(params, "max_slot_wal_keep_size"); limit != nil {
+				one += fmt.Sprint(" ", limit)
+			}
+			out = append(out, one)
 		}
 		return strings.Join(out, ", ")
 	}
 	waves := func(p *platform) []string {
 		return slices.DeleteFunc(p.appliedRevisions(), func(r string) bool { return !strings.HasPrefix(r, ClusterName+"-") })
 	}
-	const before = "<nil> <nil>, 180 restart, 60 <nil>, 60 restart 300/<nil>, 180 <nil>"
-	const after = "5 <nil> 60/3, 5 switchover 60/3, 60 switchover 60/3, 60 restart 300/3, 180 <nil>"
+	const before = "<nil> <nil>, 180 restart, 5 switchover, 60 <nil> 1GB, 60 restart 300/<nil>, 180 <nil>"
+	const after = "5 <nil> 60/3, 5 switchover 60/3 5120MB, 5 switchover 60/3, 60 switchover 60/3 1GB, 60 restart 300/3, 180 <nil>"
 
 	p := newPlatform(t, RunApply)
 	put(p)

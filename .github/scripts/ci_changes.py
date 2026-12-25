@@ -63,6 +63,8 @@ RULES = (
     # edits it (change log fragments, assemble_changelog.py check), and a release sets the BOM's release line,
     # which runs go-test: the file alone selects only the script tests that read it.
     ("docs", r"docs/(managed-services|proxmox-permissions|vm-artifact-publishing|billing|managed-k8s)\.md$", ("go_test",)),
+    # Its Helm example is rendered by deploy/tests/test_compose_production.py, a step of go-test.
+    ("docs", r"docs/update-check\.md$", ("go_test",)),
     ("docs", r"docs/releases/|CHANGELOG\.md$", ("installer",)),
     # A release pull request (it adds docs/releases/vX.Y.Z.md) always runs the real-guest load balancer tests.
     ("docs", r"docs/releases/", ("go_guest",)),

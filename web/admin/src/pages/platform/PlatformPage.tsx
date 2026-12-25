@@ -21,10 +21,12 @@ import { fmtDateTime } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { hasPermission } from "@/lib/permissions"
 import { cn } from "@/lib/utils"
-import { CopyBlock, ErrorNote, LINK, errMsg, setupStatusQuery } from "@/pages/setup/common"
+import { CopyBlock, ErrorNote, LINK } from "@/pages/setup/common"
+import { errMsg, setupStatusQuery } from "@/pages/setup/shared"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
 import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, STORE_PRESERVED, codeAction, errCode, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
-import { BlockVolumeProviders, useBlockVolumes } from "@/pages/system/BlockVolumes"
+import { BlockVolumeProviders } from "@/pages/system/BlockVolumes"
+import { useBlockVolumes } from "@/pages/system/useBlockVolumes"
 import { KubernetesVersion } from "./Tenants"
 
 const POLL_MS = 3000
@@ -456,6 +458,9 @@ function ProviderItem({ id, label, kind, row, installation, blocked, canManage }
   )
 }
 
+// Reads the clock in each render on purpose: the count follows the date while the page stays open.
+const daysUntil = (date: string) => Math.floor((new Date(date).getTime() - Date.now()) / 86_400_000)
+
 // live is the seed's answer of this page load; without one (it is being read, or the read failed) the card falls back
 // to what the last run recorded.
 function Ready({ installation, blocked, live, loading, error, canManage, providers }: {
@@ -474,7 +479,7 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
   const download = useKubeconfig(installation, "platform")
   const expires = installation.status.clusters?.[0]?.argocdTokenExpiresAt
   const argo = installation.spec.access?.argocd, argoUrl = installation.status.argocdUrl
-  const days = expires ? Math.floor((new Date(expires).getTime() - Date.now()) / 86_400_000) : undefined
+  const days = expires ? daysUntil(expires) : undefined
   const vmid = installation.status.seed?.vmid
   const choice = installation.spec.tenants?.attach ?? "none"
   const blockVolumes = useBlockVolumes(p?.kubernetes).data

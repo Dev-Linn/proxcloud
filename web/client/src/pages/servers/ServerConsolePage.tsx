@@ -23,6 +23,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
+import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
 
 type ConsoleState = "connecting" | "connected" | "disconnected" | "error"
@@ -153,12 +154,14 @@ function VncConsole({ pid, resourceId, cloud }: { pid: string; resourceId: strin
 
   const { serviceId, region } = cloud
 
+  useOnChange(() => {
+    setState("connecting")
+    setMessage("")
+  }, [pid, resourceId, serviceId, region, attempt])
   useEffect(() => {
     let cancelled = false
     let rfb: RFB | null = null
     let observer: ResizeObserver | null = null
-    setState("connecting")
-    setMessage("")
 
     void (async () => {
       try {
@@ -368,6 +371,11 @@ function SerialConsole({ pid, resourceId, cloud, pointerTab }: {
 
   const { serviceId, region } = cloud
 
+  useOnChange(() => {
+    setState("connecting")
+    setMessage("")
+    setQuiet(false)
+  }, [pid, resourceId, serviceId, region, attempt])
   useEffect(() => {
     let cancelled = false
     let ws: WebSocket | null = null
@@ -378,9 +386,6 @@ function SerialConsole({ pid, resourceId, cloud, pointerTab }: {
     let authed = false
     let lastOutput = 0
     const initialFocus = document.activeElement
-    setState("connecting")
-    setMessage("")
-    setQuiet(false)
 
     void (async () => {
       try {

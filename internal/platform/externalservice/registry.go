@@ -11,7 +11,9 @@ package externalservice
 //	    "services": {"registry": {"az1": true}},
 //	    "registry": {
 //	      "host": "registry.example.org",  // host[:port] as docker names it, lower case; the audience of every pass
-//	      "defaultQuotaGiB": 10            // what one project may store; absent or 0: 10
+//	      "defaultQuotaGiB": 10,           // what one project may store; absent or 0: 10
+//	      "functions": true                // every sandbox machine's firewall opens the registry, so functions can run
+//	                                       // its images; a platform run writes it (internal/platformlife/registry_run.go)
 //	    }
 //	  },
 //	  "secret": {"signingKey": "<Ed25519 private key, PKCS#8 PEM>",   // signs the passes; the registry has the public key
@@ -41,6 +43,7 @@ func (e *ExternalService) IsRegistry() bool { return e.Provider() == "registry" 
 type RegistryConfig struct {
 	Host       string
 	QuotaBytes int64
+	Functions  bool
 	SigningKey ed25519.PrivateKey
 	PullKey    []byte
 }
@@ -57,6 +60,7 @@ func (e *ExternalService) RegistryConfig() (RegistryConfig, error) {
 		gib = defaultRegistryQuotaGiB
 	}
 	c.QuotaBytes = int64(gib) << 30
+	c.Functions = m["functions"] == true
 	block, _ := pem.Decode([]byte(str(e.secretMap()["signingKey"])))
 	if block == nil {
 		return c, errors.New("registry: secret.signingKey is not PEM")

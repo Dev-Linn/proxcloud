@@ -187,7 +187,8 @@ member stops their keys.
 
 The registry asks for a pass on every pull and push. The portal is its token service
 (`internal/platform/project/registry_tokens.go`, `GET /api/v1/internal/registry/token`, a public path): the client sends
-its login in the Basic header, and the login is the only proof, whoever passes it on. No release builds the registry yet;
+its login in the Basic header, and the login is the only proof, whoever passes it on. No release offers the registry yet
+([managed-services.md](managed-services.md#container-registry));
 only the first two logins below can be made, and only once a registry exists. There are four logins:
 
 | Login | Who | May |
@@ -207,6 +208,11 @@ login ends if that is sooner. So **a revoked token or a lost right still counts 
 that has begun is not cut. `iat` is a minute in the past, because the registry refuses a pass from its future and its clock is another one. Besides `access`,
 which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`, `cluster`, `build`, `function`),
 `quotaBytes` (what the project may store) and, for a build, `tag`.
+
+The portal signs passes of the kind `portal` for itself (`registry.go` in the same package): to list the repositories, to
+read and delete tags for a member with the right to do so, and to read what each project has stored and how full the
+registry's volume is. No login ever gets one.
+Each names one repository, or the list of all, whose answer is cut to the member's project before it leaves the portal.
 
 ## Organization roles and what follows them
 
