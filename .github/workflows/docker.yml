@@ -42,9 +42,9 @@ name: docker
 # ci_changes.py gate.
 #
 # Auth is the built-in GITHUB_TOKEN (packages: write / contents: write). The one other secret is
-# UPDATE_CHECK_MASTER, from which each release gets its own key for the daily update check (docs/update-check.md): read
-# on a tag only, by update_check_key.py only, and never passed to a build (test_ci_outside.py holds the expression to
-# the letter).
+# UPDATE_CHECK_MASTER, from which each release gets its own key for the daily update check (docs/update-check.md): a
+# secret of the environment `release`, which only a tag v* may use, read by update_check_key.py only, and never passed
+# to a build (test_ci_outside.py holds the expressions to the letter).
 on:
   push:
     branches:
@@ -167,6 +167,9 @@ jobs:
     # skipped). The condition is the output `build` of `changes`, which docker-gate judges this job by.
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
+    # Only the API's leg of a tag reads a secret, so only that leg is in the environment. An empty name is no
+    # environment: every other leg, on every other event, has none.
+    environment: ${{ github.ref_type == 'tag' && matrix.image == 'proxcloud-api' && 'release' || '' }}
     permissions:
       contents: read
       packages: write

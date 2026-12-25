@@ -11,8 +11,9 @@ rule; the rest holds only while our own files do not open a way around it. This 
 2. a workflow that runs for a pull request or in the merge queue names a runner that is not one of the hosted
    labels in HOSTED, takes the runner from an expression, calls another workflow, or holds a label of the
    self-hosted runners anywhere;
-3. such a workflow declares an environment or reads a secret other than GITHUB_TOKEN (SECRETS_OFF_PULL_REQUESTS lists
-   the exact expressions that may, each false on a pull request and in the queue), or one of its jobs has a
+3. such a workflow declares an environment (ENVIRONMENTS_OFF_PULL_REQUESTS lists the one job that may, and its exact
+   expression) or reads a secret other than GITHUB_TOKEN (SECRETS_OFF_PULL_REQUESTS lists
+   the exact expressions that may; all of them are false on a pull request and in the queue), or one of its jobs has a
    write token and is not in the two lists below, which say job by job why a pull request from a fork cannot use it.
    Where the workflow also runs in the merge queue, the condition must be false there too;
 4. a workflow with a self-hosted runner is not one of the three in SELF_HOSTED, or starts on anything but
@@ -21,7 +22,11 @@ rule; the rest holds only while our own files do not open a way around it. This 
 5. in any workflow, a job whose token may write (a write permission at either level, or no `permissions` at all, so
    the repository's default decides) names an action or a called workflow by a tag or a branch instead of a full
    commit hash. The owner of an action can move its tags, and the moved code would run with that token. A local
-   action or workflow (./) is exempt; a job with a read-only token may keep a tag.
+   action or workflow (./) is exempt; a job with a read-only token may keep a tag;
+6. in any workflow, a secret other than GITHUB_TOKEN is read outside a job that names an environment, or all of them
+   are passed on (`secrets: inherit`). No secret may live at repository level, where every branch's workflow can read
+   it: each is in an environment that only the right branch or tag may use (docs/ci-release.md, "Permissions and
+   secrets").
 
 What this test is not: a pull request runs the workflow files and this test as the pull request has them, so a
 pull request from a fork can change its own copy of both. The test protects against OUR mistakes. A change made in
@@ -102,6 +107,11 @@ ON_A_PULL_REQUEST = {
 SECRETS_OFF_PULL_REQUESTS = {
     ("docker.yml", "UPDATE_CHECK_MASTER"): {"github.ref_type == 'tag' && secrets.UPDATE_CHECK_MASTER || ''"},
 }
+# The same for the environment that holds it. On a pull request and in the queue the name is empty, which is no
+# environment; on a tag only the leg that reads the secret has one.
+ENVIRONMENTS_OFF_PULL_REQUESTS = {
+    ("docker.yml", "build"): "${{ github.ref_type == 'tag' && matrix.image == 'proxcloud-api' && 'release' || '' }}",
+}
 
 
 def load(text):
@@ -156,6 +166,15 @@ def conjuncts(condition):
     return parts + [text[last:].strip()]
 
 
+def secrets_of(node):
+    """(name, expression) of every secret but the job's own token that the expressions of `node` read; the name is
+    empty for the whole context."""
+    for expression in expressions(node):
+        for secret in re.findall(r"\bsecrets\b\s*(?:\.\s*(\w+))?", expression, re.I):
+            if secret.upper() != "GITHUB_TOKEN":
+                yield secret, expression.strip()
+
+
 def problems(name, text):
     """What the workflow file `name` with this text breaks: a list of sentences, empty when it keeps the rules."""
     events, flow = load(text)
@@ -168,7 +187,7 @@ def problems(name, text):
                 found.append(f"{where}: calls another workflow, whose runner this test does not see")
             elif not hosted(job):
                 found.append(f"{where}: runs-on {job['runs-on']!r} is not a hosted label of {sorted(HOSTED)}")
-            if "environment" in job:
+            if "environment" in job and job["environment"] != ENVIRONMENTS_OFF_PULL_REQUESTS.get((name, job_name)):
                 found.append(f"{where}: declares an environment in a workflow that runs for a pull request")
             write = writes(job, flow)
             if write is None:
@@ -183,12 +202,9 @@ def problems(name, text):
                 found.append(f"{where}: has a write token; say in this test why a pull request cannot use it")
         whole = json.dumps(flow, default=str)
         found += [f"{name}: names the self-hosted runner label {label}" for label in RUNNER_LABELS if label in whole]
-        for expression in expressions(flow):
-            for secret in re.findall(r"\bsecrets\b\s*(?:\.\s*(\w+))?", expression, re.I):
-                if (secret.upper() != "GITHUB_TOKEN"
-                        and expression.strip() not in SECRETS_OFF_PULL_REQUESTS.get((name, secret), ())):
-                    found.append(f"{name}: reads the secret {secret or '(all of them)'} in a workflow that runs "
-                                 "for a pull request")
+        found += [f"{name}: reads the secret {secret or '(all of them)'} in a workflow that runs for a pull request"
+                  for secret, expression in secrets_of(flow)
+                  if expression not in SECRETS_OFF_PULL_REQUESTS.get((name, secret), ())]
     elif not all(hosted(job) for job in jobs.values() if "runs-on" in job):
         if name not in SELF_HOSTED:
             found.append(f"{name}: has a self-hosted runner and is not one of {sorted(SELF_HOSTED)}")
@@ -196,6 +212,12 @@ def problems(name, text):
                   for event in sorted(set(events) & EVENTS - SELF_HOSTED_EVENTS)]
         if "push" in events and (name not in SELF_HOSTED_PUSH or events["push"] != SELF_HOSTED_PUSH[name]):
             found.append(f"{name}: has a self-hosted runner and a push filter other than {SELF_HOSTED_PUSH.get(name)}")
+    outside = {"the workflow itself": {key: value for key, value in flow.items() if key != "jobs"}}
+    outside |= {f"job {job_name}": job for job_name, job in jobs.items() if not job.get("environment")}
+    found += [f"{name}, {where}: takes the secret {secret or '(all of them)'} from the repository, not from an environment"
+              for where, node in outside.items() for secret, _ in secrets_of(node)]
+    found += [f"{name}, job {job_name}: passes every secret on" for job_name, job in jobs.items()
+              if job.get("secrets") == "inherit"]
     for job_name, job in jobs.items():
         if writes(job, flow) is not False:
             # The actions of its steps, or the workflow the job calls.
@@ -335,6 +357,37 @@ class RuleTests(unittest.TestCase):
         self.refused("docker.yml", docker, expression, expression.replace("UPDATE_CHECK_MASTER", "PVE_TOKEN_SECRET"),
                      "reads the secret PVE_TOKEN_SECRET")
         self.refused("docker.yml", docker, "${{ secrets.GITHUB_TOKEN }}", "${{ secrets.UPDATE_CHECK_MASTER }}", said)
+
+    def test_the_master_key_is_in_an_environment_of_the_tag_and_of_one_leg(self):
+        docker = real("docker.yml")
+        line = "    environment: %s\n" % ENVIRONMENTS_OFF_PULL_REQUESTS["docker.yml", "build"]
+        self.assertEqual(docker.count(line), 1)
+        self.refused("docker.yml", docker, line, "", "job build: takes the secret UPDATE_CHECK_MASTER from the repository")
+        for old, new in (("github.ref_type == 'tag' && ", ""), ("|| ''", "|| 'release'"), (" && matrix.image == 'proxcloud-api'", "")):
+            self.refused("docker.yml", docker, line, line.replace(old, new), "declares an environment")
+        # The leg of the condition is the one of the two steps that read it.
+        self.assertEqual(docker.count("        if: matrix.image == 'proxcloud-api' && github.ref_type == 'tag'\n"
+                                      "        env:\n          UPDATE_CHECK_MASTER: "), 1)
+        self.assertEqual(docker.count("        if: matrix.image == 'proxcloud-api'\n        env:\n"
+                                      "          UPDATE_CHECK_MASTER: "), 1)
+
+    def test_a_secret_is_read_only_in_a_job_with_an_environment(self):
+        said, manual = "from the repository, not from an environment", FIXTURE.replace(
+            "  pull_request:\n    branches: [main]\n", "  workflow_dispatch:\n")
+        self.assertEqual(problems("fixture.yml", manual), [])
+        secret, runner = "${{ secrets.PVE_URL }}", "    runs-on: ubuntu-latest\n"
+        read = manual.replace("${{ secrets.GITHUB_TOKEN }}", secret)
+        self.assertEqual(problems("fixture.yml", read.replace(runner, runner + "    environment: pve-build-1\n")), [])
+        self.refused("fixture.yml", read, runner, runner, "job check: takes the secret PVE_URL " + said)
+        self.refused("fixture.yml", read, runner, runner + "    environment: ''\n", said)
+        # A value at the top of the file reaches every job, whatever its environment.
+        self.refused("fixture.yml", manual, "jobs:\n", f"env:\n  URL: {secret}\njobs:\n", "the workflow itself: takes")
+        self.refused("fixture.yml", manual, "jobs:\n", "jobs:\n  call:\n    uses: ./.github/workflows/x.yml\n"
+                     "    secrets: inherit\n", "passes every secret on")
+        for name in sorted(SELF_HOSTED):
+            with self.subTest(workflow=name):
+                (line,) = re.findall(r"(?m)^    environment: .*\n", real(name))
+                self.refused(name, real(name), line, "", said)
 
     def test_only_a_person_or_a_release_publishes_a_version_and_no_input_enters_the_script(self):
         flow = real("publish-update.yml")

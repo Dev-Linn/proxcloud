@@ -39,17 +39,10 @@ TOKEN_ENV = "".join("          %s: ${{ secrets.%s }}\n" % (key, key) for key in 
 RECOVER = "        env:\n" + TOKEN_ENV + "        run: exec python3 -m vm_export.pipeline recover"
 DISPATCHED = ("variant", "os", "kubernetes_version")
 GUARD = "github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main'"
-# The build target: blank keeps the environment and the concurrency group the export job always had.
+# The build target: blank is the export's own environment, and the concurrency group of the first cluster's builds.
 ENVIRONMENT = "inputs.environment == '' && 'vm-artifact-export' || inputs.environment"
-GROUP = "inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment)"
-
-
-def resolve(expression, target):
-    """The value GitHub gives one of the two build-target expressions for a dispatched `environment`."""
-    blank, named = re.fullmatch(r"inputs\.environment == '' && '([a-z-]+)' \|\| (.+)", expression).groups()
-    if target == "":
-        return blank
-    return target if named == "inputs.environment" else re.fullmatch(r"format\('([a-z-]+)\{0\}', inputs\.environment\)", named)[1] + target
+TARGET = "inputs.environment || 'pve-build-1'"
+GROUP = "vm-templates-${{ %s }}" % TARGET
 
 
 def steps(job):
@@ -90,8 +83,6 @@ class TriggerTests(unittest.TestCase):
         # with no build target named it is that environment, exactly as before the input existed.
         self.assertEqual(re.findall(r"(?m)^ +environment: *(.*)$", BODY), ["${{ %s }}" % ENVIRONMENT])
         self.assertIn("    environment: ${{ %s }}\n" % ENVIRONMENT, EXPORT)
-        self.assertEqual(resolve(ENVIRONMENT, ""), "vm-artifact-export")
-        self.assertEqual(resolve(ENVIRONMENT, "pve-build-2"), "pve-build-2")
 
     def test_inputs_are_choices_equal_to_the_code_allowlists(self):
         inputs = HEAD.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
@@ -125,8 +116,8 @@ class TriggerTests(unittest.TestCase):
             "        run: exec python3 -m vm_export.pipeline plan\n"))
         # The build target name: the job's environment, its concurrency group and the plan step's data. Never a
         # shell line, never a later job (the publisher, the attestation and the verifier do not depend on it).
-        self.assertEqual(TEXT.count("inputs.environment"), 5)
-        self.assertEqual(EXPORT.count("inputs.environment"), 5)
+        self.assertEqual(TEXT.count("inputs.environment"), 4)
+        self.assertEqual(EXPORT.count("inputs.environment"), 4)
         self.assertEqual(TEXT.count("${{ inputs.environment }}"), 1)
         self.assertNotIn("inputs.", ATTEST)
         for job in (PUBLISH, VERIFY):
@@ -136,7 +127,7 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"\$\{\{ (.+?) \}\}", TEXT))), sorted(
             ["github.sha", "github.run_id", "github.run_attempt", "github.token", "github.repository", "github.workflow_ref",
              "github.workspace", "runner.temp", "inputs.variant", "inputs.os", "inputs.kubernetes_version",
-             "inputs.template_vmid", "inputs.environment", ENVIRONMENT, GROUP, *VARIABLES, *("secrets." + key for key in SECRETS),
+             "inputs.template_vmid", "inputs.environment", ENVIRONMENT, TARGET, *VARIABLES, *("secrets." + key for key in SECRETS),
              *("steps.bundle.outputs." + key for key in ("artifact_name", "manifest_sha256", "disk_sha256")),
              "steps.evidence.outputs.evidence_sha256",
              *("needs.export.outputs." + key for key in ("artifact_name", "manifest_sha256", "disk_sha256", "evidence_sha256")),
@@ -189,13 +180,11 @@ class PermissionTests(unittest.TestCase):
         self.assertIn('capsule.pull(self.work / "docker-anonymous")', source)
 
     def test_export_shares_the_template_builders_concurrency_group(self):
-        group = "    concurrency:\n      group: ${{ %s }}\n      cancel-in-progress: false\n" % GROUP
+        group = "    concurrency:\n      group: %s\n      cancel-in-progress: false\n" % GROUP
         self.assertIn(group, EXPORT)
-        # With no build target named the group is "vm-templates", as it always was; a named target, another cluster,
-        # is in the group of that target's template builds. The template workflows use the very same expression.
-        self.assertEqual((resolve(GROUP, ""), resolve(GROUP, "pve-build-2")), ("vm-templates", "vm-templates-pve-build-2"))
+        # The template workflows use the very same expression, so one target is one group whatever the workflow.
         for name in ("vm-templates.yml", "k8s-node-templates.yml"):
-            self.assertIn("concurrency:\n  group: ${{ %s }}\n  cancel-in-progress: false\n" % GROUP, (WORKFLOWS / name).read_text())
+            self.assertIn("concurrency:\n  group: %s\n  cancel-in-progress: false\n" % GROUP, (WORKFLOWS / name).read_text())
         self.assertEqual(TEXT.count("concurrency:"), 1)
 
     def test_anonymous_job_has_no_token_no_login_and_no_packages_permission(self):

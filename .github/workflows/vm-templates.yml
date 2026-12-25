@@ -15,7 +15,7 @@ on:
         required: false
         default: debian-13
       environment:
-        description: "Build target: blank uses the repository secrets; a name uses the secrets of that GitHub environment (a second Proxmox cluster)"
+        description: "Build target: the GitHub environment whose secrets the build uses; blank is pve-build-1, another name is another Proxmox cluster"
         type: string
         required: false
         default: ""
@@ -31,27 +31,27 @@ permissions:
   contents: read
 
 # One build at a time per build target, because a target has one build address. No target named (every schedule
-# and push run, and a dispatch that leaves it blank): the group "vm-templates", shared as before with
-# k8s-node-templates.yml and the export job of vm-artifact-export.yml, which use the same cluster. A named target
-# is another cluster with its own build address: it gets its own group, so its build does not wait behind one on
-# the repository's cluster. k8s-node-templates.yml has this same group expression, so an OS build and a node
-# build on one named target never run together. The group follows the NAME, not the cluster: two names for one
-# cluster, or a name whose environment lacks a secret (it then comes from the repository), are not kept apart
-# from that cluster's other builds.
+# and push run, and a dispatch that leaves it blank) is the target pve-build-1. k8s-node-templates.yml and the
+# export job of vm-artifact-export.yml have this same group expression, so an OS build, a node build and an export
+# on one target never run together. The group follows the NAME, not the cluster: two names for one cluster are not
+# kept apart.
 concurrency:
-  group: ${{ inputs.environment == '' && 'vm-templates' || format('vm-templates-{0}', inputs.environment) }}
+  group: vm-templates-${{ inputs.environment || 'pve-build-1' }}
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: [self-hosted, proxcloud-pve]
     # A fork's push cannot reach this event set, but the repository check keeps the runner off forks of forks.
-    # No build target named (every schedule and push run, and a dispatch that leaves it blank): this job. It has
-    # no environment key, so it reads the repository secrets and records no deployment.
-    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment == ''
+    if: github.repository == 'mutex-solutions/proxcloud'
+    # The secrets are in the environment, which only the branch main may use: GitHub gives them to no run of another
+    # branch. It does not keep such a run off this runner, whose jobs hold them: docs/vm-artifact-publishing.md,
+    # "Trust model", precondition 1. A dispatch names another environment to build on another cluster. GitHub
+    # creates an environment that does not exist, empty: the configuration check below then stops the job.
+    environment: ${{ inputs.environment || 'pve-build-1' }}
     timeout-minutes: 240
-    # All cluster settings are repository Actions secrets; see .github/pve-actions.env.example.
-    env: &build-env
+    # All cluster settings are secrets of that environment; see .github/pve-actions.env.example.
+    env:
       PVE_URL: ${{ secrets.PVE_URL }}
       PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
       PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
@@ -63,24 +63,20 @@ jobs:
       BUILD_IP: ${{ secrets.BUILD_IP }}
       BUILD_GATEWAY: ${{ secrets.BUILD_GATEWAY }}
       BUILD_NAMESERVER: ${{ secrets.BUILD_NAMESERVER }}
-    steps: &build-steps
+    steps:
       - name: Select build target
         env:
-          BUILD_ENVIRONMENT: ${{ inputs.environment }}
+          BUILD_ENVIRONMENT: ${{ inputs.environment || 'pve-build-1' }}
         shell: bash
         run: |
           set -euo pipefail
           LC_ALL=C
           # The name reaches this script as data, never as script text, and is checked before anything uses it.
-          if [[ -z "$BUILD_ENVIRONMENT" ]]; then
-            target='repository secrets'
-          elif [[ "$BUILD_ENVIRONMENT" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
-            target="environment $BUILD_ENVIRONMENT"
-          else
+          if [[ ! "$BUILD_ENVIRONMENT" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
             echo '::error::The environment input must be 1 to 64 letters, digits, dashes or underscores'
             exit 1
           fi
-          echo "Build target: $target" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Build target: environment $BUILD_ENVIRONMENT" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Validate required configuration
         shell: bash
         run: |
@@ -149,16 +145,3 @@ jobs:
         with:
           name: templates-${{ github.run_id }}
           path: manifest.jsonl
-
-  # A dispatch that names a build target: the same settings and steps, read from that environment. Inside this
-  # job an environment secret shadows the repository secret of the same name; a name the environment lacks
-  # still comes from the repository, and GitHub creates an environment that does not exist yet, empty.
-  # The runner label is the default job's: while one runner carries it, a named build still waits for that
-  # runner, whatever its group.
-  build-environment:
-    runs-on: [self-hosted, proxcloud-pve]
-    if: github.repository == 'mutex-solutions/proxcloud' && inputs.environment != ''
-    timeout-minutes: 240
-    environment: ${{ inputs.environment }}
-    env: *build-env
-    steps: *build-steps

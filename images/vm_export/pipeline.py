@@ -110,7 +110,7 @@ def plan(env, now=None):
                                        ("VARIANT", "OS", "KUBERNETES_VERSION", "TEMPLATE_VMID"))
     version = "" if version == "none" else version  # The dispatch form's "no version" choice.
     need(variant in ("os", "kubernetes") and os_name in OSES, "invalid_inputs")
-    # The build target only chose the job's environment, whose secrets replace the repository's. Checked as data
+    # The build target only chose the job's environment, which holds the cluster's secrets. Checked as data
     # here, before any secret is read: blank, or a plain name that is not the blank target's own environment
     # (named, it would leave the concurrency group of the cluster it reads).
     target = env.get("EXPORT_BUILD_TARGET", "")

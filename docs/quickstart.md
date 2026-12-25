@@ -314,7 +314,7 @@ install can build them (off by default, not verified on a lab), see [managed-ser
    upload/delete rights and internet access from the guest; it does **not** require DHCP or a guest-to-runner HTTP
    seed route. The manual GitHub workflow defaults `network_mode` to `static`, while a direct shell invocation
    defaults to legacy `dhcp` unless `PVE_BUILD_NETWORK_MODE=static` is explicit. For Actions, put all cluster
-   values in **Repository Secrets** using [.github/pve-actions.env.example](../.github/pve-actions.env.example),
+   values in the **secrets of the GitHub environment `pve-build-1`**, limited to `main`, using [.github/pve-actions.env.example](../.github/pve-actions.env.example),
    not workflow YAML/Variables. Do not route public-PR jobs to the privileged runner.
 
    Before publication the builder sanitizes the guest, verifies the exact temporary seed is detached/deleted and

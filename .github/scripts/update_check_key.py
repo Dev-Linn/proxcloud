@@ -2,7 +2,7 @@
 """The signing key of a release's daily update check (docs/update-check.md), for docker.yml (stdlib only).
 
 Each release has its own key: HMAC-SHA256(UPDATE_CHECK_MASTER, the version without its v). The master key is a
-repository secret that only this file reads; the image build gets the key of its one release.
+secret of the environment `release` that only this file reads; the image build gets the key of its one release.
 
   update_check_key.py derive FILE   writes the key of the tag GITHUB_REF_NAME to FILE, hides it in the log and names it
                                     in the step output `secret`. Without UPDATE_CHECK_MASTER: a warning and no output,
