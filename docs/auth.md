@@ -207,8 +207,12 @@ issuer and the registry's host as its audience, and holds for 5 minutes from the
 login ends if that is sooner. So **a revoked token or a lost right still counts for up to 5 minutes**, and a transfer
 that has begun is not cut. `iat` is a minute in the past, because the registry refuses a pass from its future and its clock is another one. Besides `access`,
 which the registry reads, the claim `proxcloud` holds `project`, `kind` (`user`, `cluster`, `build`, `function`),
-`quotaBytes` (what the project may store) and, for a build, `tag`. The kind `portal` is no login: the portal signs such a
-pass for itself, to read how full the registry's volume is.
+`quotaBytes` (what the project may store) and, for a build, `tag`.
+
+The portal signs passes of the kind `portal` for itself (`registry.go` in the same package): to list the repositories, to
+read and delete tags for a member with the right to do so, and to read what each project has stored and how full the
+registry's volume is. No login ever gets one.
+Each names one repository, or the list of all, whose answer is cut to the member's project before it leaves the portal.
 
 ## Organization roles and what follows them
 

@@ -183,7 +183,7 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 		cutoff := ceilForTimeUnit(at, unit)
 		cycleStart, cycleEnd, _ := chargeCycle(cutoff, unit)
 		pbc := pricing.ToAPIBillingContext(bc)
-		pbc.CycleStart = cycleStart
+		pbc.CycleStart, pbc.At = cycleStart, cutoff
 		for i := range externalServices {
 			es := &externalServices[i]
 			if !p.HasService(es.ID) {

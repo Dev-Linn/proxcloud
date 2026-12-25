@@ -26,6 +26,7 @@ const (
 	TypeSandbox              = "SANDBOX"          // gVisor sandbox (sandbox provider), billed per minute while running
 	TypeSandboxSnapshot      = "SANDBOX_SNAPSHOT" // a sandbox's stored filesystem (pause, snapshot); billed per GB-hour (pause and snapshot, SB7)
 	TypeFunction             = "FUNCTION"         // a serverless function (internal/cloud/function): one row per function, billed per minute while instances run
+	TypeRegistry             = "REGISTRY"         // what a project has stored in the platform's container registry: one row per project and registry, billed per GB-hour
 	TypeLoadBalancer         = "LOAD_BALANCER"
 	TypeFloatingIP           = "FLOATING_IP"
 	TypeNetwork              = "NETWORK"

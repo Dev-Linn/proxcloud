@@ -367,7 +367,7 @@ func (s *Service) profileProjects(ctx context.Context, billingProfileID string) 
 func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContext, projects []chargedProject, es *externalservice.ExternalService, timeUnit string, cycleStart, cycleTimestamp time.Time) (out []*billingapi.BillingResource, stale bool, err error) {
 	out = []*billingapi.BillingResource{}
 	pbc := pricing.ToAPIBillingContext(bc)
-	pbc.CycleStart = cycleStart
+	pbc.CycleStart, pbc.At = cycleStart, cycleTimestamp
 	serviceID := es.ID
 	for i := range projects {
 		p := &projects[i]

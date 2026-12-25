@@ -1179,6 +1179,39 @@ the cluster.
   the Secret has the new login and the one before still works, or the cluster refused the Secret and the login made for it is
   still in the list. The next call for the namespace that succeeds ends it, and so does `DELETE`.
 
+What a project has in the registry. Every route is a `404` with "This project has no container registry" for a project that
+is attached to none, and answers `503` while the registry does not answer (`GET .../registry` says so in `state`):
+
+| Route on `/api/v1/project/{id}` | Right | Answer |
+|---|---|---|
+| `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB}`. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers; a project that has stored nothing yet has `0` and no `measuredAt` |
+| `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
+| `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
+| `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
+
+What the answer of the `DELETE` says, once the tag is gone:
+
+| `imageDeleted` | `cleanupPending` | Meaning |
+|---|---|---|
+| `true` | `false` | The image is deleted |
+| `false` | `false` | The image stays: another tag names it, it is a part of another multi-platform image, or a function came to need it meanwhile |
+| `false` | `true` | The registry failed after the tag was deleted. The image can still be pulled by its digest. The portal goes on every 5 minutes until it is deleted, unless it has a tag again or a function needs it by then |
+| `true` | `true` | The image is deleted, and the registry failed on one that was inside it. The portal goes on with it in the same way |
+
+- A function needs the image of every deployment it keeps, the last 10: what it runs, and what it can be rolled back to. A
+  tag of such an image can be deleted once the function was deployed until the image left the last 10, or once the function
+  is deleted. An image with more than 100 images inside it is a `409` as long as a function names any image of that repository by
+  its digest: the portal does not look through more.
+- An image inside a multi-platform image goes with it, unless it has a tag of its own or belongs to another image too.
+- The space comes back with the registry's clean-up, within about an hour.
+- A push to the repository during a delete may have to be repeated. A multi-platform push that shares an image with the
+  deleted one can also succeed and lack that image: `docker` does not send what it found in the registry a moment before.
+  With `cleanupPending` this holds until the portal has ended the delete. Pushing again brings the image back.
+- The portal does not know which clusters or servers use an image. The list of access tokens names the clusters that got a
+  login from the portal, not what they pull with it.
+
+The bill is in [billing.md](billing.md#resource-types--billable-attributes) (`registry`).
+
 The registry's token service is `GET /api/v1/internal/registry/token?service=<registry host>&scope=repository:<project
 id>/<name>:pull,push`, the token authentication of the distribution project, called by the registry's clients and not by
 tenants or operators. The login is in the Basic header; no session is needed. It answers `{token, access_token,
@@ -1231,8 +1264,8 @@ It answers `200 {}` only when the project is up. A project it leaves as it is
 answers `409` with the reason in `errors.details`. A create, and most actions
 that change something, in a DISABLED project answer `409` without that reason.
 Reads, stop, detaching a volume or a public network, and deleting a resource, a
-snapshot, a backup or an object still work; deleting a DNS record or a security
-group rule does not. Call this route to enable the project if nothing holds it,
+snapshot, a backup, an object or a tag in the container registry still work;
+deleting a DNS record or a security group rule does not. Call this route to enable the project if nothing holds it,
 or to read why it stays down:
 
 ```json
@@ -1753,7 +1786,8 @@ It answers one result per requested item, with `state` `created`, `skipped`
   `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
   GPU rules are added only when a Proxmox provider maps GPUs (`config.gpus`),
   the `share` rule only when a TrueNAS provider exists, the `bucket` rule only
-  when an object-store provider exists. The Kubernetes, database and sandbox
+  when an object-store provider exists, the `registry` rule only when a
+  container registry provider exists. The Kubernetes, database and sandbox
   rules of the file are not applied here. Rules are not added later to a plan
   that exists: after adding GPUs or a share provider, add those rules under
   System → Price plans, and check `GET /api/v1/admin/service/{id}/unpriced-flavors`.
@@ -1794,14 +1828,15 @@ The `storage` step includes `backupStore` when `config.backupStorage` is set. It
 detection does not show a shared store that accepts backup content and is active on at least one node. This warning
 does not block go-live.
 
-- **Public prices.** `catalog` includes one `attention` item (`unpriced:<serviceId>`) per Kubernetes, database or
-  object storage provider without a price rule for `kubernetes_cluster`, `database_cluster` or `bucket`
-  respectively. This includes PRIVATE providers and standalone stores, even without a saved Proxmox provider.
+- **Public prices.** `catalog` includes one `attention` item (`unpriced:<serviceId>`) per Kubernetes, database,
+  object storage or container registry provider without a price rule for `kubernetes_cluster`, `database_cluster`,
+  `bucket` or `registry` respectively. This includes PRIVATE providers and standalone stores, even without a saved Proxmox provider.
   Only DISABLED providers are skipped. An enabled PUBLIC plan must cover that service ID or be unscoped. Any time
   unit counts. The rule must price `existence` or a numeric resource attribute with at least one tier. A price of
   zero counts. Filters on `service_id` and `region` must match the provider. Other filters, such as `engine`, do
   not exclude a rule. A single rule clears the warning even if some variants still run free. Adding a paid rule
-  later also charges matching earlier usage in the open billing cycle. The warning does not affect `golive`.
+  later also charges matching earlier usage in the open billing cycle, except for `registry`, where the time without a
+  price stays free. The warning does not affect `golive`.
 - **Without `live`** only the database is read: the provider, its
   `cidrPool` and default zone, storage detection, profiles and the default
   profile, flavors and the flavors no rule prices, the enabled PUBLIC plans

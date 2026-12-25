@@ -1244,8 +1244,9 @@ The cache is the `cloudResource` document (`internal/cloud/resource.go`). `type`
 is the discriminator for the free-form `data` sub-document. The types produced
 today are `SERVER`, `VOLUME`, `IMAGE`, `KEYPAIR`, `NETWORK`, `SECURITY_GROUP`,
 `FLOATING_IP`, `LOAD_BALANCER`, `BUCKET`, `SHARE`, `DNS_ZONE`, `KUBERNETES_CLUSTER`,
-`DATABASE_CLUSTER`, `SANDBOX` and `SANDBOX_SNAPSHOT` (a paused sandbox's or an E2B
-snapshot's stored filesystem). `resource.go` still
+`DATABASE_CLUSTER`, `SANDBOX`, `SANDBOX_SNAPSHOT` (a paused sandbox's or an E2B
+snapshot's stored filesystem), `FUNCTION` and `REGISTRY` (what the project has
+stored in the container registry, `SyncRegistryUsage`). `resource.go` still
 declares the wider type list of the previous backend; nothing produces the
 other types.
 
@@ -1260,6 +1261,7 @@ External ids per type:
 | `SECURITY_GROUP` | firewall group name | — |
 | `KEYPAIR` | platform-only row (no cluster object; injected through cloud-init) | — |
 | `BUCKET` | bucket name | — |
+| `REGISTRY` | project id, one row per project and registry | — |
 
 ### Providers
 

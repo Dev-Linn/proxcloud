@@ -25,6 +25,7 @@ which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries th
 | Managed Kubernetes | kubernetes_cluster | — | `existence` | $0.10 / control plane / hr (workers bill as servers) |
 | File share | share | — | `size_gb` | $0.00007 / GB / hr |
 | Object storage | bucket | — | `size_gb` | $0.0000274 / GB / hr (0.02 / GB-month over 730 h), storage only. The owner's decision, managed object storage on the platform's own store: see [below](#object-storage-managed)
+| Container registry | registry | — | `size_gb` | $0.000137 / GB / hr (0.10 / GB-month over 730 h), storage only: see [below](#container-registry) |
 | Managed databases | database_cluster | `engine eq <engine>` (8 rules: PostgreSQL, MySQL, MariaDB, Valkey, FerretDB, Kafka, OpenSearch, plus an autoscale surcharge on `autoscale_enabled`) | `vcpus_total`, `ram_gb_total`, `storage_gb_total` | DigitalOcean parity, per engine: see the seed |
 | Sandbox CPU + RAM | sandbox (`minute`) | — | `vcpus`, `ram_gb` | $0.00142 / vCPU / min, $0.00018 / GiB / min; the smallest sandbox (1 vCPU, 1 GiB) is $0.00160 / min. The owner's decision of 2026-11-28, modelled on AWS Lambda: see [below](#sandbox-cpu--ram-modelled-on-aws-lambda) |
 | Sandbox GPU | sandbox (`minute`) | — | `gpu_count` | $0.0083 / GPU / min. **Placeholder** |
@@ -161,6 +162,16 @@ whole GB), 0.02 per GB-month over 730 hours. The owner's decision; before it the
 not billed. The rule's name and shape are unchanged. The seed reaches a site once (or when `seed-operator.py` is
 run again), and a site whose operator set another price in **System → Price plans** keeps it. `internal/platform/pricing/seed_bucket_test.go`
 holds the seed to the value.
+
+## Container registry
+
+The seed's rule `Container registry (per GB)`: **0.000137 per GB-hour**, `size_gb` (what a project has stored, rounded up to
+whole GB), 0.10 per GB-month over 730 hours, as AWS ECR lists for private repositories and as the seed prices a volume.
+Pulls and pushes are not billed. A site without a container registry has no `REGISTRY` row, so the rule bills nothing there.
+An update adds the rule to no existing plan: without one, what is stored costs nothing, and **Catalog and pricing** says so
+once a registry exists. A price added later, or raised from 0, counts from then on: unlike other types, the hours before it
+stay free (a separate rating service has to know `skipInterval` for that, see [billing.md](billing.md)).
+`internal/platform/pricing/seed_registry_test.go` holds the seed to the value and the name.
 
 ## Functions: the sandbox price
 

@@ -160,27 +160,20 @@ const registryDisabled = "the registry takes no images at the moment: it was dis
 // registryTakesTokens is the container registry a new token of the project is for. It refuses one when the project is
 // attached to none, or to a disabled one.
 func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
-	refusal := httpx.NotFound("This project has no container registry")
-	for _, id := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(ctx, id)
-		if errors.Is(err, externalservice.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if es.IsRegistry() {
-			if !es.IsDisabled() {
-				return es, nil
-			}
-			refusal = httpx.NewError(http.StatusConflict, http.StatusConflict, registryDisabled)
-		}
+	es, err := h.registryOf(ctx, p)
+	switch {
+	case err != nil:
+		return nil, err
+	case es == nil:
+		return nil, errNoRegistry
+	case es.IsDisabled():
+		return nil, conflict(registryDisabled)
 	}
-	return nil, refusal
+	return es, nil
 }
 
-// registryTokenAudit records who made or revoked a token (never the token itself).
-func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t *registryToken) {
+// registryAudit is the event of a change in the project's registry; the caller says what changed.
+func registryAudit(u *user.User, p *Project, action string) audit.AuditEvent {
 	ev := audit.ClientUserEvent(u.Sub, u.FullName())
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
@@ -189,8 +182,14 @@ func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t 
 	ev.ResourceDisplayName = p.Name
 	ev.OrganizationID = p.OrganizationID
 	ev.ProjectID = p.ID
-	ev.ResourceMetadata = map[string]any{"field": "registryToken", "tokenId": t.ID[:12], "name": t.Name, "push": t.Push}
 	ev.Outcome = audit.OutcomeSuccess
+	return ev
+}
+
+// registryTokenAudit records who made or revoked a token (never the token itself).
+func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t *registryToken) {
+	ev := registryAudit(u, p, action)
+	ev.ResourceMetadata = map[string]any{"field": "registryToken", "tokenId": t.ID[:12], "name": t.Name, "push": t.Push}
 	h.audit.LogAsync(ev)
 }
 

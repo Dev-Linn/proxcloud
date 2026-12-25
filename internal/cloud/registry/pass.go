@@ -31,12 +31,15 @@ const (
 	KindCluster  = "cluster"  // the pull token of a customer's cluster
 	KindBuild    = "build"    // one build attempt: one repository, one tag
 	KindFunction = "function" // a function's instances: pull
-	KindPortal   = "portal"   // the portal itself, never a login: what the registry stores
+	KindPortal   = "portal"   // the portal itself: reads, deletes, the list of all repositories, the usage. Never a login
 )
 
 // FunctionsPath is the part of a project's repositories that function builds write and no customer does, the repository
 // of that name itself included.
 const FunctionsPath = "functions/"
+
+// PinPrefix begins the tags that the portal writes to keep the image of a deployment from the registry's clean-up.
+const PinPrefix = "proxcloud-"
 
 // Reasons of a refusal, as docker prints them behind "denied: ".
 const (

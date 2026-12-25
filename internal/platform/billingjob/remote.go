@@ -90,8 +90,8 @@ func (s *Service) ResolveByProfileID(ctx context.Context, profileID, timeUnit st
 		// not posted. A rating service that does not know the fields would count from the watermark
 		// and bill every idle gap as running, and an earlier interval as a second copy of the
 		// resource. Left out, such a resource bills nothing under the external provider, which is
-		// the safe side of wrong. VariableRate alone (a bucket) has no idle gap: a service that does
-		// not know it caps the item at a month of its rate now, as this engine does without it.
+		// the safe side of wrong. VariableRate alone (a bucket, a container registry) is posted: its row is there all the
+		// time, and what a service has to know to bill its earlier sizes right is in docs/billing.md.
 		resources = slices.DeleteFunc(resources, func(b *billingapi.BillingResource) bool {
 			return b.ChargeFrom != nil || b.EarlierInterval
 		})

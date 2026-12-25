@@ -549,7 +549,7 @@ services sync, the minutely Proxmox state sample (`pveStateSync`), task poll
 (`pveTaskPoll`) and public-NIC traffic sample (`pveTrafficSample`), the sandbox
 jobs (`sandboxStateSync`, `sandboxTemplateAdopt`, `sandboxBuildSync`,
 `sandboxRegistryPrune`, `sandboxAutoPause`), the function jobs (`functionReaper`,
-`functionDeploySync`, `functionFollow`), savings expiry + reminders, transaction scan,
+`functionDeploySync`, `functionFollow`), the container registry's usage (`registryUsage`), savings expiry + reminders, transaction scan,
 auto-suspension (dunning), monthly bill finalization, monthly collect, and project
 deletion. Under the external billing provider the seven billing jobs (savings
 expiry and reminders, reminder dispatch, transaction scan, auto-suspension,

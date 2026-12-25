@@ -38,7 +38,7 @@ type BillingResource struct {
 	DisplayPrice          bool                 `json:"displayPrice"`
 	Values                map[string]any       `json:"values,omitempty"`
 	NotEligibleForBilling bool                 `json:"notEligibleForBilling"`
-	SkipInterval          bool                 `json:"skipInterval,omitempty"`
+	SkipInterval          bool                 `json:"skipInterval,omitempty"` // time not billed now (not eligible, or rated to nothing) is not billed later
 	BillingResourceType   *BillingResourceType `json:"billingResourceType,omitempty"`
 	// The three fields below describe a resource that is charged by its running intervals (one that
 	// stops and starts while its row lives). A resource that sets none of them is charged as before,
@@ -55,8 +55,8 @@ type BillingResource struct {
 	// EarlierInterval marks a closed interval [ChargeFrom, DeletedAt] that ended before the one the
 	// same resource reports after it. It is rated on minute charges only.
 	EarlierInterval bool `json:"earlierInterval,omitempty"`
-	// Unobserved are times the resource's state was not known in and that are written off: a charge leaves out each
-	// minute or hour after the watermark that ended in one.
+	// Unobserved are times that are written off, because the resource's state was not known or it held nothing: a charge
+	// leaves out each minute or hour after the watermark that ended in one.
 	Unobserved []Interval `json:"unobserved,omitempty"`
 	// Past are the values the resource had before each of its last changes, oldest first. A minute or hour charge bills
 	// the units before a change that no charge has closed yet at the values of that time, and the rest at Values. A month
@@ -103,6 +103,9 @@ type BillingContext struct {
 	// CycleStart is the billing cycle the resolution is for, which is the month before the clock's on
 	// the pass closing a month. Zero means the clock's month. Local to the resolution side.
 	CycleStart time.Time `json:"-"`
+	// At is the moment the pass closes, which may be hours ago when it runs late: a resource that remembers its sizes is
+	// rated at the one it had then. Zero means now. Local to the resolution side.
+	At time.Time `json:"-"`
 }
 
 // NewDecoder returns a JSON decoder configured for this contract (UseNumber). Prefer it over

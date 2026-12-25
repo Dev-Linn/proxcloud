@@ -70,7 +70,7 @@ func TestSeedOperatorRuleTypes(t *testing.T) {
 	for _, q := range regexp.MustCompile(`"([a-z_]+)"`).FindAllSubmatch(m[1], -1) {
 		types[string(q[1])] = true
 	}
-	for _, want := range []string{"sandbox", "sandbox_snapshot", "function"} {
+	for _, want := range []string{"sandbox", "sandbox_snapshot", "function", "registry"} {
 		if !types[want] {
 			t.Errorf("RULE_TYPES %v has no %q", types, want)
 		}

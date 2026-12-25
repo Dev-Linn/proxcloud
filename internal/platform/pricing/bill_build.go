@@ -115,8 +115,10 @@ func getBillItemName(res *BillingResource) string {
 // rate with a month of running still unbilled: after it scaled down the gate would freeze the item
 // and its watermark with it. So for such a resource a minute or hour charge has no money cap; the
 // unit limit in getTimeUnitsDiff still bounds it. A charge that rates to nothing is skipped as for
-// any resource. A month charge keeps the cap whatever the resource: it counts one unit every time it
-// runs, and it runs every hour, so the cap gate is the only thing that makes a month rule charge once.
+// any resource; only one that sets SkipInterval has its watermark moved then, so that time stays free
+// when a price comes. A month charge keeps the cap whatever the resource: it counts one unit every
+// time it runs, and it runs every hour, so the cap gate is the only thing that makes a month rule
+// charge once.
 func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, results []PricePlanRuleResult, item *BillItem) {
 	if res.NotEligibleForBilling {
 		// A blind interval (stale cloud state) is written off instead of back-billed on recovery;
@@ -134,6 +136,9 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 		share = capAt(own, totalCap, uncapped)
 	}
 	if !(totalCap.Cmp(share) > 0) && !(uncapped && totalCap.IsPositive()) { // strict >
+		if res.SkipInterval && totalCap.IsZero() {
+			advanceWatermark(rc, item, res)
+		}
 		return
 	}
 	rest := item.NetAmount.Sub(share)
