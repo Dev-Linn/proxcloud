@@ -21,7 +21,7 @@ var haChart = []int{0, 6, 2}
 
 // postgresImagesChart is the first chart whose PostgreSQL images are the ones today's chart names for a database without
 // osBase (0.5.1). A move from an older one changes the image, and with several instances CloudNativePG refuses that
-// together with a parameter (tcp_keepalives_*, chart 0.6.3).
+// together with a parameter (tcp_keepalives_*, chart 0.6.3, and max_slot_wal_keep_size, 0.6.4).
 var postgresImagesChart = []int{0, 5, 1}
 
 // spreadValues makes how the instances spread, in a `scheduling` block, what the provider has now: a setting it no longer
@@ -61,7 +61,9 @@ func (c Config) placementRefusal(chartVersion string, n int) error {
 // lose writes (mariaDBHeld) keeps the placement it has.
 //
 // A postgresql or ferretdb database on a chart before haChart takes the provider's chart with them: on its own its primary
-// would restart in place although a replica could take over, and the instances could not share a machine. The bump restarts
+// would restart in place although a replica could take over, and the instances could not share a machine. So does one with
+// backups on a chart before slotLimitChart, where a new instance that stops following would fill the primary's disk: a
+// platform upgrade writes the limit on databases that have several instances then, not on one that gets them later. The bump restarts
 // neither engine. Not from a chart before postgresImagesChart, where it changes the image. Not with a store the operator configured, whose plugin a newer chart may not fit (backups turned on keep
 // the chart there too). The live backup block says which store it has, not the provider, whose store can have changed since,
 // and not the marker alone, which a change of the store leaves.
@@ -74,15 +76,17 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 		if err := check(values); err != nil {
 			return err
 		}
+		held := holdForImage(app, false)
 		if n > intAt(values, "instances") {
 			engine, pin := digStr(values, "engine"), s.cfg.ChartVersion
+			brings := func(release []int) bool { return !chartAtLeast(chartVersion, release) && chartAtLeast(pin, release) }
 			ownStore := values["backup"] != nil
 			if ownStore && s.cfg.Backup.PlatformManaged {
 				_, err := s.platformBackupBlock(app, digStr(app, "metadata", "labels", LabelProject), dbID)
 				ownStore = err != nil
 			}
 			if (engine == EnginePostgreSQL || engine == EngineFerretDB) && !ownStore &&
-				chartAtLeast(chartVersion, postgresImagesChart) && !chartAtLeast(chartVersion, haChart) && chartAtLeast(pin, haChart) && ValidateUpgradePath(chartVersion, pin) == nil {
+				chartAtLeast(chartVersion, postgresImagesChart) && (brings(haChart) || values["backup"] != nil && brings(slotLimitChart)) && ValidateUpgradePath(chartVersion, pin) == nil {
 				chartVersion = pin
 				dig(app, "spec", "source").(map[string]any)["targetRevision"] = pin
 			}
@@ -102,7 +106,7 @@ func (s *Service) SetInstances(ctx context.Context, dbID string, n int, check fu
 			}
 		}
 		values["instances"] = n
-		return nil
+		return held()
 	})
 }
 

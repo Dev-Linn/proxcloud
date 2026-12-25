@@ -35,7 +35,7 @@ A restart, a new size or a new version of a PostgreSQL or FerretDB database lose
 
 ### If writes hang
 
-PostgreSQL and FerretDB with three instances normally confirm a write only when a second instance has it. If both others fail, writes wait and mostly go on by themselves after some minutes. **From then on the first instance confirms them alone: they can be lost if it fails too before another one has caught up.** If one fails while the other does not follow the first one, writes wait until one of them follows again. Ask your operator when writes hang for longer.
+PostgreSQL and FerretDB with three instances normally confirm a write only when a second instance has it. If both others fail, writes wait and mostly go on by themselves after some minutes. **From then on the first instance confirms them alone: they can be lost if it fails too before another one has caught up.** If one fails while the other does not follow the first one, writes wait until one of them follows again. If the page names instances that do not follow, rebuild one of them. Ask your operator when writes hang for longer.
 
 ### An instance that does not follow
 
@@ -43,9 +43,23 @@ After a sudden power loss one instance of a PostgreSQL or FerretDB database can 
 
 Press **Rebuild** next to it to replace that one instance with a new copy of the first one. Writes that only the old copy has are lost. The other instances keep serving. The first instance is never rebuilt, and nothing is deleted while it is not ready.
 
+**With backups**, the first instance keeps its recent changes for one that is behind, but not without end. An instance that falls too far behind reads them from your backups, some minutes behind the first one. The page names it, and **Rebuild** makes it a full copy again. If you use a replication slot of your own, for example to copy changes to another system, the same limit holds on a database with several instances: keep its reader running.
+
+**Without backups**, the first instance keeps every change until the other one has it, so the disk can fill while an instance does not follow. Rebuild the instance, or grow the storage. Once backups are on, the first instance keeps less.
+
 ### If you prefer faster writes
 
 On PostgreSQL with three instances, `SET synchronous_commit = local` in a session, or `ALTER ROLE <your user> SET synchronous_commit = local` for a user, confirms its writes before a second instance has them. A failover can then lose the last ones.
+
+## When the disk is full
+
+A PostgreSQL or FerretDB database stops when its disk is full. Its page then says so, with the button **Grow storage** beside it. Enter a larger size: the database goes on by itself, usually within a few minutes, and nothing that was confirmed is lost. You pay for the larger size from then on, and storage cannot be made smaller again.
+
+If the page still says that the disk is full some minutes later, open the dialog again. It takes the same size once more when the first try did not reach every disk; otherwise it tells you to choose a larger one. If growing is refused, the message says why, and the size you pay for stays as it was, unless the message says that the new size is stored.
+
+To grow before that happens, turn on **Autoscale** with a largest storage size, where your location measures the disks.
+
+The storage of a MySQL database can grow too. Its instances can restart one after another for it, so a database with one instance can be away for a moment. If the console answers that its volumes cannot grow on its database chart, ask your operator to update the database first; until then nothing changes and you pay nothing more.
 
 ## MariaDB
 

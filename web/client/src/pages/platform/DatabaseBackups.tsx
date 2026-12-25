@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
-import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
+import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, keepsChart, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
 import { isCompletedBackup, ownsMySQLBackup, restorableEngines, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
@@ -53,8 +53,10 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const db = resource.data?.database
   const engine = db?.engine
   const firstComes = !!policy?.enabled && !!policy.schedule && (engine === "mariadb" || firstBackupWaits(engine, db?.chart_version))
-  // Turning backups on also moves the database to the location's chart, if that is newer.
-  const turnOnWaits = [db?.chart_version, service?.databasePlatformVersion].some((chart) => firstBackupWaits(engine, chart))
+  const instances = Number(db?.replicas ?? 1)
+  // Turning backups on also moves the database to the location's chart, if that is newer and the database takes it.
+  const turnOnWaits = firstBackupWaits(engine, db?.chart_version) ||
+    (!keepsChart(instances, db?.chart_version) && firstBackupWaits(engine, service?.databasePlatformVersion))
   // The runs that were there when a backup was asked for. The new one shows once the cluster took the request, so the
   // history is read until it does, for ten minutes at most.
   const asked = useRef<{ known: Set<string>; until: number } | null>(null)
@@ -125,7 +127,8 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
     onError: (error) => {
       if (mounted.current) {
         setEditing(false)
-        toast.error(error instanceof ApiError && (error.details as { reason?: string } | undefined)?.reason === "mariadb_backup"
+        // A refusal with a reason has a sentence for the customer.
+        toast.error(error instanceof ApiError && (error.details as { reason?: string } | undefined)?.reason
           ? error.message : error instanceof ApiError && error.status === 409
           ? "Backup settings changed. Refresh and review them before trying again."
           : "Could not confirm the request. Check the backup settings and history before trying again.")
@@ -203,7 +206,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
           ? "Restoring a MariaDB backup here is not possible yet. Ask your operator if you need one back."
           : "Restore creates a new database and leaves this one running."}</p>
         {editing && policy && (
-          <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={Number(db?.replicas ?? 1)} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
+          <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={instances} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
         )}
       </CardContent>
     </Card>

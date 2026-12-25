@@ -49,6 +49,8 @@ type K8sAPI interface {
 	PodLogs(ctx context.Context, ns, pod, container string, tailLines int) (string, error)
 	GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error)
 	DeleteCoreUID(ctx context.Context, plural, ns, name, uid string) error
+	MergePatchCore(ctx context.Context, plural, ns, name string, patch map[string]any) error
+	DryRunMergePatchCore(ctx context.Context, plural, ns, name string, patch map[string]any) error
 }
 
 // defaultFinalizeGrace: a marker secret younger than this is never treated as an orphan. Closes
@@ -851,6 +853,7 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 	// as far as the archive goes.
 	spec.Enabled = true
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		held := holdForImage(app, false) // the first backup settings bring the limit of the log
 		values := appValues(app)
 		if values == nil {
 			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
@@ -868,6 +871,9 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 		}
 		values["backup"] = next
 		s.cfg.setStaging(values)
+		if err := held(); err != nil {
+			return err
+		}
 		// Only now: the credentials belong to the store in these values, and a refused change keeps the one it has.
 		return s.applyBackupSecret(ctx, projectID, dbID)
 	})

@@ -429,6 +429,11 @@ func (a *createStopAPI) EnsureNamespace(context.Context, string, map[string]stri
 	return errors.New("stop")
 }
 
+// ListCRs: the cluster has no database running, so a new size has no volume to grow.
+func (a *createStopAPI) ListCRs(context.Context, string, string, string, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
 // A size or an instance count that is not a whole number is a 400 and nothing is applied: 1.5 was cut to 1 and answered
 // 200. 2.0 is the number 2, as in SET_PARAMETERS.
 func TestDbaasSizesAreWholeNumbers(t *testing.T) {
@@ -592,6 +597,26 @@ func TestDbaasRebuildInstance(t *testing.T) {
 		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
 		if w := callReadInvariantAction(t, h, p, es, cr, "REBUILD_INSTANCE", tc.data); w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) || a.applies != 0 {
 			t.Errorf("%s %v: %d %s", tc.engine, tc.data, w.Code, w.Body)
+		}
+	}
+}
+
+// RESIZE_STORAGE passes the size and the refusals of dbaas.ResizeStorage on.
+func TestDbaasResizeStorage(t *testing.T) {
+	for size, tc := range map[float64]struct {
+		code, applies int
+		text          string
+	}{
+		0:  {http.StatusBadRequest, 0, "storageGiB must be"},
+		20: {http.StatusBadRequest, 0, "storage can only grow (currently 20 GiB)"},
+		40: {http.StatusOK, 1, "RESIZING"},
+	} {
+		h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
+		old, _ := h.dbaasFor(es)
+		svc := dbaas.NewWithAPI(noClusters{a}, old.Config(), "service")
+		h.dbaasFor = func(*externalservice.ExternalService) (*dbaas.Service, error) { return svc, nil }
+		if w := callReadInvariantAction(t, h, p, es, cr, "RESIZE_STORAGE", map[string]any{"storageGiB": size}); w.Code != tc.code || !strings.Contains(w.Body.String(), tc.text) || a.applies != tc.applies {
+			t.Errorf("%v GiB: %d %s, %d applies", size, w.Code, w.Body, a.applies)
 		}
 	}
 }

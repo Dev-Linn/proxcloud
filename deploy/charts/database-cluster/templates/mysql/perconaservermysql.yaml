@@ -27,6 +27,9 @@ spec:
   # version, which keeps the chart from hard-pinning an operator release.
   # Pinned explicitly = the connection-secret contract (also the operator default).
   secretsName: {{ $name }}-secrets
+  # Without it the operator ignores a larger volumeSpec, and the volumes keep their size (volumes.go). Its newer name,
+  # storageScaling.enableVolumeScaling, is unknown to the CRDs before 1.2, which would drop it without an error.
+  enableVolumeExpansion: true
   {{- if lt (int .Values.instances) 3 }}
   # Group replication formally needs 3 nodes; a 1-node database is a
   # deliberate dev/small offering and requires the operator's unsafe override.

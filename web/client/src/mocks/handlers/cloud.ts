@@ -295,7 +295,10 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       case "RESET_PASSWORD": return ok({ password: "mock-new-password-2" })
       case "RESIZE": d.cpu = data?.cpu; d.memory_gib = data?.memoryGiB; return ok()
       case "UPGRADE": d.version = data?.version; d.status = "PROGRESSING"; return ok("UPGRADING")
-      case "RESIZE_STORAGE": d.storage_gib = data?.storageGiB; return ok()
+      case "RESIZE_STORAGE":
+        d.storage_gib = data?.storageGiB
+        if (d.disk_full) { delete d.disk_full; delete d.status_message }
+        return ok()
       case "SCALE_REPLICAS": d.replicas = data?.replicas; return ok()
       case "REBUILD_INSTANCE":
         d.stuck_instances = (d.stuck_instances ?? []).filter((i: { name: string }) => i.name !== data?.instance)

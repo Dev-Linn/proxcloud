@@ -5198,6 +5198,10 @@ Tried on a test cluster. On test sites no write on a new connection failed in th
     place. A new database gets the same from chart 0.6.2. Also on a database whose timeout was set by hand.
   - TCP keepalive (`tcp_keepalives_idle` 60, `_interval` 10, `_count` 3) where the `Cluster` names none, which PostgreSQL
     reloads: a [silent connection](managed-dbaas.md#silent-connections) whose other end is gone ends after 90 seconds.
+  - `max_slot_wal_keep_size`, a quarter of the disk, with several instances and backups and where the `Cluster` names none,
+    also a reload: the log kept for an instance that does not follow [has a limit](managed-dbaas.md#when-the-disk-is-full).
+    One that is further behind at that moment loses its place at the next checkpoint and reads the backups. A database without
+    backups gets no limit, because such an instance could not catch up.
 - When such a patch fails the run stops before the wave under `workload_api_unreachable` and tries again. When the
   operator was down before the upgrade it goes on, because the operator has to admit the patch and the upgrade may be
   what repairs it, and asks again after the wave of `cnpg`. So one database whose patch the running operator refuses holds the

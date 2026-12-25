@@ -18,10 +18,14 @@ export type BackupEdit = { enabled: true; schedule: string; retentionDays?: numb
 export const scheduleAllowed = (engine: string | undefined, managed: boolean, cron: string) =>
   !managed || engine !== "mariadb" || /^\d+ \d+ /.test(cron)
 
+const chartAtLeast = (chart: string | undefined, release: string) => (chart ?? "").localeCompare(release, undefined, { numeric: true }) >= 0
 // From database chart 0.6.1 on, the first backup of an engine on CloudNativePG waits for the restart that adds the backup
 // sidecar. On an older chart it starts before it and fails.
 export const firstBackupWaits = (engine?: string, chart?: string) =>
-  (engine === "postgresql" || engine === "ferretdb") && (chart ?? "").localeCompare("0.6.1", undefined, { numeric: true }) >= 0
+  (engine === "postgresql" || engine === "ferretdb") && chartAtLeast(chart, "0.6.1")
+// Whether turning backups on leaves the database on its chart although the location has a newer one: several instances
+// before 0.5.1, where the newer chart changes the image (setPlatformBackup in internal/cloud/dbaas).
+export const keepsChart = (instances: number, chart?: string) => instances > 1 && !chartAtLeast(chart, "0.5.1")
 // How long a planned restart on CloudNativePG waits for open connections: the live value, or the operator's default.
 export const closesConnections = (wait: unknown) =>
   `Open connections are closed after ${typeof wait === "number" ? wait : 180} seconds, and no new ones are accepted in the meantime.`

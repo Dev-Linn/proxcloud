@@ -1192,6 +1192,7 @@ function DatabaseDetail({
   const ready = fewerReady(d)
   const growing = replicas > 1 && ready != null
   const stuck = (d.stuck_instances as StuckInstance[] | undefined) ?? []
+  const diskFull = d.disk_full === true
 
   const [resizeOpen, setResizeOpen] = useState(false)
   const [storageOpen, setStorageOpen] = useState(false)
@@ -1297,8 +1298,9 @@ function DatabaseDetail({
         </div>
 
         {typeof d.status_message === "string" && d.status_message !== "" && (
-          <div className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
-            {d.status_message}
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            <p className="min-w-0 flex-1 basis-64">{d.status_message}</p>
+            {diskFull && <Button size="sm" variant="outline" onClick={() => setStorageOpen(true)}>Grow storage</Button>}
           </div>
         )}
 
@@ -1313,7 +1315,7 @@ function DatabaseDetail({
           </div>
         ))}
 
-        {busy && (
+        {busy && !diskFull && (
           <div className="flex items-center gap-2 border bg-card p-4">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
             <span className="text-sm">
@@ -1579,6 +1581,7 @@ function DatabaseDetail({
       {storageOpen && (
         <ResizeStorageDialog
           current={Number(d.storage_gib) || 1}
+          diskFull={diskFull}
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
@@ -1970,16 +1973,20 @@ function ResizeDialog({
 }
 
 function ResizeStorageDialog({
-  current, onClose, onSubmit,
+  current, diskFull, onClose, onSubmit,
 }: {
   current: number
+  diskFull: boolean
   onClose: () => void
   onSubmit: (storageGiB: number) => Promise<void>
 }) {
-  const [storage, setStorage] = useState(String(current))
+  // Empty while the disk is full: sending the size it has is the exception there, never what one click does.
+  const [storage, setStorage] = useState(diskFull ? "" : String(current))
   const [pending, setPending] = useState(false)
-  // Grow-only is STRICT server-side — a value equal to current is always rejected.
-  const valid = Number(storage) > current
+  // Grow-only is STRICT server-side: the current value is taken only while the disk is full, when an earlier growth may
+  // not have reached the volumes. The server says so when it has.
+  const min = diskFull ? current : current + 1
+  const valid = Number(storage) >= min
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -1987,11 +1994,12 @@ function ResizeStorageDialog({
           <DialogTitle>Resize storage</DialogTitle>
           <DialogDescription>
             Grows the database volume online. Storage can only grow — shrinking is not possible.
+            {diskFull && ` The disk is full: enter a larger size. If you grew it to ${current} GiB just now, wait a few minutes first. If nothing happened since, send ${current} again.`}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 py-2">
           <Label htmlFor="rs-storage">Storage (GiB, current: {current})</Label>
-          <Input id="rs-storage" type="number" min={current + 1} value={storage} onChange={(e) => setStorage(e.target.value)} />
+          <Input id="rs-storage" type="number" min={min} value={storage} onChange={(e) => setStorage(e.target.value)} />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

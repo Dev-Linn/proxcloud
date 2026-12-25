@@ -546,13 +546,14 @@ func TestEndSync(t *testing.T) {
 }
 
 // The two writes a function needs beyond apply: the scale subresource alone (never the Deployment), and a merge patch
-// of a core object, which needs neither get nor delete on it. A missing object is NotFound for both.
+// of a core object, which needs neither get nor delete on it. A missing object is NotFound for both. The dry run of that
+// patch says so to the API server, which would store it otherwise.
 func TestSetScaleAndMergePatchCore(t *testing.T) {
 	var got []string
 	missing := false
 	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		got = append(got, r.Method+" "+r.URL.Path+" "+r.Header.Get("Content-Type")+" "+string(body))
+		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Content-Type")+" "+string(body))
 		if missing {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"not found"}`))
@@ -567,9 +568,13 @@ func TestSetScaleAndMergePatchCore(t *testing.T) {
 	if err := c.MergePatchCore(ctx, "secrets", "fn-p1", "fn-0123456789abcdef", map[string]any{"data": nil}); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.DryRunMergePatchCore(ctx, "persistentvolumeclaims", "pc-db-p1", "pc-d-1-1", map[string]any{"spec": nil}); err != nil {
+		t.Fatal(err)
+	}
 	want := []string{
 		`PATCH /apis/apps/v1/namespaces/fn-p1/deployments/fn-0123456789abcdef/scale application/merge-patch+json {"spec":{"replicas":3}}`,
 		`PATCH /api/v1/namespaces/fn-p1/secrets/fn-0123456789abcdef application/merge-patch+json {"data":null}`,
+		`PATCH /api/v1/namespaces/pc-db-p1/persistentvolumeclaims/pc-d-1-1?dryRun=All application/merge-patch+json {"spec":null}`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("requests:\n%s", strings.Join(got, "\n"))
