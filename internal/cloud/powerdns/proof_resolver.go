@@ -77,63 +77,75 @@ func LookupProofTXT(ctx context.Context, resolvers []string, name string) ([]str
 }
 
 func queryProofTXT(ctx context.Context, endpoint, name string) ([]string, error) {
-	n, err := dnsmessage.NewName(name)
+	wire, id, err := exchange(ctx, endpoint, name, dnsmessage.TypeTXT)
 	if err != nil {
 		return nil, err
+	}
+	return parseProofTXT(wire, id, name)
+}
+
+// Query asks one resolver of OwnershipResolvers for the records of name (with its final dot) and answers all it sent,
+// the aliases it followed too. A name that does not exist is an answer without records, not an error.
+func Query(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]dnsmessage.Resource, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	wire, id, err := exchange(ctx, endpoint, name, typ)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseAnswer(wire, id, name, typ)
+	return m.Answers, err
+}
+
+// exchange sends one question over TCP. ctx needs a deadline.
+func exchange(ctx context.Context, endpoint, name string, typ dnsmessage.Type) ([]byte, uint16, error) {
+	n, err := dnsmessage.NewName(name)
+	if err != nil {
+		return nil, 0, err
 	}
 	var id [2]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true},
-		Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}}}
+		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}}}
 	wire, err := q.Pack()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", endpoint)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer c.Close()
 	deadline, _ := ctx.Deadline()
 	if err := c.SetDeadline(deadline); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	frame := make([]byte, 2+len(wire))
 	binary.BigEndian.PutUint16(frame, uint16(len(wire)))
 	copy(frame[2:], wire)
 	if _, err := io.Copy(c, strings.NewReader(string(frame))); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if _, err := io.ReadFull(c, frame[:2]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size := binary.BigEndian.Uint16(frame[:2])
 	if size < 12 || size > 8192 {
-		return nil, errors.New("invalid DNS response length")
+		return nil, 0, errors.New("invalid DNS response length")
 	}
 	answer := make([]byte, size)
 	if _, err := io.ReadFull(c, answer); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return parseProofTXT(answer, q.Header.ID, name)
+	return answer, q.Header.ID, nil
 }
 
 func parseProofTXT(wire []byte, id uint16, name string) ([]string, error) {
-	var m dnsmessage.Message
-	if err := m.Unpack(wire); err != nil {
+	m, err := parseAnswer(wire, id, name, dnsmessage.TypeTXT)
+	if err != nil {
 		return nil, err
-	}
-	if !m.Response || m.ID != id || m.OpCode != 0 || m.Truncated || len(m.Questions) != 1 || len(m.Answers) > 64 {
-		return nil, errors.New("invalid DNS proof response")
-	}
-	q := m.Questions[0]
-	if !strings.EqualFold(q.Name.String(), name) || q.Type != dnsmessage.TypeTXT || q.Class != dnsmessage.ClassINET {
-		return nil, errors.New("DNS proof question mismatch")
-	}
-	if m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError {
-		return nil, errors.New("DNS proof resolver refused")
 	}
 	var txt []string
 	for _, rr := range m.Answers {
@@ -146,4 +158,21 @@ func parseProofTXT(wire []byte, id uint16, name string) ([]string, error) {
 		}
 	}
 	return txt, nil
+}
+
+func parseAnswer(wire []byte, id uint16, name string, typ dnsmessage.Type) (m dnsmessage.Message, err error) {
+	if err := m.Unpack(wire); err != nil {
+		return m, err
+	}
+	if !m.Response || m.ID != id || m.OpCode != 0 || m.Truncated || len(m.Questions) != 1 || len(m.Answers) > 64 {
+		return m, errors.New("invalid DNS proof response")
+	}
+	q := m.Questions[0]
+	if !strings.EqualFold(q.Name.String(), name) || q.Type != typ || q.Class != dnsmessage.ClassINET {
+		return m, errors.New("DNS proof question mismatch")
+	}
+	if m.RCode != dnsmessage.RCodeSuccess && m.RCode != dnsmessage.RCodeNameError {
+		return m, errors.New("DNS proof resolver refused")
+	}
+	return m, nil
 }

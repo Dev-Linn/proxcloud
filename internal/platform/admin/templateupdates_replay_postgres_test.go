@@ -131,6 +131,13 @@ func TestPGTemplateUpdateReplay(t *testing.T) {
 	if w := tuDo(r, "POST", "/admin/durable-jobs/"+sbxMid+"/replay", body, op); w.Code != http.StatusOK {
 		t.Fatalf("mid-flight sandbox replay: %d %s", w.Code, w.Body.String())
 	}
+	cert, err := jobs.Enqueue(ctx, durablejobs.CertificateIssue, "order", []byte(`{}`), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := tuDo(r, "POST", "/admin/durable-jobs/"+cert+"/replay", body, op); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "goes on with it by itself") {
+		t.Fatalf("certificate order replay: %d %s", w.Code, w.Body.String())
+	}
 	if ext, err := h.adminRequiresServiceManage(ctx, sbxFailed); err != nil || !ext {
 		t.Fatalf("sandbox replay does not require admin:service:manage: %v %v", ext, err)
 	}

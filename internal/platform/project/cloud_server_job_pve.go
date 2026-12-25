@@ -334,47 +334,7 @@ func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 		return false, err
 	}
 	renew := func(ctx context.Context) error { return r.Jobs.Renew(ctx, j, r.Lease) }
-	return true, withLease(ctx, r.Lease, renew, func(work context.Context) error { return r.Handler.runServerJob(work, r.Jobs, j) })
-}
-
-// withLease runs fn while its job's lease is held: renewed every third of lease, each renewal given that third at
-// most, for as long as fn runs (its undo after a stop too). fn's context ends with ctx, when a renewal finds the lease
-// lost, and two thirds of a lease after the start of the last renewal that held, whatever a renewal that hangs does:
-// before another process may take the job, this one stops changing what the job owns. fn is told of a lost lease after
-// its context ended for another reason too (durablejobs.LeaseLost): what it made is then the next run's (pve's undoBuild).
-func withLease(ctx context.Context, lease time.Duration, renew func(context.Context) error, fn func(context.Context) error) error {
-	work, lost, free := durablejobs.LeaseContext(ctx)
-	defer free()
-	expire := time.AfterFunc(lease*2/3, lost)
-	defer expire.Stop()
-	done, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		t := time.NewTicker(lease / 3)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-t.C:
-			}
-			began := time.Now()
-			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), lease/3)
-			err := renew(rctx)
-			rcancel()
-			switch {
-			case errors.Is(err, durablejobs.ErrLeaseLost):
-				lost()
-				return
-			case err == nil:
-				expire.Reset(lease*2/3 - time.Since(began))
-			}
-		}
-	}()
-	err := fn(work)
-	close(done)
-	<-stopped
-	return err
+	return true, durablejobs.WithLease(ctx, r.Lease, renew, func(work context.Context) error { return r.Handler.runServerJob(work, r.Jobs, j) })
 }
 
 // CleanupDead ends one create whose job died before it ended the create: its last run's process stopped, so the job

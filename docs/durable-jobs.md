@@ -80,7 +80,7 @@ commit makes both durable. The first phase proves this primitive, not mail wirin
 
 ## External-effect kinds
 
-Four kinds do external I/O and are never registered on the DB-only `Worker`. Each
+These kinds do external I/O and are never registered on the DB-only `Worker`. Each
 is claimed by a dedicated runner that renews its lease and commits every step through
 `Store.Checkpoint`: `templateupdate.vm/v1` and `templateupdate.smoke/v1` (one runner,
 docs/template-updates.md §3 and §4), `templateupdate.sandbox/v1` (its own runner,
@@ -155,6 +155,58 @@ read what it needs is returned to `pending` through `Store.Defer` (5 s), no atte
 with that code and the row says the outcome is not known (when it still carries this task), and the next sync shows
 the real state. A provider that no longer exists fails the job at once (`provider_gone`). Never replayed (`409`): the
 tenant runs the power action again. No dead-job pass: waiting spends none (`Defer`), a crash spends one of 10 attempts.
+
+`certificate.issue/v1` is one try to get a certificate from an ACME authority such as Let's Encrypt (`internal/acme`).
+**Nothing queues one yet, and the API does not start its runner.** Key = the id of the try's row in `certificateOrder`
+([data-model.md](data-model.md)). `Engine.Start` writes row and job in the caller's transaction, `Engine.Run` works on
+them with a lease that is renewed while the try runs.
+
+What a try does outside is in its row before it is done: `startedAt`, each TXT value, and `finalizingAt` directly before the
+order is finalized, the only step after which the authority makes a certificate. The step is refused when the lease is
+lost. The new private key is in memory until the certificate is there; both are then handed to `Engine.Publish` in the
+transaction that ends the try.
+
+- A run that finds a try of a stopped run ends it (`STOPPED`), queues the next try with a row and a job of its own, and
+  removes the TXT values the old one left. Before `finalizingAt` a stop costs nothing. After it the authority may have made
+  one certificate whose key is lost; the row counts it.
+- A process that stops cancels a try that has not finalized, and finishes one that has.
+- Whatever has to wait (the next try after a failure, a limit, a CAA record the customer has to add) goes back through
+  `Defer`, an hour at most each time; `nextTryAt` in the row says until when. Failures wait 1, 2, 4, 8, 16, then 24 hours.
+  A time the authority names is waited for and is no failure.
+- Writing a TXT value may take a minute. When a run stopped in the middle of it, or it failed, the value may still get into
+  the DNS a moment later: it is removed at once, stays named in the row (`landsUntil`, two minutes) and is removed once more
+  after that.
+- An authority may answer a new order for the same names with the one that is still pending, as Let's Encrypt does. The next
+  try then has the same TXT value as the one that was stopped. So a value that an open order has in its row is not removed
+  for another row, which looks again a minute later. A removal is in the row before it is sent (`removingUntil`, one minute),
+  and nobody writes the same value until it is done or that time is over. A run that has lost its lease removes nothing.
+- A TXT value that cannot be removed is tried five times over about two hours and then stays named in the row.
+- A row holds a fixed `reason` and sentence. The log adds the HTTP status of the authority. Neither has the words of the
+  authority or of a DNS provider. A fault of the portal before there is a certificate has a reason of its own: `database` when
+  the row could not be written, `panic` with the stack in the log.
+- CAA records are read before a try starts. When they shut the authority out the order waits, and the row has the lines to
+  add, at the name where the rules stand (for a name that is an alias, that can be the name it leads to). A name whose records
+  cannot be read decides nothing: the authority looks itself.
+- Codes in `last_error` are the row's `reason`, or `stopped` and `txt_left`. An operator does not replay these jobs (`409`): the
+  runner starts over with a dead one itself, once a lease (`Engine.Sweep`).
+
+The limits are counted from the rows, over all projects and per authority, under a database lock for each registered domain
+and owner (`internal/acme/limits.go`):
+
+| Limit | Value | Why |
+|---|---|---|
+| Certificates for one registered domain in 7 days | 40 for projects, 50 for the site itself | The authority makes 50. The difference (`Site.Reserve`, 5 or more) is for certificates the owner of the domain makes elsewhere, which the portal does not see |
+| The same, of one project, for names below the site's own zones | 5 | All projects share that domain's 50 |
+| Certificates for exactly the same names in 7 days | 3 | The authority makes 5 |
+| Orders one owner asks for in 24 hours | 20 | A bound for a loop. The engine's own next tries do not count |
+
+An order that does not fit waits with the date at which a place is free. A free place of any of these limits goes to the
+order that waits for it longest: a later one that looks first is held. The site does not stand behind projects, whose
+orders cannot use the places kept for it.
+
+The first try to renew a certificate in the window the authority gives for it (RFC 9773) is free of all but the last limit,
+as it is at the authority. That is looked at again when the try starts: when the window is over by then, or the certificate
+has ended or is gone, the order is counted and waits like any other.
 
 ## Status, selftest and replay
 

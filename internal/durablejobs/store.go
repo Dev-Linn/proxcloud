@@ -50,6 +50,11 @@ const (
 	// writes its failure on the server's row (project.ServerPowerRunner). External-effect kind, never replayed: the tenant
 	// runs the action again. Waiting goes through Defer, so no cleanup pass is needed and a crash spends an attempt.
 	ServerPower = "pve.server.power/v1"
+	// CertificateIssue is one try to get a certificate from an ACME authority (internal/acme), key = the id of its row in
+	// certificateOrder. External-effect kind: the row says what was started before it is started, and a run that finds
+	// what a stopped run left ends that try and queues the next one under a job of its own. It waits through Defer.
+	// An operator's replay is refused: the runner starts over with a dead one itself (acme.Engine.Sweep).
+	CertificateIssue = "certificate.issue/v1"
 )
 
 var (
@@ -110,7 +115,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == ServerPower
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == ServerPower || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
