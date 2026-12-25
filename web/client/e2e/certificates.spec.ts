@@ -13,7 +13,7 @@ test("the certificates page lists what each certificate says, warns before one e
   await expect(shop).toContainText("No listener")
   await expect(shop).not.toContainText("Expires in")
   await expect(page.getByRole("row", { name: /api-2026/ })).toContainText("Expires in 12 days")
-  await expect(page.getByTestId("cert-replace-note")).toContainText("upload the new one")
+  await expect(page.getByTestId("cert-replace-note")).toContainText("choose Replace")
 
   await page.getByRole("button", { name: "Upload certificate" }).click()
   const dialog = page.getByRole("dialog")
@@ -77,6 +77,44 @@ test("an HTTPS listener takes certificates in order, and one in use is not delet
   await expect(page.getByText("This certificate is used by a listener of load balancer web-lb")).toBeVisible()
   await expect(page.getByRole("row", { name: /shop-2027/ })).toBeVisible()
 
+  // Replaced under its id: a name it would lose is named and has to be accepted, and the load balancer that uses it reads
+  // as being loaded until it was seen with the new one. No listener is edited.
+  await shop.getByRole("button", { name: "Replace certificate shop-2027" }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveCount(0)
+  const chain = dialog.getByLabel("Certificate chain", { exact: true })
+  await chain.fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+  await dialog.getByLabel("Private key", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n")
+  const replace = dialog.getByRole("button", { name: "Replace", exact: true })
+  await replace.click()
+  await expect(dialog.getByRole("alert")).toContainText("not valid for www.shop.example.org")
+  await expect(replace).toBeDisabled()
+  // The consent is for the names shown and the text it was asked for: another text asks again, and so does a certificate that
+  // somebody else gave one more name meanwhile.
+  const consent = dialog.getByRole("checkbox", { name: "Replace it all the same" })
+  await consent.click()
+  await chain.fill("-----BEGIN CERTIFICATE-----\nMIIBOTHER\n-----END CERTIFICATE-----\n")
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
+  await replace.click()
+  await consent.click()
+  await replace.click()
+  await expect(dialog.getByRole("alert")).toContainText("www.shop.example.org, added.example.org")
+  await expect(replace).toBeDisabled()
+  await consent.click()
+  await replace.click()
+  await expect(page.getByText("Certificate shop-2027 replaced")).toBeVisible()
+  await expect(shop).toContainText("Being loaded")
+  await expect(shop).not.toContainText("www.shop.example.org")
+  await expect(shop).not.toContainText("Being loaded", { timeout: 15_000 })
+  await expect(shop).toContainText("web-lb")
+  // The same files again ask the load balancers once more, and the page does not say that anything was replaced.
+  await shop.getByRole("button", { name: "Replace certificate shop-2027" }).click()
+  await chain.fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+  await dialog.getByLabel("Private key", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n")
+  await replace.click()
+  await expect(page.getByText("Certificate shop-2027 has these files already")).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+
   // Back to plain HTTP: the certificates leave the request with the protocol.
   await page.getByRole("link", { name: "Load balancers" }).click()
   await page.getByRole("link", { name: "web-lb" }).click()
@@ -95,4 +133,19 @@ test("a TLS listener speaks plain TCP to its pool", async ({ page }) => {
   await page.getByRole("option", { name: "TLS", exact: true }).click()
   await expect(page.getByTestId("pool-protocol-0")).toContainText("spoken to in TCP")
   await expect(page.getByTestId("listener-certificates-0")).toContainText("plain TCP")
+})
+
+test("the warning about one certificate does not show in the dialog of another one", async ({ page }) => {
+  await page.goto(`${SITE}/certificates`)
+  await page.evaluate(() => { (globalThis as { __mockLatency?: (call: string) => number | undefined }).__mockLatency = (call) => (call.startsWith("PUT ") ? 1000 : undefined) })
+  const dialog = page.getByRole("dialog")
+  await page.getByRole("button", { name: "Replace certificate shop-2027" }).click()
+  await dialog.getByLabel("Certificate chain", { exact: true }).fill("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+  await dialog.getByLabel("Private key", { exact: true }).fill("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n")
+  await dialog.getByRole("button", { name: "Replace", exact: true }).click()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await page.getByRole("button", { name: "Replace certificate api-2026" }).click()
+  await expect(dialog).toContainText("Replace certificate api-2026")
+  await expect(dialog.getByRole("button", { name: "Replace", exact: true })).toBeVisible() // the late answer is in: it reads Uploading… before
+  await expect(dialog.getByRole("alert")).toHaveCount(0)
 })

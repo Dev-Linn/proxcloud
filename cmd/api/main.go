@@ -820,7 +820,7 @@ func run() error {
 	suspensionJob.SetNotifier(mailSvc)
 	suspensionJob.SetAudit(auditSvc) // writes a system audit trail for CREATE/NOTIFY/SUSPEND/UNSUSPEND
 	cloudSuspender := billingCloudSuspender{orgs: orgRepo, projects: projectRepo, cloud: cloudRepo, services: esSvc, log: log, allowsEnabled: projectSvc.BillingAllowsEnabled,
-		deleteSandboxes: projectH.DeleteProjectSandboxes, kamajiFor: kamajiFactory}
+		deleteSandboxes: projectH.DeleteProjectSandboxes, waitForLoadBalancers: projectH.WaitForLoadBalancers, kamajiFor: kamajiFactory}
 	suspensionJob.SetCloudSuspender(cloudSuspender)
 	// ActivationService (billing/activation): the DIRECT activate/suspend/resume driven by
 	// the admin status transitions + the public Admin API. Activating a profile provisions
@@ -2114,6 +2114,9 @@ type billingCloudSuspender struct {
 	// deleteSandboxes ends a project's running sandboxes (D9: a suspension deletes them, keeps snapshots, and a resume
 	// brings none back). Nil: sandboxes are left alone.
 	deleteSandboxes func(ctx context.Context, p *project.Project) (int, error)
+	// waitForLoadBalancers returns when no change of the project's load balancers that began before the suspension is at
+	// work any more: one may be starting a stopped VM. Nil: nothing is waited for.
+	waitForLoadBalancers func(ctx context.Context, p *project.Project) error
 	// kamajiFor reaches the project's Kubernetes clusters, whose autoscalers a suspension stops before it pauses the
 	// workers. Nil: they are left alone.
 	kamajiFor func(*externalservice.ExternalService) (*kamaji.Service, error)
@@ -2228,6 +2231,13 @@ func (s billingCloudSuspender) pauseProjectServers(ctx context.Context, p *proje
 	}
 	if pause {
 		s.pauseAutoscalers(ctx, p)
+	}
+	// Only once the project is stored as not enabled: before that a change may begin at any time (an operator's disable walks
+	// again after the status).
+	if pause && s.waitForLoadBalancers != nil && !p.IsEnabled() {
+		if err := s.waitForLoadBalancers(ctx, p); err != nil {
+			s.log.Error("suspender: a load balancer may still be changing, the servers are paused anyway", "project", p.ID, "err", err)
+		}
 	}
 	for _, serviceID := range p.ServiceIDs() {
 		es, err := s.services.Get(ctx, serviceID)

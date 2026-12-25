@@ -31,9 +31,9 @@ func (l *lbCertLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// The four routes of a project's TLS certificates, against a real PostgreSQL, with real certificates: an upload is
-// checked and answered with what the certificate says; it is the project's alone; one a listener names is not
-// deleted; without the portal's key nothing is taken; a project that is deleted leaves none. And the key: every
+// The routes of a project's TLS certificates, against a real PostgreSQL, with real certificates: an upload is
+// checked and answered with what the certificate says; it is the project's alone; new content keeps the id, is held to
+// more than an upload and is refused in a suspended project; one a listener names is not deleted; without the portal's key nothing is taken; a project that is deleted leaves none. And the key: every
 // response of the flow, every log line, every audit event and every stored row is searched for it.
 func TestLBCertificateRoutes(t *testing.T) {
 	ctx := context.Background()
@@ -78,7 +78,9 @@ func TestLBCertificateRoutes(t *testing.T) {
 		ID, Name, Subject, Issuer, Fingerprint, KeyType, File string
 		DNSNames, UsedBy, Warnings                            []string
 		NotAfter                                              time.Time
-		ChainLength                                           int
+		ChainLength, Generation                               int
+		Status                                                string
+		Places                                                []struct{ Kind, Ref, Name, State string }
 	}
 	read := func(body string, into any) {
 		t.Helper()
@@ -102,7 +104,7 @@ func TestLBCertificateRoutes(t *testing.T) {
 	read(body, &made)
 	if made.ID == "" || made.Name != "web" || made.Subject != "CN=www.example.org" || made.KeyType != "RSA 2048" || made.ChainLength != 2 ||
 		!slices.Equal(made.DNSNames, []string{"www.example.org", "example.org"}) || len(made.Fingerprint) != 64 || !made.NotAfter.Equal(good.Leaf.NotAfter) ||
-		len(made.Warnings) != 0 || made.UsedBy == nil {
+		len(made.Warnings) != 0 || made.UsedBy == nil || made.Generation != 1 || made.Status != "ACTIVE" || made.Places == nil {
 		t.Errorf("the answer of an upload: %s", body)
 	}
 	// An expired one is taken, with a warning.
@@ -143,6 +145,7 @@ func TestLBCertificateRoutes(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/project/pa/certificates"}, {http.MethodGet, "/project/pa/certificates/" + made.ID},
 		{http.MethodDelete, "/project/pa/certificates/" + made.ID}, {http.MethodPost, "/project/pa/certificates"},
+		{http.MethodPut, "/project/pa/certificates/" + made.ID},
 	} {
 		if code, body := do(sbxB, c.method, c.path, `{"name":"x"}`); code < 400 || strings.Contains(body, made.Fingerprint) {
 			t.Errorf("another tenant, %s %s: %d %s", c.method, c.path, code, body)
@@ -155,6 +158,51 @@ func TestLBCertificateRoutes(t *testing.T) {
 	}
 	if code, body := do(sbxB, http.MethodGet, "/project/pb/certificates", nil); code != http.StatusOK || strings.Contains(body, made.ID) {
 		t.Errorf("project pb's list: %d %s", code, body)
+	}
+
+	// New content under the same id.
+	put := func(sub, path string, c lbcerttest.Cert, extra string) (int, string) {
+		raw, _ := json.Marshal(map[string]string{"certificate": c.Chain, "privateKey": c.Key})
+		return do(sub, http.MethodPut, path+made.ID, strings.TrimSuffix(string(raw), "}")+extra+"}")
+	}
+	renewed := lbcerttest.New(t, rsaKey, time.Now().Add(96*time.Hour), "www.example.org", "example.org")
+	fewer := lbcerttest.New(t, rsaKey, time.Now().Add(96*time.Hour), "www.example.org")
+	if code, body := put(sbxB, "/project/pb/certificates/", renewed, ""); code != http.StatusNotFound {
+		t.Errorf("new content for project pa's certificate through project pb: %d %s", code, body)
+	}
+	if code, body := put(sbxA, "/project/pa/certificates/", expired, ""); code != http.StatusBadRequest || !strings.Contains(body, "expired on") {
+		t.Errorf("expired content: %d %s", code, body)
+	}
+	if code, body := do(sbxA, http.MethodPut, "/project/pa/certificates/"+made.ID, good.Key); code != http.StatusBadRequest || !strings.Contains(body, "as JSON text fields") {
+		t.Errorf("content that is not JSON: %d %s", code, body)
+	}
+	if code, body := put(sbxA, "/project/pa/certificates/", fewer, ""); code != http.StatusConflict || !strings.Contains(body, `"lostNames":["example.org"]`) || !strings.Contains(body, `"generation":1`) {
+		t.Errorf("content that loses a name: %d %s", code, body)
+	}
+	setStatus := func(status string) {
+		t.Helper()
+		if ok, err := f.db.C("project").SetByID(ctx, "pa", pgdoc.M{"status": status}, nil); err != nil || !ok {
+			t.Fatalf("project pa to %s: %v", status, err)
+		}
+	}
+	setStatus("DISABLED")
+	if code, body := put(sbxA, "/project/pa/certificates/", renewed, ""); code != http.StatusConflict || !strings.Contains(body, "suspended") {
+		t.Errorf("new content in a suspended project: %d %s", code, body)
+	}
+	setStatus("ENABLED")
+	code, body = put(sbxA, "/project/pa/certificates/", renewed, "")
+	var next view
+	read(body, &next)
+	if code != http.StatusOK || next.ID != made.ID || next.Name != "web" || next.Generation != 2 || next.Fingerprint == made.Fingerprint || !next.NotAfter.Equal(renewed.Leaf.NotAfter) {
+		t.Errorf("new content: %d %s", code, body)
+	}
+	for _, accepted := range []string{`,"acceptLostNames":true`, `,"acceptLostNames":true,"generation":1`} { // of nothing in particular, and of the content of before
+		if code, body := put(sbxA, "/project/pa/certificates/", fewer, accepted); code != http.StatusConflict || !strings.Contains(body, `"generation":2`) {
+			t.Errorf("content that loses a name, %s: %d %s", accepted, code, body)
+		}
+	}
+	if code, body := put(sbxA, "/project/pa/certificates/", fewer, `,"acceptLostNames":true,"generation":2`); code != http.StatusOK || strings.Contains(body, `"example.org"`) {
+		t.Errorf("content that loses a name, accepted: %d %s", code, body)
 	}
 
 	// A certificate a listener names: not deleted, and the answer says which balancer.
@@ -170,7 +218,7 @@ func TestLBCertificateRoutes(t *testing.T) {
 	code, body = do(sbxA, http.MethodGet, "/project/pa/certificates/"+made.ID, nil)
 	var used view
 	read(body, &used)
-	if code != http.StatusOK || !slices.Equal(used.UsedBy, []string{"shop"}) {
+	if code != http.StatusOK || !slices.Equal(used.UsedBy, []string{"shop"}) || len(used.Places) != 1 || used.Places[0].Ref != row.ID || used.Places[0].State != "UPDATING" {
 		t.Errorf("who uses it: %d %s", code, body)
 	}
 	if code, body := do(sbxA, http.MethodDelete, "/project/pa/certificates/"+old.ID, nil); code != http.StatusOK { // one no listener names
@@ -226,7 +274,7 @@ func TestLBCertificateRoutes(t *testing.T) {
 		t.Errorf("project pb's certificates after pa's teardown: %d", b)
 	}
 
-	// The audit events of the flow: three uploads and two deletes by tenant A, one upload by tenant B, each with the
+	// The audit events of the flow: three uploads, two new contents and two deletes by tenant A, one upload by tenant B, each with the
 	// name and the fingerprint. They are written in the background.
 	var events []json.RawMessage
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
@@ -240,11 +288,11 @@ func TestLBCertificateRoutes(t *testing.T) {
 				n++
 			}
 		}
-		if n == 6 {
+		if n == 8 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d certificate audit events, want 6: %s", n, events)
+			t.Fatalf("%d certificate audit events, want 8: %s", n, events)
 		}
 	}
 	all := ""

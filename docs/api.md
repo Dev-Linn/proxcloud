@@ -702,8 +702,17 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/certificates` and `GET .../certificates/{certId}`: `id`, `name`, `subject`, `issuer`,
     `dnsNames` (the subject alternative names, IP addresses among them), `notBefore`, `notAfter`, `fingerprint`
     (SHA-256 of the server's certificate, hexadecimal), `keyType` (`RSA 2048`, `ECDSA P-256`), `chainLength`,
-    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt` and `usedBy` (the names of
-    the load balancers with a listener that names it). **No route returns the private key.**
+    `file` (the name of its file on an appliance: the SHA-256 of the chain), `createdAt`, `usedBy` (the names of
+    the load balancers with a listener that names it), `status` (`ACTIVE`; `ISSUING` and `WAITING` are kept for
+    certificates the portal gets by itself, which nothing makes yet), `generation` (1 after the upload, one more with
+    each new content), `updatedAt` (of the last new content) and `places`. **No route returns the private key.**
+  - `places` says for each of those load balancers what was **seen** there: `kind` (`load-balancer`), `ref` (the id of
+    its cloud resource), `name`, `state` and `reason`. `CURRENT`: every appliance is up and was seen to serve the
+    configuration with the certificate as it is now, since its last new content. `PARTIAL`: some of them were; `reason`
+    says how many, and whether the one that holds the address is behind. `UPDATING`: a change of the last minutes is on
+    its way. `BEHIND`: no appliance was seen so, with the reason; also in a project that is not active, whatever was seen
+    before. `WAITING`: the certificate has no content yet. It is the whole configuration that is compared: another change
+    of the load balancer that waits there gives `PARTIAL` or `BEHIND` too, and `reason` says what it is.
   - `POST /api/v1/project/{id}/certificates` with `name` (as a load balancer's), `certificate` (PEM: the server's
     certificate first, then each intermediate that signed the one before it; at most 5) and `privateKey` (PEM,
     PKCS #8, PKCS #1 or SEC 1, **without a passphrase**). Checked: the key belongs to the first certificate; the
@@ -713,8 +722,21 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     that names no host are taken, and the answer carries `warnings`. The answer is the certificate as `GET` gives
     it.
   - `DELETE .../certificates/{certId}`: `409` naming the load balancer while a listener names it.
-  - There is no update: to replace a certificate, upload the new one, name it on the listeners with
-    `UPDATE_CONFIG` and delete the old one. The appliances take it in one reload, which closes no open connection.
+  - `PUT .../certificates/{certId}` with `certificate` and `privateKey`: new content under the same id. No listener is
+    edited: each load balancer that names the certificate gets it in the background, in one reload per appliance that
+    closes no open connection, the standby first; `places` says how far it is. Checked as an upload is, and more
+    strictly: an expired certificate, one not valid yet and a certificate authority's own are a `400`. A name the
+    certificate had and the new one has not is a `409` with `errors.details.lostNames` and `errors.details.generation`,
+    until the request says `acceptLostNames: true` and that `generation`: when the certificate got other content
+    meanwhile, the `409` comes again with the names of now. A wildcard covers the names below it. `409` too in a suspended
+    project. A push that an appliance cannot take, a reload that fails and an appliance that had to be started are tried
+    again for two minutes. The same content again changes nothing on the certificate (`generation` stays) and asks its
+    load balancers once more: one that is not `CURRENT` is tried for another two minutes, also on a site without the
+    scheduled services sync. A saved change of the load balancer (`UPDATE_CONFIG`) does the same.
+  - A listener may name a certificate that is still being issued: it is left out until it has content, the other
+    listeners are served, and `GET_HEALTH` lists a listener with no other certificate as `waitingForCertificate`.
+    `UPDATE_CONFIG` answers `409` when such a certificate would take the place of one that is served, come before the
+    listener's first certificate that is served (its default), or turn a listener without TLS into one with it.
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
@@ -757,7 +779,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the
   address) and, for a pair, `appliances` as just read. A member the stored configuration holds and the running
   HAProxy does not has `status` `NOT LOADED`; the answer then also has `notLoaded` (the listeners HAProxy does not
-  run, each as `port` or `address:port`) and `message`. A member whose server left has `status` `""`.
+  run, each as `port` or `address:port`) and `message`; a listener that waits for its certificate is in
+  `waitingForCertificate` instead. A member whose server left has `status` `""`.
 
 Project invitations (`/api/v1/project-invites`, customer realm):
 

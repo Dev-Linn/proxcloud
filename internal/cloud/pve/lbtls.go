@@ -111,6 +111,38 @@ type LBCertificate struct {
 	ChainLength int       `json:"chainLength"`
 	// File is the name of the certificate's file on an appliance: the SHA-256 of the whole chain.
 	File string `json:"file"`
+	// IsCA: the first certificate of the chain is an authority's. Only a check just made knows it; it is not stored.
+	IsCA bool `json:"-"`
+}
+
+// Unfit is why the certificate, as CheckLBCertificate just read it, is not one to put into service at now, "" when it
+// is: what an upload only warns of is refused where new content takes the place of a certificate that serves.
+func (c LBCertificate) Unfit(now time.Time) string {
+	switch {
+	case now.After(c.NotAfter):
+		return "The certificate expired on " + c.NotAfter.UTC().Format(time.DateOnly) + ": upload one that is valid now"
+	case now.Before(c.NotBefore):
+		return "The certificate is not valid before " + c.NotBefore.UTC().Format(time.DateOnly) + ": upload one that is valid now"
+	case c.IsCA && c.ChainLength == 1 && c.Subject == c.Issuer:
+		return "The certificate signed itself and is marked as a certificate authority, as openssl req -x509 makes it when nothing else is said: make it again with the extension basicConstraints=CA:FALSE. Strict TLS clients refuse an authority's certificate from a server"
+	case c.IsCA:
+		return "The first certificate is a certificate authority's: put the server's certificate first. Strict TLS clients refuse an authority's certificate from a server"
+	}
+	return ""
+}
+
+// Lacks is which of names (DNSNames of another certificate) this one is not valid for. A host name is covered by a
+// wildcard above it; a wildcard only by itself.
+func (c LBCertificate) Lacks(names []string) []string {
+	leaf := &x509.Certificate{DNSNames: c.DNSNames}
+	var out []string
+	for _, name := range names {
+		if !slices.ContainsFunc(c.DNSNames, func(n string) bool { return strings.EqualFold(n, name) }) &&
+			(strings.HasPrefix(name, "*.") || leaf.VerifyHostname(name) != nil) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // lbWeakSignature names the signature algorithm of c when it signs over MD2, MD5, SHA-1 or RIPEMD-160, and answers ""
@@ -260,6 +292,7 @@ func CheckLBCertificate(chainPEM, keyPEM string, now time.Time) (info LBCertific
 	info.Subject, info.Issuer = leaf.Subject.String(), leaf.Issuer.String()
 	info.NotBefore, info.NotAfter = leaf.NotBefore.UTC(), leaf.NotAfter.UTC()
 	info.Fingerprint, info.File, info.ChainLength = hex.EncodeToString(sum[:]), hex.EncodeToString(whole.Sum(nil)), len(chain)
+	info.IsCA = leaf.IsCA
 	info.DNSNames = slices.Clone(leaf.DNSNames)
 	for _, ip := range leaf.IPAddresses {
 		info.DNSNames = append(info.DNSNames, ip.String())

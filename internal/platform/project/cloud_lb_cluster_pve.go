@@ -642,6 +642,10 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		return false, false, err // another apply is on it
 	}
 	defer release()
+	// Asked again: the build before this can take many minutes, and the project may be suspended by now.
+	if proj, err = h.lbEnabledProject(ctx, proj); err != nil || proj == nil {
+		return false, false, err
+	}
 	cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, ext)
 	if err != nil || cr == nil {
 		return false, false, err
@@ -742,6 +746,9 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	}
 	settled = err == nil && lb.Status == lbStatusActive && len(lb.Cluster.Releasing) == 0 && !lb.waiting &&
 		!slices.ContainsFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.State == lbgw.StateBuilding })
+	if errors.Is(err, errLBProjectOff) { // the state is applied after the resume
+		return false, false, nil
+	}
 	return settled, lb.waiting, err
 }
 

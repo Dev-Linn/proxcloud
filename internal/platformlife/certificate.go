@@ -72,17 +72,13 @@ func (in *Installation) CertificateDomain(use string) (domain string, ok bool) {
 }
 
 // certificateRefusal is why a certificate that says info cannot serve the hosts under domain at now ("" when it can).
-// isCA: the first certificate of the chain is an authority's. exact: domain is one host to verify as it stands, not the
-// parent of a wildcard (the gateway's s3.<site>).
-func certificateRefusal(info pve.LBCertificate, isCA bool, domain string, exact bool, now time.Time) string {
+// exact: domain is one host to verify as it stands, not the parent of a wildcard (the gateway's s3.<site>).
+func certificateRefusal(info pve.LBCertificate, domain string, exact bool, now time.Time) string {
+	if why := info.Unfit(now); why != "" {
+		return why
+	}
 	leaf := &x509.Certificate{DNSNames: info.DNSNames}
 	switch {
-	case now.After(info.NotAfter):
-		return "The certificate expired on " + info.NotAfter.UTC().Format(time.DateOnly) + ": upload one that is valid now"
-	case now.Before(info.NotBefore):
-		return "The certificate is not valid before " + info.NotBefore.UTC().Format(time.DateOnly) + ": upload one that is valid now"
-	case isCA:
-		return "The first certificate is a certificate authority's: put the server's certificate first. Strict TLS clients refuse an authority's certificate from a server"
 	case exact && leaf.VerifyHostname(domain) != nil:
 		return "The certificate does not name " + domain + ": it must hold " + domain + " as a subject alternative name"
 	case !exact && leaf.VerifyHostname("x."+domain) != nil:
@@ -105,13 +101,7 @@ func checkOperatorCertificateFor(chainPEM, keyPEM, domain string, exact bool, no
 	if refused != "" {
 		return info, "", refused
 	}
-	// CheckLBCertificate read the chain: its first block is the server's certificate.
-	block, _ := pem.Decode([]byte(bundle))
-	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return info, "", "Certificate 1 of the chain cannot be read"
-	}
-	if refused = certificateRefusal(info, leaf.IsCA, domain, exact, now); refused != "" {
+	if refused = certificateRefusal(info, domain, exact, now); refused != "" {
 		return info, "", refused
 	}
 	return info, bundle, ""
@@ -176,7 +166,7 @@ func (in *Installation) SandboxTLSProblems(certs map[string]*OperatorCertificate
 		return []string{"spec.sandbox.tls.mode secret: no certificate of yours is stored for the sandboxes. Upload one for *." + sb.Domain +
 			" (PUT …/certificates/" + CertSandbox + "), then save tls.mode secret"}
 	}
-	if why := certificateRefusal(c.LBCertificate, false, sb.Domain, false, now); why != "" {
+	if why := certificateRefusal(c.LBCertificate, sb.Domain, false, now); why != "" {
 		return []string{fmt.Sprintf("spec.sandbox.tls.mode secret: the stored certificate (%s) cannot serve the sandboxes. %s", c.Fingerprint[:min(12, len(c.Fingerprint))], why)}
 	}
 	return nil
@@ -280,7 +270,7 @@ func (in *Installation) ObjectStoreTLSProblems(sec *Secrets, now time.Time) []st
 			return []string{"spec.objectStore.tls.mode upload: no certificate of yours is stored for the gateway. Upload one for " + s.Host +
 				" (PUT …/certificates/" + CertStore + "), then save tls.mode upload"}
 		}
-		if why := certificateRefusal(c.LBCertificate, false, s.Host, true, now); why != "" {
+		if why := certificateRefusal(c.LBCertificate, s.Host, true, now); why != "" {
 			return []string{fmt.Sprintf("spec.objectStore.tls.mode upload: the stored certificate (%s) cannot serve the gateway. %s", c.Fingerprint[:min(12, len(c.Fingerprint))], why)}
 		}
 	case StoreTLSACMEDnsCF:
