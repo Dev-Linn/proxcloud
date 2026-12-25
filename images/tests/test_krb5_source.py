@@ -30,14 +30,16 @@ class Krb5SourceTests(unittest.TestCase):
         self.assertIn('FROM scratch AS artifacts\nCOPY --from=builder /out/ /', self.docker)
 
     def test_official_source_pins_and_mandatory_external_trust(self):
-        for value in ('8758584', '833',
-                      'fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b',
-                      '818d8e52d8602c6fb2a53b4d456fdb7caf217aab89f917a3a3d014610fcba193'):
+        for value in ('8758584', 'fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b'):
             self.assertIn(value, self.script)
+        # The archive is pinned; its signature is not, because MIT signs the same archive again. gpgv and the pinned
+        # signer judge it, so exactly one file may go without a hash.
+        self.assertIn("('krb5-1.22.3.tar.gz.asc', 4096, None),", self.script)
+        self.assertEqual(self.script.count(', None),'), 1)
         self.assertIn('https://web.mit.edu/kerberos/dist/krb5/1.22/', self.script)
         self.assertIn('response.read(size + 1)', self.script)
         self.assertIn('response.geturl() != url', self.script)
-        self.assertIn('len(data) != size or hashlib.sha256(data).hexdigest() != sha', self.script)
+        self.assertIn('if len(data) > size or sha and (len(data) != size or digest != sha):', self.script)
         self.assertIn('COPY trust/mit-krb5-release.gpg /trust/mit-krb5-release.gpg', self.docker)
         self.assertNotIn('--from=mit-trust', self.docker)
         self.assertIn("re.fullmatch(r'[0-9a-f]{64}', expected)", self.script)
