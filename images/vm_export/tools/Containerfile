@@ -3,7 +3,7 @@
 # published only by .github/workflows/vm-export-tools.yml; never built or loaded by hand.
 #
 # debian:bookworm-slim (Debian 12.15), linux/amd64 index digest.
-FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 # Every package comes from one snapshot.debian.org timestamp, so a rebuild resolves the same versions.
 # To take security updates: move the timestamp (and the base digest), nothing else. Take the timestamp of a finished
@@ -21,7 +21,7 @@ FROM debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49c
 # work), libguestfs-tools (guestfish and the virt-* CLIs: the capsules only use the Python binding),
 # ca-certificates (a capsule has no network; it still arrives as a dependency).
 RUN set -eux; \
-    snapshot=20261204T182445Z; \
+    snapshot=20261224T154318Z; \
     archive=http://snapshot.debian.org/archive; \
     options='[signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no]'; \
     rm /etc/apt/sources.list.d/debian.sources; \
