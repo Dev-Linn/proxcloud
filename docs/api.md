@@ -1442,6 +1442,17 @@ From v0.17.0 each of them is a `404` for a cluster that is gone or being deleted
 change runs; before, such a change could make the deleted cluster again. Turning on block
 volumes is an error, not a success, when the management cluster took it and does not answer the read after it: look at
 the cluster, or send it again.
+From v0.18.0 one cluster of a provider at a time moves to another cluster chart whose control planes request CPU (0.2.2 or later). While
+another one is doing so, `APPLY_PLATFORM_UPDATE`, the operator's bump of one cluster, the load balancer
+controller enable and the CSI gateway switch answer
+`409 Another cluster at this location is replacing its API servers for the same update. That goes one cluster at a time, so that the APIs of the others keep answering. Nothing was changed. Try again in a few minutes.`
+It ends when Kamaji has gone through the other control plane's new settings and reports it `Ready`, or after 15 minutes. A change
+that keeps the cluster's chart waits for nobody, nor does the clean-up after a CSI gateway switch. The operator's bump of all
+clusters (`POST /api/v1/admin/service/{id}/k8s-clusters/bump-chart`) answers `{"chartVersion", "bumped", "waiting", "errors"}`: `waiting` counts
+the clusters whose turn has not come. Send it again, every 15 seconds for example, until it is 0. Send the version with it,
+`{"chartVersion": "0.3.1"}`: when the provider's is another one by then the answer is a `409` and no cluster is moved. Without a
+body it moves them to whatever the provider pins at that moment
+([managed-k8s.md](managed-k8s.md#cpu-of-a-hosted-control-plane)).
 `APPLY_PLATFORM_UPDATE` and the operator's bump answer a `409` that names the chart version needed when the provider's
 chart lacks a controller the cluster runs: block volumes through the gateway (0.1.7), NGINX Gateway Fabric (0.1.10), the
 load balancer controller (0.1.17).

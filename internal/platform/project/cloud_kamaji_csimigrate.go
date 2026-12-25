@@ -310,6 +310,15 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 		rep.Adopted = append(rep.Adopted, adopt...)
 		return rep, conflict("%d PersistentVolumes of cluster %s cannot be adopted; resolve them or migrate with force", len(refuse), clusterID)
 	}
+	turn, free := ctx, func() {}
+	if !info.Gateway {
+		// The switch pins the provider's chart, so it is refused (409) before the first disk row while another cluster has
+		// its turn. The clean-up after a switch pins nothing.
+		if turn, free, err = ks.TakeChartTurn(ctx, clusterID, cfg.ChartVersion); err != nil {
+			return nil, clusterErr(err)
+		}
+		defer free()
+	}
 	now := time.Now().UTC()
 	for _, a := range adopt {
 		if !a.Existing {
@@ -318,7 +327,7 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 			v := &csigw.Volume{ID: csigw.VolumeID(compute.ID, st, name), ClusterID: clusterID, ProjectID: proj.ID,
 				ComputeServiceID: compute.ID, Storage: st, Node: a.Node, VolID: a.VolID, SizeBytes: a.SizeBytes,
 				State: csigw.StateReady, CreatedAt: &now}
-			if err := h.csiGW.Reg.InsertVolume(ctx, v); errors.Is(err, csigw.ErrExists) {
+			if err := h.csiGW.Reg.InsertVolume(turn, v); errors.Is(err, csigw.ErrExists) {
 				// Taken between the read and now: someone else's unless it is ours.
 				if cur, gerr := h.csiGW.Reg.Volume(ctx, v.ID); gerr != nil || cur == nil || cur.ClusterID != clusterID {
 					a.Reason = "the registry took the disk for another cluster during the migration"
@@ -334,13 +343,14 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 	if !info.Gateway {
 		cred := csigw.Credential{ID: clusterID, ProjectID: proj.ID, ComputeServiceID: compute.ID, Region: info.Region,
 			Pool: info.Pool, Storages: classStoragesOf(info.Classes)}
-		secret, err := h.csiGW.Tokens.ControllerSecret(ctx, cred)
+		secret, err := h.csiGW.Tokens.ControllerSecret(turn, cred)
 		if err != nil {
 			return rep, kamajiGatewayErr(err)
 		}
-		if err := h.switchCSIGateway(ctx, ks, proj.ID, clusterID, cfg.ChartVersion, nil, secret); err != nil {
+		if err := h.switchCSIGateway(turn, ks, proj.ID, clusterID, cfg.ChartVersion, nil, secret); err != nil {
 			return rep, err
 		}
+		free() // the turn is on the Application now, and the wait below is long
 	}
 	rep.Switched = true
 	// Until ArgoCD has rolled the new controller out, the old one attaches and detaches with the token revoked below.

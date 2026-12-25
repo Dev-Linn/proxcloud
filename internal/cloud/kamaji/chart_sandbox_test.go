@@ -151,7 +151,7 @@ const chart0119TenantRender = "1e999008762bb6fbff4c511ff70b9633e981a7f02509f261d
 // konnectivity agents where no platform run has given them their arguments yet. A chart change that is meant
 // to move a tenant cluster's render moves this test with it, and its notes then say what rolls.
 func TestChartRendersATenantClusterAsChart0119(t *testing.T) {
-	got := without(t, helmTemplate(t, "pc-c-abcd1234", "pc-p1", "{}\n"), probeTimes, keepsMachine, "  apiServer:\n"+readyEverySecond+apiServerCPU+shutdownDelay, otherCPU)
+	got := without(t, helmTemplate(t, "pc-c-abcd1234", "pc-p1", "{}\n"), probeTimes, keepsMachine, stamp, oneSpread, "  apiServer:\n"+readyEverySecond+apiServerCPU+shutdownDelay, otherCPU)
 	got = strings.Replace(got, tunnelKeepalive, "    konnectivity: {}\n", 1)
 	if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(got))); sum != chart0119TenantRender {
 		t.Errorf("with default values the chart renders sha256 %s, chart 0.1.19 rendered %s: a tenant cluster's objects or add-on values change\n%s", sum, chart0119TenantRender, got)

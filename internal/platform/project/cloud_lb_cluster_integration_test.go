@@ -1012,8 +1012,8 @@ func TestLBControllerEnable(t *testing.T) {
 
 	// Another change of the cluster holds its lock: 409 before the mint, so the Secret and the token in use stay.
 	es, ks = kamajiFor("k8s", "ghcr.io/mutex-solutions/proxcloud-api:v0.11.2")
-	ks.AppLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
-		return nil, false, nil
+	ks.AppLock = func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error) {
+		return nil, nil, false, nil
 	}
 	_, err = h.EnableClusterLB(ctx, es, ks, "pc-c-1")
 	if he := (*httpx.HTTPError)(nil); !errors.As(err, &he) || he.Status != http.StatusConflict || !strings.Contains(he.Msg, "Another change of this cluster") {
@@ -1024,6 +1024,20 @@ func TestLBControllerEnable(t *testing.T) {
 	}
 	if lb := lbValues(); lb["image"] != "ghcr.io/mutex-solutions/proxcloud-api:v0.11.1" {
 		t.Fatalf("busy cluster: the Application changed: %v", lb)
+	}
+
+	// So does another cluster's turn to move to a chart by which control planes request CPU.
+	cfg := ks.Config()
+	cfg.ChartVersion = kamaji.ControlPlaneCPUChartVersion
+	ks = kamaji.NewWithAPI(kube, cfg, "k8s")
+	ks.AppLock = func(ctx context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		return ctx, func() {}, !strings.HasPrefix(name, "k8s-chart-turn-"), nil
+	}
+	if _, err = h.EnableClusterLB(ctx, es, ks, "pc-c-1"); !errors.Is(err, kamaji.ErrChartTurn) {
+		t.Fatalf("out of turn: %v", err)
+	}
+	if kube.secrets[secretKey]["token"] != second["token"] || put(second["token"]) != http.StatusOK {
+		t.Fatal("out of turn: the Secret changed or the token in use stopped")
 	}
 
 	// A gate that does not hold is named and changes nothing.

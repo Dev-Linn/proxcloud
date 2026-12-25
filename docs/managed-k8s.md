@@ -766,10 +766,12 @@ to 79 seconds while the platform's network agent was replaced beside it.
 - **Cluster chart 0.2.2 is published, but no release pins it.** It gives each container a small CPU request. When a running cluster
   moved to it from 0.2.1, the starting pods had a request and the serving ones had none, and on three of seven test sites its API
   failed for 10 to 56 seconds, with three replicas too. Do not set it as a provider's `chartVersion`.
-- **The chart source, 0.3.0, has the request too**, and no platform BOM pins it: the API server requests 30m, the controller manager
-  10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers the chart of its
-  checkout, and `make install` moves its own sandbox cluster to that chart. Give an etcd that runs there
-  [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and expect the same failure when a running cluster moves.
+- **Charts 0.3.0 (published) and 0.3.1 (the source) have the request too**, and no platform BOM pins them: the API server requests 30m,
+  the controller manager 10m, the scheduler and the konnectivity server 5m each, 50m for one replica. A site of the installer registers
+  the chart of its checkout for a new provider, and `make install` moves its own sandbox cluster to that chart, outside of the order
+  below. Give an etcd that runs there [a request of its own](install.md#a-cpu-request-for-an-etcd-that-runs) first, and run it at a quiet
+  hour: the same failure is possible. On a site with customers set neither as a provider's `chartVersion` before a test site has shown the
+  move, as described at the end of this section.
 - **Why so little.** A pod whose request does not fit does not start, which is worse than a slow one. A control plane uses about
   0.6 GiB of memory, so on a machine with up to about 11 GiB for each core the memory runs out first. For one machine that also holds
   Kamaji and three members of etcd:
@@ -784,6 +786,41 @@ to 79 seconds while the platform's network agent was replaced beside it.
   By memory is as the portal counts it: nine tenths of the machine, 640 MiB for each control plane, and etcd as two of them. For the
   clusters count each replica, and those of the largest cluster twice: an update starts the new pods beside the old ones. Where they do
   not fit the old ones go on serving, and the cluster stays in progress until the group has more cores or machines.
+- **An existing cluster gets the request with its platform update** (*Apply platform update*, or the operator's **Bump**) to such a chart,
+  and not before: the update replaces the pods of its control plane once
+  ([what is noticed](managed-services.md#what-stops-and-for-how-long)). An upgrade of the platform to a BOM that pins one changes no
+  control plane for it. It gives the etcd that the clusters share [a request of its own](managed-services.md#three-members-of-etcd) first.
+- **The move itself can cut APIs, so clusters move one after the other.** The kernel gives pods with a request many times the CPU of those without. While a
+  new API server starts, for about 6 seconds of processor time, those without a request on the same machine wait. On three of seven test sites the
+  move of all clusters at once cut customer APIs for 10 to 56 seconds that way, also with three replicas. Now:
+  - **One cluster after the other** (from v0.18.0). The portal moves the next cluster of the provider to another chart only when every API server of
+    the one before is a new one and Ready, or after 15 minutes. Until then a platform update is refused with 409, and **Bump all** waits. That holds for a cluster
+    that has a request too: its new API servers take the CPU of those without one just the same. An update that keeps the chart waits for nobody.
+  - **The new pod of a single replica** (from chart 0.3.1): the scheduler prefers another machine than the one that serves. It is a preference, not a
+    rule: with one machine, or when the others are full, the new pod starts beside the old one. The measurement below shows no effect of it, only
+    of the order.
+  - **What is left.** API servers without a request beside one that starts answer some requests late. On a site with one `kamaji` machine, or whose
+    machines are full, do it at a quiet hour.
+  - **Do not stay half way.** Once some clusters have a request, every start of one of their pods takes the CPU from those without: a Kubernetes upgrade,
+    a new cluster, or the drain of a `kamaji` machine, which starts several at once. Where such a chart is pinned, move all clusters with **Bump all** soon.
+
+  Measured with the real programs (Kubernetes 1.36.8, etcd 3.6.18) in the cgroups a kubelet makes, on three "machines" of two threads at
+  2.0 GHz held to 1.2 cores and 55 to 75 percent busy. This is no test site: no network agent, no Kamaji, no nested virtualization.
+
+  | Move | Requests that failed (5 s limit) | Longest stretch of failures | Requests over 1 s |
+  |---|---|---|---|
+  | Six clusters of one replica, two on a machine, all at once, 3 rounds | 267 of 2,834 | 9 to 10 seconds in each round | 733 |
+  | The same, one every 25 seconds, 3 rounds | 0 of 12,650 | none | 107 |
+  | The same at once, neither old nor new pods request CPU, 3 rounds | 0 of 2,919 | none | 20 |
+  | One cluster of three replicas alone, 3 rounds: its own requests | 0 of 332 | none | 2, the slowest hundredth 0.7 to 0.9 seconds |
+
+  The three API servers of a cluster still start together, beside the old ones. One at a time (`maxSurge: 0`) failed no request less, 0 of 662. It would also
+  stop serving API servers in [a platform run that replaces them](managed-services.md#what-stops-and-for-how-long) when the new ones take more than 5 minutes: the run holds the
+  Deployment paused with all old and all new pods, and Kubernetes takes from a paused one what its strategy does not allow. So the chart sets no strategy.
+
+  **Before a platform BOM pins 0.3.1** a test site with three `kamaji` machines of 2 cores has to show the same: one cluster with three replicas, one with
+  one, and on the same machines a control plane that stays without a request, which must not be a cluster of the provider, or **Bump all** moves it too. A new
+  connection to each every 0.2 seconds, first with 0.3.0 for all at once (the gap has to show), then with 0.3.1 through **Bump all**.
 
 ### Autoscaling a node group
 

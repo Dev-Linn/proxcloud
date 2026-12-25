@@ -2109,7 +2109,8 @@ function ClusterDetail({
                   <span className="font-mono">{platformVersion}</span>. This does not migrate existing ingress traffic or convert Ingress resources to Gateway API. Components restart with a
                   rolling update; if the node template changed, worker nodes are replaced one at a
                   time (a new node comes up and is drained into before the old one is removed).
-                  The hosted API server can be replaced once: requests to it can then fail for some seconds.
+                  The hosted API server can be replaced once: requests to it can then fail for some seconds. If another
+                  cluster at this location is being updated just now, you are asked to try again in a few minutes.
                   Your Kubernetes version, workloads and data are untouched.
                 </DialogDescription>
               ) : (

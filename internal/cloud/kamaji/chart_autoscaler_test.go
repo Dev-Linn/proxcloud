@@ -142,6 +142,15 @@ const (
   scheduler:
     resources: {"requests":{"cpu":"5m"}}
 `
+	stamp = `    # From chart 0.3.1. On the Deployment and not on its pods, so it restarts nothing: the portal sees by it that Kamaji
+    # has got what this chart renders (internal/cloud/kamaji, chartturn.go).
+    additionalMetadata: {annotations: {proxcloud.io/cluster-chart: "0.3.1"}}
+`
+	oneSpread = `    # From chart 0.3.1. Kamaji fills in its own pods as the selector, so the old one counts: a starting API server takes the
+    # CPU of its machine, and the scheduler prefers another one than that where the old one serves.
+    topologySpreadConstraints:
+      - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+`
 	severalSpread = `    # Kamaji fills in its own pods as the selector. An update runs the new pods beside the old ones: by the template hash
     # only the new ones count, or they would end up on one machine.
     topologySpreadConstraints:
@@ -189,7 +198,7 @@ func TestChartWithoutAutoscalingIsThePublishedChart(t *testing.T) {
 		}
 		published := out
 		if name == "tenant" { // three replicas with sign-in
-			published = strings.Replace(without(t, out, probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
+			published = strings.Replace(without(t, out, probeTimes, keepsMachine, readyEverySecond, apiServerCPU, otherCPU, stamp, severalSpread, severalBudget), shutdownDelay, "    extraArgs:\n", 1)
 			published = strings.Replace(published, tunnelKeepalive, "    konnectivity: {}\n", 1)
 		}
 		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(published))); sum != tc.sum {
@@ -593,11 +602,11 @@ func TestChartControlPlaneResources(t *testing.T) {
 	if args := dig(three, "apiServer", "extraArgs"); args == nil || !reflect.DeepEqual(args, dig(plain, "apiServer", "extraArgs")) {
 		t.Errorf("the requests change the API server's arguments: %v", args)
 	}
-	if got, want := three["deployment"], any(map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(got, want) {
+	if got, want := three["deployment"], any(map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "additionalMetadata": chartStamp, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(got, want) {
 		t.Errorf("spread %v, want %v", got, want)
 	}
 	one := controlPlaneSpec(t, "kamajiControlPlane: {replicas: 1, "+resources+"}\n")
-	if !reflect.DeepEqual(one["deployment"], map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
+	if !reflect.DeepEqual(one["deployment"], map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "additionalMetadata": chartStamp, "topologySpreadConstraints": awayFromOld}) || !reflect.DeepEqual(dig(one, "apiServer", "resources"), requests("100m", "448Mi")) {
 		t.Errorf("one replica without OIDC: %v", one)
 	}
 }
@@ -649,9 +658,16 @@ func controlPlaneSpec(t *testing.T, values string) map[string]any {
 	return s
 }
 
-// spreadOverMachines counts the pods of one template alone: Kamaji starts all new ones beside the old ones.
-var spreadOverMachines = []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway",
-	"matchLabelKeys": []any{"pod-template-hash"}}}
+// chartStamp is on the Deployment alone: a note on its pods would replace them with every chart.
+var chartStamp = map[string]any{"annotations": map[string]any{AnnotationChart: ChartStampVersion}}
+
+// spreadOverMachines counts the pods of one template alone: Kamaji starts all new ones beside the old ones. awayFromOld counts
+// the old pod of a single replica too: the new one starts on another machine when one has room.
+var (
+	spreadOverMachines = []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway",
+		"matchLabelKeys": []any{"pod-template-hash"}}}
+	awayFromOld = []any{map[string]any{"maxSkew": 1, "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway"}}
+)
 
 // Every hosted API server serves for 10 seconds after it was told to stop. The provider hands apiServer.extraArgs to
 // Kamaji as it is, so the flag and the sign-in arguments are one list, and the flag alone is the list a platform upgrade
@@ -672,7 +688,7 @@ func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
 		objs := mustRenderCluster(t, values)
 		budget, deployment := find(objs, "PodDisruptionBudget", "pc-c-1-kamaji-cp"), controlPlaneSpec(t, values)["deployment"]
 		if !several {
-			if budget != nil || !reflect.DeepEqual(deployment, map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine}) {
+			if budget != nil || !reflect.DeepEqual(deployment, map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "additionalMetadata": chartStamp, "topologySpreadConstraints": awayFromOld}) {
 				t.Errorf("one replica gets a budget %v and %v", budget, deployment)
 			}
 			continue
@@ -680,7 +696,7 @@ func TestChartControlPlaneStopsWithoutAGap(t *testing.T) {
 		if want := (map[string]any{"maxUnavailable": 1, "selector": map[string]any{"matchLabels": map[string]any{"kamaji.clastix.io/name": "pc-c-1-kamaji-cp"}}}); budget == nil || !reflect.DeepEqual(budget["spec"], want) {
 			t.Errorf("budget %v, want %v", budget, want)
 		}
-		if want := (map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(deployment, want) {
+		if want := (map[string]any{"probes": kubeadmTimes, "podAdditionalMetadata": keepMachine, "additionalMetadata": chartStamp, "topologySpreadConstraints": spreadOverMachines}); !reflect.DeepEqual(deployment, want) {
 			t.Errorf("deployment %v, want %v", deployment, want)
 		}
 	}

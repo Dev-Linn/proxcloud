@@ -495,7 +495,7 @@ func run() error {
 		}
 		s.FirewallLock = lock.New(pg).Hold // a cluster's release deletes its security group
 		return s, nil
-	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).Hold)
+	}, publicIPRepo, csiGateway, projectH.LBReleaseCluster, cfg.CSIGateway.LBControllerImage, lock.New(pg).HoldWork)
 	kamajiFactory := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		ks, err := newKamaji(es)
 		if err == nil {

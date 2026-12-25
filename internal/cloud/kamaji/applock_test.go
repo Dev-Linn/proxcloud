@@ -71,11 +71,11 @@ func (a *crossAPI) DeleteCR(ctx context.Context, group, version, plural, ns, nam
 	return a.fakeAPI.DeleteCR(ctx, group, version, plural, ns, name)
 }
 
-// memLock is ShedLock.Hold in one process: one holder per name, wait 0 does not wait.
-func memLock() func(ctx context.Context, name string, lease, wait time.Duration) (func(), bool, error) {
+// memLock is ShedLock.HoldWork in one process: one holder per name, wait 0 does not wait.
+func memLock() func(ctx context.Context, name string, lease, wait time.Duration) (context.Context, func(), bool, error) {
 	var mu sync.Mutex
 	slots := map[string]chan struct{}{}
-	return func(ctx context.Context, name string, _, wait time.Duration) (func(), bool, error) {
+	return func(ctx context.Context, name string, _, wait time.Duration) (context.Context, func(), bool, error) {
 		mu.Lock()
 		slot := slots[name]
 		if slot == nil {
@@ -86,19 +86,19 @@ func memLock() func(ctx context.Context, name string, lease, wait time.Duration)
 		release := func() { <-slot }
 		select {
 		case slot <- struct{}{}:
-			return release, true, nil
+			return ctx, release, true, nil
 		default:
 		}
 		if wait <= 0 {
-			return nil, false, nil
+			return nil, nil, false, nil
 		}
 		select {
 		case slot <- struct{}{}:
-			return release, true, nil
+			return ctx, release, true, nil
 		case <-time.After(wait):
-			return nil, false, nil
+			return nil, nil, false, nil
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return nil, nil, false, ctx.Err()
 		}
 	}
 }
@@ -137,7 +137,7 @@ func together(a, b func()) {
 // not cross and prove nothing.
 func TestTwoChangesOfOneClusterKeepBoth(t *testing.T) {
 	ctx := context.Background()
-	run := func(lock func(context.Context, string, time.Duration, time.Duration) (func(), bool, error)) (lost int) {
+	run := func(lock func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error)) (lost int) {
 		for round := range crossRounds {
 			api := &crossAPI{fakeAPI: newFakeAPI()}
 			api.apps["argocd/pc-c-1"] = crossApp("pve1=9201")
@@ -189,7 +189,7 @@ func TestTheLaterPassAndAnEditDoNotCross(t *testing.T) {
 			"spec":     map[string]any{"replicas": 1.0}, "status": map[string]any{"readyReplicas": 1.0},
 		}
 	}
-	run := func(lock func(context.Context, string, time.Duration, time.Duration) (func(), bool, error)) (rendered int) {
+	run := func(lock func(context.Context, string, time.Duration, time.Duration) (context.Context, func(), bool, error)) (rendered int) {
 		for round := range crossRounds {
 			api := &crossAPI{fakeAPI: newFakeAPI()}
 			// The group moved from pve1 to pve2, and its worker on pve2 is ready: the object on pve1 is due.
@@ -237,9 +237,9 @@ func TestABusyClusterLock(t *testing.T) {
 	svc := NewWithAPI(api, testCfg(), "svc-1")
 	var names []string
 	var waits []time.Duration
-	svc.AppLock = func(_ context.Context, name string, _, wait time.Duration) (func(), bool, error) {
+	svc.AppLock = func(_ context.Context, name string, _, wait time.Duration) (context.Context, func(), bool, error) {
 		names, waits = append(names, name), append(waits, wait)
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	err := svc.PatchClusterValues(ctx, "pc-c-1", func(values map[string]any) error {
 		values["kubernetesVersion"] = "v1.32.0"
@@ -278,7 +278,7 @@ func TestHoldApp(t *testing.T) {
 	api.apps["argocd/pc-c-1"] = crossApp("pve2=9202")
 	svc := NewWithAPI(api, testCfg(), "svc-1")
 	lock, taken := memLock(), 0
-	svc.AppLock = func(ctx context.Context, name string, lease, _ time.Duration) (func(), bool, error) {
+	svc.AppLock = func(ctx context.Context, name string, lease, _ time.Duration) (context.Context, func(), bool, error) {
 		taken++
 		return lock(ctx, name, lease, 0) // no wait: a second take of a held lock fails at once
 	}

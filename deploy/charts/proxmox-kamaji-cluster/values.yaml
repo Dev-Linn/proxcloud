@@ -23,7 +23,8 @@ kamajiControlPlane:
   # that lets a drain take one at a time. Every API server serves for 10 seconds after it was told to stop
   # (--shutdown-delay-duration). From chart 0.2.1 the control plane's containers have kubeadm's times: 240 seconds to
   # start, and a restart after eight checks in a row that failed or took over 15 seconds. A change of the count replaces
-  # the pods once: the new ones start beside the old ones.
+  # the pods once: the new ones start beside the old ones, from chart 0.3.1 that of a single replica on another machine
+  # when one has room.
   replicas: 1
   dataStoreName: default
   # -- kube-apiserver admission plugins: Kamaji's default list plus NodeRestriction, which Kamaji leaves out. Without it
@@ -59,7 +60,8 @@ kamajiControlPlane:
   # all, less than a control plane uses, so that 2 cores still take over 30 of them and memory runs out first. No memory
   # is requested here, and a node group grows only for pods that do not fit: the portal adds memory, and more CPU, where
   # the machines autoscale. All four need a request: a container without one gets almost nothing beside those that have.
-  # Setting or changing it replaces the control plane's pods once.
+  # Setting or changing it replaces the control plane's pods once. While that starts, API servers on the same machine that
+  # request nothing get almost no CPU: move clusters one after the other, as the portal does.
   resources:
     apiServer: {requests: {cpu: 30m}}
     controllerManager: {requests: {cpu: 10m}}

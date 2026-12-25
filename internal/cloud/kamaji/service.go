@@ -66,9 +66,9 @@ type Service struct {
 	finalizeGrace time.Duration
 	onClusterGone func(ctx context.Context, computeServiceID, projectID, clusterID string) error
 	onClusterLive func(ctx context.Context, computeServiceID, projectID, clusterID string) error
-	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.Hold), see lockApp.
-	// Nil = no lock: tools and tests.
-	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (release func(), acquired bool, err error)
+	// AppLock serializes the changes of one cluster's Application across API replicas (ShedLock.HoldWork), see lockApp, and
+	// the turns of a provider's clusters (TakeChartTurn), whose work ends with the lock. Nil = no lock: tools and tests.
+	AppLock func(ctx context.Context, name string, lease, wait time.Duration) (work context.Context, release func(), acquired bool, err error)
 	// ProjectEnabled says, on a fresh read, whether a project is enabled. Only then does settleAutoscale start an
 	// autoscaler again that a suspension paused (PauseAutoscalers). Nil: it never does.
 	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
@@ -91,7 +91,8 @@ func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Durat
 	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
 		return func() {}, true, nil
 	}
-	return s.AppLock(ctx, name, appLockLease, wait)
+	_, release, acquired, err = s.AppLock(ctx, name, appLockLease, wait)
+	return release, acquired, err
 }
 
 func (s *Service) appLockName(clusterID string) string {
@@ -740,6 +741,13 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 		if v := dig(app, "metadata", k); v != nil {
 			meta[k] = v
 		}
+	}
+	if turn, _ := ctx.Value(chartTurn{}).(turnOf); turn.cluster == clusterID {
+		had, _ := meta["annotations"].(map[string]any)
+		notes := map[string]any{}
+		maps.Copy(notes, had)
+		notes[AnnotationTurn] = turn.note
+		meta["annotations"] = notes
 	}
 	patch := map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
@@ -1420,6 +1428,11 @@ func (s *Service) SetChartVersion(ctx context.Context, clusterID, version string
 	if version == "" {
 		return fmt.Errorf("kamaji: chart version is required")
 	}
+	ctx, release, err := s.HoldChart(ctx, clusterID, version)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return s.PatchClusterApp(ctx, clusterID, func(app map[string]any) error {
 		src, _ := dig(app, "spec", "source").(map[string]any)
 		if src == nil {

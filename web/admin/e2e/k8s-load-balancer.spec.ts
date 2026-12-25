@@ -125,6 +125,30 @@ test("Enable load balancer controller on an existing cluster, and a gate that do
   expect(await calls(page, "POST", lbPath("pc-c-old"))).toHaveLength(1)
 })
 
+// The chart that brings the CPU requests moves one cluster at a time: "Bump all" says who waits and asks again until nobody does.
+test("bump all goes on until no cluster waits for its turn", async ({ page }) => {
+  await page.clock.install()
+  const path = "/admin/service/svc-k8s-01/k8s-clusters/bump-chart"
+  const old = { ...clusters, clusters: clusters.clusters.map((c) => ({ ...c, chartVersion: "0.1.18" })) }
+  await open(page, {
+    "GET /admin/service/svc-k8s-01/k8s-clusters": old,
+    [`POST ${path}`]: { chartVersion: "0.1.19", bumped: 1, waiting: 1, errors: {} },
+  })
+  await page.getByRole("button", { name: "Bump all to 0.1.19" }).click()
+  await expect(page.getByRole("status").filter({ hasText: "1 cluster(s) wait for their turn" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Bumping…" })).toBeDisabled()
+  expect(await calls(page, "POST", path)).toHaveLength(1)
+  await page.clock.fastForward(15_000)
+  await expect.poll(() => calls(page, "POST", path)).toHaveLength(2)
+  // Every call names the version of the click: the portal refuses it once the provider's is another one.
+  for (const c of await calls(page, "POST", path)) expect(c.body).toEqual({ chartVersion: "0.1.19" })
+  // Leaving the page ends it.
+  await page.getByRole("link", { name: "Cloud providers" }).first().click()
+  await expect(page.getByRole("button", { name: "Add provider" })).toBeVisible()
+  await page.clock.fastForward(60_000)
+  expect(await calls(page, "POST", path)).toHaveLength(2)
+})
+
 // A release that changes only the load balancer controller (v0.11.1's candidates did): prod is on the provider's
 // chart and its controller is the earlier release's. It counts as behind the pin, "Bump all" is there for it, and
 // its row says what is behind and has the action. Before, the card read 1 of 2 and "Bump all" left prod out.
