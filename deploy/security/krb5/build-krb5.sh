@@ -82,20 +82,23 @@ if hashlib.sha256(keyring.read_bytes()).hexdigest() != expected:
 files = [
     ('krb5-1.22.3.tar.gz', 8758584,
      'fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b'),
-    ('krb5-1.22.3.tar.gz.asc', 833,
-     '818d8e52d8602c6fb2a53b4d456fdb7caf217aab89f917a3a3d014610fcba193'),
+    # No pin: MIT may sign the same bytes again (it did on 2026-12-10). What counts is checked below: a valid
+    # signature of the pinned key over the pinned archive. The size here is only the most that is read.
+    ('krb5-1.22.3.tar.gz.asc', 4096, None),
 ]
+pins = []
 for name, size, sha in files:
     url = 'https://web.mit.edu/kerberos/dist/krb5/1.22/' + name
     with urllib.request.urlopen(url, timeout=60) as response:
         if response.geturl() != url:
             raise SystemExit('unexpected source redirect')
         data = response.read(size + 1)
-    if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) > size or sha and (len(data) != size or digest != sha):
         raise SystemExit('source size/SHA256 mismatch: ' + name)
     Path(name).write_bytes(data)
-Path('/out/source-pins.sha256').write_text(''.join(
-    f'{sha}  {name}\n' for name, size, sha in files))
+    pins.append(f'{digest}  {name}\n')
+Path('/out/source-pins.sha256').write_text(''.join(pins))
 PY
 # Independent official trust anchor: https://web.mit.edu/kerberos/dist/ publishes
 # C4493CB739F4A89F9852CBC20CBA08575F8372DF. No online keyserver auto-import.
