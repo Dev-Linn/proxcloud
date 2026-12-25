@@ -47,17 +47,22 @@ const title = (page: Page, name: string) => page.getByRole("heading", { level: 1
 const refusal = (page: Page, status: number) => page.getByText(REFUSAL[status], { exact: true })
 const skeleton = (page: Page) => page.locator('main [data-slot="skeleton"]')
 
-// Until the page's own query has given up (it asks twice) and the page has rendered that. The query is found through the
-// React tree, as in e2e/functions.spec.ts: a page that rightly stays as it was shows nothing to wait for.
-async function refreshFailed(page: Page) {
-  await page.waitForFunction(() => {
+// Until the page's own query is in this state. The query is found through the React tree, as in e2e/functions.spec.ts:
+// a page that rightly stays as it was shows nothing to wait for.
+async function queryIs(page: Page, id: string, status: string, fetchStatus: string) {
+  await page.waitForFunction(([id, status, fetchStatus]) => {
     const root = document.getElementById("root") as unknown as Record<string, unknown>
     type Fiber = { memoizedProps?: { client?: any }; child?: Fiber; sibling?: Fiber }
     const find = (f?: Fiber): any => f && (f.memoizedProps?.client?.getQueryCache ? f.memoizedProps.client : find(f.child) ?? find(f.sibling))
     const client = find(root[Object.keys(root).find((k) => k.startsWith("__reactContainer$"))!] as Fiber)
-    const state = client.getQueryState(["cloud-resource", "p1", "r1"])
-    return state?.status === "error" && state.fetchStatus === "idle"
-  }, undefined, { timeout: 15_000 })
+    const state = client.getQueryState(["cloud-resource", "p1", id])
+    return state?.status === status && state.fetchStatus === fetchStatus
+  }, [id, status, fetchStatus], { timeout: 15_000 })
+}
+
+// Until the query has given up (it asks twice) and the page has rendered that.
+async function refreshFailed(page: Page) {
+  await queryIs(page, "r1", "error", "idle")
   // The query tells the page in a timeout of 0 set before this one.
   await page.evaluate(() => new Promise((done) => setTimeout(() => requestAnimationFrame(done))))
 }
@@ -135,27 +140,36 @@ test("servers: the page of a server that is being created goes on asking after a
   await expect(title(page, "web-ready")).toBeVisible()
 })
 
+// The query library knows the connection only from the browser's events. On a machine without a network (a container
+// with only a loopback interface) the browser is offline from its start, setOffline changes nothing and sends no event.
+async function setConnection(page: Page, event: "online" | "offline") {
+  await page.context().setOffline(event === "offline")
+  await page.evaluate((name) => { window.dispatchEvent(new Event(name)) }, event)
+}
+
 // Without a connection the read has not started: no data and no error, which must not read as a resource that is gone.
-test("servers: a page opened without a connection waits for it", async ({ page, context }) => {
+test("servers: a page opened without a connection waits for it", async ({ page }) => {
   await open(page, "servers", { r1: server("web", "ACTIVE") })
   const link = page.getByRole("link", { name: "web", exact: true })
   await expect(link).toBeVisible({ timeout: 15_000 })
-  await context.setOffline(true)
+  await setConnection(page, "offline")
   await link.click()
+  await queryIs(page, "r1", "pending", "paused")
   await expect(title(page, "Server")).toBeVisible()
   await expect(skeleton(page)).not.toHaveCount(0)
-  await context.setOffline(false)
+  await setConnection(page, "online")
   await expect(title(page, "web")).toBeVisible()
 })
 
-test("security-groups: a page opened without a connection waits for it", async ({ page, context }) => {
+test("security-groups: a page opened without a connection waits for it", async ({ page }) => {
   await open(page, "security-groups/r1", { r1: group("web"), r2: group("db") }, [{ ...rule, remote_group_id: "ext-r2" }])
   const link = page.getByRole("link", { name: "servers of db", exact: true })
   await expect(link).toBeVisible({ timeout: 15_000 })
-  await context.setOffline(true)
+  await setConnection(page, "offline")
   await link.click()
+  await queryIs(page, "r2", "pending", "paused")
   await expect(title(page, "Security group")).toBeVisible()
   await expect(skeleton(page)).not.toHaveCount(0)
-  await context.setOffline(false)
+  await setConnection(page, "online")
   await expect(title(page, "db")).toBeVisible()
 })
