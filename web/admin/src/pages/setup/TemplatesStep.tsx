@@ -18,8 +18,10 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { integrationChanged } from "@/lib/integration-cache"
 import { type CatalogStatus } from "@/lib/useTemplateCatalog"
-import { STATE, type Placement, type Status, type TemplateState, type Templates, type VMLine } from "@/pages/system/TemplateUpdatesPage"
-import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard, errMsg, useClusterInfo, useInvalidateSetup, type SetupStep } from "./common"
+import type { Placement, Status, TemplateState, Templates, VMLine } from "@/pages/system/TemplateUpdatesPage"
+import { STATE } from "@/pages/system/templateStates"
+import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard } from "./common"
+import { errMsg, useClusterInfo, useInvalidateSetup, type SetupStep } from "./shared"
 
 const BASE = "/admin/template-updates"
 const short = (d: string) => d.replace("sha256:", "").slice(0, 12)

@@ -411,6 +411,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/${{ matrix.app }}/package-lock.json
       - run: npm ci
+      - run: npm run lint
       - run: npm run build
       # No --with-deps: the runner image already has the libraries, and apt fetched the fonts at 20 kB/s.
       - run: npx playwright install --only-shell chromium

@@ -108,7 +108,7 @@ test("a value arrives as itself and never changes the URL around it", async ({ p
   ] as const
   const out = await page.evaluate(async (rows) => {
     // The portal's own module, as the dev server serves it to the page.
-    const { substituteUrlVariables } = await import("/src/pages/MorePage.tsx" as string)
+    const { substituteUrlVariables } = await import("/src/lib/menu-url.ts" as string)
     return rows.map(([url, vars]) => substituteUrlVariables(url, vars))
   }, rows)
 
@@ -147,7 +147,7 @@ test("a value never fills the scheme or the host of the URL", async ({ page }) =
   ]
   const out: string[][] = await page.evaluate(
     async ([templates, values]) => {
-      const { substituteUrlVariables } = await import("/src/pages/MorePage.tsx" as string)
+      const { substituteUrlVariables } = await import("/src/lib/menu-url.ts" as string)
       return templates.map((t) =>
         values.map((v) => substituteUrlVariables(t, { "project.name": v, "user.firstName": v, "user.lastName": v })),
       )
@@ -160,7 +160,7 @@ test("a value never fills the scheme or the host of the URL", async ({ page }) =
 test("a value fills the path, the query and the fragment, URL-encoded", async ({ page }) => {
   await page.goto(page_)
   const out: string[] = await page.evaluate(async () => {
-    const { substituteUrlVariables } = await import("/src/pages/MorePage.tsx" as string)
+    const { substituteUrlVariables } = await import("/src/lib/menu-url.ts" as string)
     const vars = { "project.name": "a b/c?d#e", "project.id": "prj 1" }
     return [
       substituteUrlVariables("https://h.example/{{project.name}}?p={{project.name}}#{{project.name}}", vars),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { toast } from "sonner"
 import { ExternalLink, ShieldAlert } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -68,7 +68,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
       onError: (e: Error) => toast.error(e.message),
     })
 
-  // local edit state, seeded from the server once per open (see the effect below)
+  // local edit state, seeded from the server once per open (see below)
   const [quotaGb, setQuotaGb] = useState("")
   const [quotaObjects, setQuotaObjects] = useState("")
   const [indexDoc, setIndexDoc] = useState("index.html")
@@ -83,12 +83,8 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
   // existing website config must show its real index/error documents, not the hard-coded defaults.
   // seededFor clears on close, so in-progress edits are never clobbered while the dialog is open.
   const [seededFor, setSeededFor] = useState<string | null>(null)
-  useEffect(() => {
-    if (!open) {
-      setSeededFor(null)
-      return
-    }
-    if (!s || seededFor === resourceId) return
+  if (!open && seededFor !== null) setSeededFor(null)
+  if (open && s && seededFor !== resourceId) {
     setQuotaGb("")
     setQuotaObjects("")
     setIndexDoc(s.website?.indexDocument || "index.html")
@@ -97,7 +93,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
     setGrantKey("")
     setGrantPerm("READ")
     setSeededFor(resourceId)
-  }, [open, s, seededFor, resourceId])
+  }
 
   const websiteTab = s?.caps?.website !== false || !!s?.website?.enabled
   const keyByUid = new Map((keys ?? []).map((k) => [k.rgwUid, k]))

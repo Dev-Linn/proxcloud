@@ -35,7 +35,7 @@ import { gpuCapacityViolations, gpuFromFlavor, serverQuotaViolations, volumeBatc
 import type { CloudResource, Location, QuotaMetric } from "@/lib/types"
 import { isObjectProvider } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { isPrivateNetwork } from "../network/NetworksPage"
+import { isPrivateNetwork } from "../network/networkFields"
 
 type Section<T> = { label: string; items: T[] }
 

@@ -7,7 +7,7 @@
 //   REMOTECONTROL (result = remote_console map with .url) ·
 //   ADD/REMOVE_SECURITY_GROUP{name} · ATTACH_PORT/DETACH_PORT{portId} ·
 //   volume ATTACH/DETACH act on the VOLUME resource with data{serverId: <server row id>}.
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -104,10 +104,7 @@ export function ServerDetailPage() {
   // buttons live too long. Reset when the status finally moves off VERIFY_RESIZE, or on error.
   const [resizeActed, setResizeActed] = useState(false)
   // Re-arm the panel once the server leaves VERIFY_RESIZE (a later resize shows it again).
-  // Kept above any early return so the hook order is stable.
-  useEffect(() => {
-    if (!server || serverStatus(server) !== "VERIFY_RESIZE") setResizeActed(false)
-  }, [server])
+  if (resizeActed && (!server || serverStatus(server) !== "VERIFY_RESIZE")) setResizeActed(false)
 
   const invalidate = () => {
     setTimeout(() => {

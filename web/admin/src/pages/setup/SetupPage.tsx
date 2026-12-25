@@ -17,20 +17,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { useTabParam } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
+import { ProxmoxProviderForm } from "@/pages/system/proxmoxProvider"
 import {
-  ProxmoxProviderForm,
   emptyProxmoxForm,
   proxmoxFormToBody,
   proxmoxFormValid,
   type ProxmoxFormState,
-} from "@/pages/system/proxmoxProvider"
+} from "@/pages/system/proxmoxForm"
+import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "./common"
 import {
-  CheckRows,
-  CopyBlock,
-  ErrorNote,
   SETUP_STEPS,
-  LINK,
-  StepCard,
   errMsg,
   fetchText,
   stateView,
@@ -38,7 +34,7 @@ import {
   useSetupStatus,
   type PVEAuthResult,
   type SetupStep,
-} from "./common"
+} from "./shared"
 import { NetworkStep, StorageStep } from "./NetworkStorage"
 import { TemplatesStep } from "./TemplatesStep"
 import { CatalogStep, GoLiveStep, ManagedStep } from "./CatalogGoLive"

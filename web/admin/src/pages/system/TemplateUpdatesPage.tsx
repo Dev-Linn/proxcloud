@@ -27,6 +27,7 @@ import { useTemplateCatalog, type CatalogStatus } from "@/lib/useTemplateCatalog
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useTabParam } from "@/lib/hooks"
+import { NODE_STATE, STATE } from "./templateStates"
 
 type RateLimit = { limit: number; remaining: number; used: number; reset: string; resource?: string }
 export type Status = {
@@ -165,7 +166,7 @@ const gib = (b: number) => `${(b / 2 ** 30).toFixed(b < 2 ** 30 ? 2 : 1)} GiB`
 // A refusal in plain words: the server's message with its error code, and the
 // publisher's withdrawal reason and advisory when the refusal names them
 // (digest_withdrawn_upstream carries reason/since/advisory in details).
-export function apiErrText(e: unknown): string {
+function apiErrText(e: unknown): string {
   if (!(e instanceof ApiError)) return e instanceof Error ? e.message : String(e)
   const d = e.details ?? {}
   let text = d.code ? `${e.message} (${d.code})` : e.message
@@ -596,22 +597,6 @@ export type PublishAllReport = {
   complete: boolean; nodesMissing: string[]; next: "advance" | "wait" | "blocked" | "done"; actions?: string[]
   // An advance that acted and then could not start its next job.
   error?: { code: string; message: string }
-}
-export const NODE_STATE: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
-  published: { label: "Published", variant: "default" },
-  ready_to_publish: { label: "Smoke test passed", variant: "secondary" },
-  publish_failed: { label: "Publish refused", variant: "destructive" },
-  smoke_running: { label: "Smoke test running", variant: "outline" },
-  smoke_queued: { label: "Smoke test queued", variant: "outline" },
-  staged: { label: "Imported, waits its turn", variant: "outline" },
-  smoke_not_started: { label: "Smoke test not started", variant: "destructive" },
-  smoke_failed: { label: "Smoke test failed", variant: "destructive" },
-  importing: { label: "Importing", variant: "outline" },
-  import_queued: { label: "Import queued", variant: "outline" },
-  import_failed: { label: "Import failed", variant: "destructive" },
-  missing: { label: "Not imported, waits its turn", variant: "outline" },
-  present_unmanaged: { label: "Copy not made by the portal", variant: "secondary" },
-  skipped: { label: "Skipped", variant: "secondary" },
 }
 
 // PublishAllDialog drives one digest to published on every node of a provider. The server does one step per POST
@@ -1113,21 +1098,6 @@ function HistoryTab({ data, loading }: { data?: History; loading: boolean }) {
 
 // ── imported templates: lifecycle ─────────────────────────────────────────────────────────────
 
-export const STATE: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
-  importing: { label: "Importing", variant: "outline" },
-  import_failed: { label: "Import failed", variant: "destructive" },
-  staged: { label: "Staged", variant: "outline" },
-  smoke_running: { label: "Smoke running", variant: "outline" },
-  smoke_failed: { label: "Smoke failed", variant: "destructive" },
-  ready_to_publish: { label: "Ready to publish", variant: "secondary" },
-  published_default: { label: "Published (default)", variant: "default" },
-  published_older: { label: "Published (older)", variant: "secondary" },
-  withdrawn: { label: "Withdrawn", variant: "destructive" },
-  withdraw_incomplete: { label: "Withdraw incomplete", variant: "destructive" },
-  template_missing: { label: "Template missing", variant: "destructive" },
-  unknown: { label: "Unknown (cluster unreadable)", variant: "outline" },
-}
-
 function ImportedTab({ data, loading, canManage, catalog, onAction }: {
   data?: Templates; loading: boolean; canManage: boolean; catalog?: CatalogStatus; onAction: (kind: "smoke" | "publish" | "withdraw" | "delete", t: TemplateState) => void
 }) {
@@ -1256,7 +1226,7 @@ function LifecycleDialog({ kind, t, catalog, onClose, onDone }: { kind: "smoke" 
   // The cached catalog may be stale (the gate reads the catalog at Publish time): a
   // preview_not_acknowledged 409 sets this so the checkbox appears even when the read
   // said stable.
-  const previewRef = useRef(preview)
+  const [previewSeen, setPreviewSeen] = useState(preview)
   const [result, setResult] = useState<LifecycleResult | null>(null)
   const last = kind === "withdraw" && t.actions.lastPublished
   const nodeLoss = kind === "withdraw" ? t.actions.nodesLosingLast ?? [] : []
@@ -1291,7 +1261,7 @@ function LifecycleDialog({ kind, t, catalog, onClose, onDone }: { kind: "smoke" 
         // The catalog moved since it was cached: refresh it, the refreshed row then
         // lists the entry preview and offers the acknowledgement again.
         void qc.invalidateQueries({ queryKey: ["tu-catalog"] })
-        previewRef.current = true
+        setPreviewSeen(true)
       }
       toast.error(apiErrText(e))
     },
@@ -1299,7 +1269,7 @@ function LifecycleDialog({ kind, t, catalog, onClose, onDone }: { kind: "smoke" 
   const digestOK = kind === "smoke" || kind === "delete" || confirm.trim() === t.digest
   // A refusal for the preview acknowledgement also offers it again: tick the box and Publish
   // again; the body then carries acknowledgePreview.
-  const previewAsked = preview || previewRef.current
+  const previewAsked = preview || previewSeen
   const previewOK = !previewAsked || ackPreview
   const reasonOK = kind !== "withdraw" || (reason.trim().length >= 8 && reason.trim().length <= 500)
   const lastOK = !last || (force && confirmLast.trim() === t.slug)

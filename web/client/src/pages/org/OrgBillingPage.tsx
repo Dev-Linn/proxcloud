@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -26,8 +26,9 @@ import { apiFetch } from "@/lib/api"
 import { useBillingSummary, useOrgCostInfo, useProjectId, useProjects } from "@/lib/hooks"
 import type { BillingContact, BillingSummary, CostInfo, CreditCard, Gateway } from "@/lib/types"
 import { fmtMoney, fmtMoneyTight, forecastExplanation, forecastLabel } from "@/lib/format"
+import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
-import { gatewayLabel } from "@/pages/billing/NewCardDepositDialog"
+import { gatewayLabel } from "@/pages/billing/cardGateways"
 
 const n = (v: unknown) => Number(v ?? 0)
 
@@ -460,7 +461,7 @@ function PaymentSettingsCard({ summary, pid }: { summary: BillingSummary; pid: s
   const savedGw = summary.paymentGatewayId ?? ""
   const [mode, setMode] = useState<PaymentMode>(savedMode)
   const [gwId, setGwId] = useState(savedGw)
-  useEffect(() => {
+  useOnChange(() => {
     setMode(savedMode)
     setGwId(savedGw)
   }, [bp, savedMode, savedGw])

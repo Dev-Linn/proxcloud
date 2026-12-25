@@ -19,7 +19,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch } from "@/lib/api"
 import { roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
-import { useOrg } from "./MembersPage"
+import { useOrg } from "./useOrg"
 import type { OrgRole } from "./RolesPage"
 
 type DomainClaim = {

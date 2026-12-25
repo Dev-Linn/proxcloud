@@ -28,40 +28,40 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
-import { parseSNATSources, SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
+import { SNAT_SOURCES_HELP, type CloudProvider } from "./CloudProvidersPage"
+import { parseSNATSources } from "./parseSNATSources"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
+import { KamajiProviderForm } from "./kamajiProvider"
 import {
-  KamajiProviderForm,
   kamajiConfigBlocks,
   kamajiFormFromService,
   kamajiFormValid,
   type KamajiFormState,
-} from "./kamajiProvider"
+} from "./kamajiForm"
+import { ProxmoxProviderForm } from "./proxmoxProvider"
 import {
-  ProxmoxProviderForm,
   proxmoxNetworkConfig,
   proxmoxFormFromService,
   proxmoxFormToBody,
   proxmoxFormValid,
   type ProxmoxFormState,
-} from "./proxmoxProvider"
+} from "./proxmoxForm"
+import { DbaasProviderForm } from "./dbaasProvider"
 import {
-  DbaasProviderForm,
   dbaasConfigBlocks,
   dbaasFormFromService,
   dbaasFormValid,
   type DbaasFormState,
-} from "./dbaasProvider"
+} from "./dbaasForm"
+import { SandboxProviderForm, SandboxReleaseGates } from "./sandboxProvider"
 import {
-  SandboxProviderForm,
-  SandboxReleaseGates,
   sandboxConfigBlocks,
   sandboxSecret,
   sandboxFormFromService,
   sandboxFormValid,
   type SandboxFormState,
-} from "./sandboxProvider"
+} from "./sandboxForm"
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 type Obj = Record<string, any>

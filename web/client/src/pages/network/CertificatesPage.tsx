@@ -8,7 +8,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -20,19 +21,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useProjectId } from "@/lib/hooks"
-
-export type LBCertificate = {
-  id: string; name: string; createdAt?: string
-  subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string
-  fingerprint: string; keyType: string; chainLength: number
-  usedBy: string[]; warnings?: string[]
-}
-
-export const certificatesKey = (pid: string) => ["lb-certificates", pid]
-export const fetchCertificates = (pid: string) => apiFetch<LBCertificate[]>(`/project/${pid}/certificates`)
+import { type LBCertificate, certificatesKey, fetchCertificates } from "./certificates"
 
 // What a certificate's dates mean today: "" while it has more than 30 days left.
-export function certificateExpiry(c: Pick<LBCertificate, "notAfter" | "notBefore">, now = Date.now()): { kind: "error" | "warn" | ""; text: string } {
+function certificateExpiry(c: Pick<LBCertificate, "notAfter" | "notBefore">, now = Date.now()): { kind: "error" | "warn" | ""; text: string } {
   const days = Math.floor((new Date(c.notAfter).getTime() - now) / 86_400_000)
   if (days < 0) return { kind: "error", text: "Expired" }
   if (new Date(c.notBefore).getTime() > now) return { kind: "warn", text: "Not valid yet" }

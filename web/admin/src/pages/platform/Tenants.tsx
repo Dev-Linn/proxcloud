@@ -8,7 +8,8 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api"
 import { ErrorNote } from "@/pages/setup/common"
-import { NODE_STATE, type PublishAllReport } from "@/pages/system/TemplateUpdatesPage"
+import type { PublishAllReport } from "@/pages/system/TemplateUpdatesPage"
+import { NODE_STATE } from "@/pages/system/templateStates"
 import { ATTACH_LABEL, attachDefault, type Attach, type BOM, type Installation } from "./model"
 
 const ATTACH_HINT: Record<Attach, string> = {

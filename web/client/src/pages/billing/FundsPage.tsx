@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -16,11 +16,11 @@ import { apiFetch } from "@/lib/api"
 import { fmtMoney, fmtMoneyTight } from "@/lib/format"
 import { useBillingSummary, useProjectId } from "@/lib/hooks"
 import type { BillingSummary, CreditCard, Gateway } from "@/lib/types"
-import {
-  BankTransferPanel, PendingBankTransfers, transferFromDeposit, type DepositResponse,
-} from "./BankTransferPanel"
+import { BankTransferPanel, PendingBankTransfers } from "./BankTransferPanel"
+import { transferFromDeposit, type DepositResponse } from "./bankTransfers"
 import { BillingSection } from "./BillingLayout"
-import { NewCardDepositDialog, cardGateways } from "./NewCardDepositDialog"
+import { NewCardDepositDialog } from "./NewCardDepositDialog"
+import { cardGateways } from "./cardGateways"
 
 type Country = { name: string; cca2: string }
 
@@ -98,11 +98,7 @@ function DepositCard({
 
   // Preselect the profile's default card so the primary flow is one click —
   // never auto-pick a non-default card for a charge.
-  useEffect(() => {
-    if (!cardId && defaultCardId && cards?.some((c) => c.id === defaultCardId)) {
-      setCardId(defaultCardId)
-    }
-  }, [cards, defaultCardId, cardId])
+  if (!cardId && defaultCardId && cards?.some((c) => c.id === defaultCardId)) setCardId(defaultCardId)
 
   const cardGw = gateways?.find((g) => g.addFunds && g.thirdParty !== "BankTransfer")
   const bankGw = gateways?.find((g) => g.addFunds && g.thirdParty === "BankTransfer")

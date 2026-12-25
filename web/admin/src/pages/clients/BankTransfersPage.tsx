@@ -5,7 +5,8 @@ import type { Column, ColumnDef } from "@tanstack/react-table"
 import { Check, Download, Landmark, X } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -78,6 +79,7 @@ export default function BankTransfersPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
+  const deciding = decide.isPending
   const columns = useMemo<ColumnDef<Row, any>[]>(
     () => [
       {
@@ -208,7 +210,7 @@ export default function BankTransfersPage() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={decide.isPending}
+                disabled={deciding}
                 onClick={() => setPending({ id, action: "approve" })}
               >
                 <Check className="size-4" /> Approve
@@ -217,7 +219,7 @@ export default function BankTransfersPage() {
                 variant="outline"
                 size="sm"
                 className="text-destructive-text hover:text-destructive-text"
-                disabled={decide.isPending}
+                disabled={deciding}
                 onClick={() => setPending({ id, action: "reject" })}
               >
                 <X className="size-4" /> Reject
@@ -227,9 +229,8 @@ export default function BankTransfersPage() {
         },
       },
     ],
-    // decide.isPending drives the disabled state on the row buttons.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [decide.isPending],
+    // deciding drives the disabled state on the row buttons.
+    [deciding, setPending],
   )
 
   return (

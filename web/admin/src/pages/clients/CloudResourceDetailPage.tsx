@@ -25,7 +25,7 @@ import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
   resourceCreatedAt, resourceMessage, resourceName, resourceStatus, type CloudResourceRow,
-} from "./CloudResourcesPage"
+} from "./resourceFields"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
 // GET /admin/cloud-resource/{id}/sync — live re-fetch + cache upsert, returns the refreshed doc

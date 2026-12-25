@@ -18,7 +18,8 @@ import { apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
-import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard, errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/common"
+import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
+import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
   AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomOffersFunctions, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,

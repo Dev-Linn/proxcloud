@@ -215,7 +215,7 @@ certificate (ours did: the node's certificate names no IP address), the answer c
 on a stock node, the `pveproxy-ssl.pem` entry on a node with its own certificate (ours). Only when they are equal the
 agent adds `"fingerprint"` to `connect.json` and runs the checks again. Then the provider save the page sends,
 `POST /api/v1/admin/service` with the provider document of `proxmoxFormToBody` in
-`web/admin/src/pages/system/proxmoxProvider.tsx`, `config` with `attachToNewProjects: false`, `secret.tokenSecret`
+`web/admin/src/pages/system/proxmoxForm.ts`, `config` with `attachToNewProjects: false`, `secret.tokenSecret`
 from the file. Delete `connect.json` and the body file.
 **Check:** no `fail` row; `import-store` is `ok` (when it warns that no storage takes `import` content, the person
 runs the `pvesm set` of 5.4, then the checks run again); the other warnings are ones you can name (ours:

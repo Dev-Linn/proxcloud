@@ -1,14 +1,14 @@
 // OIDC auth for the admin console — Keycloak master realm, client
 // `proxcloud-admin`. Any master-realm user is auto-provisioned SUPER_ADMIN by
 // the API; /admin/me returns role + granted permissions.
-// The sign-in itself mirrors web/client/src/lib/auth.tsx (useSigninWithoutInteraction, signinFailed, the callback).
-import { AuthProvider, useAuth as useOidcAuth } from "react-oidc-context"
-import { ErrorResponse, UserManager, WebStorageStateStore, type User } from "oidc-client-ts"
+// The sign-in itself mirrors web/client/src/lib/auth.tsx (useSigninWithoutInteraction, signinFailed); the callback is in lib/auth-provider.tsx.
+import { useAuth as useOidcAuth } from "react-oidc-context"
+import { ErrorResponse, UserManager, WebStorageStateStore } from "oidc-client-ts"
 import { useEffect } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { config } from "./config"
-import { markSigninTried, safeReturnPath, setReturnPath, signinTried } from "./signin"
-import { apiFetch, setSessionRecovery, setTokenProvider } from "./api"
+import { markSigninTried, safeReturnPath, signinTried } from "./signin"
+import { apiFetch, setSessionRecovery } from "./api"
 import { MOCK_ENABLED, mockAuthState } from "@/mocks/enabled"
 
 // PKCE S256 needs crypto.subtle, which the browser only exposes in a SECURE CONTEXT (https, or
@@ -22,7 +22,7 @@ const insecureBlocked = !MOCK_ENABLED && insecureContext && !config.allowInsecur
 // The session (access, id and refresh token) lives in sessionStorage: it ends with the tab, and
 // no other tab or later browser session can read it. A new tab signs in through the identity
 // provider's own session: a redirect, no password.
-const userManager =
+export const userManager =
   MOCK_ENABLED || insecureBlocked
     ? null
     : new UserManager({
@@ -64,53 +64,6 @@ if (userManager) {
   })
 }
 
-// strip ?code&state from the URL after the redirect completes; the page that asked for the sign-in is restored by
-// the router (App.tsx), and only as a path of this console (lib/signin.ts).
-const onSigninCallback = (user: User | undefined) => {
-  setReturnPath(user?.state)
-  window.history.replaceState({}, document.title, window.location.pathname)
-}
-
-function InsecureContextScreen() {
-  return (
-    <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
-      <div className="flex max-w-md flex-col items-center gap-4 text-center" role="alert">
-        <h1 className="font-display text-2xl font-medium">This console must be served over HTTPS</h1>
-        <p className="text-muted-foreground">
-          Signing in needs a secure connection, and this page was opened over plain HTTP. Open the console at its
-          https:// address.
-        </p>
-        <p className="text-sm text-muted-foreground">
-          For administrators: an installation that is meant to run on plain HTTP sets{" "}
-          <span className="font-mono text-xs">PROXCLOUD_ALLOW_INSECURE_AUTH=true</span> on the console container.
-        </p>
-      </div>
-    </main>
-  )
-}
-
-export function ProxCloudAuthProvider({ children }: { children: React.ReactNode }) {
-  if (MOCK_ENABLED) return <>{children}</>
-  if (!userManager) return <InsecureContextScreen />
-  return (
-    <AuthProvider userManager={userManager} onSigninCallback={onSigninCallback}>
-      {children}
-    </AuthProvider>
-  )
-}
-
-// The automatic renewal (shortly before the access token expires) was refused by the identity
-// provider: the session is over there, so it ends here too and the login page shows. A network
-// error is not a refusal; the next API call settles that one (a 401, see lib/api.ts).
-function useEndSessionOnRefusedRenewal() {
-  useEffect(() => {
-    if (!userManager) return
-    return userManager.events.addSilentRenewError((error) => {
-      if (error instanceof ErrorResponse) void userManager.removeUser()
-    })
-  }, [])
-}
-
 // In mock mode there is no OIDC provider; useAuth resolves to a canned
 // always-authenticated master-realm session (see src/mocks/).
 export const useAuth: typeof useOidcAuth = MOCK_ENABLED
@@ -143,13 +96,6 @@ const NO_SESSION = ["login_required", "interaction_required", "consent_required"
 export function signinFailed(error: ReturnType<typeof useOidcAuth>["error"]): boolean {
   if (!error || error.source === "renewSilent") return false
   return !(error.innerError instanceof ErrorResponse && NO_SESSION.includes(error.innerError.error ?? ""))
-}
-
-export function AuthBridge({ children }: { children: React.ReactNode }) {
-  const auth = useAuth()
-  setTokenProvider(() => auth.user?.access_token)
-  useEndSessionOnRefusedRenewal()
-  return <>{children}</>
 }
 
 export type AdminMe = {

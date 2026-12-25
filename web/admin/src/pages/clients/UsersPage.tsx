@@ -5,7 +5,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { MoreHorizontal, Plus, RefreshCw, Trash2, Users } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -43,7 +44,7 @@ export type AdminUser = {
 const LIST_PATH = "/admin/user"
 const PAGE_SIZE = 50
 
-export function userDisplayName(u: AdminUser): string {
+function userDisplayName(u: AdminUser): string {
   return [u.firstName, u.lastName].filter(Boolean).join(" ") || "—"
 }
 

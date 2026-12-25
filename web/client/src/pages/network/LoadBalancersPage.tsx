@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { ArrowLeft, Plus, RefreshCcw, RefreshCw, Scale, Trash2, TriangleAlert } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -22,8 +23,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDate, timeAgo } from "@/lib/format"
 import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
-import { certificatesKey, ExpiryNote, fetchCertificates } from "./CertificatesPage"
+import { ExpiryNote } from "./CertificatesPage"
+import { certificatesKey, fetchCertificates } from "./certificates"
 import type { CloudResource } from "@/lib/types"
+import { useOnChange } from "@/lib/use-on-change"
 
 // node: a worker of a Kubernetes cluster, named by its address alone.
 interface Member { serverId: string; port: number; weight?: number; address?: string; missing?: boolean; node?: boolean }
@@ -431,12 +434,12 @@ export function LoadBalancerDetailPage() {
   const [dirty, setDirty] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)
-  useEffect(() => {
+  useOnChange(() => {
     if (lb && !dirty) {
       setListeners(lb.listeners ?? [])
       setPools(lb.pools ?? [])
     }
-  }, [lb, dirty])
+  }, [row.data, dirty])
   const edit = (fn: () => void) => { fn(); setDirty(true) }
   const setPool = (i: number, patch: Partial<Pool>) => edit(() => setPools(pools.map((p, j) => (j === i ? { ...p, ...patch } : p))))
   const setMember = (i: number, k: number, patch: Partial<Member>) =>

@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { Boxes, ChevronDown, ChevronRight, Cpu, ImageIcon, MoreHorizontal, Plus, Tags, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -136,7 +137,7 @@ function FlavorCategoriesTab() {
     })
     setSelected(new Set((c.flavors ?? []).map((f) => f.flavorName ?? "").filter(Boolean)))
     setOpen(true)
-  }, [])
+  }, [setOpen])
 
   // union of live catalog flavor names + already-selected names (so an offline region's flavor still shows).
   const flavorChoices = dedupe([...liveNames, ...selected])
@@ -231,7 +232,7 @@ function FlavorCategoriesTab() {
       },
     ],
     // useState setters are stable; openEdit is useCallback'd.
-    [openEdit],
+    [openEdit, setDeleting],
   )
 
   return (

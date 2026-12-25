@@ -13,8 +13,8 @@ npm run dev:mock     # Vite on http://localhost:5273 with VITE_MOCK=1
 - `main.tsx` — when `VITE_MOCK=1`, dynamically imports this module and calls
   `enableMocks()` before rendering. Production builds never include it.
 - `enabled.ts` — the flag (`MOCK_ENABLED`) plus a canned always-authenticated
-  OIDC session (`mockAuthState`). `lib/auth.tsx` swaps its provider/`useAuth`
-  on this flag; nothing else in the app knows mocks exist.
+  OIDC session (`mockAuthState`). `lib/auth.tsx` swaps `useAuth` and
+  `lib/auth-provider.tsx` its provider on this flag; nothing else in the app knows mocks exist.
 - `router.ts` — a tiny `"METHOD /path/:param"` matcher with simulated latency.
   `lib/api.ts` short-circuits `apiFetchEnvelope`/`apiFetchRaw` through it via
   `setMockHandler`. Unhandled endpoints log a `[mock]` console warning and

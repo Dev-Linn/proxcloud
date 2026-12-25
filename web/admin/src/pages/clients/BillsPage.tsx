@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { Banknote, Download, Receipt, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader, sortableRightHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader, sortableRightHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
@@ -162,7 +163,6 @@ export default function BillsPage() {
     ],
     // download closes over setDownloading (stable) but reads `downloading` for the
     // disabled state — keep it fresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [downloading, canRecord],
   )
 

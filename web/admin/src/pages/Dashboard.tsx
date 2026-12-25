@@ -19,7 +19,7 @@ import { useAdminList, useAdminStats } from "@/lib/hooks"
 import { fmtMoney, fmtMoneyTight } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { hasPermission, useAdminMe } from "@/lib/auth"
-import { SETUP_READ_PERMS, SETUP_STEPS, setupStatusQuery, stateView } from "@/pages/setup/common"
+import { SETUP_READ_PERMS, SETUP_STEPS, setupStatusQuery, stateView } from "@/pages/setup/shared"
 
 // Stable slot assignment: categories are sorted before colors are handed out,
 // so a resource type keeps its hue across reloads; >7 fold into "Other".

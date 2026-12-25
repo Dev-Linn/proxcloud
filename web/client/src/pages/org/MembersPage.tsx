@@ -4,7 +4,8 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, Mail, MoreHorizontal, Trash2, UserPlus, Users } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { DataTable, sortableHeader } from "@/components/data-table"
+import { DataTable } from "@/components/data-table"
+import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -22,8 +23,8 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { fmtDateTime, roleLabel } from "@/lib/format"
-import { useProject, useProjectId, useProjects } from "@/lib/hooks"
-import type { Organization } from "@/lib/types"
+import { useProjectId, useProjects } from "@/lib/hooks"
+import { useOrg } from "./useOrg"
 
 type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
 
@@ -62,17 +63,6 @@ function CopyLink({ url }: { url: string }) {
       <Copy className="size-4" /> Copy link
     </Button>
   )
-}
-
-// Resolve the org that owns this project (fall back to the first org the user belongs to).
-export function useOrg(pid: string) {
-  const { project } = useProject(pid)
-  const orgs = useQuery({
-    queryKey: ["organizations"],
-    queryFn: () => apiFetch<Organization[]>("/organizations"),
-  })
-  const org = orgs.data?.find((o) => o.id === project?.organizationId) ?? orgs.data?.[0]
-  return { org, isLoading: orgs.isLoading, error: orgs.error }
 }
 
 function memberName(m: { firstName?: string; lastName?: string }) {

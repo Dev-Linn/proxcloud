@@ -8,7 +8,7 @@
     "dev": "vite",
     "dev:mock": "vite --port 5273 --mode mock",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "oxlint --deny-warnings",
     "preview": "vite preview",
     "shots": "playwright test e2e/screens.spec.ts",
     "test:a11y": "playwright test e2e/a11y.spec.ts",

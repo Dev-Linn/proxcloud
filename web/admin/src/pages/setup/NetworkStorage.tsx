@@ -16,9 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
-import {
-  CopyBlock, ErrorNote, LINK, StepCard, errMsg, readProvider, useClusterInfo, useInvalidateSetup, type SetupStep,
-} from "./common"
+import { CopyBlock, ErrorNote, LINK, StepCard } from "./common"
+import { errMsg, readProvider, useClusterInfo, useInvalidateSetup, type SetupStep } from "./shared"
 
 type Doc = Record<string, any>
 const list = (v: string) => v.split(/[\s,]+/).filter(Boolean)

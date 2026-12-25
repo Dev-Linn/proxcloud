@@ -20,7 +20,8 @@ import { useCursorList, useProjectId } from "@/lib/hooks"
 import type { Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
-import { LoadError, loginCommand, RegistryTokens, useRegistry } from "./RegistryTokens"
+import { LoadError, RegistryTokens } from "./RegistryTokens"
+import { loginCommand, useRegistry } from "./useRegistry"
 
 function Loading({ subject }: { subject: string }) {
   return (

@@ -23,7 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
 import { useCloudFeatures, useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
 import type { CloudResource } from "@/lib/types"
-import { networkName, networkStatus } from "./NetworksPage"
+import { networkName, networkStatus } from "./networkFields"
 
 function NetworkBreadcrumb({ pid, name }: { pid: string; name?: string }) {
   return (
