@@ -133,7 +133,8 @@ type Handler struct {
 	// lbChanged marks the clusters a converge was asked for while another one held the cluster's lock
 	// (lbClusterConverge).
 	lbChanged sync.Map
-	// lbRetries holds the balancers whose apply the platform is trying again by itself (lbRetry), by key.
+	// lbRetries holds the balancers whose apply the platform is trying again by itself (lbRetry), by key, and under
+	// "certs-" the last delivery of certificates to each (lbCertDeliver).
 	lbRetries sync.Map
 	// sandboxFor builds the sandbox service for a sandbox provider (sandbox-cluster client from
 	// the provider's kubeconfig). SetSandbox; nil = sandbox provisioning and writes are off.
@@ -381,6 +382,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/certificates", h.lbCertList)
 	r.Post("/project/{id}/certificates", h.lbCertCreate)
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
+	r.Put("/project/{id}/certificates/{certId}", h.lbCertReplace)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)
 	// Serverless functions (cloud_function.go, cloud_function_public.go). Nothing else of them is registered: no
 	// hostnames, no builds, no repository links.

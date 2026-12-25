@@ -448,7 +448,10 @@ defaults
 // HAProxy closes the client's side with it. The probes are not traffic to HAProxy: the idle times above still hold.
 const haproxyTimeouts = `  timeout client %[1]s
   timeout server %[1]s
-  option clitcpka
+` + haproxyKeepalive + `  default-server inter 3s fall 2 rise 2
+`
+
+const haproxyKeepalive = `  option clitcpka
   option srvtcpka
   clitcpka-idle 60s
   clitcpka-intvl 10s
@@ -456,8 +459,13 @@ const haproxyTimeouts = `  timeout client %[1]s
   srvtcpka-idle 60s
   srvtcpka-intvl 10s
   srvtcpka-cnt 3
-  default-server inter 3s fall 2 rise 2
 `
+
+// LBConfigBefore is config as v0.17 and earlier rendered it, without the keepalive lines. A site without the services sync
+// runs its balancers on that until their next change, and what such an appliance serves is the same for its clients:
+// what asks whether a certificate is in service there takes either. A release that changes the config of every balancer
+// again has to say here how it was before.
+func LBConfigBefore(config string) string { return strings.Replace(config, haproxyKeepalive, "", 1) }
 
 // lbBackends names each pool's backend. A reload carries a member's state over by the names of its backend and of
 // the member, so a backend's name must not move when another pool comes or goes (it was the pool's place, p0, p1,

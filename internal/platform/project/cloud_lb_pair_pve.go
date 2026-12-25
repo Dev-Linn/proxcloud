@@ -56,6 +56,10 @@ type lbAppliance struct {
 	// its support files, which no read answers). A pass compares it with the file's sum to tell a config changed
 	// behind the product from one the product is about to change itself.
 	KeepalivedConfHash string `json:"keepalivedConfHash,omitempty"`
+	// CertGenerations is the generation of each certificate of the config, by id, when the appliance was last found to
+	// serve HAProxyHash. The hash names a certificate by its content, and content that came back (A, then B, then A
+	// again) has the hash of a read from before B. A certificate from before generations is not in it.
+	CertGenerations map[string]int `json:"certGenerations,omitempty"`
 	// LVSHash: the UDP listeners' files (pve.LVSHash). Empty on a pair that never had a UDP listener, whose
 	// appliances hold nothing of them.
 	LVSHash  string `json:"lvsHash,omitempty"`
@@ -512,6 +516,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, lbReasonPaused
 			continue
 		case st.Status == "stopped":
+			if err := h.lbStillEnabled(ctx, proj); err != nil {
+				return err
+			}
 			a.State, a.HoldsVIP, a.Reason = lbAppDown, false, lbReasonStarting
 			if up, serr := ps.C.StartVM(ctx, vm.Node, vm.VMID); serr != nil {
 				slog.Warn("load balancer: start appliance", "lb", lb.ID, "vm", vm.VMID, "err", serr)
@@ -561,6 +568,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	hhash := lbHash(haproxy)
 	lvs := pve.RenderLVS(lb.LBSpec, lb.VIPs) // "" without a UDP listener
 	pn := pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID)
+	if err := h.lbStillEnabled(ctx, proj); err != nil {
+		return err
+	}
 	var refused error
 	leftover := map[*lbAppliance][]string{} // set entries of VIPs no longer served, removed after keepalived let go
 	for _, a := range running {
@@ -733,6 +743,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 			untold := untoldBy != nil && a.KeepalivedHash == ""
 			if (khash != a.KeepalivedHash && !behind && !untold) || restartKeepalived || editedKeepalived {
+				if err := h.lbStillEnabled(ctx, proj); err != nil {
+					return err
+				}
 				pushed[a] = true
 				if err := ps.PushKeepalived(ctx, a.Node, vmid, conf, a.PublicIface); err != nil {
 					if errors.Is(err, pve.ErrLBNotReady) {
@@ -792,6 +805,11 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		// An appliance no HAProxy config ever reached is at its first install, where two pushes at once would
 		// start two package managers: it takes them one after the other, and no UDP listener while HAProxy is not
 		// in, as before.
+		if pushHAProxy || udp != "" {
+			if err := h.lbStillEnabled(ctx, proj); err != nil {
+				return err
+			}
+		}
 		var wrote int
 		var herr, uerr error
 		var both sync.WaitGroup
@@ -932,7 +950,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 			lb.waiting = lb.waiting || refused == nil
 		default:
-			a.State, a.Reason = lbAppUp, ""
+			a.State, a.Reason, a.CertGenerations = lbAppUp, "", lb.certGens
 		}
 		if what := started[a]; what != "" && a.State != lbAppUp {
 			a.Reason += "; " + what + " did not run its configuration and the platform loaded it again"
@@ -1010,7 +1028,7 @@ func lbRetrySays() string {
 		return strconv.Itoa(int(d/time.Second)) + " s"
 	}
 	return "the platform tries again by itself every " + span(lbRetryEvery) + " for " + span(time.Duration(lbRetryTries)*lbRetryEvery) +
-		", and after that at the next services sync or at the next change"
+		", and after that at the next change, or at the next services sync where the site runs one"
 }
 
 // lbRetry queues the platform's own retries of a balancer's apply, by key one loop at a time: pass runs the apply
@@ -1231,7 +1249,7 @@ func (h *Handler) lbPairHealth(ctx context.Context, es *externalservice.External
 			health, notLoaded = append(health, udp...), append(notLoaded, udpNotLoaded...)
 		}
 		out["result"] = health
-		lbHealthNotLoaded(out, notLoaded)
+		lbHealthNotLoaded(out, lb.LBSpec, notLoaded)
 	}
 	return out, nil
 }
@@ -1316,8 +1334,20 @@ func (h *Handler) lbCorrectRoles(ctx context.Context, es *externalservice.Extern
 }
 
 // lbHealthNotLoaded adds to a GET_HEALTH answer the listeners the appliance does not run, and says so: member states
-// alone would read as nothing wrong.
-func lbHealthNotLoaded(out map[string]any, notLoaded []string) {
+// alone would read as nothing wrong. A listener whose certificates were all still being issued at the last apply is not
+// a fault: it is listed apart, as one that waits.
+func lbHealthNotLoaded(out map[string]any, spec pve.LBSpec, notLoaded []string) {
+	var waits []string
+	for _, l := range spec.Listeners {
+		on := strings.TrimPrefix(l.VIP+":"+strconv.Itoa(l.Port), ":")
+		if i := slices.Index(notLoaded, on); i >= 0 && len(l.Certificates) > 0 && len(l.CertFiles) == 0 {
+			waits, notLoaded = append(waits, on), slices.Delete(notLoaded, i, i+1)
+		}
+	}
+	if len(waits) > 0 {
+		out["waitingForCertificate"] = waits
+		out["message"] = "Waiting for the certificate: listener " + strings.Join(waits, ", ") + " is served as soon as its certificate is issued."
+	}
 	if len(notLoaded) == 0 {
 		return
 	}
@@ -1512,7 +1542,7 @@ func (h *Handler) lbReplaceStep(ctx context.Context, u *user.User, es *externals
 			slog.Warn("load balancer: apply during replace", "lb", externalID, "err", err)
 		}
 		if status == "" {
-			return "the load balancer was deleted"
+			return "the load balancer was deleted, or its project is not enabled"
 		}
 		lb, err := h.lbEdit(ctx, es, externalID, nil)
 		if err == nil {

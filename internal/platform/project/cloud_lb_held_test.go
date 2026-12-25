@@ -189,9 +189,9 @@ func TestLBRetrySaysWhatTheLoopDoes(t *testing.T) {
 		tries int
 		want  string
 	}{
-		{20 * time.Second, 6, "the platform tries again by itself every 20 s for 2 minutes, and after that at the next services sync or at the next change"},
-		{30 * time.Second, 3, "the platform tries again by itself every 30 s for 90 s, and after that at the next services sync or at the next change"},
-		{2 * time.Minute, 5, "the platform tries again by itself every 2 minutes for 10 minutes, and after that at the next services sync or at the next change"},
+		{20 * time.Second, 6, "the platform tries again by itself every 20 s for 2 minutes, and after that at the next change, or at the next services sync where the site runs one"},
+		{30 * time.Second, 3, "the platform tries again by itself every 30 s for 90 s, and after that at the next change, or at the next services sync where the site runs one"},
+		{2 * time.Minute, 5, "the platform tries again by itself every 2 minutes for 10 minutes, and after that at the next change, or at the next services sync where the site runs one"},
 	} {
 		lbRetryEvery, lbRetryTries = c.every, c.tries
 		if got := lbRetrySays(); got != c.want {

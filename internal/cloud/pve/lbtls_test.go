@@ -614,3 +614,33 @@ func TestStateReadProvesTheCertificateFiles(t *testing.T) {
 		t.Errorf("certstate:\n%s", lbCertStateFn)
 	}
 }
+
+// What new content is held to beyond an upload, and the names it would lose.
+func TestLBCertificateUnfitAndLacks(t *testing.T) {
+	key := lbcerttest.EC(t, elliptic.P256())
+	now := time.Now()
+	good := lbcerttest.New(t, key, now.Add(time.Hour), "www.example.org", "*.apps.example.org", "192.0.2.7")
+	info, _, _, refused := CheckLBCertificate(good.Chain, good.Key, now)
+	if refused != "" || info.Unfit(now) != "" {
+		t.Fatalf("a good one: %q %q", refused, info.Unfit(now))
+	}
+	if why := info.Unfit(now.Add(2 * time.Hour)); !strings.Contains(why, "expired on") {
+		t.Errorf("expired: %q", why)
+	}
+	if why := info.Unfit(now.Add(-96 * time.Hour)); !strings.Contains(why, "not valid before") {
+		t.Errorf("not valid yet: %q", why)
+	}
+	info.IsCA = true
+	if why := info.Unfit(now); !strings.Contains(why, "put the server's certificate first") {
+		t.Errorf("an authority's: %q", why)
+	}
+	self := info
+	self.ChainLength, self.Issuer = 1, self.Subject
+	if why := self.Unfit(now); !strings.Contains(why, "basicConstraints=CA:FALSE") {
+		t.Errorf("one that signed itself: %q", why)
+	}
+	names := []string{"WWW.example.org", "a.apps.example.org", "*.apps.example.org", "192.0.2.7", "example.org", "*.example.org", "a.b.apps.example.org", "192.0.2.8"}
+	if got := info.Lacks(names); !slices.Equal(got, names[4:]) {
+		t.Errorf("lacks %v, want %v", got, names[4:])
+	}
+}

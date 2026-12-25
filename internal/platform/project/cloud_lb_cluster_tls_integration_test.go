@@ -476,7 +476,7 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	// 8. Nobody else reaches the cluster's certificate. A project's listener cannot name it, the project holds no
 	// certificate, and another cluster that names the same Secret content is asked for it: it has a row of its own.
 	spec := pve.LBSpec{Listeners: []pve.LBListener{{Port: 443, Protocol: "https", Pool: "web", Certificates: []string{lbClusterCertID("c1", hashB)}}}}
-	if _, why, err := h.lbResolveCerts(ctx, "p1", &spec, true); err != nil || !strings.Contains(why, "not a certificate of this project") || len(certRows("p1")) != 0 {
+	if _, _, why, err := h.lbResolveCerts(ctx, "p1", &spec, true); err != nil || !strings.Contains(why, "not a certificate of this project") || len(certRows("p1")) != 0 {
 		t.Fatalf("a project's listener naming the cluster's certificate: %q %v", why, err)
 	}
 	c2 := &lbgw.Credential{ID: "c2", ProjectID: "p1", ComputeServiceID: "svc", KubernetesServiceID: "k8s", NetworkID: "net-1", Vnet: "v1"}
@@ -503,6 +503,31 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	if st := held["shop"]; err != nil || len(need) != 0 || len(kept) != 0 || st.State != lbgw.StateRefused || st.Reason != lbgw.ReasonTLSNotAvailable || len(certRows(lbClusterCertOwner("c2"))) != 0 {
 		t.Fatalf("a portal without its key: %+v, need %v, %v", st, need, err)
 	}
+
+	// The project is suspended while a pass is at work (its build takes minutes): the apply after it starts no appliance
+	// and writes nothing.
+	es, err := h.esSvc.Get(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspend := func(status string) {
+		if ok, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"status": status}, nil); err != nil || !ok {
+			t.Fatalf("project to %s: %v", status, err)
+		}
+	}
+	f.set("301", func(g *lbGuest) { g.stopped = true })
+	suspend(StatusDisabled)
+	f.mu.Lock()
+	quiet := len(f.log)
+	f.mu.Unlock()
+	settled, waits, err := h.lbClusterApply(ctx, es, &Project{ID: "p1", Status: StatusEnabled}, ext, stored())
+	f.mu.Lock()
+	if !f.guests["301"].stopped || len(f.log) != quiet || settled || waits || err != nil {
+		t.Errorf("an apply after the project was suspended: appliance still stopped %v, wrote %v, settled %v, waits %v, %v", f.guests["301"].stopped, f.log[quiet:], settled, waits, err)
+	}
+	f.mu.Unlock()
+	suspend(StatusEnabled)
+	f.set("301", func(g *lbGuest) { g.stopped = false })
 
 	// 10. Nothing but the sealed blob and the appliances' certificate files holds a key.
 	time.Sleep(500 * time.Millisecond) // the audit writes
