@@ -172,12 +172,14 @@ func TestPlatformSandboxCertificate(t *testing.T) {
 	_, otherKey, _, _ := testCert(t, ca, caKey, wild, now.Add(-time.Hour), now.AddDate(1, 0, 0), false)
 	other, otherNameKey, _, _ := testCert(t, ca, caKey, []string{"*.other.example.org"}, now.Add(-time.Hour), now.AddDate(1, 0, 0), false)
 	authority, authorityKey, _, _ := testCert(t, nil, nil, wild, now.Add(-time.Hour), now.AddDate(1, 0, 0), true)
+	between, betweenKey, _, _ := testCert(t, ca, caKey, wild, now.Add(-time.Hour), now.AddDate(1, 0, 0), true)
 	for _, c := range []struct{ name, chain, key, want string }{
 		{"expired", expired, expiredKey, "The certificate expired on"},
 		{"not valid yet", early, earlyKey, "The certificate is not valid before"},
 		{"another certificate's key", good, otherKey, "The private key does not belong to the certificate"},
 		{"another name", other, otherNameKey, "does not name the hosts under sbx.example.org"},
-		{"an authority's certificate first", authority, authorityKey, "certificate authority's"},
+		{"an authority's certificate that signed itself", authority, authorityKey, "The certificate signed itself and is marked as a certificate authority"},
+		{"another authority's certificate first", between, betweenKey, "The first certificate is a certificate authority's"},
 	} {
 		if status, code, raw := upload(c.chain, c.key); status != http.StatusBadRequest || code != "invalid_certificate" || !strings.Contains(raw, c.want) {
 			t.Errorf("%s: %d %s %s", c.name, status, code, raw)
