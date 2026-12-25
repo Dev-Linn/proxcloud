@@ -1339,7 +1339,7 @@ function FirewallFileCard({ id }: { id: string }) {
 // ── 6b. GPU (PVE resource-mapping capacity + unpriced-flavor guard) ─────────────────────
 type GpuCard = {
   node: string; address: string; mapping: string; model: string; socket: number | null; switch?: string; group?: string
-  link?: string; free: boolean; holders: Array<{ vmid: number; name: string }>; problems: string[]
+  link?: string; free: boolean; holders: Array<{ vmid: number; name: string; untilStop?: boolean }>; problems: string[]
 }
 type GpuRegionCapacity = {
   region: string; gpus: Array<{ name: string; total: number; inUse: number }>; cards?: GpuCard[]; problems?: string[]
@@ -1520,8 +1520,13 @@ function GpuCards({ id, regions }: { id: string; regions: GpuRegionCapacity[] })
                     <TableCell className="text-xs">{c.link || "unknown"}</TableCell>
                     <TableCell className="text-sm">
                       {c.holders.length === 0 ? (c.free ? "free" : "—") : c.holders.map((h) => (
-                        <div key={`${h.vmid}-${h.name}`} className="flex items-center gap-2">
-                          {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                        <div key={`${h.vmid}-${h.name}`} className="flex flex-wrap items-center gap-2">
+                          <span>
+                            {h.vmid ? `${h.name} (${h.vmid})` : h.name}
+                            {h.untilStop ? (
+                              <span className="ml-1.5 text-xs text-muted-foreground">in use until the server stops</span>
+                            ) : null}
+                          </span>
                           {h.vmid && cardsOf(h.vmid).length > 1 && cardsOf(h.vmid)[0] === c ? (
                             <Button
                               variant="outline" size="sm" disabled={sort.isPending} onClick={() => sort.mutate(h.vmid)}
@@ -2036,7 +2041,8 @@ export default function CloudProviderDetailPage() {
           <p>
             The servers of these projects cannot be verified in Proxmox now. Each is billed at its last known state for 30
             minutes, then not billed until it can be verified again. Other projects are not affected. To end the wait,
-            clear the cause named here: bring the node back, or unlock a VM whose lock no running task holds.
+            clear the cause named here: bring the node back, unlock a VM whose lock no running task holds, or stop a
+            server with a pending change in Proxmox (or revert that change).
           </p>
           <ul className="mt-2 space-y-1">
             {p.meteringWaits.map((w) => (

@@ -10,6 +10,10 @@ test("the GPU tab lists each card with its place, its holder and its problems, a
   await expect(unknown).toContainText("unknown")
   await expect(unknown).toContainText("free")
   await expect(unknown).toContainText("Run gpu-scan.py on the node")
+  const pending = page.getByRole("row", { name: /0000:42:00\.0/ })
+  await expect(pending).toContainText("train-2 (132)")
+  await expect(pending).toContainText("in use until the server stops")
+  await expect(pending).toContainText("stop the server to free the card")
   // One button for the server, at its first card.
   await page.getByRole("button", { name: "Sort the GPUs of train-1" }).click()
   await expect(page.getByText("GPUs sorted.")).toBeVisible()

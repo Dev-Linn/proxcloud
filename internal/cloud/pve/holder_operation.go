@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,6 +218,7 @@ func (s *Service) holderIdentity(ctx context.Context, pool string, vm holderVMId
 
 // holderCurrentConfig does not change global GetVMConfig semantics. PVE's
 // default config merges pending state; that cannot prove a disk effect landed.
+// A pending deletion of a non-disk device (pendingDeviceDelete) leaves every disk, lock and identity key settled.
 func (s *Service) holderCurrentConfig(ctx context.Context, node string, id int) (VMConfig, error) {
 	path := qemuPath(node, id)
 	var current, merged VMConfig
@@ -242,14 +242,21 @@ func (s *Service) holderCurrentConfig(ctx context.Context, node string, id int) 
 	if pending == nil {
 		return nil, errors.New("VM pending configuration is unknown")
 	}
+	pendingDeleted := map[string]bool{}
 	for _, p := range pending {
-		if p.Delete != 0 || len(p.Pending) > 0 && string(p.Pending) != "null" {
+		if len(p.Pending) > 0 && string(p.Pending) != "null" {
 			return nil, errors.New("VM config still pending")
+		}
+		if p.Delete != 0 {
+			if (p.Delete != 1 && p.Delete != 2) || !pendingDeviceDelete(p.Key) {
+				return nil, errors.New("VM config still pending")
+			}
+			pendingDeleted[p.Key] = true
 		}
 	}
 	delete(current, "digest")
 	delete(merged, "digest")
-	if !reflect.DeepEqual(current, merged) {
+	if !configsMatchWithPendingDeletes(current, merged, pendingDeleted) {
 		return nil, errors.New("VM current and pending config differ")
 	}
 	return current, nil

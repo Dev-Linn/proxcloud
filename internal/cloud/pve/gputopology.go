@@ -14,6 +14,7 @@ package pve
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"math/bits"
 	"regexp"
 	"slices"
@@ -53,9 +54,12 @@ type GPUSlot struct {
 }
 
 // GPUHolder is a VM that holds a card; VMID 0 is a server that is being built.
+// UntilStop is true when the card was removed from the VM's configuration while it runs: Proxmox keeps it with the
+// running VM until it stops.
 type GPUHolder struct {
-	VMID int
-	Name string
+	VMID      int
+	Name      string
+	UntilStop bool
 }
 
 // GPUHold is the cards of a server whose VM's config may not show them: one that is being built, or one that a restore
@@ -93,6 +97,15 @@ func (g GPUSlot) Problems() []string {
 	}
 	if g.SameAs != "" {
 		out = append(out, "Mapping "+g.SameAs+" names the same card. Keep one of the two in the provider's gpus")
+	}
+	for _, h := range g.Holders {
+		if h.UntilStop {
+			who := fmt.Sprintf("VM %d", h.VMID)
+			if h.Name != "" {
+				who = fmt.Sprintf("server %s (VM %d)", h.Name, h.VMID)
+			}
+			out = append(out, "Removed from "+who+" while it runs: stop the server to free the card, or revert the pending change in Proxmox")
+		}
 	}
 	if g.Refused != "" {
 		out = append(out, cmp.Or(gpuRefusals[g.Refused], "The scan refused it: "+g.Refused))
@@ -298,6 +311,10 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 		}
 		read, cancel := context.WithTimeout(ctx, gpuReadTimeout)
 		cfg, err := s.C.GetVMConfig(read, r.Node, r.VMID)
+		var cur VMConfig
+		if err == nil {
+			cur, err = s.C.GetVMConfigCurrent(read, r.Node, r.VMID)
+		}
 		late := read.Err() != nil && ctx.Err() == nil
 		cancel()
 		switch {
@@ -310,6 +327,10 @@ func (s *Service) GPUCards(ctx context.Context, alias string, aliasOf GPUAliasFu
 			if restoreCutDown(cfg) {
 				cards.hold(r.Node, cutDown[r.VMID], GPUHolder{VMID: r.VMID, Name: beingRestored})
 			}
+			// Hold what the running VM currently has first (UntilStop: true), then what its pending-applied config
+			// keeps (UntilStop: false): a card in both stays normal, a card removed while running stays UntilStop,
+			// and a card added in pending is held too.
+			cards.hold(r.Node, hostPCI(cur), GPUHolder{VMID: r.VMID, Name: r.Name, UntilStop: true})
 			cards.hold(r.Node, hostPCI(cfg), GPUHolder{VMID: r.VMID, Name: r.Name})
 		}
 	}

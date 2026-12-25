@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"reflect"
@@ -143,9 +145,50 @@ func addressesMissing(old, fresh any) bool {
 	return false
 }
 
+// pendingDeviceDelete reports a VM config key for a non-disk device whose pending deletion on a running VM cannot
+// affect VM identity, disks, network/IP inventory, or CPU/memory sizing. Proxmox keeps the device with the running
+// VM until it stops (current=1 still has it, current=0 omits it, /pending marks delete=1 or 2).
+func pendingDeviceDelete(key string) bool {
+	if _, disk := diskSlotPrefix(key); disk {
+		return false
+	}
+	for _, pref := range []string{"hostpci", "usb", "audio", "serial", "parallel", "virtiofs", "numa"} {
+		if numberedConfigKey(key, pref) {
+			return true
+		}
+	}
+	switch key {
+	case "rng0", "watchdog", "ivshmem":
+		return true
+	}
+	return false
+}
+
+// configsMatchWithPendingDeletes reports whether current and merged agree on every key except those in
+// pendingDeleted, each of which must still be present in current and absent from merged.
+func configsMatchWithPendingDeletes(current, merged VMConfig, pendingDeleted map[string]bool) bool {
+	if len(pendingDeleted) == 0 {
+		return reflect.DeepEqual(current, merged)
+	}
+	expected := maps.Clone(current)
+	for key := range pendingDeleted {
+		if _, inCurrent := current[key]; !inCurrent {
+			return false
+		}
+		if _, inMerged := merged[key]; inMerged {
+			return false
+		}
+		delete(expected, key)
+	}
+	return reflect.DeepEqual(expected, merged)
+}
+
 // inventoryCurrentConfig is stricter than legacy convenience readers. Pending
 // [{}], null members or a malformed NIC cannot mean an empty pending set. lock is the lock the caller read on the VM's
 // row and accepts ("" = none): the config must carry that one.
+//
+// A pending deletion of a non-disk device (pendingDeviceDelete, such as hostpci0 removed while the VM runs) is
+// allowed: current still carries the live device, merged omits only those keys, and every other key agrees.
 func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id int, lock string) (VMConfig, error) {
 	path := qemuPath(node, id)
 	var current, merged VMConfig
@@ -163,6 +206,7 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 		return nil, errors.Join(err, errors.New("pending configuration unknown"))
 	}
 	seen := map[string]bool{}
+	pendingDeleted := map[string]bool{}
 	for _, row := range pending {
 		var key string
 		if json.Unmarshal(row["key"], &key) != nil || key == "" || seen[key] {
@@ -170,15 +214,21 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 		}
 		seen[key] = true
 		if raw, ok := row["pending"]; ok && string(raw) != "null" {
-			return nil, errors.New("pending mutation exists")
+			return nil, fmt.Errorf("pending change on %s; stop the server or revert the pending change in Proxmox", key)
 		}
 		if raw, ok := row["delete"]; ok && string(raw) != "0" {
-			return nil, errors.New("pending deletion or malformed flag")
+			if string(raw) != "1" && string(raw) != "2" {
+				return nil, errors.New("pending deletion or malformed flag")
+			}
+			if !pendingDeviceDelete(key) {
+				return nil, fmt.Errorf("pending deletion of %s; stop the server or revert the pending change in Proxmox", key)
+			}
+			pendingDeleted[key] = true
 		}
 	}
 	delete(current, "digest")
 	delete(merged, "digest")
-	if !reflect.DeepEqual(current, merged) {
+	if !configsMatchWithPendingDeletes(current, merged, pendingDeleted) {
 		return nil, errors.New("current and merged config differ")
 	}
 	if err := validVMInventoryConfig(current); err != nil {

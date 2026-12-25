@@ -1012,3 +1012,38 @@ func TestGPURegion(t *testing.T) {
 		t.Errorf("%+v", bad)
 	}
 }
+
+func TestGPURegionPendingRemoval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("check-node") != "":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.URL.Path == "/api2/json/cluster/mapping/pci":
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpu1","map":["node=n1,path=0000:16:00.0,id=10de:2204,iommugroup=1,description=proxcloud socket=0 link=5.0x16 at=pci0000:15/0000:15:01.0/0000:16:00.0"]}]}`))
+		case r.URL.Path == "/api2/json/cluster/resources":
+			_, _ = w.Write([]byte(`{"data":[{"type":"qemu","vmid":110,"node":"n1","name":"train-1","status":"running"}]}`))
+		case r.URL.Query().Get("current") == "1":
+			_, _ = w.Write([]byte(`{"data":{"hostpci0":"mapping=gpu1,pcie=1"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		}
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := (&Handler{}).gpuRegion(context.Background(), ps, &externalservice.ExternalService{
+		Config: map[string]any{"gpus": map[string]any{"gpu1": map[string]any{"alias": "nvidia-3090"}}},
+	})
+	if len(out.Gpus) != 1 || out.Gpus[0] != (GPUModelCapacity{Name: "nvidia-3090", Total: 1, InUse: 1}) || len(out.Cards) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	c := out.Cards[0]
+	if c.Free || len(c.Holders) != 1 || c.Holders[0] != (GPUCardHolder{VMID: 110, Name: "train-1", UntilStop: true}) {
+		t.Fatalf("card = %+v, want UntilStop holder", c)
+	}
+	if len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "train-1") || !strings.Contains(c.Problems[0], "stop the server") {
+		t.Fatalf("problems = %q", c.Problems)
+	}
+}

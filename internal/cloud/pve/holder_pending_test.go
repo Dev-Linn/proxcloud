@@ -168,3 +168,56 @@ func TestDeleteSettlementWithPoolOnlyAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestHolderCurrentConfigAllowsNonDiskPendingDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cur       VMConfig
+		merged    VMConfig
+		pending   string
+		wantAllow bool
+	}{
+		{
+			name:      "hostpci pending delete allowed",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "hostpci0": "mapping=gpu1,pcie=1"},
+			merged:    VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G"},
+			pending:   `{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+			wantAllow: true,
+		},
+		{
+			name:      "disk pending delete refused",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "scsi1": "nas:vm-101-disk-1,size=1G"},
+			merged:    VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G"},
+			pending:   `{"data":[{"key":"scsi1","value":"nas:vm-101-disk-1,size=1G","delete":1}]}`,
+			wantAllow: false,
+		},
+		{
+			name:      "unexplained disk diff alongside hostpci delete refused",
+			cur:       VMConfig{"smbios1": "uuid=owned", "scsi0": "nas:vm-101-disk-0,size=8G", "hostpci0": "mapping=gpu1,pcie=1"},
+			merged:    VMConfig{"smbios1": "uuid=owned"},
+			pending:   `{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+			wantAllow: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/nodes/pve1/qemu/101/config": func(w http.ResponseWriter, r *http.Request) {
+					cfg := tc.merged
+					if r.URL.Query().Get("current") == "1" {
+						cfg = tc.cur
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": cfg})
+				},
+				"GET /api2/json/nodes/pve1/qemu/101/pending": say(tc.pending),
+			})
+			s := &Service{C: c}
+			cfg, err := s.holderCurrentConfig(context.Background(), "pve1", 101)
+			if (err == nil) != tc.wantAllow {
+				t.Fatalf("err=%v wantAllow=%v", err, tc.wantAllow)
+			}
+			if tc.wantAllow && cfg.Str("hostpci0") != "mapping=gpu1,pcie=1" {
+				t.Fatalf("expected current config with hostpci0, got %v", cfg)
+			}
+		})
+	}
+}

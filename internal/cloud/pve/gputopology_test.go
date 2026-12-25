@@ -691,3 +691,54 @@ func TestSwitchBelowVMD(t *testing.T) {
 		t.Errorf("%q %q", a, b)
 	}
 }
+
+// A card removed from a running server by hand (qm set ID --delete hostpci0) disappears from the pending-applied
+// config while the running server still holds it in current=1: it must still count as taken, and a card added only
+// in the pending config must count as taken too.
+func TestGPUCardsPendingRemovalStaysTaken(t *testing.T) {
+	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/cluster/mapping/pci": say(`{"data":[` +
+			`{"id":"gpu1","map":["` + entry("n1", "0000:16:00.0", "1") + `"]},` +
+			`{"id":"gpu2","map":["` + entry("n1", "0000:17:00.0", "2") + `"]},` +
+			`{"id":"gpu3","map":["` + entry("n1", "0000:18:00.0", "3") + `"]},` +
+			`{"id":"gpu4","map":["` + entry("n1", "0000:19:00.0", "4") + `"]}]}`),
+		"GET /api2/json/cluster/resources": say(`{"data":[{"type":"qemu","vmid":110,"node":"n1","name":"train-1","pool":"tp-p1","status":"running"}]}`),
+		"GET /api2/json/nodes/n1/qemu/110/config": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("current") == "1" {
+				// Running VM still holds gpu1 and gpu2; gpu1 is pending deletion.
+				fmt.Fprint(w, `{"data":{"hostpci0":"mapping=gpu1,pcie=1","hostpci1":"mapping=gpu2,pcie=1"}}`)
+				return
+			}
+			// Pending-applied config omits gpu1, keeps gpu2, and adds gpu3.
+			fmt.Fprint(w, `{"data":{"hostpci1":"mapping=gpu2,pcie=1","hostpci2":"mapping=gpu3,pcie=1"}}`)
+		},
+	})
+	s := &Service{C: c, PoolPrefix: "tp-"}
+	cards, err := s.GPUCards(context.Background(), "p40", p40s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"n1 gpu1 taken", "n1 gpu2 taken", "n1 gpu3 taken", "n1 gpu4"}
+	if got := summary(cards); !slices.Equal(got, want) {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	if total, free := cards.Count("p40"); total != 4 || free != 1 {
+		t.Fatalf("Count = %d/%d, want 4 total, 1 free", free, total)
+	}
+	if got := cards.Sets("p40", 1, false)["n1"].MappingIDs(); !slices.Equal(got, []string{"gpu4"}) {
+		t.Fatalf("placed %v, want [gpu4]", got)
+	}
+	// gpu1 is only in current=1: marked UntilStop, and its Problems name the server and the way out.
+	if len(cards[0].Holders) != 1 || cards[0].Holders[0] != (GPUHolder{VMID: 110, Name: "train-1", UntilStop: true}) {
+		t.Fatalf("gpu1 holders = %+v, want UntilStop for train-1 (110)", cards[0].Holders)
+	}
+	if probs := strings.Join(cards[0].Problems(), "|"); !strings.Contains(probs, "train-1") || !strings.Contains(probs, "110") || !strings.Contains(probs, "stop the server") {
+		t.Fatalf("gpu1 problems = %q, want server name and way out", probs)
+	}
+	// gpu2 (in both) and gpu3 (added in pending) are held normally, without UntilStop.
+	for _, idx := range []int{1, 2} {
+		if len(cards[idx].Holders) != 1 || cards[idx].Holders[0] != (GPUHolder{VMID: 110, Name: "train-1", UntilStop: false}) {
+			t.Fatalf("card %s holders = %+v, want normal holder", cards[idx].MappingID, cards[idx].Holders)
+		}
+	}
+}

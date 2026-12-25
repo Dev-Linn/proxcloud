@@ -249,6 +249,9 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 		}
 		cfg, err := s.inventoryCurrentConfig(ctx, r.Node, r.VMID, r.Lock)
 		if err != nil {
+			if r.Name != "" {
+				return bad(fmt.Errorf("server %s (VM %d): %w", r.Name, r.VMID, err))
+			}
 			return bad(fmt.Errorf("VM %d: %w", r.VMID, err))
 		}
 		if err := validVMInventoryConfig(cfg); err != nil {

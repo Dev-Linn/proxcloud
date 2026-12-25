@@ -354,3 +354,116 @@ func TestGoneDisksUnderALock(t *testing.T) {
 		}
 	}
 }
+
+// A pending deletion of a non-disk device (such as hostpci0 taken off a running server by hand) keeps the project's
+// inventory readable with the live current configuration, while a pending disk deletion, a pending mutation, a
+// malformed delete flag, or an unexplained diff between current and merged still refuses and names the server and way out.
+func TestPendingNonDiskDeletionKeepsInventoryReadable(t *testing.T) {
+	run := func(t *testing.T, cur, merged VMConfig, pendingJSON string) (*vmInventory, error) {
+		t.Helper()
+		configs := map[int]VMConfig{110: cur}
+		s, page := fakeVMInventoryService(t, []ClusterResource{
+			{Type: "qemu", VMID: 110, Node: "n1", Pool: "pc-p1", Name: "train-1", Status: "running"},
+		}, configs, fakeRoutes{
+			"GET /api2/json/nodes/n1/qemu/110/config": func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("current") == "1" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": cur})
+					return
+				}
+				m := maps.Clone(cur)
+				for k, v := range merged {
+					if v == nil {
+						delete(m, k)
+					} else {
+						m[k] = v
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": m})
+			},
+			"GET /api2/json/nodes/n1/qemu/110/pending": say(pendingJSON),
+		})
+		inv, err := s.readVMInventory(context.Background(), "p1", cloud.TypeServer, page, true)
+		if err != nil {
+			return nil, err
+		}
+		return inv, inv.verify(context.Background(), cloud.TypeServer, nil, nil)
+	}
+
+	t.Run("hostpci pending delete", func(t *testing.T) {
+		inv, err := run(t,
+			VMConfig{"hostpci0": "mapping=gpu1,pcie=1"},
+			VMConfig{"hostpci0": nil},
+			`{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+		)
+		if err != nil {
+			t.Fatalf("pending deletion of hostpci0 blocked inventory: %v", err)
+		}
+		if inv.configs[110].Str("hostpci0") != "mapping=gpu1,pcie=1" {
+			t.Fatalf("current config lost hostpci0: %v", inv.configs[110])
+		}
+	})
+
+	t.Run("hostpci pending force-delete", func(t *testing.T) {
+		if _, err := run(t,
+			VMConfig{"hostpci0": "mapping=gpu1,pcie=1"},
+			VMConfig{"hostpci0": nil},
+			`{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":2}]}`,
+		); err != nil {
+			t.Fatalf("pending force-deletion of hostpci0 blocked inventory: %v", err)
+		}
+	})
+
+	t.Run("disk pending delete still fails and names server and way out", func(t *testing.T) {
+		_, err := run(t,
+			VMConfig{"scsi1": "z:vm-110-disk-1,size=10G"},
+			VMConfig{"scsi1": nil},
+			`{"data":[{"key":"scsi1","value":"z:vm-110-disk-1,size=10G","delete":1}]}`,
+		)
+		if err == nil {
+			t.Fatal("pending deletion of disk scsi1 was accepted")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "train-1") || !strings.Contains(msg, "110") || !strings.Contains(msg, "stop the server") {
+			t.Fatalf("error should name server and way out, got: %v", err)
+		}
+	})
+
+	t.Run("pending mutation still fails and names server and way out", func(t *testing.T) {
+		_, err := run(t,
+			VMConfig{"vga": "serial0"},
+			VMConfig{"vga": "std"},
+			`{"data":[{"key":"vga","value":"serial0","pending":"std"}]}`,
+		)
+		if err == nil {
+			t.Fatal("pending mutation was accepted")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "train-1") || !strings.Contains(msg, "110") || !strings.Contains(msg, "stop the server") {
+			t.Fatalf("error should name server and way out, got: %v", err)
+		}
+	})
+
+	t.Run("malformed delete flag rejected", func(t *testing.T) {
+		for _, flag := range []string{"true", `"1"`, "null", "3"} {
+			_, err := run(t,
+				VMConfig{"hostpci0": "mapping=gpu1,pcie=1"},
+				VMConfig{"hostpci0": nil},
+				`{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":`+flag+`}]}`,
+			)
+			if err == nil {
+				t.Fatalf("malformed delete flag %s was accepted", flag)
+			}
+		}
+	})
+
+	t.Run("unexplained extra diff rejected", func(t *testing.T) {
+		_, err := run(t,
+			VMConfig{"hostpci0": "mapping=gpu1,pcie=1", "scsi1": "z:vm-110-disk-1,size=10G"},
+			VMConfig{"hostpci0": nil, "scsi1": nil},
+			`{"data":[{"key":"hostpci0","value":"mapping=gpu1,pcie=1","delete":1}]}`,
+		)
+		if err == nil {
+			t.Fatal("unexplained disk omission alongside hostpci0 pending delete was accepted")
+		}
+	})
+}

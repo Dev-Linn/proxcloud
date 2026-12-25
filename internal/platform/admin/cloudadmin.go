@@ -172,8 +172,9 @@ type GPUCardView struct {
 
 // GPUCardHolder is a VM that has a card.
 type GPUCardHolder struct {
-	VMID int    `json:"vmid"`
-	Name string `json:"name"`
+	VMID      int    `json:"vmid"`
+	Name      string `json:"name"`
+	UntilStop bool   `json:"untilStop,omitempty"`
 }
 
 // ── handlers ───────────────────────────────────────────────────────────────
