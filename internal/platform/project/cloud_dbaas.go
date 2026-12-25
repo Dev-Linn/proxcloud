@@ -171,7 +171,8 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - GET_CONNECTION_INFO      → {result:{host,port,dbname,username,password,uri,engine}} —
 //     fetched on demand (secret + LB Service), never stored
 //   - RESIZE {cpu,memoryGiB}   → per-instance resources; the operator rolls the pods
-//   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values)
+//   - RESIZE_STORAGE {storageGiB} → grow-only PVC expansion (validated vs LIVE values); also for a postgresql/ferretdb
+//     database whose disk is full, which its operator leaves alone (dbaas.Service.ResizeStorage)
 //   - SCALE_REPLICAS {replicas}   → engine-semantic instance count, catalog-gated; added instances get
 //     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
@@ -290,19 +291,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("storageGiB", 1, cfg.Limits.MaxStorageGiB)))
 			return true
 		}
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
-			// Grow-only, validated against the LIVE values, not the cache — a stale sync must
-			// not let a shrink (data loss via PVC semantics) through.
-			storage, _ := values["storage"].(map[string]any)
-			if storage == nil {
-				return fmt.Errorf("dbaas: database %s: values carry no storage block", cr.ExternalID)
-			}
-			if current := intAny(storage["sizeGi"]); size <= current {
-				return httpx.BadRequest(fmt.Sprintf("storage can only grow (currently %d GiB)", current))
-			}
-			storage["sizeGi"] = size
-			return nil
-		})
+		err := ds.ResizeStorage(r.Context(), proj.ID, cr.ExternalID, size)
 		if err != nil {
 			h.fail(w, err)
 			return true

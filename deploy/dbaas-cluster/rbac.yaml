@@ -20,6 +20,8 @@
 #                                    MariaDB database)
 #   GetCore / DeleteCoreUID          persistentvolumeclaims: get/delete, pods: delete
 #                                    (REBUILD_INSTANCE of a CloudNativePG database)
+#   MergePatchCore                   persistentvolumeclaims: patch (RESIZE_STORAGE of a
+#                                    CloudNativePG database whose disk is full)
 #   ListCRs                          the backup CRs below: list (LIST_BACKUPS; for MariaDB only
 #                                    when the last run was, its backups are read from the store)
 #   Apply/Get/List/DeleteApplication applications.argoproj.io (argocd ns only)
@@ -79,7 +81,7 @@ rules:
     verbs: ["get", "list", "delete"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get", "delete"]
+    verbs: ["get", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]

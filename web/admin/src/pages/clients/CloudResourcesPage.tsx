@@ -41,6 +41,14 @@ export function resourceStatus(cr: CloudResourceRow): string | undefined {
   return undefined
 }
 
+// What the resource's row says about its state, as the customer's page shows it: a database whose disk is full, for example.
+export function resourceMessage(cr: CloudResourceRow): string | undefined {
+  for (const v of Object.values((cr.data ?? {}) as Record<string, any>)) {
+    if (v && typeof v === "object" && typeof v.status_message === "string" && v.status_message) return v.status_message
+  }
+  return undefined
+}
+
 export function resourceCreatedAt(cr: CloudResourceRow): string | undefined {
   return (cr.info?.createdAt as string) ?? (cr.createdAt as string)
 }
@@ -52,7 +60,7 @@ const PAGE_SIZE = 25
 const RESOURCE_TYPES = [
   "SERVER", "VOLUME", "VOLUME_SNAPSHOT", "IMAGE", "NETWORK", "PORT", "ROUTER", "FLOATING_IP",
   "SECURITY_GROUP", "KEYPAIR", "SERVER_GROUP", "LOAD_BALANCER", "DNS_ZONE",
-  "STACK", "BUCKET", "SHARE",
+  "STACK", "BUCKET", "SHARE", "DATABASE_CLUSTER",
 ]
 
 export default function CloudResourcesPage() {
@@ -65,7 +73,7 @@ export default function CloudResourcesPage() {
   const { data, isLoading, isError, error, refetch, isFetching } =
     useAdminList<CloudResourceRow>(listPath)
   const rows = data?.data ?? []
-  const total = data?.paging?.total ?? 0
+  const total = data?.paging?.total ?? rows.length
 
   const onTypeChange = (t: string) => {
     setType(t)
@@ -127,7 +135,12 @@ export default function CloudResourcesPage() {
         id: "status",
         accessorFn: (r) => resourceStatus(r) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ getValue }) => <StatusBadge status={getValue() || undefined} />,
+        cell: ({ row, getValue }) => (
+          <div>
+            <StatusBadge status={getValue() || undefined} />
+            {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
+          </div>
+        ),
       },
       {
         id: "region",

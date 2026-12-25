@@ -763,6 +763,13 @@ func (c *Client) MergePatchCore(ctx context.Context, plural, ns, name string, pa
 	return err
 }
 
+// DryRunMergePatchCore asks the API server for the same patch with dryRun=All: authorization and admission run, nothing
+// is stored.
+func (c *Client) DryRunMergePatchCore(ctx context.Context, plural, ns, name string, patch map[string]any) error {
+	_, err := c.do(ctx, http.MethodPatch, corePath(plural, ns)+"/"+url.PathEscape(name), url.Values{"dryRun": {"All"}}, patch, "application/merge-patch+json")
+	return err
+}
+
 // clusterPath is the collection path of a cluster-scoped kind; group "" is the core API (/api/v1).
 func clusterPath(group, version, plural string) string {
 	if group == "" {

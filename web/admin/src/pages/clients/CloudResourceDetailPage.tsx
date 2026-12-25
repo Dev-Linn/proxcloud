@@ -24,7 +24,7 @@ import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
 import { fmtDateTime } from "@/lib/format"
 import {
-  resourceCreatedAt, resourceName, resourceStatus, type CloudResourceRow,
+  resourceCreatedAt, resourceMessage, resourceName, resourceStatus, type CloudResourceRow,
 } from "./CloudResourcesPage"
 
 // GET /admin/cloud-resource/{id} — the typed CloudResource doc, or {} when absent (httpx.Empty).
@@ -140,6 +140,9 @@ export default function CloudResourceDetailPage() {
       />
 
       <div className="grid gap-4">
+        {resourceMessage(res) && (
+          <div className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">{resourceMessage(res)}</div>
+        )}
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Details</CardTitle>

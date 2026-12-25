@@ -358,18 +358,23 @@ test("an operator can configure a store for the first time without claiming a ba
   expect(await writes(page)).toEqual(sent({ schedule: weekly, retentionDays: 30 }))
 })
 
-// The chart is the one the location offers: 0.5.3 is a portal whose platform is not upgraded yet.
-for (const [engine, version, replicas, offered, effect] of [
-  ["postgresql", "17", 1, "0.6.1", "The database restarts once. Open connections are closed after 5 seconds"],
-  ["postgresql", "17", 1, "0.5.3", "The database restarts once. Open connections are closed after 180 seconds, and no new ones are accepted in the meantime."],
-  ["postgresql", "17", 3, "0.10.0", "then the primary restarts in place. The database accepts no writes while the primary restarts. Open connections are closed after 5 seconds"],
-  ["ferretdb", "2.7", 1, "0.6.1", "The database restarts once."],
-  ["ferretdb", "2.7", 3, "0.5.3", "Open connections are closed after 180 seconds"],
-  ["mariadb", "11.8", 3, "0.6.1", "The database can restart while backups are set up."],
-  ["mysql", "8.4", 1, "0.6.1", "The database can restart while backups are set up."],
+// The database's own chart, then the one the location offers: 0.5.3 there is a portal whose platform is not upgraded yet.
+// Several instances on a chart before 0.5.1 keep it, whatever the location offers.
+for (const [engine, version, replicas, chart, offered, waits, effect] of [
+  ["postgresql", "17", 1, "0.5.3", "0.6.1", true, "The database restarts once. Open connections are closed after 5 seconds"],
+  ["postgresql", "17", 1, "0.5.3", "0.5.3", false, "The database restarts once. Open connections are closed after 180 seconds, and no new ones are accepted in the meantime."],
+  ["postgresql", "17", 3, "0.5.3", "0.10.0", true, "then the primary restarts in place. The database accepts no writes while the primary restarts. Open connections are closed after 5 seconds"],
+  ["ferretdb", "2.7", 1, "0.5.3", "0.6.1", true, "The database restarts once."],
+  ["ferretdb", "2.7", 3, "0.5.3", "0.5.3", false, "Open connections are closed after 180 seconds"],
+  ["mariadb", "11.8", 3, "0.5.3", "0.6.1", false, "The database can restart while backups are set up."],
+  ["mysql", "8.4", 1, "0.5.3", "0.6.1", false, "The database can restart while backups are set up."],
+  ["postgresql", "17", 3, "0.5.0", "0.6.4", false, "Open connections are closed after 180 seconds"],
+  ["ferretdb", "2.7", 3, "0.5.0", "0.6.4", false, "Open connections are closed after 180 seconds"],
+  ["postgresql", "17", 3, "0.5.1", "0.6.4", true, "Open connections are closed after 5 seconds"],
+  ["postgresql", "17", 1, "0.5.0", "0.6.4", true, "Open connections are closed after 5 seconds"],
 ] as const) {
-  test(`an older ${engine} database with ${replicas} instance(s) turns backups on only after the customer read what it does (chart ${offered})`, async ({ page }) => {
-    await open(page, { servicePolicy: managed, backup: { policy: managed, enabled: false }, engine, version, replicas, chart: "0.5.3", offered, wait: 180 })
+  test(`an older ${engine} database with ${replicas} instance(s) turns backups on only after the customer read what it does (chart ${chart}, offered ${offered})`, async ({ page }) => {
+    await open(page, { servicePolicy: managed, backup: { policy: managed, enabled: false }, engine, version, replicas, chart, offered, wait: 180 })
     await expect(page.getByText("Backups are available but not turned on for this database.")).toBeVisible()
     await expect(page.getByRole("alert")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Back up now" })).toBeDisabled()
@@ -379,8 +384,8 @@ for (const [engine, version, replicas, offered, effect] of [
     const dialog = page.getByRole("dialog", { name: "Turn on backups" })
     await expect(dialog.getByRole("note")).toContainText(effect)
     await expect(dialog.getByRole("note")).toContainText("Recovery reaches back to the first completed backup")
-    await expect(dialog.getByRole("note")).toContainText(["mysql", "mariadb"].includes(engine) || offered === "0.5.3" ? "use Back up now if there is none"
-      : "The first backup starts by itself once the database is ready again.")
+    await expect(dialog.getByRole("note")).toContainText(waits ? "The first backup starts by itself once the database is ready again."
+      : "use Back up now if there is none")
     await expect(dialog.getByRole("note")).not.toContainText("Without a schedule")
     await dialog.getByRole("switch").click()
     await expect(dialog.getByRole("note")).toContainText("Without a schedule, take that backup yourself")
@@ -455,6 +460,15 @@ test("a refusal that says what to do is shown as it is", async ({ page }) => {
   await dialog.getByRole("switch").click()
   await dialog.getByRole("button", { name: "Apply" }).click()
   await expect(page.getByText(refusal)).toBeVisible()
+})
+
+test("backups that wait for a new version of the database say so", async ({ page }) => {
+  const message = "A new version of this database is not applied yet. Wait until it is, then try again"
+  await open(page, { servicePolicy: managed, backup: { policy: managed, enabled: false }, replicas: 3, refuse: 409, because: { message, reason: "version_waits" } })
+  await page.getByRole("button", { name: "Turn on backups" }).click()
+  await page.getByRole("dialog", { name: "Turn on backups" }).getByRole("button", { name: "Turn on", exact: true }).click()
+  await expect(page.getByText(message)).toBeVisible()
+  await expect(page.getByText("Backup settings changed.")).toHaveCount(0)
 })
 
 test("the history says why a backup failed", async ({ page }) => {

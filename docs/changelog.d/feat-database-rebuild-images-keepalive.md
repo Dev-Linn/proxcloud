@@ -5,9 +5,9 @@
 - **The provider's credential on a database cluster you run yourself needs two more rights** for the rebuild of an instance
   (#1213): apply `deploy/dbaas-cluster/rbac.yaml` again. A managed-services platform gets them with `proxcloud-platform`
   0.1.6, once the platform BOM names it. Until then the action answers `409` and says so.
-- **On a database cluster you run yourself, bump databases to `database-cluster` 0.6.3 before a later chart that changes
-  the PostgreSQL image.** With several instances CloudNativePG refuses a new image and new parameters in one change. A
-  database with several instances on a chart before 0.5.1 needs the parameters set by hand before the bump to 0.6.3
+- **On a database cluster you run yourself, bump PostgreSQL and FerretDB databases to `database-cluster` 0.6.4 before a
+  later chart that changes the PostgreSQL image.** With several instances CloudNativePG refuses a new image and new parameters in one change. A
+  database with several instances on a chart before 0.5.1 needs the parameters set by hand before the bump to 0.6.4
   ([command](docs/managed-dbaas.md#silent-connections)).
 - This change publishes no chart. The platform BOM keeps `database-cluster` 0.6.2 and `proxcloud-platform` 0.1.5 until the
   new ones are published.

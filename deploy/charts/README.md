@@ -357,6 +357,11 @@ Published charts:
   store in its name, because the operator refuses another one on an existing object. A MariaDB with backups takes one full
   backup with the chart update. See [backups](../../docs/managed-dbaas.md#the-backups-of-a-mariadb-database).
 
+  0.6.4 also limits the log that the primary of a PostgreSQL or FerretDB database with several instances and backups keeps for
+  one that does not read it, to a quarter of the disk (`max_slot_wal_keep_size`). A running database takes it with a reload. See
+  [when the disk is full](../../docs/managed-dbaas.md#when-the-disk-is-full). It also lets the volumes of a MySQL database
+  grow with its storage (`enableVolumeExpansion`). See [a larger disk for mysql](../../docs/managed-dbaas.md#a-larger-disk-for-mysql).
+
 ## Publishing
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
@@ -382,12 +387,14 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag. The current source versions are database `0.6.4`, Kubernetes `0.3.0`, platform
-`0.1.6`, sandbox `0.2.7`, services gateway `0.3.3` and registry `0.1.0`. Services gateway `0.3.3` finishes the uploads and
+`0.1.7`, sandbox `0.2.7`, services gateway `0.3.3` and registry `0.1.0`. Services gateway `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
-clients. Platform `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
+clients. Platform `0.1.7` lets the Database provider enlarge a volume claim, which the growth of a full database disk
+needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
-Database `0.6.4` lets the backup schedule of a MariaDB change. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
+Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
+FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or
 FerretDB database of several instances through a switchover, and with three instances confirms its writes once a replica
 has them. Database `0.6.1` closes open connections 5 seconds into a planned restart of a PostgreSQL or FerretDB
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a

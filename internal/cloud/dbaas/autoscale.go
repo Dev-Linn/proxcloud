@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -65,8 +66,9 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				errs = append(errs, fmt.Errorf("database %s: vpa: %w", dbID, aerr))
 			}
 		}
-		newDiskGi := 0
-		if caps["RESIZE_STORAGE"] && diskUsage != nil && intAt(auto, "maxStorageGi") > 0 {
+		// claims is only of a database that waits with a full disk, whose volumes its operator does not enlarge.
+		newDiskGi, diskGi, claims := 0, 0, []volumeClaim(nil)
+		if caps["RESIZE_STORAGE"] && volumesStay(app) == nil && diskUsage != nil && intAt(auto, "maxStorageGi") > 0 {
 			ratios, derr := diskUsage(ctx, ns)
 			if derr != nil {
 				errs = append(errs, fmt.Errorf("database %s: disk usage: %w", dbID, derr))
@@ -81,10 +83,25 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				}
 				if worst >= diskGrowThreshold {
 					newDiskGi = -1 // sentinel: grow by factor, resolved against live values below
+					storage, _ := values["storage"].(map[string]any)
+					diskGi = intAt(storage, "sizeGi")
+					next := max(diskGi, s.nextDisk(auto, diskGi))
+					var ferr error
+					if claims, ferr = s.fullClaims(ctx, projectID, dbID, engine); ferr == nil && claims != nil {
+						// The size is billed: it does not grow again before the volumes have the one before.
+						if slices.ContainsFunc(claims, func(c volumeClaim) bool { return min(c.asked, c.has) < diskGi }) {
+							newDiskGi, next = 0, diskGi
+						}
+						ferr = s.growClaims(ctx, ns, cnpgClusterName(engine, dbID), claims, next, true)
+					}
+					if ferr != nil {
+						newDiskGi, claims = 0, nil
+						errs = append(errs, fmt.Errorf("database %s: the full volumes cannot be enlarged: %w", dbID, ferr))
+					}
 				}
 			}
 		}
-		if newCPU == 0 && newMemGi == 0 && newDiskGi == 0 {
+		if newCPU == 0 && newMemGi == 0 && newDiskGi == 0 && claims == nil {
 			continue
 		}
 
@@ -112,12 +129,13 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 				storage, _ := values["storage"].(map[string]any)
 				if storage != nil {
 					cur := intAt(storage, "sizeGi")
-					grown := int(math.Ceil(float64(cur) * diskGrowFactor))
-					if maxS := underLimit(intAt(auto, "maxStorageGi"), s.cfg.Limits.MaxStorageGiB); maxS > 0 && cur > 0 {
-						next := min(grown, maxS)
-						if next > cur {
-							storage["sizeGi"] = next
-							changed = true
+					diskGi = cur
+					if next := s.nextDisk(auto, cur); next > cur {
+						held := holdForImage(app, claims != nil)
+						if storage["sizeGi"] = next; held() == nil {
+							diskGi, changed = next, true
+						} else {
+							storage["sizeGi"] = cur // a later tick grows it; CPU and memory do not wait
 						}
 					}
 				}
@@ -134,8 +152,17 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 		if changed {
 			bumped++
 		}
+		// Also when the size stayed: an earlier growth may have stored it without reaching the volumes.
+		if gerr := s.growClaims(ctx, ns, cnpgClusterName(engine, dbID), claims, diskGi, false); gerr != nil {
+			errs = append(errs, fmt.Errorf("database %s: enlarge the full volumes: %w", dbID, gerr))
+		}
 	}
 	return bumped, errors.Join(errs...)
+}
+
+// nextDisk is the size after one growth of cur, held to the ceilings; it can be under cur when a ceiling is.
+func (s *Service) nextDisk(auto map[string]any, cur int) int {
+	return min(int(math.Ceil(float64(cur)*diskGrowFactor)), underLimit(intAt(auto, "maxStorageGi"), s.cfg.Limits.MaxStorageGiB))
 }
 
 // underLimit is a database's own autoscale ceiling held to the provider's limit (0 = none): a ceiling stored before

@@ -27,14 +27,15 @@ type fakeAPI struct {
 	secretData  map[string]map[string][]byte
 	secretTypes map[string]string // key ns/name → Secret.type
 	netpols     map[string]map[string]any
-	apps        map[string]map[string]any            // key ns/name
-	services    map[string]map[string]any            // key ns/name
-	vpas        map[string]map[string]any            // key ns/name
-	crs         map[string]map[string]map[string]any // plural → ns/name → object
-	pods        map[string]map[string]any            // key ns/name
-	logs        map[string]string                    // key ns/pod
-	pvcs        map[string]map[string]any            // key ns/name
-	refuse      error                                // what a delete of a volume claim or a pod answers
+	apps        map[string]map[string]any             // key ns/name
+	services    map[string]map[string]any             // key ns/name
+	vpas        map[string]map[string]any             // key ns/name
+	crs         map[string]map[string]map[string]any  // plural → ns/name → object
+	pods        map[string]map[string]any             // key ns/name
+	logs        map[string]string                     // key ns/pod
+	pvcs        map[string]map[string]any             // key ns/name
+	refuse      error                                 // what a delete or a patch of a volume claim or a pod answers
+	onPatch     func(claim string, dryRun bool) error // runs between the read and the patch of a volume claim; an error is its answer
 	ops         []string
 	failApply   bool
 	failDelete  map[string]bool // secret names whose DeleteSecret fails
@@ -261,6 +262,45 @@ func (f *fakeAPI) PodLogs(_ context.Context, ns, pod, container string, tail int
 
 func (f *fakeAPI) GetCore(_ context.Context, _, ns, name string) (map[string]any, error) {
 	return f.pvcs[key(ns, name)], nil
+}
+
+// MergePatchCore grows a volume claim as the API server does: not over a revision that is not the current one.
+func (f *fakeAPI) MergePatchCore(ctx context.Context, plural, ns, name string, patch map[string]any) error {
+	return f.patchCore(ctx, plural, ns, name, patch, false)
+}
+func (f *fakeAPI) DryRunMergePatchCore(ctx context.Context, plural, ns, name string, patch map[string]any) error {
+	return f.patchCore(ctx, plural, ns, name, patch, true)
+}
+func (f *fakeAPI) patchCore(ctx context.Context, plural, ns, name string, patch map[string]any, dryRun bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.onPatch != nil {
+		if err := f.onPatch(name, dryRun); err != nil {
+			return err
+		}
+	}
+	if f.refuse != nil {
+		return f.refuse
+	}
+	old := f.pvcs[key(ns, name)]
+	if digStr(patch, "metadata", "resourceVersion") != digStr(old, "metadata", "resourceVersion") {
+		return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+	}
+	if dryRun {
+		return nil
+	}
+	size := digStr(patch, "spec", "resources", "requests", "storage")
+	f.pvcs[key(ns, name)] = sizedClaim(name, digStr(old, "metadata", "labels", "cnpg.io/cluster"), size, digStr(old, "metadata", "resourceVersion")+"1")
+	f.ops = append(f.ops, "patch:"+plural+"/"+name+"="+size)
+	return nil
+}
+
+func sizedClaim(name, cluster, size, revision string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name, "uid": "pvc-" + name, "resourceVersion": revision, "labels": map[string]any{"cnpg.io/cluster": cluster}},
+		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}},
+	}
 }
 
 func (f *fakeAPI) DeleteCoreUID(_ context.Context, plural, _, name, uid string) error {

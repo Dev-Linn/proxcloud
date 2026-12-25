@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -157,6 +158,52 @@ func changeApplied(app map[string]any) bool {
 	}
 	return digStr(app, "status", "sync", "status") == "Synced" && isSource("status", "sync", "comparedTo", "source") ||
 		digStr(app, "status", "operationState", "phase") == "Succeeded" && isSource("status", "operationState", "syncResult", "source")
+}
+
+// imageWaits reports that a version or a chart was stored, either of which can bring another image, and the cluster has not
+// got it yet. That is asked of the CloudNativePG Cluster alone: a sync also waits until the database is healthy, and one
+// with a full disk is not. With full, a sync that was tried and failed holds nothing: waiting does not help there, and the
+// disk has to grow.
+func imageWaits(app map[string]any, full bool) bool {
+	image := func(source map[string]any) [3]string {
+		values, _ := dig(source, "helm", "valuesObject").(map[string]any)
+		return [3]string{digStr(source, "targetRevision"), digStr(values, "engineVersion"), digStr(values, "postgresql", "osBase")}
+	}
+	source, _ := dig(app, "spec", "source").(map[string]any)
+	applied := lastApplied(app)
+	if applied == nil || image(applied) == image(source) || changeApplied(app) {
+		return false
+	}
+	now := plainJSON(source)
+	if reflect.DeepEqual(now, plainJSON(dig(app, "status", "sync", "comparedTo", "source"))) {
+		resources, _ := dig(app, "status", "resources").([]any)
+		for _, raw := range resources {
+			if r, _ := raw.(map[string]any); digStr(r, "group") == "postgresql.cnpg.io" && digStr(r, "kind") == "Cluster" && digStr(r, "status") == "Synced" {
+				return false
+			}
+		}
+	}
+	failed := slices.Contains([]string{"Failed", "Error"}, digStr(app, "status", "operationState", "phase")) &&
+		reflect.DeepEqual(now, plainJSON(dig(app, "status", "operationState", "syncResult", "source")))
+	return !full || !failed
+}
+
+// holdForImage is called before a change of app, and what it returns after it: a refusal when the change moves the limit of
+// the log (chartSlotLimit: the storage, a second instance, backups turned on) or the chart while a new image has not
+// reached the cluster. See changeApplied for why the two must not arrive together. Not when one instance is left, which
+// CloudNativePG restarts without a switchover.
+func holdForImage(app map[string]any, full bool) func() error {
+	parameters := func() [2]string {
+		return [2]string{chartSlotLimit(app), digStr(app, "spec", "source", "targetRevision")}
+	}
+	waits, was := imageWaits(app, full), parameters()
+	return func() error {
+		if waits && parameters() != was && intAt(appValues(app), "instances") > 1 {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "A new version of this database is not applied yet. Wait until it is, then try again").
+				WithDetails(map[string]any{"reason": "version_waits"}) // the Backups tab shows the sentence of a refusal with a reason
+		}
+		return nil
+	}
 }
 
 // parametersOf is the parameters in an Application source, empty when it has none.

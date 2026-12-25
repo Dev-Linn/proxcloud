@@ -661,3 +661,69 @@ func TestChartKeepsConnectionsHonest(t *testing.T) {
 	}
 	t.Error("no proxy configuration rendered")
 }
+
+// The primary of a CloudNativePG database with replicas and backups keeps at most a quarter of the disk of its log for one
+// that does not read it, and never less than the 512 MB the operator keeps anyway. A database without a replica gets no
+// limit, and none without backups, where a replica that lost its place could not catch up. A value of its own stays, and the platform upgrade, which computes it in Go, writes the very same text: with another one
+// CloudNativePG would refuse the next chart that also changes the image.
+func TestChartLimitsTheLogKeptForAReplica(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		for _, tc := range []struct {
+			instances, gi int
+			backups       bool
+			own, want     any
+		}{
+			{3, 1, true, nil, "512MB"}, {3, 2, true, nil, "512MB"}, {3, 5, true, nil, "1280MB"}, {2, 20, true, nil, "5120MB"}, {3, 2048, true, nil, "524288MB"},
+			{1, 20, true, nil, nil}, {3, 20, true, "8GB", "8GB"}, {3, 20, false, nil, nil}, {3, 20, false, "8GB", "8GB"},
+		} {
+			spec, cfg := chartSpec(engine, tc.instances), testConfig()
+			spec.StorageGiB, cfg.Backup = tc.gi, BackupConfig{Endpoint: "https://store.invalid", Bucket: "store"}
+			values := BuildValues(cfg, spec)
+			if !tc.backups {
+				values["backup"].(map[string]any)["enabled"] = false
+			}
+			app := BuildApplication(cfg, spec, "svc", "0.6.4", values)
+			if tc.own != nil {
+				values["postgresql"] = map[string]any{"parameters": map[string]any{slotLimitParam: tc.own}}
+			}
+			found := false
+			for _, d := range renderChart(t, values) {
+				if d["kind"] != "Cluster" {
+					continue
+				}
+				found = true
+				if got := dig(d, "spec", "postgresql", "parameters", slotLimitParam); got != tc.want {
+					t.Errorf("%s, %d instances of %d GiB: %v, want %v", engine, tc.instances, tc.gi, got, tc.want)
+				}
+				limit, _ := tc.want.(string)
+				if tc.own == nil && (chartSlotLimit(app) != limit || limit != "" && SlotWALLimit(digStr(d, "spec", "storage", "size")) != limit) {
+					t.Errorf("%s, %d instances of %d GiB: the chart says %q, chartSlotLimit %q, SlotWALLimit %q", engine, tc.instances, tc.gi, limit, chartSlotLimit(app), SlotWALLimit(digStr(d, "spec", "storage", "size")))
+				}
+				if ArchivesWAL(d) != tc.backups {
+					t.Errorf("%s: ArchivesWAL %t, backups %t", engine, ArchivesWAL(d), tc.backups)
+				}
+			}
+			if !found {
+				t.Fatalf("%s: no Cluster rendered", engine)
+			}
+		}
+	}
+	for _, size := range []string{"", "20", "500Mi", "xGi", "0Gi"} {
+		if got := SlotWALLimit(size); got != "" {
+			t.Errorf("SlotWALLimit(%q) = %q", size, got)
+		}
+	}
+}
+
+// Percona's operator enlarges the volumes of a MySQL database only with this switch.
+func TestChartLetsMySQLVolumesGrow(t *testing.T) {
+	for _, d := range renderChart(t, BuildValues(testConfig(), chartSpec(EngineMySQL, 3))) {
+		if d["kind"] == "PerconaServerMySQL" {
+			if dig(d, "spec", "enableVolumeExpansion") != true {
+				t.Errorf("spec: %v", d["spec"])
+			}
+			return
+		}
+	}
+	t.Fatal("no PerconaServerMySQL rendered")
+}

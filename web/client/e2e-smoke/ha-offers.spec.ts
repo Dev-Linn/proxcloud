@@ -47,7 +47,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
       const { status, message, warning } = answer(body)
       return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
@@ -339,6 +339,41 @@ test("an instance that does not follow is named with the reason, and rebuilt onl
   await expect(dialog).toHaveCount(0)
   expect(sent).toEqual([{ action: "REBUILD_INSTANCE", data: { instance: "pc-x-1-1" } }])
   await expect(one).toHaveCount(0)
+})
+
+test("a full disk is said on the page with the growth beside it, and the size it has can be sent again", async ({ page }) => {
+  const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING", disk_full: true, status_message: "The disk is full. Grow the storage, and the database goes on by itself, usually within a few minutes." })
+  const why = "Choose a larger size. The volumes of this database have 20 GiB already, or are being enlarged to it"
+  const { sent } = await serve(page, service, row, ({ data }) => (data as { storageGiB: number }).storageGiB === 20 ? { status: 409, message: why } : {})
+  await page.goto("/p/p1/databases/x1")
+  const full = page.getByRole("status").filter({ hasText: "The disk is full. Grow the storage" })
+  await expect(page.getByText("Working on it")).toHaveCount(0) // nothing works on it until somebody grows the storage
+  await full.getByRole("button", { name: "Grow storage" }).click()
+  const dialog = page.getByRole("dialog", { name: "Resize storage" }), send = dialog.getByRole("button", { name: "Resize storage" })
+  await expect(dialog).toContainText("The disk is full: enter a larger size. If you grew it to 20 GiB just now, wait a few minutes first.")
+  await expect(dialog.getByRole("spinbutton")).toHaveValue("")
+  await expect(send).toBeDisabled()
+  await dialog.getByRole("spinbutton").fill("19")
+  await expect(send).toBeDisabled()
+  await dialog.getByRole("spinbutton").fill("20")
+  await send.click()
+  await expect(page.getByText(why)).toBeVisible()
+  await dialog.getByRole("spinbutton").fill("40")
+  await send.click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent).toEqual([20, 40].map((storageGiB) => ({ action: "RESIZE_STORAGE", data: { storageGiB } })))
+})
+
+test("a database whose disk is not full has no such button, and takes only more storage", async ({ page }) => {
+  await serve(page, ...grown({ storage_gib: 20 }))
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("button", { name: "Resize storage" }).click()
+  const dialog = page.getByRole("dialog", { name: "Resize storage" }), send = dialog.getByRole("button", { name: "Resize storage" })
+  await expect(page.getByText("Grow storage")).toHaveCount(0)
+  await dialog.getByRole("spinbutton").fill("20")
+  await expect(send).toBeDisabled()
+  await dialog.getByRole("spinbutton").fill("21")
+  await expect(send).toBeEnabled()
 })
 
 test("a choice that the scale dialog stops offering while it is open is not sent", async ({ page }) => {
