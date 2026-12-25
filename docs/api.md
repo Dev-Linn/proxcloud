@@ -2749,10 +2749,11 @@ keep-alive is sent on the stream, so an edge with an idle timeout ends it.
 `GET /api/v1/admin/update-check` (`admin:platform_config:read`) answers the state of the daily
 [update check](update-check.md): `state` (`on`, `off`, or, set by the deployment or the build, `env_off`, `log`, `no_key`),
 `endpoint` and `headers` (the exact request, with a new time, request id and token on each read), `nextAt`, `lastAt`,
-`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`), `noticeDismissed`, and, when a newer stable release is
+`lastResult` (`ok`, `unreachable`, `http_<status>`, `bad_answer`; missing while there is no result of the check at `lastAt`), `noticeDismissed`, and, when a newer stable release is
 known, `newerVersion` and `newerUrl`. `PUT` on the same path (`admin:platform_config:update`) takes
 `{"enabled": bool, "noticeDismissed": bool}`, each optional but not both missing, and answers the new state. In the states
-`env_off`, `log` and `no_key` it answers `409` with what sets them. The audit event holds the two switches, not the
+`env_off`, `log` and `no_key` it answers `409` with what sets them. A `PUT` waits for a request that is on its way, about 10
+seconds at most. Both answer `503` until the API has read the state of the check, which it does right after its start. The audit event holds the two switches, not the
 installation's id.
 
 `GET /api/v1/admin/mcp/reach` (`admin:hmac_key:manage`; the console's API keys

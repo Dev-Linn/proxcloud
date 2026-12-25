@@ -100,30 +100,29 @@ func updateStatus(t *testing.T, c *updatecheck.Checker) updatecheck.Status {
 	return st
 }
 
-// The first request waits a day, a restart does not start the day again, and what arrives is exactly the documented
+// The first request leaves at the first start, a restart sends no second one, and what arrives is exactly the documented
 // request: a header, a query or a body that is not in this list fails here.
 func TestUpdateCheckSendsOnlyWhatIsDocumented(t *testing.T) {
 	ctx, db, u := context.Background(), freshPG(t), newUpdateReceiver(t)
 	c := newUpdateChecker(t, db, u, "on")
 	first := updateStatus(t, c)
-	if wait := time.Until(*first.NextAt); first.State != "on" || wait < 24*time.Hour-time.Minute || wait > 24*time.Hour+31*time.Minute {
-		t.Fatalf("state %s, first request in %s", first.State, wait)
+	if first.State != "on" || first.LastAt != nil {
+		t.Fatalf("a new installation: %+v", first)
 	}
 	c.Check(ctx)
+	sent := updateStatus(t, c)
+	if wait := time.Until(*sent.NextAt); u.count() != 1 || wait < 24*time.Hour-time.Minute || wait > 24*time.Hour+31*time.Minute {
+		t.Fatalf("%d requests at the first start, the next one in %s", u.count(), wait)
+	}
 	second := newUpdateChecker(t, db, u, "on") // a restart
 	second.Check(ctx)
-	if st := updateStatus(t, second); !st.NextAt.Equal(*first.NextAt) || st.Headers["X-Client-Session"] != first.Headers["X-Client-Session"] {
-		t.Errorf("a restart changed the row: %+v, was %+v", st, first)
+	if st := updateStatus(t, second); !st.NextAt.Equal(*sent.NextAt) || st.Headers["X-Client-Session"] != first.Headers["X-Client-Session"] {
+		t.Errorf("a restart changed the row: %+v, was %+v", st, sent)
 	}
-	if u.count() != 0 {
-		t.Fatalf("%d requests in the first day", u.count())
+	if u.count() != 1 {
+		t.Fatalf("%d requests after a restart on the first day", u.count())
 	}
 
-	updateDue(t, db)
-	c.Check(ctx)
-	if u.count() != 1 {
-		t.Fatalf("%d requests when due", u.count())
-	}
 	r, body := u.got[0], u.bodies[0]
 	want := []string{"Accept", "Connection", "User-Agent", "X-Client-Session", "X-Client-Version", "X-Request-Id", "X-Request-Time", "X-Request-Token"}
 	if got := slices.Sorted(maps.Keys(r.Header)); !slices.Equal(got, want) {
@@ -193,12 +192,10 @@ func TestUpdateCheckIDOutlivesProcessesAndReleases(t *testing.T) {
 		go func() { defer close(done); c.Run(rctx, scheduler.New(l), l.Now) }()
 		return func() { time.Sleep(500 * time.Millisecond); cancel(); <-done; own.Close(ctx) }
 	}
-	start(db, "0.17.0")() // the first start makes the id and sends nothing
-	if u.count() != 0 {
-		t.Fatalf("%d requests in the first day", u.count())
-	}
-	for i, release := range []string{"0.17.0", "0.17.0", "0.17.1", "0.18.0-rc.1"} { // a day each: a restart, two upgrades
-		updateDue(t, db)
+	for i, release := range []string{"0.18.0", "0.18.0", "0.18.1", "0.19.0-rc.1"} { // a day each: the first start, a restart, two upgrades
+		if i > 0 {
+			updateDue(t, db)
+		}
 		var stops []func()
 		for range 3 { // replicas
 			stops = append(stops, start(db, release))
@@ -219,9 +216,8 @@ func TestUpdateCheckIDOutlivesProcessesAndReleases(t *testing.T) {
 	}
 	t.Run("a new database", func(t *testing.T) {
 		db := freshPG(t)
-		start(db, "0.18.0-rc.1")()
-		updateDue(t, db)
-		start(db, "0.18.0-rc.1")()
+		start(db, "0.19.0-rc.1")()
+		start(db, "0.19.0-rc.1")()
 		if u.count() != 5 || u.got[4].Header.Get("X-Client-Session") == u.got[0].Header.Get("X-Client-Session") {
 			t.Errorf("%d requests, the last one with the id of the first database", u.count())
 		}
@@ -277,7 +273,132 @@ func TestUpdateCheckOffSendsNothing(t *testing.T) {
 	}
 }
 
-// A site that is off from its first start gets no id, and its day of waiting starts when it is turned on.
+// Two replicas, and the switch is turned off in the other one while the first is about to send: "off" is only answered
+// when no request can leave any more.
+func TestUpdateCheckSwitchAndRequestDoNotCross(t *testing.T) {
+	ctx, no := context.Background(), false
+	t.Run("before the request leaves", func(t *testing.T) {
+		db, u := freshPG(t), newUpdateReceiver(t)
+		sender, other := newUpdateChecker(t, db, u, "on"), newUpdateChecker(t, db, u, "on")
+		if _, err := db.Pool.Exec(ctx, `UPDATE "updateCheck" SET last_result = 'ok'`); err != nil { // of the day before
+			t.Fatal(err)
+		}
+		signing, goOn := make(chan struct{}), make(chan struct{})
+		key := sender.Key
+		sender.Key = func() []byte { close(signing); <-goOn; return key() }
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		wg.Go(func() { sender.Check(ctx) })
+		<-signing
+		// The console tells of an attempt without a result, not of an answer.
+		if st := updateStatus(t, other); st.LastAt == nil || st.LastResult != "" {
+			t.Errorf("while the request is on its way: %+v", st)
+		}
+		off := make(chan error, 1)
+		wg.Go(func() { off <- other.Update(ctx, &no, nil) })
+		select {
+		case err := <-off:
+			t.Errorf("off was answered (%v) while a request could still leave", err)
+			close(goOn)
+			return
+		case <-time.After(time.Second):
+		}
+		close(goOn)
+		if err := <-off; err != nil {
+			t.Fatal(err)
+		}
+		left := u.count() // what left before the answer
+		wg.Wait()
+		if left != 1 || u.count() != left || updateStatus(t, other).State != "off" {
+			t.Errorf("%d requests when off was answered, %d later, state %s", left, u.count(), updateStatus(t, other).State)
+		}
+	})
+	t.Run("between the claim and the request", func(t *testing.T) {
+		db, u := freshPG(t), newUpdateReceiver(t)
+		c := newUpdateChecker(t, db, u, "on")
+		// The other replica's switch, at the moment the claim is written.
+		if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION off() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN UPDATE "updateCheck" SET enabled = false; RETURN NULL; END $$;
+			CREATE TRIGGER off AFTER UPDATE ON "updateCheck" FOR EACH ROW WHEN (OLD.next_at <> NEW.next_at) EXECUTE FUNCTION off()`); err != nil {
+			t.Fatal(err)
+		}
+		c.Check(ctx)
+		if st := updateStatus(t, c); u.count() != 0 || st.State != "off" || st.LastAt == nil {
+			t.Errorf("%d requests, %+v", u.count(), st)
+		}
+	})
+}
+
+// A process that stalls before its request (a frozen host) keeps the switch waiting for seconds, not for good, and sends
+// nothing when it goes on.
+func TestUpdateCheckStalledRequestGivesTheSwitchBack(t *testing.T) {
+	t.Parallel() // about 12 seconds of waiting
+	ctx, no := context.Background(), false
+	db, u := freshPG(t), newUpdateReceiver(t)
+	sender, other := newUpdateChecker(t, db, u, "on"), newUpdateChecker(t, db, u, "on")
+	signing, goOn, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	key := sender.Key
+	sender.Key = func() []byte { close(signing); <-goOn; return key() }
+	go func() { defer close(done); sender.Check(ctx) }()
+	<-signing
+	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := other.Update(octx, &no, nil)
+	close(goOn)
+	<-done
+	if err != nil || u.count() != 0 || updateStatus(t, other).State != "off" {
+		t.Errorf("off: %v, %d requests after it, state %s", err, u.count(), updateStatus(t, other).State)
+	}
+}
+
+// The table as v0.17 made it: the default of next_at is a day later.
+const updateTableV017 = `CREATE TABLE "updateCheck" (
+	one boolean PRIMARY KEY DEFAULT true CHECK (one),
+	install_id uuid NOT NULL DEFAULT gen_random_uuid(),
+	enabled boolean NOT NULL DEFAULT true,
+	notice_dismissed boolean NOT NULL DEFAULT false,
+	next_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '24 hours' + random() * interval '30 minutes',
+	last_at timestamptz,
+	last_result text NOT NULL DEFAULT '',
+	latest_version text NOT NULL DEFAULT '')`
+
+// A site that updates asks once: at its first start without a row (v0.17.0 had no key and wrote none, an older version
+// has no table: the other tests), and at the hour its row has, also when that row still waits for its first request.
+func TestUpdateCheckOfASiteThatUpdates(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		row   string
+		first int // requests at the first start
+	}{
+		"v0.17.0, no row":              {"", 1},
+		"v0.17.1, in its first day":    {`INSERT INTO "updateCheck" DEFAULT VALUES`, 0},
+		"v0.17.1, asked an hour ago":   {`INSERT INTO "updateCheck" (next_at, last_at) VALUES (now() + interval '23 hours', now() - interval '1 hour')`, 0},
+		"v0.17.1, turned off, overdue": {`INSERT INTO "updateCheck" (next_at, enabled) VALUES (now() - interval '1 hour', false)`, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, u := freshPG(t), newUpdateReceiver(t)
+			if _, err := db.Pool.Exec(ctx, updateTableV017+";"+c.row); err != nil {
+				t.Fatal(err)
+			}
+			row := func() (s string) {
+				_ = db.Pool.QueryRow(ctx, `SELECT concat_ws(' ', install_id, enabled, next_at, last_at) FROM "updateCheck"`).Scan(&s)
+				return s
+			}
+			before := row()
+			for range 3 { // three replicas, or restarts
+				newUpdateChecker(t, db, u, "on").Check(ctx)
+			}
+			if u.count() != c.first {
+				t.Errorf("%d requests at the first start, want %d", u.count(), c.first)
+			}
+			if after := row(); before != "" && after != before {
+				t.Errorf("the row changed from %s to %s", before, after)
+			}
+		})
+	}
+}
+
+// A site that is off from its first start gets no id, and asks when it is turned on.
 func TestUpdateCheckOffFromTheStart(t *testing.T) {
 	ctx, db, u := context.Background(), freshPG(t), newUpdateReceiver(t)
 	newUpdateChecker(t, db, u, "off")
@@ -286,8 +407,8 @@ func TestUpdateCheckOffFromTheStart(t *testing.T) {
 		t.Errorf("%d rows, %v", n, err)
 	}
 	c := newUpdateChecker(t, db, u, "on")
-	if st := updateStatus(t, c); time.Until(*st.NextAt) < 24*time.Hour-time.Minute {
-		t.Errorf("turned on: the first request is at %s", st.NextAt)
+	if c.Check(ctx); u.count() != 1 {
+		t.Errorf("turned on: %d requests", u.count())
 	}
 	// The switch holds without a row too: an operator who deleted it for a new id and has not restarted yet.
 	if _, err := db.Pool.Exec(ctx, `DELETE FROM "updateCheck"`); err != nil {
@@ -296,6 +417,17 @@ func TestUpdateCheckOffFromTheStart(t *testing.T) {
 	no := false
 	if err := c.Update(ctx, &no, nil); err != nil || updateStatus(t, c).State != "off" {
 		t.Errorf("off without a row: %v, %s", err, updateStatus(t, c).State)
+	}
+	if c.Check(ctx); u.count() != 1 {
+		t.Errorf("turned off before the first request of the new id: %d requests in all", u.count())
+	}
+	// On again, the new id asks at once.
+	yes := true
+	if err := c.Update(ctx, &yes, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.Check(ctx); u.count() != 2 || u.got[0].Header.Get("X-Client-Session") == u.got[1].Header.Get("X-Client-Session") {
+		t.Errorf("on with a new id: %d requests in all", u.count())
 	}
 }
 

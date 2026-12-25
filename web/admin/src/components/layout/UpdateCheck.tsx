@@ -11,7 +11,7 @@ import { fmtDateTime } from "@/lib/format"
 import { useAdminGet } from "@/lib/hooks"
 import { hasPermission } from "@/lib/permissions"
 
-// The daily update check (docs/update-check.md): the notice before the first request, the switch, and the quiet line
+// The daily update check (docs/update-check.md): the notice from the first start on, the switch, and the quiet line
 // that a newer version exists. Operators only; the customer console has none of it.
 
 type UpdateCheck = {
@@ -69,8 +69,8 @@ function Payload({ check }: { check: UpdateCheck }) {
         {[`GET ${check.endpoint}`, ...Object.entries(check.headers).map(([k, v]) => `${k}: ${v}`)].join("\n")}
       </pre>
       <p className="mt-1 text-xs text-muted-foreground">
-        There is no body. The time, the request id and the token are new in every request; the token signs the first two and
-        the installation id (X-Client-Session).
+        This is the request as it would leave now. There is no body. The time, the request id and the token are new in every
+        request; the token signs the first two and the installation id (X-Client-Session).
       </p>
     </details>
   )
@@ -85,9 +85,10 @@ export function UpdateCheckNotice() {
       <AlertTitle className="line-clamp-none">ProxCloud checks for a new version once a day</AlertTitle>
       <AlertDescription className="gap-3">
         <p>
-          This portal asks {new URL(check.endpoint).host} for the newest version;{" "}
-          {check.lastAt ? "the next request" : "the first request"} leaves on {fmtDateTime(check.nextAt)} or a few minutes
-          later. It carries a random installation id, the version and the install method, so that the project can count
+          This portal asks {new URL(check.endpoint).host} for the newest version.{" "}
+          {check.lastAt && `Last check: ${lastCheck(check)}. `}
+          {check.lastAt ? "The next check" : "The first check"} is due on {fmtDateTime(check.nextAt)} or a few minutes
+          later. The request carries a random installation id, the version and the install method, so that the project can count
           installations. It carries no domain, address, account or resource name. The project keeps it under a pseudonymous
           id, a hash of the random one, and sends a copy to PostHog, an analytics service in the US.
         </p>

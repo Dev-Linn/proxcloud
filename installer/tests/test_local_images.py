@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories.
+"""The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories, and
+what stage 40 says about the update check, which only published images have a key for.
 
 Run with the installer venv: python installer/tests/test_local_images.py
 """
@@ -25,6 +26,37 @@ def render(root):
     variables = {"pc_repo_root": str(root), **{k: COMPUTED[k] for k in ("pc_build_revision", "pc_build_tag")}}
     templar = Templar(loader=DataLoader(), variables=variables)
     return tuple(templar.template(v) for v in (COMPUTED["pc_build_revision"], COMPUTED["pc_build_tag"], BUILDS))
+
+
+class UpdateCheckNoticeTests(unittest.TestCase):
+    def test_said_once_before_the_first_start_and_only_where_the_portal_will_ask(self):
+        tasks = DataLoader().load_from_file(str(PLAYBOOKS / "40-mgmt-platform.yml"))[0]["tasks"]
+        names = [task["name"] for task in tasks]
+        at = names.index("Say what the update check of a new installation does")
+        self.assertLess(names.index("Read the existing platform Application"), at)
+        self.assertLess(at, names.index("Apply the ProxCloud Application"))
+        msg = tasks[at]["ansible.builtin.debug"]["msg"]
+
+        def said(app="", build=False, check="on", version="v0.18.0"):
+            """The message, or False where the task is skipped."""
+            variables = {"pc_migration_app": {"stdout": app} if app is not None else {"skipped": True},
+                         "pc": {"images": {"build": build}, "update_check": check}, "pc_ver": {"proxcloud": version}}
+            templar = Templar(loader=DataLoader(), variables=variables)
+            when = (templar.template("{{ %s }}" % condition) for condition in tasks[at]["when"])
+            return all(when) and templar.template(msg)
+        self.assertNotIn("\n", said().strip())  # one line
+        for part in ("when it first starts and then once a day", "counts installations", 'update_check: "off"'):
+            self.assertIn(part, said())
+        self.assertIn("when it first starts and", said(version="v0.18.0-rc.1"))
+        self.assertIn("24 hours after its first start and", said(version="v0.17.1"))
+        for version in ("v0.17.0", "v0.9.0", "dev-f6a9a11", "0.0.0-dev"):  # no key
+            self.assertFalse(said(version=version), version)
+        self.assertTrue(said(app=None))  # no ArgoCD yet: the read was skipped
+        self.assertTrue(said(check=True))  # a bare on is a YAML boolean
+        self.assertFalse(said(app='{"kind": "Application"}'))
+        self.assertFalse(said(build=True))
+        for check in ("off", False, "log", "nonsense"):
+            self.assertFalse(said(check=check), check)
 
 
 class RevisionTests(unittest.TestCase):

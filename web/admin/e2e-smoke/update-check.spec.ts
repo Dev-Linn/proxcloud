@@ -14,6 +14,8 @@ const ON = {
   state: "on",
   endpoint: "https://updates.mutex.solutions/v1/proxcloud/check?method=helm",
   headers: { "X-Client-Session": "3f2b8c1e-9d47-4a6b-8e21-5c0d7f9a1b34", "X-Client-Version": "0.17.0" },
+  lastAt: "2026-12-23T09:04:00Z",
+  lastResult: "ok",
   nextAt: "2026-12-24T09:12:00Z",
   noticeDismissed: false,
 }
@@ -54,6 +56,7 @@ const toggle = (page: Page) => page.getByRole("switch", { name: "Ask for the new
 test("the notice shows the exact request, and Turn off stops it", async ({ page }) => {
   const puts = await open(page, ON)
   await expect(notice(page)).toContainText("updates.mutex.solutions")
+  await expect(notice(page)).toContainText(/Last check: .*2026.*, answered\. The next check is due on /)
   await expect(notice(page)).toContainText("no domain, address, account or resource name")
   await expect(notice(page)).toContainText("under a pseudonymous id, a hash of the random one, and sends a copy to PostHog")
   await notice(page).getByText("Show the exact request").click()
@@ -64,6 +67,26 @@ test("the notice shows the exact request, and Turn off stops it", async ({ page 
   await expect(notice(page)).toHaveCount(0)
   await expect(toggle(page)).not.toBeChecked()
   expect(puts).toEqual([{ enabled: false, noticeDismissed: true }])
+})
+
+// lastAt is the hour of the attempt: whether a request got through is in the result, which is missing until there is one.
+test("the notice does not claim a request that may not have left", async ({ page }) => {
+  await open(page, { ...ON, lastResult: "unreachable" })
+  await expect(notice(page)).toContainText(/Last check: .*2026.*, not reached\. The next check is due on /)
+  await notice(page).getByText("Show the exact request").click()
+  await expect(notice(page)).toContainText("This is the request as it would leave now.")
+})
+
+test("the notice while the first check is under way", async ({ page }) => {
+  await open(page, { ...ON, lastResult: undefined })
+  await expect(notice(page)).toContainText(/Last check: .*2026.*, no result\. The next check is due on /)
+})
+
+// A site that updated from v0.17.1 in its first day.
+test("the notice before the first check", async ({ page }) => {
+  await open(page, { ...ON, lastAt: undefined, lastResult: undefined })
+  await expect(notice(page)).toContainText("The first check is due on ")
+  await expect(notice(page)).not.toContainText("Last check")
 })
 
 test("Keep on closes the notice and leaves the check on", async ({ page }) => {

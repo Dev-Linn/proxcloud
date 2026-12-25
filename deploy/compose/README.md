@@ -392,7 +392,7 @@ With `proxcloud-up.sh`, an exported shell variable of the same name does not rea
 ### Update check
 
 Once a day the API asks the ProxCloud project for the newest version, and the request lets the project count
-installations. It is on by default, and the first request leaves 24 hours after the first start at the earliest.
+installations. It is on by default, and the first request leaves when the API first starts.
 [The update check](../../docs/update-check.md) names every field. To turn it off, use the switch in the operator
 console (System, Platform) or write one of these to `.env` and run `docker compose up -d api` in this directory
 (`docker compose restart api` keeps the old setting):
@@ -401,6 +401,11 @@ console (System, Platform) or write one of these to `.env` and run `docker compo
 UPDATE_CHECK=off      # no request at all; "log" prints the request to the API's log and sends nothing
 DO_NOT_TRACK=1        # the same as off
 ```
+
+For no request at all, write the line before the first start: `echo UPDATE_CHECK=off >> .env`, then `./proxcloud-up.sh`. The
+script adds its own lines to that file and keeps yours. The same goes for an update from a version before `v0.17.1`:
+write it before `./proxcloud-up.sh upgrade`. `DO_NOT_TRACK=1` exported in the shell that runs either command does the same: the
+script writes it to `.env`.
 
 An API that reaches the internet only through a proxy needs `HTTPS_PROXY` in its environment (a Compose override file).
 

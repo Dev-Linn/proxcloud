@@ -274,7 +274,8 @@ services:
       # (docs/managed-services.md, "Upgrade between BOMs").
       PROXCLOUD_PLATFORM_SKIP_ROLLOUT_GATE: ${PLATFORM_SKIP_ROLLOUT_GATE:-false}
       # The daily update check (docs/update-check.md): on (default), off, or log (printed to the API's log, not sent).
-      # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request.
+      # Optional .env keys: UPDATE_CHECK=off or DO_NOT_TRACK=1 stops every request. The first one leaves at the first
+      # start, so for none at all set the key before it.
       PROXCLOUD_UPDATE_CHECK: ${UPDATE_CHECK:-on}
       DO_NOT_TRACK: ${DO_NOT_TRACK:-}
       PROXCLOUD_INSTALL_METHOD: compose

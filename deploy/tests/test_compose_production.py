@@ -60,8 +60,9 @@ GENERATED = {
 }
 
 
-def render_templates(values, templates, included=()):
-    """helm template output per template, from a copy of the chart without its subchart dependencies.
+def render_templates(values, templates, included=(), flags=()):
+    """helm template output per template, from a copy of the chart without its subchart dependencies. values: a dict, or
+    the text of a values file.
 
     included: templates that are only there for the others to include.
     That copy renders offline: the templates asked for read only the chart's values and files.
@@ -76,11 +77,11 @@ def render_templates(values, templates, included=()):
             (chart / template).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(CHART / template, chart / template)
         values_file = Path(tmp) / "values.json"  # JSON is YAML
-        values_file.write_text(json.dumps(values))
+        values_file.write_text(values if isinstance(values, str) else json.dumps(values))
         rendered = {}
         for template in templates:
             result = subprocess.run(["helm", "template", "pc", str(chart), "-f", str(values_file),
-                                     "--show-only", template], capture_output=True, text=True, timeout=120)
+                                     "--show-only", template, *flags], capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stderr
             rendered[template] = result.stdout
     return rendered
@@ -621,8 +622,8 @@ class ComposeFileTests(unittest.TestCase):
         # written, the last one of the line.
         self.assertIn("-u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key",
                       script)
-        # The update check is on unless .env says otherwise. DO_NOT_TRACK stays out of the drop list: exported in the
-        # calling shell it can only turn the check off.
+        # The update check is on unless .env says otherwise. DO_NOT_TRACK is not in the drop list: exported in the calling
+        # shell to turn the check off, it is in .env before Compose starts anything.
         for variable, value in (("PROXCLOUD_UPDATE_CHECK", "${UPDATE_CHECK:-on}"), ("DO_NOT_TRACK", "${DO_NOT_TRACK:-}"),
                                 ("PROXCLOUD_INSTALL_METHOD", "compose")):
             self.assertEqual(re.findall(r"(?m)^      %s: (.+)$" % variable, self.text), [value])
@@ -679,6 +680,28 @@ class DevRealmTests(unittest.TestCase):
                 self.assertRegex(uri, r"^http://(localhost|\$\{PROXCLOUD_HOST:localhost\}):(%s)/\*$" % ports[name])
             self.assertEqual(client["webOrigins"], ["+"], name)
             self.assertEqual(client["attributes"]["post.logout.redirect.uris"], "+", name)
+
+
+class UpdateCheckDocsTests(unittest.TestCase):
+    def test_the_documented_ways_to_turn_it_off_with_helm_reach_the_api(self):
+        need_helm(self)
+        api = "templates/api/deployment.yaml"
+
+        def mode(values, *flags):
+            rendered = render_templates(values, [api], included=["templates/api/configmap.yaml", "templates/api/secret.yaml"],
+                                        flags=("--set", "api.encryptionKey=render-only,postgresql.auth.password=render-only",
+                                               *flags))[api]
+            return re.search(r'- name: PROXCLOUD_UPDATE_CHECK\n +value: "(.*)"', rendered).group(1)
+        doc = (ROOT / "docs/update-check.md").read_text()
+        (block,) = re.findall(r"(?ms)^  ```yaml\n(.*?)^  ```$", doc)
+        self.assertEqual(mode(block), "off")
+        flags = set(re.findall(r"--set-string (api\.updateCheck=\w+)", doc))
+        self.assertEqual(flags, {"api.updateCheck=off", "api.updateCheck=log"})
+        for flag in flags:
+            self.assertEqual(mode({}, "--set-string", flag), flag.split("=")[1])
+        # As a line of a values file this is a key with a dot in its name, which the chart does not read.
+        self.assertEqual(mode('api.updateCheck: "off"\n'), "on")
+        self.assertNotIn("api.updateCheck: ", doc)
 
 
 class ReadmeTests(unittest.TestCase):
@@ -998,6 +1021,60 @@ class ScriptDryRunTests(unittest.TestCase):
                 result = install.install(*BASE, "--tls", "internal", *GATEWAY, *args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(warning in result.stderr, warned)
+
+    def test_the_update_check_is_said_before_the_first_start_of_a_new_installation(self):
+        args = ("install", "--project-name", "pc-compose-test", *BASE, "--tls", "internal")
+        now, later = "when it first starts and then once a day", "24 hours after its first start and then once a day"
+        for version, said in (("v0.18.0", now), ("v0.18.0-rc.1", now), ("v1.0.0", now), ("v0.17.1", later),
+                              ("v0.17.0", None), ("dev-f6a9a11", None)):
+            with self.subTest(version=version):
+                out = Install(self).install(*BASE, "--tls", "internal", "--version", version).stdout
+                self.assertEqual([when for when in (now, later) if when in out], [said] if said else [])
+                self.assertEqual("Update check:" in out, bool(said))
+
+        install = Install(self)
+        first = install.real(*args)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        (line,) = [line for line in first.stdout.splitlines() if line.startswith("Update check:")]
+        for part in ("counts installations", "UPDATE_CHECK=off"):
+            self.assertIn(part, line)
+        self.assertLess(first.stdout.index(line), first.stdout.index("Waiting for Keycloak"))  # nothing has started yet
+        self.assertNotIn("Update check:", install.real(*args).stdout)  # an installation that has started once
+
+    def test_what_the_script_says_of_the_update_check_is_what_the_api_gets(self):
+        # .env is written by hand here: the script reads it as Compose does.
+        for lines, shell, sends in (
+                ("", None, True), ("UPDATE_CHECK=off", None, False), ("UPDATE_CHECK=log", None, False),
+                ("UPDATE_CHECK=on # daily", None, True), ('UPDATE_CHECK="on"', None, True), ("UPDATE_CHECK='ON'  ", None, True),
+                ("UPDATE_CHECK=off  # not here", None, False), ('UPDATE_CHECK="off" # not here', None, False),
+                ("UPDATE_CHECK=", None, True), ("UPDATE_CHECK=never", None, False), ("export UPDATE_CHECK=off", None, False),
+                ("UPDATE_CHECK=off\nexport UPDATE_CHECK=on", None, True), ("WANT=on\nUPDATE_CHECK=$WANT", None, True),
+                ("DO_NOT_TRACK=1", None, False), ("DO_NOT_TRACK=0", None, True), ("DO_NOT_TRACK=", None, True),
+                ('DO_NOT_TRACK="false" # yet', None, True),
+                # Exported in the shell it is written to .env, whatever stood there. The next run may not have it.
+                ("", "1", False), ("DO_NOT_TRACK=", "1", False), ("DO_NOT_TRACK=0", "true", False),
+                ("UPDATE_CHECK=on", "1", False), ("", "0", True), ("DO_NOT_TRACK=1", "0", False)):
+            with self.subTest(lines=lines, shell=shell):
+                install = Install(self)
+                (install.dir / ".env").write_text(lines + "\n")
+                result = install.install(*BASE, "--tls", "internal", env={"DO_NOT_TRACK": shell} if shell else None)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("Update check:" in result.stdout, sends)
+                self.assertEqual("DO_NOT_TRACK is set in this shell" in result.stdout,
+                                 shell not in (None, "0") and "DO_NOT_TRACK=1" in (install.dir / DRY).read_text())
+                if model := self.compose_model(install, "internal"):
+                    api = model["services"]["api"]["environment"]
+                    # As the API reads the two (updateCheckMode, internal/config).
+                    self.assertEqual(api["PROXCLOUD_UPDATE_CHECK"].lower() in ("", "on", "true", "1", "yes")
+                                     and api["DO_NOT_TRACK"].lower() in ("", "0", "false"), sends, api)
+
+    def test_do_not_track_of_the_shell_holds_for_an_upgrade_and_after_it(self):
+        install = Install(self)
+        self.assertEqual(install.install(*BASE, "--tls", "internal", "--version", "v0.17.0").returncode, 0)
+        install.adopt()
+        self.assertIn("DO_NOT_TRACK is set in this shell",
+                      install.run("upgrade", "v0.18.0", "--dry-run", env={"DO_NOT_TRACK": "1"}).stdout)
+        self.assertEqual(read_env(install.dir)["DO_NOT_TRACK"], "1")
 
     def test_rerun_keeps_secrets_and_applies_changed_settings(self):
         install = Install(self)

@@ -1173,7 +1173,7 @@ func run() error {
 		reader.Run(readerCtx)
 		defer func() { stopCatalog(); <-reader.Done() }() // cancel, then join the worker
 	}
-	defer startUpdateCheck(ctx, pg, cfg, sched, adminH, log)()
+	defer startUpdateCheck(ctx, pg, updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log), sched, adminH, log)()
 	// Create the receipt, smoke, blocklist and sandbox receipt tables up front: the enqueues read them
 	// inside their transaction (no auto-create there).
 	if err := tuSvc.Receipts.Ensure(ctx); err != nil {
@@ -1818,29 +1818,35 @@ func run() error {
 	return nil
 }
 
-// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. It never stops the start:
-// without its table there is no request, and the console has no switch to show.
-func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, cfg *config.Config, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
-	uc := updatecheck.New(pg, cfg.UpdateCheck.Mode, cfg.UpdateCheck.Method, log)
-	err := uc.Ensure(ctx)
-	var st updatecheck.Status
-	if err == nil {
-		st, err = uc.Status(ctx)
-	}
-	if err != nil {
-		log.Warn("update check: off, its state could not be read", "err", err)
-		return func() {}
-	}
-	if st.State == updatecheck.StateOn {
-		log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
-			"noRequestBefore", st.NextAt, "docs", "docs/update-check.md")
-	} else {
-		log.Info("update check: nothing is sent", "state", st.State)
-	}
-	adminH.SetUpdateCheck(uc)
-	ucCtx, stop := context.WithCancel(ctx)
+// startUpdateCheck runs the daily update check (docs/update-check.md) and returns its stop. All of it, its table included,
+// is in a goroutine of its own: neither the database nor the first request, which a new installation sends now, holds the
+// start up or stops it. Without its table there is no request, and the console has no switch to show.
+func startUpdateCheck(ctx context.Context, pg *pgdoc.DB, uc *updatecheck.Checker, sched *scheduler.Scheduler, adminH *admin.Handler, log *slog.Logger) func() {
+	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { defer close(done); uc.Run(ucCtx, sched, lock.New(pg).Now) }()
+	go func() {
+		defer close(done)
+		err := uc.Ensure(ctx)
+		var st updatecheck.Status
+		if err == nil {
+			st, err = uc.Status(ctx)
+		}
+		if ctx.Err() != nil {
+			return // the process is stopping
+		}
+		if err != nil {
+			log.Warn("update check: off, its state could not be read", "err", err)
+			return
+		}
+		if st.State == updatecheck.StateOn {
+			log.Info("update check: on, once a day; turn it off in the admin console (System, Platform) or with PROXCLOUD_UPDATE_CHECK=off",
+				"nextRequest", st.NextAt, "docs", "docs/update-check.md")
+		} else {
+			log.Info("update check: nothing is sent", "state", st.State)
+		}
+		adminH.SetUpdateCheck(uc)
+		uc.Run(ctx, sched, lock.New(pg).Now)
+	}()
 	return func() { stop(); <-done }
 }
 
