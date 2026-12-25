@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -254,10 +255,12 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 	importStorage := ""
 	if es != nil {
 		netCfg := es.PVENetworkConfig()
-		out.Checks = append(out.Checks, zoneCheck(netCfg, zs, zoneErr), cidrPoolCheck(ctx, cc, netCfg.CIDRPool), storageProfileCheck(es))
+		mgmt, complete, mgmtErr := cc.ManagementCIDRs(ctx)
+		out.Checks = append(out.Checks, zoneCheck(netCfg, zs, zoneErr), cidrPoolCheck(netCfg.CIDRPool, mgmt, complete, mgmtErr), storageProfileCheck(es))
 		if z, ok := netCfg.Zones[netCfg.DefaultZone]; netCfg.Isolation == pve.IsolationEVPN || (ok && z.Type() == "evpn") {
 			out.Checks = append(out.Checks, frrCheck(ctx, cc))
 		}
+		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg, mgmt, complete, mgmtErr)...)
 		importStorage = es.PVEImportStorage()
 	}
 	if storageErr != nil {
@@ -325,7 +328,8 @@ func zoneCheck(netCfg externalservice.PVENetwork, live []pve.SDNZone, liveErr er
 }
 
 // cidrPoolCheck: tenant CIDRs are carved from the pool. Inside a management network they would shadow the nodes.
-func cidrPoolCheck(ctx context.Context, cc *pve.Client, pool string) PVECheck {
+// mgmt, complete and mgmtErr are what ManagementCIDRs answered.
+func cidrPoolCheck(pool string, mgmt []string, complete bool, mgmtErr error) PVECheck {
 	if pool == "" {
 		return PVECheck{ID: "cidr-pool", Status: checkFail, Message: "No cidrPool is configured (config.network.cidrPool). Network creates answer 503."}
 	}
@@ -333,9 +337,8 @@ func cidrPoolCheck(ctx context.Context, cc *pve.Client, pool string) PVECheck {
 	if err != nil {
 		return PVECheck{ID: "cidr-pool", Status: checkFail, Message: err.Error() + "; it is " + pool + "."}
 	}
-	mgmt, complete, err := cc.ManagementCIDRs(ctx)
-	if err != nil {
-		return PVECheck{ID: "cidr-pool", Status: checkWarn, Message: "Could not read the node networks to compare cidrPool with them: " + err.Error()}
+	if mgmtErr != nil {
+		return PVECheck{ID: "cidr-pool", Status: checkWarn, Message: "Could not read the node networks to compare cidrPool with them: " + mgmtErr.Error()}
 	}
 	for _, m := range mgmt {
 		if mp, err := netip.ParsePrefix(m); err == nil && mp.Overlaps(p) {
@@ -370,6 +373,110 @@ func frrCheck(ctx context.Context, cc *pve.Client) PVECheck {
 		return PVECheck{ID: "frr", Status: checkWarn, Message: "frr-pythontools is not installed on node " + strings.Join(missing, ", ") + ". EVPN zones need it: run `apt install frr-pythontools` there."}
 	}
 	return PVECheck{ID: "frr", Status: checkOK, Message: "frr-pythontools is installed on every online node."}
+}
+
+// tenantDNSCheck: on a network without DHCP a server, a load balancer's included, is given its node's DNS servers when
+// neither it nor its OS template has a nameserver (pve.Client.GuestDNS). One in a network the isolation rules drop
+// tenant traffic to answers none of them, and a loopback address, which Proxmox hands on as it is, makes the server ask
+// itself. No row where networks have DHCP: servers there ask their gateway. Never a failure: whether names resolve also
+// depends on the site's router and on those nameservers, which this does not read.
+func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork, mgmt []string, complete bool, mgmtErr error) []PVECheck {
+	zone, ok := netCfg.Zones[netCfg.DefaultZone]
+	if !ok { // the row zone says so
+		return nil
+	}
+	row := func(status string, lines ...string) []PVECheck {
+		return []PVECheck{{ID: "tenant-dns", Status: status, Message: strings.Join(lines, "\n")}}
+	}
+	if netCfg.Isolation != pve.IsolationEVPN { // a zone per project is EVPN, which has no DHCP
+		dhcp, err := (&pve.Service{C: cc}).ZoneDHCP(ctx, zone)
+		if err != nil {
+			return row(checkWarn, "Could not read the SDN zones to tell which DNS servers tenant servers get: "+err.Error())
+		}
+		if dhcp {
+			return nil
+		}
+	}
+	nodes, err := cc.Nodes(ctx)
+	if err != nil {
+		return row(checkWarn, "Could not read the nodes, whose DNS servers tenant servers can get: "+err.Error())
+	}
+	if mgmtErr != nil {
+		return row(checkWarn, "Could not read the node networks to compare the nodes' DNS servers with them: "+mgmtErr.Error())
+	}
+	var found []string
+	usedBy, repair := map[netip.Addr][]string{}, false
+	for _, n := range nodes {
+		if n.Status != "online" {
+			continue
+		}
+		dns, err := cc.NodeDNS(ctx, n.Node)
+		if err != nil {
+			found = append(found, "Could not read the DNS servers of node "+n.Node+", which servers there can get: "+err.Error())
+			continue
+		}
+		var loopback, others []string
+		for _, d := range dns {
+			switch a, err := netip.ParseAddr(d); {
+			case err != nil || !a.Is4():
+			case a.IsLoopback():
+				loopback = append(loopback, d)
+			default:
+				others = append(others, d)
+				usedBy[a] = append(usedBy[a], n.Node)
+			}
+		}
+		switch {
+		case len(loopback) > 0:
+			repair = true
+			line := "Node " + n.Node + " has the loopback DNS server " + strings.Join(loopback, ", ") + ". A tenant server or load balancer that is given it asks itself, not the node. "
+			if len(others) > 0 {
+				line += "Names can resolve there only through the node's other DNS servers: " + strings.Join(others, ", ") + "."
+			} else {
+				line += "The node has no other IPv4 DNS server to give."
+			}
+			found = append(found, line)
+		case len(others) == 0:
+			repair = true
+			found = append(found, "Node "+n.Node+" has no IPv4 DNS server to give to tenant servers, whose networks are IPv4 only.")
+		}
+	}
+	blocked := []struct {
+		name string
+		nets []netip.Prefix
+	}{
+		{"a management network of the nodes", prefixes(mgmt)},
+		{"blockedCidrs", prefixes(netCfg.BlockedCIDRs)},
+		{"sandboxCidrs", prefixes(netCfg.SandboxCIDRs)},
+		{"cidrPool", prefixes([]string{netCfg.CIDRPool})},
+	}
+	var given []string
+	for _, a := range slices.SortedFunc(maps.Keys(usedBy), netip.Addr.Compare) {
+		slices.Sort(usedBy[a])
+		who := a.String() + " (node " + strings.Join(slices.Compact(usedBy[a]), ", ") + ")"
+		given = append(given, who)
+		for _, b := range blocked {
+			if i := slices.IndexFunc(b.nets, func(p netip.Prefix) bool { return p.Contains(a) }); i >= 0 {
+				repair = true
+				found = append(found, fmt.Sprintf("DNS server %s is inside %s (%s), which tenant networks may not reach. Tenant servers and load balancers on that node are given it unless they or their OS template set others, so names may not resolve there.", who, b.nets[i], b.name))
+				break
+			}
+		}
+	}
+	if repair {
+		found = append(found, "Set DNS servers that tenant networks reach. The public network must reach them too: a single load balancer asks from its public address. "+
+			"Set them on the nodes (System > DNS) or on the OS templates (Cloud-Init > DNS servers). "+
+			"On the templates they help new servers and load balancers only, and this warning then stays: it reads the nodes only. "+
+			"Read docs/cloud-integration.md, \"DNS servers of customer servers\", first.")
+	}
+	if !complete {
+		found = append(found, "Could not read the networks of every node; the DNS servers were compared with the networks of the nodes that answered only.")
+	}
+	if len(found) > 0 {
+		return row(checkWarn, found...)
+	}
+	return row(checkOK, "Tenant servers on a network without DHCP, and load balancers, are given the DNS servers of their node unless they or their OS template set others: "+strings.Join(given, ", ")+
+		". None of the nodes' is in a network that tenant networks may not reach. Whether they answer from there is not checked, and those set on a server or a template are not read.")
 }
 
 // importContentProblems: template import and customer image import write to a storage with import content, which no
@@ -669,15 +776,21 @@ func storeReachWarnings(ctx context.Context, cc *pve.Client, blocked []string) [
 	})
 }
 
-func unblockedStores(defs []pve.StorageDef, blocked []string, lookup func(string) ([]net.IP, error)) []string {
+// prefixes parses networks and single addresses, and leaves out what is neither.
+func prefixes(cidrs []string) []netip.Prefix {
 	var nets []netip.Prefix
-	for _, b := range blocked {
-		if p, err := netip.ParsePrefix(b); err == nil {
+	for _, c := range cidrs {
+		if p, err := netip.ParsePrefix(c); err == nil {
 			nets = append(nets, p.Masked())
-		} else if a, err := netip.ParseAddr(b); err == nil {
+		} else if a, err := netip.ParseAddr(c); err == nil {
 			nets = append(nets, netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
+	return nets
+}
+
+func unblockedStores(defs []pve.StorageDef, blocked []string, lookup func(string) ([]net.IP, error)) []string {
+	nets := prefixes(blocked)
 	out := []string{}
 	for _, d := range defs {
 		if d.Disable == 1 {

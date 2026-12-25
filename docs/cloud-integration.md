@@ -699,6 +699,56 @@ DHCP on the first NIC always the node's.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
 
+### DNS servers of customer servers
+
+No setting of the provider names them. What a server is given depends on its network:
+
+| Machine | DNS servers it is given |
+|---|---|
+| Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
+| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node; the same on PVE's own cloud-init drive and, from v0.17.1, with a platform seed (above) |
+| A load balancer's appliance | as a server without DHCP |
+
+The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. Kubernetes
+workers, sandbox machines and the smoke-test VM have DNS settings of their own.
+
+**The DNS servers a server is given must be reachable from tenant networks.** The isolation rules drop what tenant
+networks send to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and
+simple zones). So a node there that resolves through a router in its own management network gives customer servers
+without a `nameserver` a DNS server that does not answer them: they reach the internet by address and resolve no name.
+On a VLAN zone the site's router decides whether that DNS server answers, and the check below cannot know: it warns
+either way. The public network needs a way to the DNS servers too: a single load balancer asks from its public address,
+a pair's appliances ask through the tenant network at first boot. An appliance that resolves no name cannot install its
+packages, and the load balancer stays in `BUILD`.
+
+**A loopback DNS server on a node** (`127.0.0.1`, a local cache for example) is no use to a customer server. PVE hands
+on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
+it, names can resolve through that one. Read in the code of qemu-server 9.2.26 (PVE 9.3.1); not tried on a guest.
+
+The connection test warns about this (row `tenant-dns` of `?checks=all`, from v0.18.0; in Platform setup it is an item
+of the step **Network**). It compares addresses only: `ok` does not say that the DNS servers answer. What an operator
+can do today:
+
+- **Change the DNS servers of the nodes** (node, System, DNS) to ones that tenant networks and the public network
+  reach. This changes what the node itself resolves with, so the new ones must know every name the node needs. New
+  servers and load balancers get them. One with a `nameserver` keeps that. The other existing ones do not change at once:
+  - On PVE's own drive a server gets them at its next cold start. PVE builds the drive again there, with a new instance
+    id, so cloud-init runs its first-boot steps again: new SSH host keys, for example. That is read in PVE's
+    source; not tried on a lab.
+  - With a platform seed a server keeps the old ones until its seed is written again: at a rebuild, or when a public
+    address is attached or detached.
+  - On a server with the outbound filter on `deny`, the next provider sync opens port 53 to the new ones and closes it
+    to the old ones, whichever the guest still uses.
+- **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New
+  servers and load balancers on a network without DHCP get them, and nothing about the nodes changes. Not tried on a
+  lab.
+  - Existing servers do not get them, also not at a rebuild: a server has the setting on its own Cloud-Init tab.
+  - A server with a platform seed that was made before v0.17.1 has the node's DNS servers in its seed, also when it has a
+    `nameserver`, until the seed is written again. With the outbound filter on `deny`, port 53 is open to its
+    `nameserver` only, so it resolves no name when the two differ.
+  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only. For
+    the same reason it does not warn about a DNS server on a template that tenant networks do not reach.
+
 ### Server power actions
 
 `START`, `STOP`/`SHUTOFF`/`SHUTDOWN`, `REBOOT`/`SOFTREBOOT` and `HARDREBOOT` on a SERVER. `pve.Service.PowerAction`

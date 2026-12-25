@@ -320,6 +320,34 @@ func TestReadSetupLive(t *testing.T) {
 	}
 }
 
+// The DNS servers customer servers get are a question of the network step, and a warning there holds nothing back.
+func TestReadSetupLiveTenantDNS(t *testing.T) {
+	cfg := fakeCluster(t, map[string]string{"/nodes/pve1/dns": `{"data":{"dns1":"10.0.0.1"}}`})
+	es := setupProviderWith(setupStorage, setupQuota, setupSeeds, map[string]any{"apiUrl": cfg.APIURL, "tokenId": cfg.TokenID,
+		"network": map[string]any{"defaultZone": "lab", "zones": map[string]any{"lab": map[string]any{"kind": "simple", "dhcp": false}}, "cidrPool": "10.100.0.0/16"}})
+	es.Secret = map[string]any{"tokenSecret": cfg.Secret}
+	l := (&Handler{githubCountFn: func(context.Context) (int64, error) { return 1, nil }}).readSetupLive(context.Background(), es)
+	l.ImportErr, l.ImportNodes, l.Images = "", []string{"pve1"}, 1 // the reads this handler is not wired for
+	s := setupCatalogDone(setupSnapshot{Provider: es, Live: l, Scheduler: true, APIBaseURL: "https://api.example.com"})
+	got := map[string]setupStep{}
+	items := map[string]string{}
+	for _, st := range setupStatus(s) {
+		got[st.ID] = st
+		for _, it := range st.Items {
+			items[st.ID+"/"+it.ID] = it.State
+		}
+	}
+	if items["network/tenant-dns"] != stateAttention || items["connect/tenant-dns"] != "" {
+		t.Errorf("items = %v, want network/tenant-dns in attention and none in connect", items)
+	}
+	if n := got[stepNetwork]; n.State != stateAttention || !strings.Contains(n.Summary, "10.0.0.1 (node pve1)") {
+		t.Errorf("network = %+v", n)
+	}
+	if g := got[stepGoLive]; g.State != stateTodo {
+		t.Errorf("go live = %+v, want todo: a warning blocks nothing", g)
+	}
+}
+
 // The status is an operator read of the same four families as the defaults preview: a tenant, and an operator
 // without one of the reads, gets 403 and nothing is read; SUPPORT and VIEWER may read it.
 func TestSetupStatusRouteGate(t *testing.T) {
