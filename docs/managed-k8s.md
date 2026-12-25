@@ -794,7 +794,8 @@ to 79 seconds while the platform's network agent was replaced beside it.
   new API server starts, for about 6 seconds of processor time, those without a request on the same machine wait. On three of seven test sites the
   move of all clusters at once cut customer APIs for 10 to 56 seconds that way, also with three replicas. Now:
   - **One cluster after the other** (from v0.18.0). The portal moves the next cluster of the provider to another chart only when every API server of
-    the one before is a new one and Ready, or after 15 minutes. Until then a platform update is refused with 409, and **Bump all** waits. That holds for a cluster
+    the one before is a new one and Ready, or after 15 minutes. Until then a platform update is refused with 409, and **Bump all** waits.
+    **Bump all** moves the clusters of one API server first: three that start at once cut the API of a cluster that has only one and no request yet. That holds for a cluster
     that has a request too: its new API servers take the CPU of those without one just the same. An update that keeps the chart waits for nobody.
   - **The new pod of a single replica** (from chart 0.3.1): the scheduler prefers another machine than the one that serves. It is a preference, not a
     rule: with one machine, or when the others are full, the new pod starts beside the old one. The measurement below shows no effect of it, only

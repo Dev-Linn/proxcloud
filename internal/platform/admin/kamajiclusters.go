@@ -272,6 +272,7 @@ func (h *Handler) kamajiClusterBumpAll(w http.ResponseWriter, r *http.Request) {
 	if writeClusterErr(w, err) {
 		return
 	}
+	kamaji.MoveOrder(pins)
 	bumped, waiting := 0, 0
 	errs := map[string]string{}
 	for _, p := range pins {

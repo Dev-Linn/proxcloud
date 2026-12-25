@@ -315,7 +315,11 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	if _, err := db.C("externalService").SetByID(context.Background(), "k8s", pgdoc.M{"config.argocd.chartVersion": "0.3.1"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []struct{ answer, applied string }{{`"bumped":1`, "pc-c-behind"}, {`"bumped":0`, ""}, {`"bumped":1`, "pc-c-z"}} {
+	// The first in the list has three API servers: a cluster of one goes before it.
+	kube.mu.Lock()
+	kube.apps["pc-c-behind"]["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["kamajiControlPlane"] = map[string]any{"replicas": float64(3)}
+	kube.mu.Unlock()
+	for i, want := range []struct{ answer, applied string }{{`"bumped":1`, "pc-c-current"}, {`"bumped":0`, ""}, {`"bumped":1`, "pc-c-z"}} {
 		if i == 2 { // on the chart already, its controller's image behind: that needs no turn, also behind the ones that wait
 			kube.mu.Lock()
 			kube.apps["pc-c-z"] = app("pc-c-z", "0.3.1", "portal:v1")
@@ -345,7 +349,7 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":`); code != http.StatusBadRequest || kube.appliedNow() != "" {
 		t.Errorf("bump all with half a body: %d %s", code, body)
 	}
-	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":"0.1.19"}`); code != http.StatusOK || kube.appliedNow() != "pc-c-behind" {
+	if code, body = call("admin-sub", http.MethodPost, "/admin/service/k8s/k8s-clusters/bump-chart", `{"chartVersion":"0.1.19"}`); code != http.StatusOK || kube.appliedNow() != "pc-c-current" {
 		t.Errorf("bump all to the provider's version by name: %d %s", code, body)
 	}
 

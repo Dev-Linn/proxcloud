@@ -2,7 +2,7 @@
 
 - **One customer cluster at a time moves to another cluster chart from 0.2.2 on**, the charts by which control planes request CPU. A tenant's *Apply
   platform update* or a **Bump** answers 409 *Another cluster at this location is replacing its API servers for the same update* while the one
-  before is not done, at most 15 minutes. **Bump all** moves them one after the other while its page is open. A site that updates and does nothing
+  before is not done, at most 15 minutes. **Bump all** moves them one after the other while its page is open, clusters with one API server first. A site that updates and does nothing
   keeps its clusters as they are.
 - **Where a provider has such a chart pinned, move all its clusters with Bump all soon**, at a quiet hour. No platform BOM pins one. While only some
   have a CPU request, every start of one of their API servers (an upgrade, a new cluster, a drained `kamaji` machine) takes the CPU from the others.

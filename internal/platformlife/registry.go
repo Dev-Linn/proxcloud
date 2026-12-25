@@ -309,7 +309,7 @@ func (in *Installation) RegistryTLSProblems(sec *Secrets, now time.Time) []strin
 			return []string{"spec.registry.tls.mode upload: no certificate of yours is stored for the registry. Upload one for " + r.Host +
 				" (PUT …/certificates/" + CertRegistry + ", which takes the host of the saved block: save it with enabled false when there is none yet), then save tls.mode upload"}
 		}
-		if why := certificateRefusal(c.LBCertificate, false, r.Host, true, now); why != "" {
+		if why := certificateRefusal(c.LBCertificate, r.Host, true, now); why != "" {
 			return []string{fmt.Sprintf("spec.registry.tls.mode upload: the stored certificate (%s) cannot serve the registry. %s", c.Fingerprint[:min(12, len(c.Fingerprint))], why)}
 		}
 	case StoreTLSACMEDnsCF:
