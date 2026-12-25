@@ -208,11 +208,11 @@ func (c *kamajiCapacity) placeNew(g kamaji.GroupPlacement, have map[string]int, 
 	size := fmt.Sprintf("(flavor %s: %d vCPU, %d MB, %d GiB disk)", g.Flavor, g.Cores, g.MemoryMiB, g.DiskGiB)
 	switch {
 	case allowed == 0 && c.only != "":
-		return refuse("the Proxmox node of the cluster's workers does not have this version's image or the cluster's storage. Contact the operator.")
+		return refuse("the Proxmox node of the cluster's workers does not have the group's image or the cluster's storage. Contact the operator.")
 	case withStorage == 0:
 		return refuse("no node that holds this version's image has the cluster's storage. Contact the operator.")
 	case allowed == 0:
-		return refuse("no node still holds this version's image. Contact the operator.")
+		return refuse("no node still holds the group's image. Contact the operator.")
 	case fit < add && most:
 		return refuse("only %d of %d new workers fit for its maximum of %d %s. The room for the maximum is held from the start. "+
 			"Lower the maximum, choose a smaller flavor, or contact the operator.", fit, add, g.Max, size)
@@ -1004,6 +1004,8 @@ type kamajiLive func() (now, most, unready map[string]map[string]int, err error)
 type kamajiPlacer struct {
 	// unready counts, per group and node, the replicas that are asked for and not ready (nil when unknown).
 	unready func() map[string]map[string]int
+	// built is kamaji.Service.BuiltTemplates, nil when it could not be read. Read when a group's image may have to change.
+	built func() map[string]bool
 	// snapshot reads the compute provider for the storage the cluster's worker disks go to.
 	snapshot func(storage string) (*kamajiCapacity, *httpx.HTTPError)
 	// oneNode is kamajiOneNode for the bridge of the cluster's network; nil: no.
@@ -1079,6 +1081,13 @@ func (h *Handler) kamajiPlacer(ctx context.Context, ks *kamaji.Service, compute 
 			}
 			return unready
 		},
+		built: sync.OnceValue(func() map[string]bool {
+			built, err := ks.BuiltTemplates(ctx, proj.ID, clusterID)
+			if err != nil {
+				slog.Warn("kamaji: Machines not read, the node groups keep their images", "cluster", clusterID, "err", err)
+			}
+			return built
+		}),
 		snapshot: func(storage string) (*kamajiCapacity, *httpx.HTTPError) {
 			return h.kamajiSnapshot(ctx, ks, compute, storage)
 		},
@@ -1150,7 +1159,7 @@ func kamajiSetGroupsValues(values map[string]any, chartVersion string, groups []
 		}
 	}
 	rendered := kamaji.NodeGroupValues(d, version, groups)
-	if err := applyNodeGroupImages(rendered, prevImage, prevVariant, version); err != nil {
+	if err := applyNodeGroupImages(rendered, prevImage, prevVariant, version, kamaji.ChartHasPlacement(chartVersion), p.built); err != nil {
 		return err
 	}
 	// Placement is decided here, from the live values and not the cached row: existing workers stay where

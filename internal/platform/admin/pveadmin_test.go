@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -346,6 +347,7 @@ func fakeCluster(t *testing.T, over map[string]string, lacks ...string) pve.Conf
 		"/cluster/sdn/zones":           `{"data":[]}`,
 		"/cluster/mapping/pci":         `{"data":[]}`,
 		"/pools/pc-templates":          `{"data":{"members":[]}}`,
+		"/nodes/pve1/dns":              `{"data":{"dns1":"9.9.9.9"}}`,
 		"/nodes/pve1/apt/versions":     `{"data":[{"Package":"frr-pythontools","CurrentState":"Installed"},{"Package":"ceph","CurrentState":"NotInstalled"}]}`,
 	}
 	for path, body := range over {
@@ -808,6 +810,151 @@ func TestPVESetupChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server on a network without DHCP, and a load balancer, is given its node's DNS servers when neither it nor its OS
+// template sets any. The row warns when one of the node's is in a network tenant networks are kept out of, never fails, and is no part of the default call.
+func TestPVETenantDNSCheck(t *testing.T) {
+	dns := func(body string) map[string]string {
+		return map[string]string{"/nodes/pve1/dns": `{"data":` + body + `}`}
+	}
+	// twoNodes is pve1 (10.0.0.0/24) and pve2 (10.0.5.0/24), with pve2 in the given state and the DNS answers given.
+	twoNodes := func(state, dns1, dns2 string) map[string]string {
+		return map[string]string{
+			"/nodes":                       `{"data":[{"node":"pve2","status":"` + state + `"},{"node":"pve1","status":"online"}]}`,
+			"/cluster/status":              `{"data":[{"type":"node","name":"pve1","ip":"10.0.0.11"},{"type":"node","name":"pve2","ip":"10.0.5.12"}]}`,
+			"/nodes/pve2/network":          `{"data":[{"iface":"vmbr0","address":"10.0.5.12","gateway":"10.0.5.1","cidr":"10.0.5.12/24"}]}`,
+			"/nodes/pve2/firewall/options": `{"data":{"nftables":1}}`,
+			"/nodes/pve1/dns":              dns1,
+			"/nodes/pve2/dns":              dns2,
+		}
+	}
+	with := func(over map[string]string, path, body string) map[string]string { over[path] = body; return over }
+	zone := func(z map[string]any) map[string]any { return map[string]any{"zones": map[string]any{"overlay": z}} }
+	const remedy = "Set DNS servers that tenant networks reach"
+	tests := []struct {
+		name    string
+		over    map[string]string
+		network map[string]any // laid over a provider with an EVPN default zone
+		want    string         // status; "" = no row
+		says    []string
+		not     []string
+	}{
+		{"a public resolver", dns(`{"dns1":"9.9.9.9"}`), nil, checkOK, []string{"unless they or their OS template set others: 9.9.9.9 (node pve1)", "is not checked"}, []string{remedy}},
+		{"on the management network", dns(`{"dns1":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"10.0.0.1 (node pve1) is inside 10.0.0.0/24 (a management network of the nodes)", "are given it unless they or their OS template set others", remedy, "Cloud-Init", "docs/cloud-integration.md"}, nil},
+		{"in blockedCidrs", dns(`{"dns1":"192.0.2.53"}`), map[string]any{"blockedCidrs": []any{"192.0.2.0/24"}}, checkWarn,
+			[]string{"192.0.2.53 (node pve1) is inside 192.0.2.0/24 (blockedCidrs)", remedy}, nil},
+		{"a single address in blockedCidrs", dns(`{"dns1":"192.0.2.53"}`), map[string]any{"blockedCidrs": []any{"192.0.2.53"}}, checkWarn,
+			[]string{"192.0.2.53 (node pve1) is inside 192.0.2.53/32 (blockedCidrs)"}, nil},
+		{"in sandboxCidrs", dns(`{"dns1":"198.51.100.53"}`), map[string]any{"sandboxCidrs": []any{"198.51.100.0/24"}}, checkWarn,
+			[]string{"198.51.100.53 (node pve1) is inside 198.51.100.0/24 (sandboxCidrs)"}, nil},
+		{"in cidrPool", dns(`{"dns1":"10.100.0.53"}`), nil, checkWarn, []string{"10.100.0.53 (node pve1) is inside 10.100.0.0/16 (cidrPool)"}, nil},
+		{"private, in no blocked network", dns(`{"dns1":"192.0.2.53"}`), nil, checkOK, []string{"192.0.2.53 (node pve1)"}, nil},
+		{"several, one of them reachable", dns(`{"dns1":"9.9.9.9","dns2":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"10.0.0.1 (node pve1) is inside 10.0.0.0/24", remedy}, []string{"9.9.9.9 (node pve1) is inside"}},
+		{"IPv6 only", dns(`{"dns1":"2001:db8::53"}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server", remedy}, nil},
+		{"IPv6 next to IPv4", dns(`{"dns1":"2001:db8::53","dns2":"9.9.9.9"}`), nil, checkOK, []string{"9.9.9.9 (node pve1)"}, []string{"2001:db8::53"}},
+		{"an empty resolver", dns(`{"dns1":""}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server"}, nil},
+		{"no resolver at all", dns(`{}`), nil, checkWarn, []string{"Node pve1 has no IPv4 DNS server"}, nil},
+
+		{"loopback only", dns(`{"dns1":"127.0.0.1"}`), nil, checkWarn,
+			[]string{"Node pve1 has the loopback DNS server 127.0.0.1", "asks itself, not the node", "has no other IPv4 DNS server", remedy}, []string{"no IPv4 DNS server", "is inside"}},
+		{"loopback next to an IPv6 one", dns(`{"dns1":"127.0.0.1","dns2":"2001:db8::53"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.1", "has no other IPv4 DNS server to give", remedy}, []string{"no other DNS server"}},
+		// A node with a local cache beside an upstream: names can resolve through the upstream, and the row says so.
+		{"loopback next to a reachable one", dns(`{"dns1":"127.0.0.53","dns2":"9.9.9.9"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.53", "asks itself, not the node", "only through the node's other DNS servers: 9.9.9.9", remedy}, []string{"is inside"}},
+		{"loopback next to a blocked one", dns(`{"dns1":"127.0.0.1","dns2":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"loopback DNS server 127.0.0.1", "other DNS servers: 10.0.0.1", "10.0.0.1 (node pve1) is inside 10.0.0.0/24"}, nil},
+		{"loopback on one node of two", twoNodes("online", `{"data":{"dns1":"9.9.9.9"}}`, `{"data":{"dns1":"127.0.0.1"}}`), nil, checkWarn,
+			[]string{"Node pve2 has the loopback DNS server 127.0.0.1"}, []string{"9.9.9.9", "Node pve1"}},
+		// A seed takes the template's DNS servers too, so they help every new server; the row does not read them.
+		{"the template remedy names its limits", dns(`{"dns1":"10.0.0.1"}`), nil, checkWarn,
+			[]string{"new servers and load balancers only", "this warning then stays"}, []string{"platform seed", "vendorData"}},
+
+		{"nodes with different resolvers", twoNodes("online", `{"data":{"dns1":"9.9.9.9"}}`, `{"data":{"dns1":"10.0.0.1"}}`), nil, checkWarn,
+			[]string{"10.0.0.1 (node pve2) is inside 10.0.0.0/24"}, []string{"9.9.9.9"}},
+		{"nodes with the same resolver are one line", twoNodes("online", `{"data":{"dns1":"10.0.5.1"}}`, `{"data":{"dns1":"10.0.5.1"}}`), nil, checkWarn,
+			[]string{"10.0.5.1 (node pve1, pve2) is inside 10.0.5.0/24"}, nil},
+		{"an offline node is not asked", twoNodes("offline", `{"data":{"dns1":"9.9.9.9"}}`, "!595"), nil, checkOK, []string{"9.9.9.9 (node pve1)"}, []string{"pve2"}},
+
+		{"the DNS of a node cannot be read", map[string]string{"/nodes/pve1/dns": "!403"}, nil, checkWarn, []string{"Could not read the DNS servers of node pve1", "403"}, []string{remedy}},
+		{"one node unread, the other blocked", twoNodes("online", "!500", `{"data":{"dns1":"10.0.5.1"}}`), nil, checkWarn,
+			[]string{"Could not read the DNS servers of node pve1", "10.0.5.1 (node pve2) is inside 10.0.5.0/24"}, nil},
+		{"the networks of a node cannot be read", with(twoNodes("online", `{"data":{"dns1":"10.0.5.1"}}`, `{"data":{"dns1":"9.9.9.9"}}`), "/nodes/pve2/network", "!500"), nil, checkWarn,
+			[]string{"Could not read the networks of every node"}, []string{"is inside", remedy}},
+		{"no node network can be read", with(dns(`{"dns1":"9.9.9.9"}`), "/cluster/status", "!500"), nil, checkWarn,
+			[]string{"Could not read the node networks to compare the nodes' DNS servers"}, []string{remedy}},
+		{"the zones cannot be read", map[string]string{"/cluster/sdn/zones": "!403"}, nil, checkWarn, []string{"Could not read the SDN zones"}, nil},
+
+		{"a VLAN zone", dns(`{"dns1":"10.0.0.1"}`), zone(map[string]any{"kind": "vlan", "bridge": "vmbr1"}), checkWarn, []string{"10.0.0.1 (node pve1)"}, nil},
+		{"a simple zone not made yet gets DHCP", dns(`{"dns1":"10.0.0.1"}`), zone(map[string]any{"kind": "simple"}), "", nil, nil},
+		{"a simple zone with dhcp: false", dns(`{"dns1":"10.0.0.1"}`), zone(map[string]any{"kind": "simple", "dhcp": false}), checkWarn, []string{"10.0.0.1 (node pve1)"}, nil},
+		{"the live zone decides: DHCP", with(dns(`{"dns1":"10.0.0.1"}`), "/cluster/sdn/zones", `{"data":[{"zone":"overlay","type":"simple","dhcp":"dnsmasq"}]}`),
+			zone(map[string]any{"kind": "simple", "dhcp": false}), "", nil, nil},
+		{"the live zone decides: no DHCP", with(dns(`{"dns1":"10.0.0.1"}`), "/cluster/sdn/zones", `{"data":[{"zone":"overlay","type":"simple"}]}`),
+			zone(map[string]any{"kind": "simple"}), checkWarn, []string{"10.0.0.1 (node pve1)"}, nil},
+		{"a zone per project is EVPN whatever the default zone has", dns(`{"dns1":"10.0.0.1"}`),
+			map[string]any{"isolation": "evpn-per-project", "zones": map[string]any{"overlay": map[string]any{"kind": "simple"}}}, checkWarn, []string{"10.0.0.1 (node pve1)"}, nil},
+		{"no default zone", dns(`{"dns1":"10.0.0.1"}`), map[string]any{"zones": nil}, "", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			network := map[string]any{"defaultZone": "overlay", "cidrPool": "10.100.0.0/16", "zones": map[string]any{"overlay": map[string]any{"kind": "evpn"}}}
+			maps.Copy(network, tt.network)
+			es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "isoStorage": "local", "network": network}}
+			cfg := fakeCluster(t, tt.over)
+			out, herr := pveConnectionTest(context.Background(), cfg, es, true, true)
+			if herr != nil {
+				t.Fatalf("unexpected error %+v", herr)
+			}
+			var rows []PVECheck
+			for _, c := range out.Checks {
+				if c.ID == "tenant-dns" {
+					rows = append(rows, c)
+				}
+			}
+			if tt.want == "" {
+				if len(rows) != 0 {
+					t.Fatalf("unexpected row %+v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Status != tt.want {
+				t.Fatalf("rows = %+v, want one with status %s", rows, tt.want)
+			}
+			for _, s := range tt.says {
+				if !strings.Contains(rows[0].Message, s) {
+					t.Errorf("message %q does not say %q", rows[0].Message, s)
+				}
+			}
+			for _, s := range tt.not {
+				if strings.Contains(rows[0].Message, s) {
+					t.Errorf("message %q says %q", rows[0].Message, s)
+				}
+			}
+			plain, herr := pveConnectionTest(context.Background(), cfg, es, false, true)
+			if herr != nil || plain.Checks != nil || !reflect.DeepEqual(plain.Warnings, out.Warnings) || slices.Contains(plain.Warnings, rows[0].Message) {
+				t.Fatalf("default call: %+v, warnings %q", herr, plain.Warnings)
+			}
+		})
+	}
+	// Not in the table: without the list of nodes the default call is a 400 (firewall-nodes).
+	t.Run("the nodes cannot be read", func(t *testing.T) {
+		es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "isoStorage": "local",
+			"network": map[string]any{"defaultZone": "overlay", "cidrPool": "10.100.0.0/16", "zones": map[string]any{"overlay": map[string]any{"kind": "evpn"}}}}}
+		out, herr := pveConnectionTest(context.Background(), fakeCluster(t, map[string]string{"/nodes": "!500"}), es, true, true)
+		if c := checkRow(out.Checks, "tenant-dns"); herr != nil || c == nil || c.Status != checkWarn || !strings.Contains(c.Message, "Could not read the nodes") {
+			t.Fatalf("row %+v, err %+v", c, herr)
+		}
+	})
+	t.Run("no stored provider", func(t *testing.T) {
+		out, herr := pveConnectionTest(context.Background(), fakeCluster(t, dns(`{"dns1":"10.0.0.1"}`)), nil, true, true)
+		if c := checkRow(out.Checks, "tenant-dns"); herr != nil || c != nil {
+			t.Fatalf("row %+v, err %+v", c, herr)
+		}
+	})
 }
 
 // Bridges and the fingerprint of a refused certificate say how the site is wired: only a caller who may change the

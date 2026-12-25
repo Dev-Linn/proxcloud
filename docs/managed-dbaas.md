@@ -348,7 +348,8 @@ on every store: it ships no log, so what is written after a backup is in none ([
 only; the store stays wired so continuous archiving and point-in-time recovery keep working),
 `CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live, newest first: `name`, `phase`,
 `createdAt`, `startedAt`, `finishedAt` and `error`, the operator's own text on why a run failed (empty when it did
-not fail). For mariadb it is always empty: its operator keeps no object per run. The console shows it under the run.
+not fail). The console shows it under the run. For mariadb the list is the files in the store
+([below](#the-backups-of-a-mariadb-database)).
 
 **A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
 by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took
@@ -384,13 +385,51 @@ this database; …` and change nothing.
 | Engine | Mechanism |
 |---|---|
 | postgresql, ferretdb | CloudNativePG through the **barman-cloud plugin**: an `ObjectStore` CR per database, `isWALArchiver` on the Cluster, `ScheduledBackup` (6-field cron, converted by the chart) and `Backup` CRs. Needs CNPG plus `plugin-barman-cloud` (and cert-manager) on the DB cluster |
-| mariadb | `PhysicalBackup` (`onDemand` stamp). With `instances > 1` the chart also renders a `PointInTimeRecovery`, but no binlogs are archived yet (below) |
+| mariadb | `PhysicalBackup` `<id>-b-<hash of schedule and store>` (`onDemand` stamp; `<id>-backup` up to chart 0.6.3). With `instances > 1` the chart also renders a `PointInTimeRecovery`, but no binlogs are archived yet (below) |
 | mysql | Percona `backup.storages` (xbcloud) with a weekly full and daily incrementals, plus `PerconaServerMySQLBackup` for on-demand |
 
 Retention is a recovery window only for postgresql and ferretdb: barman keeps the older base backup the window still
 needs. mariadb-operator deletes a backup once it is older than the retention, and the Percona operator keeps a number
 of full backups. With the weekly schedule and 7 days, both hold little more than the newest full backup right after it
 is taken. Choose a daily schedule or a longer retention for a mariadb or mysql database that must reach further back.
+
+### The backups of a MariaDB database
+
+mariadb-operator keeps one object for a schedule and none for a run, so ProxCloud reads the backups from the store
+(from v0.18.0). The portal lists the database's folder, on the platform's own store at its admin address with the store's
+root key, on an operator-configured store at `config.database.backup.endpoint` with the provider's keys. **An
+operator-configured store must therefore be reachable from the portal too**, not only from the database cluster. After the
+provider was given another store, a database that still has the first one is listed there, with the keys in its own
+`<id>-backup-s3`.
+
+- **`LIST_BACKUPS`** answers one entry for each file: `name` (`physicalbackup-<UTC time>.xb.gz`), `phase` `completed`,
+  `createdAt` and `startedAt` (when the run started, from the name), `finishedAt` (when the file was complete) and
+  `sizeBytes`. While the last run left no file it comes first, with the phase `running`, `pending` (its pod waits for a
+  machine with room, `error` says for what) or `failed` (`error` is what the pod said, empty once the pod is gone).
+  `Failed` on the `PhysicalBackup` object does not mean the last run: it stays while one of the last five failed jobs is
+  kept. A run is tried up to six times, and between two tries it can show as `failed`.
+- **The row of the database** has `last_backup`: `{phase, started_at, completed_at, error}`. `phase` is `completed`,
+  `running`, `pending`, `failed`, `none` (nothing ran and there is no file) or `unknown` (the store or the cluster does not
+  answer); `completed_at` is when the run of the newest file started. A restored database has
+  `restored_from: {id, backup_at}`; `backup_at` is missing on one made before v0.18.0, where only the time that was asked
+  for is known.
+- **A store that does not answer** is `503` for the list and for a restore, never an empty list. The list and the restore
+  wait 10 seconds for it. The page of databases waits 3 seconds, once a minute, and shows `unknown`.
+- **Another schedule needs chart 0.6.4.** The operator's webhook refuses to change the schedule or the store of an
+  existing backup object. Up to chart 0.6.3 there is one object for good (`<id>-backup`), and a changed schedule leaves the
+  Application out of sync: the database serves but shows `PROGRESSING`, and `SET_PARAMETERS` answers `409` to other
+  parameters than the ones applied last.
+  `SET_BACKUP` now answers `409` there, changes nothing, and names the schedule that the cluster has. The retention, a run
+  by hand and going back to that schedule are taken, and so is turning backups on for a database that never had them.
+  After the provider was given another store, `SET_BACKUP` is refused altogether on a database that has them, which keeps the store and the keys it has: do not take the old store away before
+  such a database is on 0.6.4 and its backup settings were saved once more. **From then on the portal lists only the new
+  store**: the backups in the old one leave the list and cannot be restored from the portal, and nothing expires them any
+  more. Chart 0.6.4 names the object after its schedule and its store. A changed schedule is a new object, which **takes one full backup at once**, and a run of the old one that
+  is not over is stopped. The files stay: same folder, same retention.
+- **A database on which such a change was refused already** gets free either way: `SET_BACKUP` with the schedule that the
+  `409` names, or `bump-chart` to 0.6.4 ([chart pin](#chart-pin--platform-update)), which then applies the new schedule.
+- **`bump-chart` to 0.6.4 takes one full backup of each MariaDB database it moves**, and stops a backup that runs. With many
+  databases move them one by one, not all at once.
 
 **Restore always produces a NEW database** (the physical backups only lay down on a fresh data
 directory, the source keeps running):
@@ -410,8 +449,32 @@ POST /api/v1/project/{projectId}/cloud
 |---|---|
 | postgresql | The same major version, also one that is out of support, on the Debian release of the source. Recovers to `targetTime`; omitted, replays the archive to its end |
 | ferretdb | The same version, because it names a matched pair of frontend and DocumentDB images. Recovers to `targetTime`; omitted, replays the archive to its end |
-| mariadb | The same version. Restores the last physical backup taken at or before `targetTime`; omitted, the newest one. Changes made after that backup are not replayed, also for a replicated database |
+| mariadb | The same version. Restores one file: the one that `backupName` names, else the newest one that started at or before `targetTime`, else the newest one. Not both fields; a field that is not text, or only blanks, is `400`. The new database does not start yet ([below](#what-mysql-and-mariadb-still-lack)). Changes made after that backup are not replayed, also for a replicated database |
 | mysql | The same version and `backupName`: a `PerconaServerMySQLBackup` of the source that succeeded, from `LIST_BACKUPS` (scheduled runs are named `cron-<databaseId>-…`). `targetTime` answers `400`: the chart runs no binlog server, and the operator would leave the new database empty |
+
+A restored postgresql database takes the `max_connections` that the source has when the restore is requested, but at
+least 100, PostgreSQL's default. The other settings start at their defaults. `SET_PARAMETERS` replaces the whole set,
+so when you set them again, include `max_connections`: left out, it returns to the default of 100. Wait until the new
+database is ready before you change its settings. Until then `SET_PARAMETERS` can answer `409` and offer only `{}`: do
+not send it, it removes `max_connections` and the restore can pause. A smaller restored database gets the value too,
+and the portal checks only that it is from 10 to 5000, whatever the size: give the new database enough memory for it.
+
+PostgreSQL's recovery pauses for good, and the new database stays in progress, when the archive says that the source
+allowed more connections than the new database does. **Three cases still do that**:
+
+- `max_connections` of the source is raised while the restore runs. Do not raise it until the new database is ready. If
+  it was raised and the restore is paused, delete the new database and restore again.
+- It was raised and then lowered or cleared again after the base backup that the restore starts from. Delete the new
+  database, set `max_connections` of the source to the highest value it had since that backup, sending the source's other
+  settings with it because `SET_PARAMETERS` replaces the whole set. Wait until that is applied (the source restarts) and
+  restore again, with the same `targetTime` if you had one. Or take a new backup of the source
+  with `CREATE_BACKUP`, wait until it is completed and restore without a `targetTime`: this recovers only the latest
+  state. If the source can do neither, restore to a `targetTime` before the last transaction that the source committed
+  before the raise. Everything committed after `targetTime` is missing from the new database. A time between that
+  transaction and the raise does not work: recovery reads on to the raise and pauses.
+- The base backup was taken while the source was below 100, and `max_connections` was cleared since. The source then has
+  no value to take, and recovery runs with the lower one of the backup. Delete the new database, set `max_connections`
+  of the source to 100, together with its other settings, wait until that is applied and restore again.
 
 Select the source database's **service and region**, whatever the engine.
 The source ID must identify one database in the project. A duplicate ID across locations is ambiguous.
@@ -420,6 +483,19 @@ be synced and point to the configured backup store; the database itself can be d
 means the source could not be confirmed. Refresh the database and check its backup settings. If the cluster
 cannot be read (`503`), wait until it is available. Neither check verifies that a base backup and enough WAL
 exist to reach the requested time. PostgreSQL recovery uses the archive and optional time, not a named backup.
+
+For mariadb the portal reads the store instead, before anything is created, and gives the operator the time of the very
+file it found, whose name it keeps in `restore.backupName`. A change of the source that is not applied yet, such as another schedule, is not in the way; a version
+upgrade that is not applied yet is. No file at or before the time, or a named file that expired, answers `409` and says
+which files there are; a store that does not answer is `503`, and nothing is created. Before, such a restore made a new
+database that waited for ever.
+
+The operator can be told a time, not a file, and each instance of the new database reads the store by itself. A file that
+leaves the store before the last one has read it is therefore lost to the restore. When it expired, normally every older
+file did so before it, and the operator waits for ever; when an older one is still there (a file deleted by hand, or an
+expiry that failed on the older one), the operator takes that one.
+The new database's `status_message` names the lost file while it is being filled. Before you restore a file that is about
+to expire, set a longer retention on its source, where the store takes one ([limits](#limits-of-mariadb-backups)).
 
 ### Limits of MariaDB backups
 
@@ -436,22 +512,16 @@ log archive of every PostgreSQL database, and a full store stops that archive. S
 These refusals carry `errors.details.reason` = `mariadb_backup`. **Room to plan** for the sum of the data of all MariaDB
 databases, before compression: 8 times with the daily schedule and 7 days, 24 times if each database gets three backups a
 day. It is a figure to plan with, not a hard bound: a run by hand that takes longer than an hour does not hold the next one,
-and a database with a more frequent schedule from before the limit keeps it until somebody changes it. An operator-configured
-store has none of these limits. A database that kept more than 7 days before the limit goes on; its next `SET_BACKUP` has to
-name 7 or less.
-
-**On a database chart before 0.6.4 the schedule cannot change** (`409`, every store). mariadb-operator refuses another
-schedule or another store on a backup object that exists, and every later change of the database would wait behind the
-refused one. Move the database to the newer chart first ([chart pin](#chart-pin--platform-update)). The retention can
-change, backups can be turned on, and a schedule that was refused in the cluster can be set back to the one before. When you
-give the provider another backup store, such a database keeps backing up to the old one: its next `SET_BACKUP` answers `409`
-and changes nothing, its credentials included, until its chart is newer. Keep the old store and its key until then.
+each changed schedule takes one backup at once, also while three are there, and a database with a more frequent schedule from
+before the limit keeps it until somebody changes it. An operator-configured store has none of these limits. A database that
+kept more than 7 days before the limit goes on; its next `SET_BACKUP` has to name 7 or less.
 
 ### What mysql and mariadb still lack
 
 The policy, the project's bucket, the limited user and its S3 permissions are in place for both. These gaps were found
-in the operators' sources and the chart, not on a cluster. Close the first two before mysql is offered, and the third
-before mariadb is offered with a recovery to an exact time:
+in the operators' sources and the chart, not on a cluster, but for the ones that name the drill. Close the first two before mysql
+is offered, the next two before the console offers a restore of mariadb again, and the last before mariadb is offered with
+a recovery to an exact time:
 
 - **mysql backups:** the Percona backup Job calls the database pod on port 6450. Its pod carries the backup's name in
   `app.kubernetes.io/instance`, not the database id, so the namespace's default deny and the chart's NetworkPolicy
@@ -459,6 +529,14 @@ before mariadb is offered with a recovery to an exact time:
 - **mysql restores on the platform-managed store:** the Percona operator lists the backup in the store from its own
   namespace before every restore. The store's ingress fence admits the database namespaces, the gateway, the admin
   sources and the host, not the operator's namespace.
+- **mariadb restores:** a backup carries the `root` password of its source, and the operator makes another one for the new
+  database, which then restarts for ever. The customer's console offers no restore of MariaDB for that reason, neither next
+  to a backup nor in the form for a new database; the API takes the request, and the database it makes is billed. Run on
+  a local cluster ([the drill](ci-release.md#the-mariadb-drill), D1): with the source's password copied into `<id>-root`
+  before the create, the same restore comes up with its rows.
+- **mariadb restores from one instance into three:** a database of one instance writes no binary log, so its backup has no
+  position from which the operator can start replicas. The new database gets the rows and never becomes ready (D11 of the
+  drill). From three instances into three it works, and from one into one.
 - **mariadb binlogs:** mariadb-operator archives them only from a database with `spec.pointInTimeRecoveryRef`, which the
   chart does not set, so ProxCloud never asks for a replay. A replay also makes the operator read the archive's index
   from its own namespace, which the same fence blocks.
@@ -686,8 +764,8 @@ Both answer `409` and change nothing. They are decided on the database's Applica
   databases of the next point. So parameters that the operator refused can be taken back; the refusal names the ones to
   send. Set the right ones after that.
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
-  `RESIZE`, `SET_PARAMETERS` and `UPGRADE` are refused, and the autoscale tick leaves its CPU and memory alone. On an
-  older chart the application's user may write on a read-only server, and writes that reach the old primary while the
+  `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and
+  memory alone. On an older chart the application's user may write on a read-only server, and writes that reach the old primary while the
   operator moves it are lost. No confirmation overrides this. Move the database to chart 0.6.2 or later. The actions are
   taken again when a sync with that chart has succeeded. That sync ends only once the database's proxies are replaced,
   which closes the connections that hold the old right. From then on the actions are taken also while the database is
@@ -702,21 +780,40 @@ These answer `400` and change nothing:
 
 - **`SCALE_REPLICAS`.** mariadb-operator copies the data to added instances only where replication ran before, and one
   instance has none: the new ones would start empty, and a failover to one of them would lose the rows. With fewer
-  instances the first pod stays, whichever one takes the writes. Restore a backup into a new database with the number of
-  instances you want. The address changes, what was written after the backup is missing, and both databases cost money until
-  the old one is deleted.
+  instances the first pod stays, whichever one takes the writes. Choose the number when you create the database. For an
+  existing one create a new database with the number you want and copy the data with a dump (`mariadb-dump`). The address
+  changes, what is written after the dump is missing, and both databases cost money until the old one is deleted. A restore
+  is no way there yet ([why](#what-mysql-and-mariadb-still-lack)).
 - **`UPGRADE`.** A database stays on its version. The backups of the old version stay in its folder, and nothing would keep
-  a restore from reading them as the new one's.
+  a restore from reading them as the new one's. Copy the data with a dump into a new database of the version you want.
+  Both ways need an engine that the location still sells: where the catalog says `closed`, no new database can be made.
 - **`MANAGE_ACCESS` with `backupFirst: true`.** The backup would run after the change, and removing a logical database
-  deletes its data. Take a backup, wait until it is completed, then make the change without `backupFirst`.
+  deletes its data. Make a dump first, or take a backup and wait until it is completed, then make the change without
+  `backupFirst`. Only an operator can get data back from a backup [for now](#what-mysql-and-mariadb-still-lack).
 
 New databases get the versions of the provider's catalog; MariaDB is offered in 11.8. Databases on 10.6, 10.11 and 11.4
-keep running, keep their backups and are restored on their own version, also where the catalog does not list it. The row of a
+keep running and keep their backups, also where the catalog does not list their version. The row of a
 MariaDB database carries `replicas_ready` and, while it is not ready, what its operator says in `status_message`.
 
 ## Vertical autoscale (opt-in, surcharge-priced)
 
-`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — available on every engine.
+`SET_AUTOSCALE {enabled, maxCpu, maxMemoryGiB, maxStorageGiB}` — for every engine, on a DB cluster that you set up
+yourself with the prerequisites below.
+
+**Not on a managed-services platform.** A platform run installs no VerticalPodAutoscaler. From v0.17.1 on
+`enabled: true` answers `400` with the reason on a provider that a platform run registered, for every engine, and the
+console says so on the database's page (`databaseAutoscaleRefusal` in the project's service list). It is refused also
+where you added the VPA to the platform cluster by hand, and for new ceilings of a database that has autoscale on.
+Before v0.17.1 it could be turned on: without the VPA the sync of the database's Application then fails on the
+VerticalPodAutoscaler, every later change of the database waits behind it, and the surcharge is billed. Such a
+database takes its changes again once its owner presses **Turn off autoscale** on its page (`enabled: false`). Every
+change that waited, such as a new size, then takes effect and can restart the database. ProxCloud does not turn it off
+by itself. On the platform cluster, this prints the id and the project of each database that has it on:
+
+```bash
+kubectl get applications.argoproj.io -A -l proxcloud.io/project -o jsonpath='{range .items[?(@.spec.source.helm.valuesObject.autoscale.enabled==true)]}{.metadata.name}{"\t"}{.metadata.labels.proxcloud\.io/project}{"\n"}{end}'
+```
+
 Design: **the VPA is the brain, ProxCloud is the hand**. The chart renders a
 VerticalPodAutoscaler in `updateMode: Off` (recommendation only — a VPA that evicts database
 pods on its own schedule is a data-safety hazard); each sync cycle ProxCloud reads the
@@ -846,7 +943,9 @@ From chart 0.5.2 a PostgreSQL (or FerretDB) database of one instance has no PodD
 waited without limit, because the budget of a single instance allows no eviction; that blocks
 every replacement of the node. Without it the drain evicts the pod and the database restarts on
 another node of the group: it is down for that restart. Databases of more than one instance keep
-their budget. The platform BOM pins 0.5.2: a managed-services platform installed from this release
+their budget. The platform BOM names the chart version (`tenantCharts.database` in
+`deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running portal):
+a managed-services platform installed from this release
 registers its database provider with it, and an upgrade to this BOM writes it on the provider. An
 existing database takes the change with `bump-chart`, once the provider pins
 0.5.2 or later; until then it keeps its budget. On CloudNativePG 1.30.1 the bump of a database of

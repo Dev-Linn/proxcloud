@@ -84,7 +84,8 @@ log when the API starts, and sends nothing. It is set in the same places and tak
 
 The request is signed with a key that only the published images of a release (`v*` tags) hold. A build of your own, a
 fork and a development image have no key and send nothing. That includes the images the installer builds
-(`images.build`, the default), which show the version of the release when the checkout is at its tag.
+(`images.build`, the default), which show the version of the release when the checkout is at its tag. The published images of
+`v0.17.0` had no key either and sent nothing: the first that ask are those of `v0.17.1`.
 
 `proxcloud-api update-check` prints the version, whether the build has a key (never the key) and an example of the request
 it would send. It needs no database and no network.

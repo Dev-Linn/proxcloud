@@ -264,7 +264,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	cfg := ds.Config()
 	switch action {
 	case "RESIZE":
-		cpu, memory := intAny(data["cpu"]), intAny(data["memoryGiB"])
+		cpu, memory := dbaasWhole(data["cpu"]), dbaasWhole(data["memoryGiB"])
 		if cpu < 1 || (cfg.Limits.MaxCPU > 0 && cpu > cfg.Limits.MaxCPU) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("cpu", 1, cfg.Limits.MaxCPU)))
 			return true
@@ -285,7 +285,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "RESIZE_STORAGE":
-		size := intAny(data["storageGiB"])
+		size := dbaasWhole(data["storageGiB"])
 		if size < 1 || (cfg.Limits.MaxStorageGiB > 0 && size > cfg.Limits.MaxStorageGiB) {
 			h.fail(w, httpx.BadRequest(dbaas.LimitText("storageGiB", 1, cfg.Limits.MaxStorageGiB)))
 			return true
@@ -311,7 +311,11 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "SCALE_REPLICAS":
-		replicas := intAny(data["replicas"])
+		replicas := dbaasWhole(data["replicas"])
+		if replicas < 1 {
+			h.fail(w, httpx.BadRequest(dbaas.LimitText("replicas", 1, 0)))
+			return true
+		}
 		err := ds.SetInstances(r.Context(), cr.ExternalID, replicas, func(values map[string]any) error {
 			// The initial engine read and cache may already be stale. Recheck the
 			// CURRENT callback's engine, offer and reader policy before any mutation.
@@ -439,8 +443,13 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			}
 			enabled = b
 		}
-		maxCPU, maxMem, maxStorage := intAny(data["maxCpu"]), intAny(data["maxMemoryGiB"]), intAny(data["maxStorageGiB"])
+		maxCPU, maxMem, maxStorage := dbaasWhole(data["maxCpu"]), dbaasWhole(data["maxMemoryGiB"]), dbaasWhole(data["maxStorageGiB"])
 		if enabled {
+			// Turning it off stays possible: that is what frees a database that has it on.
+			if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+				h.fail(w, httpx.BadRequest(msg))
+				return true
+			}
 			if maxCPU < 1 || (cfg.Limits.MaxCPU > 0 && maxCPU > cfg.Limits.MaxCPU) {
 				h.fail(w, httpx.BadRequest(dbaas.LimitText("maxCpu", 1, cfg.Limits.MaxCPU)))
 				return true
@@ -541,7 +550,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		// backup applies here — this is the other action that can lose data outright.
 		// Not for mariadb: it ships no log, and its backup would run after the drop.
 		if engine == dbaas.EngineMariaDB && dbaasWantsBackupFirst(data) {
-			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Take a backup, wait until it is completed, then make the change without backupFirst"))
+			h.fail(w, httpx.BadRequest("a backup of a MariaDB database that is asked for together with a change runs after it. Make a dump first, or take a backup and wait until it is completed, then make the change without backupFirst"))
 			return true
 		}
 		backedUp := false
@@ -866,15 +875,30 @@ func (h *Handler) dbaasLiveEngine(ctx context.Context, ds *dbaas.Service, dbID s
 // errDbaasReadOnly aborts a PatchDatabaseApp walk that only wanted to read.
 var errDbaasReadOnly = fmt.Errorf("dbaas: read-only")
 
+// dbaasWhole reads a size or an instance count of a request: 0 when absent, -1 when it is not a whole number (1.5, "2"),
+// which every range check refuses. 2.0 is 2.
+func dbaasWhole(v any) int {
+	switch n := v.(type) {
+	case nil:
+		return 0
+	case int:
+		return n
+	case float64:
+		if n == float64(int(n)) {
+			return int(n)
+		}
+	}
+	return -1
+}
+
 // dbaasSpecFromData maps the client create body → DatabaseSpec. Body shape:
 //
 //	{name, engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?,
 //	 allowedCidrs:[...], beta?, readEndpoint?, dashboards?, sso?,
 //	 restoreFrom?: {sourceDatabaseId, targetTime?, backupName?}}
 //
-// Strict on what it reads (numbers must be numbers — intAny's zero would otherwise turn a typo
-// into "replicas 0" and a confusing catalog error); unknown keys are ignored like every other
-// create body.
+// Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
+// are ignored like every other create body.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
 	name, nerr := displayName(d["name"], "database")
 	spec := dbaas.DatabaseSpec{
@@ -899,13 +923,13 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !has || v == nil {
 			return spec, fmt.Errorf("%s is required", key)
 		}
-		n := intAny(v)
-		if n == 0 {
-			if _, isNum := v.(float64); !isNum {
-				return spec, fmt.Errorf("%s must be a number", key)
-			}
+		if _, isNum := v.(float64); !isNum {
+			return spec, fmt.Errorf("%s must be a number", key)
 		}
-		*dst = n
+		*dst = dbaasWhole(v)
+	}
+	if spec.Replicas < 1 {
+		return spec, errors.New(dbaas.LimitText("replicas", 1, 0))
 	}
 	if cidrs, has := d["allowedCidrs"]; has && cidrs != nil {
 		list, err := dbaasCIDRsStrings(cidrs)
@@ -942,13 +966,17 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 		if !ok {
 			return spec, fmt.Errorf("restoreFrom must be an object")
 		}
-		if spec.Engine == dbaas.EnginePostgreSQL {
-			// Do not silently turn a malformed recovery target into "latest".
-			if raw, present := obj["targetTime"]; present {
-				if text, ok := raw.(string); !ok || (text != "" && strings.TrimSpace(text) == "") {
-					return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
-				}
-			}
+		// Do not silently turn a malformed recovery target into "latest".
+		malformed := func(key string) bool {
+			raw, present := obj[key]
+			text, ok := raw.(string)
+			return present && (!ok || text != "" && strings.TrimSpace(text) == "")
+		}
+		if (spec.Engine == dbaas.EnginePostgreSQL || spec.Engine == dbaas.EngineMariaDB) && malformed("targetTime") {
+			return spec, fmt.Errorf("restore: targetTime must be an RFC3339 timestamp")
+		}
+		if spec.Engine == dbaas.EngineMariaDB && malformed("backupName") {
+			return spec, fmt.Errorf("restore: backupName must be the name of a backup from LIST_BACKUPS")
 		}
 		spec.RestoreFrom = &dbaas.RestoreSource{
 			SourceID:   strings.TrimSpace(strAny(obj["sourceDatabaseId"])),

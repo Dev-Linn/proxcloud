@@ -23,7 +23,7 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
 spec:
   physicalBackupRef:
-    name: {{ $name }}-backup
+    name: {{ include "database-cluster.mariadbBackupName" . }}
   compression: gzip
   storage:
     s3:

@@ -323,6 +323,9 @@ export function DbaasProviderForm({
           <div className="grid gap-2">
             <Label htmlFor="db-bkendpoint">S3 endpoint</Label>
             <Input id="db-bkendpoint" className="font-mono" value={form.backupEndpoint} onChange={(e) => setForm({ ...form, backupEndpoint: e.target.value })} placeholder="https://s3.example.com" autoComplete="off" />
+            <p className="text-xs text-muted-foreground">
+              Must be reachable from the databases and, for MariaDB, from this portal, which lists the backups there.
+            </p>
           </div>
           <div className="grid gap-2">
             <Label htmlFor="db-bkbucket">Bucket</Label>

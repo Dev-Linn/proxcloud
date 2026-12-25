@@ -11,10 +11,10 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { timeAgo } from "@/lib/format"
+import { fmtBytes, timeAgo } from "@/lib/format"
 import type { CloudResource, Location, ProjectService } from "@/lib/types"
 import { backupEdit, backupLocation, backupPolicy, closesConnections, firstBackupWaits, scheduleAllowed, type BackupEdit, type BackupPolicy } from "./backupPolicy"
-import { isCompletedBackup, ownsMySQLBackup, restoreIdentity } from "./databaseRestore"
+import { isCompletedBackup, ownsMySQLBackup, restorableEngines, restoreIdentity } from "./databaseRestore"
 
 const schedules = [
   { value: "0 2 * * 0", label: "Weekly (Sunday 02:00)" },
@@ -23,7 +23,9 @@ const schedules = [
 ]
 const scheduleLabel = (cron: string) => schedules.find((s) => s.value === cron)?.label ?? (cron || "On demand only")
 
-type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string }
+type BackupRun = { name: string; phase?: string; createdAt?: string; startedAt?: string; finishedAt?: string; error?: string; sizeBytes?: number }
+// One run has one start, whatever its line is called: a mariadb run becomes a file.
+const runKey = (b: BackupRun) => b.createdAt || b.name
 type Props = { pid: string; resource: CloudResource; scope?: CloudScope; service?: ProjectService }
 
 export function DatabaseBackups({ pid, resource, scope, service }: Props) {
@@ -50,14 +52,21 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const key = [...mutationKey, resource.data?.database?.created_at]
   const db = resource.data?.database
   const engine = db?.engine
-  const firstComes = !!policy?.enabled && !!policy.schedule && firstBackupWaits(engine, db?.chart_version)
+  const firstComes = !!policy?.enabled && !!policy.schedule && (engine === "mariadb" || firstBackupWaits(engine, db?.chart_version))
   // Turning backups on also moves the database to the location's chart, if that is newer.
   const turnOnWaits = [db?.chart_version, service?.databasePlatformVersion].some((chart) => firstBackupWaits(engine, chart))
+  // The runs that were there when a backup was asked for. The new one shows once the cluster took the request, so the
+  // history is read until it does, for ten minutes at most.
+  const asked = useRef<{ known: Set<string>; until: number } | null>(null)
   const history = useQuery({
     queryKey: key, enabled: !!scope, retry: false, staleTime: 0, gcTime: 0,
-    // Until the first or the newest run has ended. A mariadb run reports no phase.
-    refetchInterval: ({ state: { data } }) => data && (data.length
-      ? engine !== "mariadb" && !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes) ? 15_000 : false,
+    // Until the first, the newest or the requested run has ended.
+    refetchInterval: ({ state: { data } }) => {
+      const { known, until } = asked.current ?? {}
+      if (known && (Date.now() > until! || data?.some((b) => !known.has(runKey(b))))) asked.current = null
+      return asked.current || (data && (data.length
+        ? !/^(completed|succeeded|failed|error)$/i.test(data[0].phase ?? "") : firstComes)) ? 15_000 : false
+    },
     queryFn: async () => {
       const data = await apiFetch<{ result: BackupRun[] }>(`${path}/action`, {
         method: "POST", body: { action: "LIST_BACKUPS", data: {} }, cloud: scope,
@@ -108,6 +117,8 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
         // With no cached data, invalidation alone can reuse the initial
         // in-flight request and display history from before the ACK.
         await qc.cancelQueries({ queryKey: key, exact: true })
+        const before = qc.getQueryData<BackupRun[]>(key)
+        if (before) asked.current = { known: new Set(before.map(runKey)), until: Date.now() + 600_000 }
         void qc.invalidateQueries({ queryKey: key, exact: true })
       }
     },
@@ -133,7 +144,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
   const turnOn = !!policy?.managed && !policy.enabled
   // Retention may be read-only during a rollout. A completed backup can
   // still open the existing restore form if the source remains enabled.
-  const canRestore = !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
+  const canRestore = restorableEngines.includes(engine ?? "") && !!scope && !!resource.externalId && resource.data?.database?.backup?.enabled === true &&
     (!resource.projectId || resource.projectId === pid) && service?.status !== "DISABLED" &&
     (service?.provider === undefined || service.provider === "dbaas")
   const retention = policy?.enabled ? (policy.days ? `${policy.days} ${policy.days === 1 ? "day" : "days"}` : "Kept forever") : "—"
@@ -170,6 +181,7 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                   <div key={b.name} className="flex flex-wrap items-center justify-between gap-3 border p-2 text-xs">
                     <span className="truncate font-mono">{b.name}</span>
                     <span className="flex items-center gap-3">
+                      {typeof b.sizeBytes === "number" && <span className="text-muted-foreground">{fmtBytes(b.sizeBytes)}</span>}
                       <span className="text-muted-foreground">{timeAgo(b.finishedAt || b.startedAt || b.createdAt)}</span>
                       <StatusBadge status={b.phase} />
                       <Button size="sm" variant="outline" disabled={!canRestore || pending || !isCompletedBackup(engine, b.phase) ||
@@ -187,7 +199,9 @@ function BackupPanel({ pid, resource, scope, service, policy }: Props & { policy
                   </div>
                 ))}
         </div>
-        <p className="text-xs text-muted-foreground">Restore creates a new database and leaves this one running.</p>
+        <p className="text-xs text-muted-foreground">{engine === "mariadb"
+          ? "Restoring a MariaDB backup here is not possible yet. Ask your operator if you need one back."
+          : "Restore creates a new database and leaves this one running."}</p>
         {editing && policy && (
           <BackupDialog policy={policy} turnOn={turnOn} engine={engine} instances={Number(db?.replicas ?? 1)} firstWaits={turnOnWaits} shutdownWait={turnOnWaits ? 5 : db?.shutdown_wait_seconds} pending={pending} onClose={() => { closed.current = true; setEditing(false) }} onSubmit={request} />
         )}

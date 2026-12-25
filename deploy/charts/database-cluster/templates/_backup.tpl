@@ -79,3 +79,35 @@ field; Percona and mariadb take the 5-field string as-is.
 {{- printf "%dh" (mul (int .) 24) -}}
 {{- end -}}
 {{- end }}
+
+{{/* spec.storage of a mariadb PhysicalBackup. The folder has a twin in the
+     portal, which lists it: dbaas.mariaDBBackupFolder. */}}
+{{- define "database-cluster.mariadbBackupStorage" -}}
+s3:
+  bucket: {{ .Values.backup.s3.bucket | quote }}
+  endpoint: {{ include "database-cluster.backupHostPort" . | quote }}
+  prefix: {{ printf "%s/%s" (.Values.backup.s3.prefix | default "proxcloud") (include "database-cluster.name" .) | quote }}
+  {{- with .Values.backup.s3.region }}
+  region: {{ . | quote }}
+  {{- end }}
+  accessKeyIdSecretKeyRef:
+    name: {{ .Values.backup.s3.credsSecret }}
+    key: AWS_ACCESS_KEY_ID
+  secretAccessKeySecretKeyRef:
+    name: {{ .Values.backup.s3.credsSecret }}
+    key: AWS_SECRET_ACCESS_KEY
+  tls:
+    enabled: {{ include "database-cluster.backupTLS" . }}
+    {{- with .Values.backup.s3.caCertSecret }}
+    caSecretKeyRef:
+      name: {{ . }}
+      key: ca.crt
+    {{- end }}
+{{- end }}
+
+{{/* The name of a mariadb PhysicalBackup: <id>-b-<hash> of the two fields the
+     operator's webhook holds immutable, schedule.cron and storage. Anything
+     else in the hash would take a full backup whenever it changes. */}}
+{{- define "database-cluster.mariadbBackupName" -}}
+{{- printf "%s-b-%s" (include "database-cluster.name" .) (printf "%s\n%s" .Values.backup.schedule (include "database-cluster.mariadbBackupStorage" .) | sha256sum | trunc 8) -}}
+{{- end }}

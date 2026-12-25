@@ -1218,8 +1218,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.17.0")
-        self.assertEqual(chart["appVersion"], "v0.17.0")
+        self.assertEqual(chart["version"], "0.17.1")
+        self.assertEqual(chart["appVersion"], "v0.17.1")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -1237,7 +1237,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIs(defaults["jobs"]["debug_triggers"], False)
 
     def test_managed_chart_versions_stay_independent(self):
-        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.3")
+        self.assertEqual(read_yaml("deploy/charts/database-cluster/Chart.yaml")["version"], "0.6.4")
         self.assertEqual(read_yaml("deploy/charts/proxmox-kamaji-cluster/Chart.yaml")["version"], "0.3.0")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-sandbox/Chart.yaml")["version"], "0.2.7")
         self.assertEqual(read_yaml("deploy/charts/proxcloud-services-gateway/Chart.yaml")["version"], "0.3.3")

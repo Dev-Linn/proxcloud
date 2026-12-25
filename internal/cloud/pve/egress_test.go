@@ -56,6 +56,8 @@ func TestEgressResolversByZoneKind(t *testing.T) {
 		{"DHCP zone: a cloud-init nameserver does not win over the lease", "vdhcp", "9.9.9.9", []string{"10.121.2.1"}},
 		{"zone without DHCP: the node's DNS, IPv4 only", "vtenant", "", []string{"1.1.1.1"}},
 		{"zone without DHCP: the VM's own nameserver", "vtenant", "9.9.9.9 2620:fe::fe", []string{"9.9.9.9"}},
+		{"zone without DHCP: several nameservers, sorted for the rules", "vtenant", "9.9.9.9 8.8.8.8", []string{"8.8.8.8", "9.9.9.9"}},
+		{"zone without DHCP: nameservers with commas", "vtenant", "9.9.9.9,8.8.8.8", []string{"8.8.8.8", "9.9.9.9"}},
 	} {
 		vm := egressVM(f, 101, tt.bridge)
 		if tt.nameserver != "" {

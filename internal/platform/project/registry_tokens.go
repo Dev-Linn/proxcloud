@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -58,9 +59,13 @@ type registryToken struct {
 	Hint      string `json:"hint"` // pcr_1234…abcd
 	Push      bool   `json:"push"`
 	// Repository, Tag and RefID are a build's: the one repository it may use, the one tag, and the attempt it belongs to.
+	// ServiceID, RefID and Namespace are a cluster's: its provider, its external id there, and the namespace that has the
+	// token (registry_cluster.go).
 	Repository string     `json:"repository,omitempty"`
 	Tag        string     `json:"tag,omitempty"`
+	ServiceID  string     `json:"serviceId,omitempty"`
 	RefID      string     `json:"refId,omitempty"`
+	Namespace  string     `json:"namespace,omitempty"`
 	Sub        string     `json:"sub,omitempty"` // the member who made a KindUser token
 	CreatedAt  time.Time  `json:"createdAt"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
@@ -72,7 +77,8 @@ func (t *registryToken) expired(now time.Time) bool {
 }
 
 // newRegistryToken stores t under a new secret and returns the secret. The project is read again under its row lock: one
-// suspended or deleted since the caller's read gets no token, and a deletion that starts later finds the row.
+// suspended or deleted since the caller's read gets no token, and a deletion that starts later finds the row. So is the
+// cluster of a cluster's token.
 func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (string, error) {
 	random, err := randomHex(20)
 	if err != nil {
@@ -95,8 +101,17 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 		if err := refuseNewUsage(&p); err != nil {
 			return err
 		}
-		if err := h.registryTakesTokens(ctx, &p); err != nil {
+		if _, err := h.registryTakesTokens(ctx, &p); err != nil {
 			return err
+		}
+		if t.Kind == registry.KindCluster {
+			_, found, err := h.regTokens.DB().C("cloudResource").FindOneForUpdate(ctx, registryTokenCluster(t), &cloud.CloudResource{})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return errNoSuchCluster
+			}
 		}
 		_, err = h.regTokens.InsertOne(ctx, t)
 		return err
@@ -142,8 +157,9 @@ func (h *Handler) registryTokenProject(w http.ResponseWriter, r *http.Request) (
 
 const registryDisabled = "the registry takes no images at the moment: it was disabled by the platform operator"
 
-// registryTakesTokens refuses a new token when the project is attached to no container registry, or to a disabled one.
-func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) error {
+// registryTakesTokens is the container registry a new token of the project is for. It refuses one when the project is
+// attached to none, or to a disabled one.
+func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
 	refusal := httpx.NotFound("This project has no container registry")
 	for _, id := range p.ServiceIDs() {
 		es, err := h.esSvc.Get(ctx, id)
@@ -151,16 +167,16 @@ func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) error {
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if es.IsRegistry() {
 			if !es.IsDisabled() {
-				return nil
+				return es, nil
 			}
 			refusal = httpx.NewError(http.StatusConflict, http.StatusConflict, registryDisabled)
 		}
 	}
-	return refusal
+	return nil, refusal
 }
 
 // registryTokenAudit records who made or revoked a token (never the token itself).
@@ -401,8 +417,9 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 }
 
 // registryLoginProject is the login's project. A member's token needs its member's right to API credentials there, the
-// right it was made with; a cluster's, a build's and a function's login hang on no member. While the project waits for
-// its deletion its images are still pulled, as the deletion can be cancelled; once that has begun they are not.
+// right it was made with; a cluster's, a build's and a function's login hang on no member. A cluster's token needs its
+// cluster, however that went away. While the project waits for its deletion its images are still pulled, as the deletion
+// can be cancelled; once that has begun they are not.
 func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) (*Project, error) {
 	proj, err := h.svc.GetProjectByID(ctx, tok.ProjectID)
 	var he *httpx.HTTPError
@@ -414,6 +431,15 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 	}
 	if proj.Status == StatusDeleteInProgress || proj.Status == StatusDeleted {
 		return nil, registryDenied("this project is being deleted")
+	}
+	if tok.Kind == registry.KindCluster {
+		there, err := h.cloud.DB().C("cloudResource").Exists(ctx, registryTokenCluster(tok))
+		if err == nil && !there {
+			err = errRegistryLogin
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if tok.Kind != registry.KindUser {
 		return proj, nil

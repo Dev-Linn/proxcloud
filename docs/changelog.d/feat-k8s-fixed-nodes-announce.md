@@ -12,5 +12,7 @@
 ### Changed
 
 - The chart `proxmox-kamaji-cluster` 0.3.0 takes `proxmox.metallb.nodeSelectors`, the nodes that answer for the addresses.
-  Empty, it renders what the version before rendered. The switch shows for a cluster on this chart. No platform BOM pins it yet;
+  Empty, it renders what 0.2.2 rendered; a move from 0.2.1 or older restarts the control plane of the cluster
+  ([what to expect](docs/managed-k8s.md#cpu-of-a-hosted-control-plane)). The switch shows for a
+  cluster on this chart. No platform BOM pins it yet;
   the chart is published by its own tag.

@@ -3,6 +3,7 @@
 // The secret of a token is in the answer to its create only.
 import { ApiError } from "@/lib/api"
 import type { Registry, RegistryTag, RegistryToken } from "@/lib/types"
+import { db } from "../db"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
 
@@ -78,6 +79,17 @@ on("POST /project/:pid/registry/tokens", ({ params, opts }) => {
   }
   tokens = [row, ...tokens]
   return { data: { ...row, token: `pcr_${hex}` } }
+})
+on("POST /project/:pid/registry/cluster-access", ({ params, opts }) => {
+  offered(params.pid)
+  const { clusterId, namespace } = opts.body as { clusterId: string; namespace: string }
+  const cluster = db.cloud.find((r) => r.id === clusterId && r.type === "KUBERNETES_CLUSTER")
+  if (!cluster) throw new ApiError(404, 404, "Kubernetes cluster not found")
+  if (namespace !== "default") throw new ApiError(409, 409, `The cluster has no namespace ${namespace}. Create it first`)
+  const name = `${cluster.data?.cluster?.name} / ${namespace}`
+  const id = "c".repeat(64)
+  tokens = [{ id, name, hint: "pcr_5e5e…c1c1", push: false, refId: cluster.externalId, createdAt: new Date().toISOString() }, ...tokens.filter((t) => t.id !== id)]
+  return { data: { namespace, secretName: "proxcloud-registry", tokenId: id, tokenName: name } }
 })
 on("DELETE /project/:pid/registry/tokens/:id", ({ params }) => {
   offered(params.pid)

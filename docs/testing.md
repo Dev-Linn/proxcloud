@@ -84,7 +84,8 @@ reach. Representative areas (one file each, `test/integration/`):
 Each frontend has `npm run build`, `npm run lint` and Playwright scripts; use
 `npm ci` with its lockfile. Hosted `test:smoke` opens the built sign-in surface and
 checks runtime errors; the admin console's also walks object storage on **Managed
-services** (settings, Check, apply, upgrade, Remove) against the mock app. It does
+services** (settings, Check, apply, upgrade, Remove) against the mock app, and counts the
+token renewals of a signed-in page against a provider the test answers for. It does
 **not** prove authenticated client/admin workflows, external IdP setup, payment delivery
 or PVE resource lifecycle.
 

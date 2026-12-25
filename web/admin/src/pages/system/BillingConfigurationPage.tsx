@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Plus, Trash2, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
@@ -336,29 +336,25 @@ export default function BillingConfigurationPage() {
   const integrationsQ = useAdminList<Integration>("/admin/integrations")
 
   const cfg = cfgQ.data
-  const [form, setForm] = useState<Form | null>(null)
-  const [initial, setInitial] = useState<Form | null>(null)
-  useEffect(() => {
-    if (cfg && !form) {
-      const f = formFromDoc(cfg)
-      setForm(f)
-      setInitial(f)
-    }
-  }, [cfg, form])
+  // Only the edits are state. The form is the stored configuration with the edits on top, so it cannot keep an old copy.
+  const [edits, setEdits] = useState<Partial<Form>>({})
+  const form = cfg ? { ...formFromDoc(cfg), ...edits } : null
 
-  const set = (patch: Partial<Form>) => setForm((f) => (f ? { ...f, ...patch } : f))
+  const set = (patch: Partial<Form>) => setEdits((e) => ({ ...e, ...patch }))
 
   const save = useMutation({
-    mutationFn: () => {
-      if (!cfg?.id || !form || !initial) throw new Error("Configuration not loaded")
-      return apiFetch(`/admin/billing/configuration/${cfg.id}`, {
+    mutationFn: (sent: Partial<Form>) => {
+      if (!cfg?.id) throw new Error("Configuration not loaded")
+      const stored = formFromDoc(cfg)
+      return apiFetch<BillingConfig>(`/admin/billing/configuration/${cfg.id}`, {
         method: "PUT",
-        body: buildBody(cfg, form, initial),
+        body: buildBody(cfg, { ...stored, ...sent }, stored),
       })
     },
-    onSuccess: () => {
-      setForm(null) // re-derive from the fresh read
-      setInitial(null)
+    onSuccess: (saved, sent) => {
+      // The answer is the stored document: show it now, not after the next read. What was typed since the click stays.
+      qc.setQueryData<BillingConfig>(["admin-get", CURRENT_PATH], saved)
+      setEdits((e) => Object.fromEntries(Object.entries(e).filter(([k, v]) => v !== sent[k as keyof Form])))
       void qc.invalidateQueries({ queryKey: ["admin-get", CURRENT_PATH] })
       toast.success("Billing configuration saved")
     },
@@ -382,7 +378,7 @@ export default function BillingConfigurationPage() {
     )
   }
 
-  if (cfgQ.error) {
+  if (cfgQ.error && !cfg) {
     return (
       <>
         <PageHeader
@@ -431,13 +427,18 @@ export default function BillingConfigurationPage() {
         eyebrow="System"
         description="Business details, activation flow and billing behavior."
         actions={
-          <Button onClick={() => save.mutate()} disabled={save.isPending || !form.baseCurrency}>
+          <Button onClick={() => save.mutate(edits)} disabled={save.isPending || !form.baseCurrency}>
             {save.isPending ? "Saving…" : "Save configuration"}
           </Button>
         }
       />
 
       <div className="space-y-6">
+        {cfgQ.error ? (
+          <p role="alert" className="border border-destructive/40 p-3 text-sm text-destructive">
+            The configuration could not be read again: {cfgQ.error.message}. The form shows what was last read or saved.
+          </p>
+        ) : null}
         <Alert>
           <TriangleAlert className="size-4" />
           <AlertTitle>Changes apply platform-wide.</AlertTitle>

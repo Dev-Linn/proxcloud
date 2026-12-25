@@ -462,7 +462,12 @@ offers functions and of a project that cannot be billed, and raises a function b
 
 **`functionDeploySync`**, every minute at second 20, before the charge at second 30:
 
-- settles a rollout whose API process ended (the function held its claim for 3 minutes per instance);
+- settles a rollout whose API process ended (looked at once the function has held its claim for 3 minutes; one still
+  in progress gets 3 minutes per instance). Only the state of that deployment counts: its id is on the Deployment
+  (annotation `proxcloud.io/function-deployment`, not on the pods) and at least one instance is asked for. When the
+  API process ended before that, the sync starts the rollout again, once; if it is still not on the cluster 3 minutes
+  per instance later, the deployment is `FAILED` and the function goes on with the one that served. Where functions are
+  off, or the project cannot be billed, it is not started again and is `FAILED` at once;
 - writes a cloud row again that no longer says what its record says, and ends and archives one whose record is
   gone;
 - scales a Deployment to the recorded count, either way. This is also what repeats a stop the cluster did not

@@ -251,7 +251,11 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Public network "+pn.ID+" has no gateway"))
 		return
 	}
-	bridge := h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{strAny(data["networkId"])}})
+	bridge, herr := h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{strAny(data["networkId"])}})
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
 	if bridge == "" {
 		h.fail(w, httpx.BadRequest("Select one of this project's networks for the load balancer"))
 		return

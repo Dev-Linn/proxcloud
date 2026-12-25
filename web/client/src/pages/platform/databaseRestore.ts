@@ -11,6 +11,10 @@ export type RestoreSource = {
   location: CloudScope
 }
 
+// The engines whose backups come up as a new database. MariaDB's do not yet: the copy has the root password of its
+// source and the operator expects another one, so the new database would be billed and never start.
+export const restorableEngines = ["postgresql", "mysql", "ferretdb"]
+
 // Both identifiers matter: LIST_BACKUPS takes the cache ID; the create body
 // carries only the external ID. Reject duplicates before filtering by site.
 export function restoreSourcesFor(pid: string, rows: CloudResource[], locations: Location[], services: ProjectService[]): RestoreSource[] {
@@ -38,7 +42,7 @@ export function restoreSourcesFor(pid: string, rows: CloudResource[], locations:
     if (service.databaseBackupConfigured !== true || service.status === "DISABLED" ||
       (service.provider !== undefined && service.provider !== "dbaas")) return []
     const { engine, version } = db
-    if (!["postgresql", "mysql", "mariadb", "ferretdb"].includes(engine) || typeof version !== "string" || !version) return []
+    if (!restorableEngines.includes(engine) || typeof version !== "string" || !version) return []
     const offer = service.databaseEngines?.[engine]
     if (!Array.isArray(offer?.versions) || !(offer.versions.includes(version) || offer.retiredVersions?.includes(version))) return []
     if (engine === "postgresql" && (!/^[1-9][0-9]+$/.test(version) || !/^(pc-d-|std-)[0-9a-f]{8}$/.test(externalId))) return []

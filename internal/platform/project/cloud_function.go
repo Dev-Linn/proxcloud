@@ -177,9 +177,11 @@ type functionDoc struct {
 	// DeployingID is the deployment being rolled out. It is also the claim that keeps rollouts one at a time; absent
 	// when none is in progress.
 	DeployingID string `json:"deployingId,omitempty"`
-	DeploySeq   int    `json:"deploySeq"`           // sequence number of the newest deployment
-	LastError   string `json:"lastError,omitempty"` // why the newest deployment failed
-	Suspended   bool   `json:"suspended"`
+	// ResumedID is DeployingID once the deploy sync has started that rollout again (resumeDeployment): it does so once.
+	ResumedID string `json:"resumedId,omitempty"`
+	DeploySeq int    `json:"deploySeq"`           // sequence number of the newest deployment
+	LastError string `json:"lastError,omitempty"` // why the newest deployment failed
+	Suspended bool   `json:"suspended"`
 	// Instances is the desired instance count as the portal last set it (scaleFunction is the only writer).
 	// RunningSince / StoppedAt bound the current or last running interval, for billing; LastInstances is the count it
 	// last ran with, which the end of an interval is billed at. Ended are the intervals that ended lately, the last

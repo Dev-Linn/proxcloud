@@ -196,9 +196,9 @@ func ActionRefusal(engine, action string) string {
 	case Capabilities[engine][action]:
 		return ""
 	case engine == EngineMariaDB && action == "SCALE_REPLICAS":
-		return "the number of instances of a MariaDB database cannot be changed. Restore a backup of it into a new database with the number of instances you want, where this location offers it, and move your application there"
+		return "the number of instances of a MariaDB database cannot be changed. Create a new database with the number of instances you want, where this location offers it, copy the data into it with a dump, and move your application there"
 	case engine == EngineMariaDB && action == "UPGRADE":
-		return "a MariaDB database stays on its version. Copy the data into a new database of the version you want"
+		return "a MariaDB database stays on its version. Create a new database of the version you want, where this location offers it, and copy the data into it with a dump"
 	}
 	return fmt.Sprintf("engine %s does not support %s", engine, action)
 }

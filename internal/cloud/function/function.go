@@ -56,6 +56,8 @@ const (
 	// image that cannot be pulled without them: a mirror in front of the registry serves a
 	// public image without looking at them, and nothing else checks them).
 	AnnotationRegistryAuth = "proxcloud.io/function-registry-auth-version"
+	// AnnotationDeployment (Deployment only, so that writing it starts no instance) carries Function.DeploymentID.
+	AnnotationDeployment = "proxcloud.io/function-deployment"
 	// QuotaName is the ResourceQuota of a project's function namespace.
 	QuotaName = "proxcloud-function"
 )

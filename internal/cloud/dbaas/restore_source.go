@@ -14,8 +14,9 @@ var postgresMajor = regexp.MustCompile(`^[1-9][0-9]+$`)
 // CheckRestoreSource reads the source Application on the destination
 // provider. It checks the desired backup wiring, not the availability of a
 // base backup or a log archive (mysql alone names its backup, which must have
-// succeeded). The damaged database need not be healthy. This read does not
-// lock the source or make the later create atomic with it.
+// succeeded; for mariadb MariaDBRestorePoint reads the store next). The
+// damaged database need not be healthy. This read does not lock the source or
+// make the later create atomic with it.
 func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, target DatabaseSpec, createdAt string) (bool, error) {
 	if target.RestoreFrom == nil || !Capabilities[target.Engine]["RESTORE"] || target.ProjectID == "" || target.Version == "" ||
 		(target.Engine == EnginePostgreSQL && !postgresMajor.MatchString(target.Version)) ||
@@ -61,7 +62,13 @@ func (s *Service) CheckRestoreSource(ctx context.Context, serviceID string, targ
 	// Synced alone may describe the previous values while Argo catches up.
 	compared, _ := dig(app, "status", "sync", "comparedTo").(map[string]any)
 	phase := digStr(app, "status", "operationState", "phase")
-	if digStr(app, "status", "sync", "status") != "Synced" || app["operation"] != nil || (phase != "" && phase != "Succeeded") ||
+	if target.Engine == EngineMariaDB {
+		// The files in the store say what can be restored (MariaDBRestorePoint), so a change that is on its way, or that
+		// the cluster refused, is not in the way. The version must be the one that wrote them, not one that is asked for.
+		if applied := lastApplied(app); applied != nil && digStr(applied, "helm", "valuesObject", "engineVersion") != target.Version {
+			return false, nil
+		}
+	} else if digStr(app, "status", "sync", "status") != "Synced" || app["operation"] != nil || (phase != "" && phase != "Succeeded") ||
 		!reflect.DeepEqual(compared["source"], source) || !reflect.DeepEqual(compared["destination"], spec["destination"]) {
 		return false, nil
 	}

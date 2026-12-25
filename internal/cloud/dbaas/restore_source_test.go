@@ -293,7 +293,7 @@ func TestRestoreSourceEngines(t *testing.T) {
 	const id = "pc-d-00000001"
 	for _, managed := range []bool{false, true} {
 		for engine, version := range map[string]string{EngineFerretDB: "2.5", EngineMariaDB: "11.8", EngineMySQL: "8.4"} {
-			for _, fault := range []string{"none", "other version", "other engine", "other store", "unsynced", "deleted"} {
+			for _, fault := range []string{"none", "other version", "other engine", "other store", "unsynced", "deleted", "upgrade on its way"} {
 				t.Run(engine+"/"+fault, func(t *testing.T) {
 					cfg, target, app := sourceFixture(engine, id, version, managed)
 					target.RestoreFrom.BackupName = "chosen"
@@ -309,10 +309,14 @@ func TestRestoreSourceEngines(t *testing.T) {
 						dig(app, "status", "sync").(map[string]any)["status"] = "OutOfSync"
 					case "deleted":
 						app = nil
+					case "upgrade on its way": // the last sync that succeeded ran the version before
+						dig(app, "status", "sync").(map[string]any)["status"] = "OutOfSync"
+						app["status"].(map[string]any)["history"] = []any{map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": map[string]any{"engineVersion": "1.0"}}}}}
 					}
 					api := &restoreReadAPI{app: app, backups: []map[string]any{mysqlBackup("chosen", id, "Succeeded")}}
 					ok, err := NewWithAPI(api, cfg, "svc").CheckRestoreSource(t.Context(), "svc", target, "")
-					if err != nil || ok != (fault == "none") {
+					// MariaDB reads its files from the store next: a change on its way, a new schedule say, is not in the way.
+					if err != nil || ok != (fault == "none" || fault == "unsynced" && engine == EngineMariaDB) {
 						t.Fatalf("restore permitted: %t, err: %v", ok, err)
 					}
 				})

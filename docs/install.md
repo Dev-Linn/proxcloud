@@ -14,10 +14,10 @@ The stages are designed for convergent re-runs, but `make install` is **not** a 
 
 **Back up `inventory/mysite/generated/`.** It holds the encryption key, database passwords and Proxmox token secrets. The encryption key cannot be recovered, and without it the stored provider secrets are lost. The directory is gitignored.
 
-The BOM pins the broker-free chart/API at the stable release **v0.17.0** (after the
+The BOM pins the broker-free chart/API at the stable release **v0.17.1** (after the
 first stable `v0.4.0`); its tag publishes the images and app chart. Use
 `images.build: true` (default) from a checkout containing the new core, or set
-`images.build: false` once you have verified the `v0.17.0` chart and images are
+`images.build: false` once you have verified the `v0.17.1` chart and images are
 pullable from your site.
 `images.build: false` with an older Rabbit-dependent release is refused before
 stage 40 writes secrets; the pin itself is not proof that images/packages exist.
@@ -107,7 +107,7 @@ changed and the pre-flight check to make first. **No drill covers this path.**
   storage, 50 thousandths of a core and 256 MiB of requested memory each, on different nodes where there are enough, and a defragmentation on Sundays.
 - **An etcd of three members that is there keeps the CPU request it has**, also none, and stage 50 says so when it has none. A
   new request replaces all three members, and nothing in the installer checks one before the next goes. Give it one
-  [by hand](#a-cpu-request-for-an-etcd-that-runs) before a cluster takes cluster chart 0.2.2.
+  [by hand](#a-cpu-request-for-an-etcd-that-runs) before a cluster takes cluster chart 0.2.2 or later.
 - **An etcd with one member stays as it is**, at the chart and the image it has, and stage 50 says so. Its
   restart would stop the API of every tenant cluster, some for minutes, and the installer does not grow it. Tenant
   clusters with three control planes go on as before. What such a site misses:
@@ -303,7 +303,7 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 | `make templates` | Build new template versions now. Keeps two per OS and node. |
 | `make storage-rebench` | Re-run fio. Never changes the class of a live volume. |
 | `make add-node NODE=pve4` | Checks the node (version, empty, chrony, latency) and, before the join, that an SDN apply harms nobody: no edit that nobody applied, and no leg added by hand on `services.network.bridge` ([a leg on another bridge is not seen](managed-services.md#the-path-from-tenants-to-the-platform)), drops the QDevice when the member count turns odd, joins, FRR, SDN apply, its template copies, fio, re-detect. Safe to re-run on a member. |
-| `make remove-node NODE=pve3` | Refuses while guests remain, destroys the node's template copies; a second run with `ARGS='-e pc_node_is_off=true'` deletes the member. |
+| `make remove-node NODE=pve3` | [Takes a node out of the cluster](#remove-a-node), one that runs or a dead one. Stops while the node has a guest or a template that is not proven to be on another node too; changes nothing before the node is off. |
 | `make mgmt-scale` | After adding servers to the inventory or raising `mgmt.vm.servers`: joins them to etcd. |
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
@@ -311,6 +311,56 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
 applicable, including on retries; if it cannot verify the setting, it warns and continues.
+
+### Remove a node
+
+It needs root SSH to another member that is online, in the inventory group `pve` under the name that it has in Proxmox.
+`pve.api_url` must not be the address of the node that goes.
+
+1. Run `make remove-node NODE=pve3`. It changes nothing. It stops with a list of every server, container and template that
+   it cannot prove to be on another node too, with the pool and the storage of each, and says how to move them. A template
+   outside pool `pc-templates` may be a customer's private image. Proxmox does not move a template that linked clones still
+   use: move the disks of those servers to another storage first, or delete them.
+2. Move what the list names, or delete what nobody needs, and run the command again. **Proxmox does not move every machine:**
+   it refuses a machine that has a disk `vm-9999-pvc-…` on the node's own storage, because that is the volume of a cluster and
+   not the machine's own. These are workers with volumes, and machines of the [managed platform](managed-services.md) with databases,
+   etcd or object storage. Such volumes stay behind and are lost with the node:
+   - Make sure first that nothing has its only copy there. A database of three instances goes on with the other two, but the
+     lost one does not come back by itself: its volume was on that node. A database of one instance comes back from its backup only, so
+     take a new backup and check it. The same holds for any other service with one copy.
+   - Never take two members of the customers' etcd away at once
+     ([which members are where](managed-services.md#when-a-machine-or-a-proxmox-node-stops)).
+   - Then take the node out of the group's nodes in the platform's settings and apply, while the node still runs. The platform
+     builds the group's machines on the nodes that are left and deletes the one here. The node of the platform's control plane
+     cannot be changed.
+   - The platform does not replace a lost machine by itself. With the seed's kubeconfig,
+     `kubectl -n pc-platform delete machine NAME` makes Cluster API build a new one
+     ([more](managed-services.md#failure-retry-cancel-and-remove)). It builds it on the same Proxmox node, so for a node that is gone
+     change the settings first. Do not delete a control plane machine that way.
+
+   The last two points were not run on a site. They are for the managed platform that the portal installs. The services cluster of an
+   installer in split mode has its own machines: read there first what runs on the node.
+
+   The command counts a template as a copy only when both were imported from the same artifact by [Template updates](template-updates.md) (same name and tags, `pc-src-`
+   among them), the other node is online, and the disks are on the node's own storage. A template that the installer or a
+   pipeline built has no such proof: delete it on the node yourself (`qm destroy ID --purge`) when the other nodes have
+   their own build of that image.
+3. When the list is empty, the command asks you to power the node off. Do it, then run
+   `make remove-node NODE=pve3 ARGS='-e pc_node_is_off=true'`. It refuses until Proxmox reports the node as offline and the
+   member that does the work does not see it either; a node with status `unknown` may still run. Then it takes the entries
+   of the proven copies out of Proxmox and removes the member. The disks of the node are not erased. Never start the node
+   again in that network with its old installation.
+
+The list has no ISO files, backups, snippets or disks without an owner on the node's own storage. Copy what you need before
+you power the node off. If the last step fails half way, a copy can be left with pool `none` and the next run stops at it: put
+it back with `pvesh set /pools/pc-templates --vms ID` on another member and run the command again.
+
+**A dead node** goes the same way: nothing is asked of it. What HA protects moves to another node by itself. For the rest the
+command says how to move a guest's configuration file to another member. The guest works again there if its disks are on
+shared storage. What had its disks only on the dead node must come from a backup. Delete a template of pool
+`pc-templates` that lost its disks right after you moved its file (`qm destroy ID --purge`): the portal offers it until
+then. In a cluster of two nodes without a QDevice the member that is left has no quorum and the command stops: run
+`pvecm expected 1` there first.
 
 ## Per-organization SSO: restrict Keycloak's egress
 
@@ -436,7 +486,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
 The registry sync invokes `sandbox-proxy registry-users`, so its image must contain that subcommand; an
 older incompatible image stops with "unknown subcommand". The Docker workflow now builds five images, including
 `proxcloud-sandbox-proxy` and `proxcloud-sandbox-runtime`, and development tags are public. **Stage 35 still builds
-only API/web/admin**, and the BOM selects the stable release `v0.17.0`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
+only API/web/admin**, and the BOM selects the stable release `v0.17.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
 explicitly pin `sandbox.proxy.image` and `sandbox.runtime_image` to compatible, pullable development tags or digests;
 do not assume `<images.registry>/…:<release>` exists. A complete split/sandbox installation from coordinated public
 release artifacts has not been accepted yet.

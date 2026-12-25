@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -215,13 +217,25 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		base, err := s.restoreOSBase(ctx, spec.RestoreFrom.SourceID)
+		base, maxConnections, err := s.restoreSourceSettings(ctx, spec.RestoreFrom.SourceID)
 		if err != nil {
 			return nil, err
 		}
 		from := *spec.RestoreFrom
-		from.OSBase = base
+		from.OSBase, from.MaxConnections = base, maxConnections
 		spec.RestoreFrom = &from
+	}
+	// The platform's store is asked to make the project's backup user here, before anything is written: a store that is
+	// away then leaves nothing behind.
+	var backupAccess, backupSecret string
+	if s.cfg.BacksUp(spec.Engine) {
+		var err error
+		if backupAccess, backupSecret, err = s.backupKeys(ctx, spec.ProjectID); err != nil {
+			if spec.RestoreFrom != nil {
+				return nil, restoreStoreAway().WithCause(err)
+			}
+			return nil, err
+		}
 	}
 	ns := NamespaceFor(spec.ProjectID)
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
@@ -255,7 +269,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	// silently, from the moment the database comes up. A restoring database also reads the
 	// object store during BOOTSTRAP, so this has to land before the Application does.
 	if s.cfg.BacksUp(spec.Engine) {
-		if err := s.applyBackupSecret(ctx, spec.ProjectID, spec.ID); err != nil {
+		if err := s.writeBackupSecret(ctx, spec.ProjectID, spec.ID, backupAccess, backupSecret); err != nil {
 			return nil, err
 		}
 	}
@@ -267,21 +281,32 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
 
-// restoreOSBase reads the OS base a restored database must run on: the source's (PostgresOSBase). Without the answer
-// nothing is created, because a guess could open the copy with another sort order.
-func (s *Service) restoreOSBase(ctx context.Context, sourceID string) (string, error) {
+// restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase) and
+// max_connections. Without the answer nothing is created, because a guess could open the copy with another sort order.
+//
+// Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
+// only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
+// lowered again since the base backup, and recovery then still pauses.
+func (s *Service) restoreSourceSettings(ctx context.Context, sourceID string) (osBase, maxConnections string, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, sourceID)
 	if err != nil {
-		return "", fmt.Errorf("dbaas: read the source database: %w", err)
+		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
 	}
 	if app == nil {
-		return "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
+		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
 	base := postgresOSBase(app)
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
-		return "", errChartWithoutOSBase
+		return "", "", errChartWithoutOSBase
 	}
-	return base, nil
+	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
+	// lower than what the log asks for. Absent or plain digits, never less than PostgreSQL reads: the portal stored 200.0
+	// and 2e2 before v0.15.0, and CloudNativePG fails a restore on them.
+	stored := digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
+	if n, err := strconv.ParseFloat(strings.TrimSpace(stored), 64); err == nil && n <= postgresMaxConnections {
+		maxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
+	}
+	return base, maxConnections, nil
 }
 
 // errChartWithoutOSBase refuses to render a database on Debian 13 with a chart that only knows Debian 11 images.
@@ -826,25 +851,24 @@ func (s *Service) SetBackup(ctx context.Context, projectID, dbID string, spec Ba
 	// as far as the archive goes.
 	spec.Enabled = true
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
-		if err := holdMariaDBBackup(app, func(values map[string]any) error {
-			if values == nil {
-				return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
-			}
-			// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
-			// customer started seconds earlier.
-			prev, _ := values["backup"].(map[string]any)
-			engine, _ := values["engine"].(string)
-			next := backupValues(s.cfg, engine, dbID, projectID, spec)
-			if runAt, _ := prev["runAt"].(string); runAt != "" {
-				next["runAt"] = runAt
-			}
-			values["backup"] = next
-			s.cfg.setStaging(values)
-			return nil
-		}); err != nil {
+		values := appValues(app)
+		if values == nil {
+			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
+		}
+		// Preserve any pending on-demand stamp: a schedule change must not cancel a backup the
+		// customer started seconds earlier.
+		prev, _ := values["backup"].(map[string]any)
+		engine, _ := values["engine"].(string)
+		next := backupValues(s.cfg, engine, dbID, projectID, spec)
+		if err := s.mariaDBBackupHeld(ctx, app, spec.Schedule, s.providerStore(projectID)); err != nil {
 			return err
 		}
-		// Only now: the credentials belong to the store in the values, and a refused change keeps the store it has.
+		if runAt, _ := prev["runAt"].(string); runAt != "" {
+			next["runAt"] = runAt
+		}
+		values["backup"] = next
+		s.cfg.setStaging(values)
+		// Only now: the credentials belong to the store in these values, and a refused change keeps the one it has.
 		return s.applyBackupSecret(ctx, projectID, dbID)
 	})
 }
@@ -907,7 +931,12 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 // the namespace is per project, ids are proxcloud-generated, and nothing outside proxcloud and the
 // operators can write there. Percona names its scheduled runs `cron-<cluster>-…`, so a mysql backup
 // is recognised by the cluster it names (spec.clusterName) as well.
+//
+// MariaDB's come from the store: its operator has no object per run (backups.go).
 func (s *Service) ListBackups(ctx context.Context, projectID, dbID, engine string) ([]map[string]any, error) {
+	if engine == EngineMariaDB {
+		return s.listMariaDBBackups(ctx, projectID, dbID)
+	}
 	plural, group, version := BackupCRFor(engine)
 	if plural == "" {
 		return nil, fmt.Errorf("dbaas: engine %q does not support backups", engine)
@@ -983,6 +1012,10 @@ func (s *Service) applyBackupSecret(ctx context.Context, projectID, dbID string)
 	if err != nil {
 		return err
 	}
+	return s.writeBackupSecret(ctx, projectID, dbID, access, secret)
+}
+
+func (s *Service) writeBackupSecret(ctx context.Context, projectID, dbID, access, secret string) error {
 	if err := s.api.ApplySecret(ctx, NamespaceFor(projectID), BackupSecretName(dbID), map[string]string{
 		BackupCredKeys.CNPGAccess: access,
 		BackupCredKeys.CNPGSecret: secret,

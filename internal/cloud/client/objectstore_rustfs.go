@@ -243,6 +243,50 @@ func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, project
 	return nil
 }
 
+// StoredObject is one object of a listing.
+type StoredObject struct {
+	Key      string
+	Size     int64
+	Modified time.Time
+}
+
+// ErrStoreRefused says that the store answered a listing and refused it (4xx), as with a key that was revoked.
+var ErrStoreRefused = errors.New("the store refused")
+
+// ListFolder lists the objects under prefix with the ProjectAccessKey of cfg, on any S3 store. A bucket that does not
+// exist holds none.
+func ListFolder(ctx context.Context, cfg ObjectStoreConfig, pathStyle bool, bucket, prefix string) ([]StoredObject, error) {
+	b, err := newCephBackend(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.needS3(); err != nil {
+		return nil, err
+	}
+	if cfg.CABundle != "" { // a transport of its own, made for this call; without one it is the process's, which others use
+		defer b.http.CloseIdleConnections()
+	}
+	pages := s3.NewListObjectsV2Paginator(b.s3, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+	var out []StoredObject
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx, func(o *s3.Options) { o.UsePathStyle = pathStyle })
+		if notFound(err, "NoSuchBucket") {
+			return nil, nil
+		}
+		if err != nil {
+			var answer *smithyhttp.ResponseError
+			if errors.As(err, &answer) && answer.HTTPStatusCode()/100 == 4 {
+				err = fmt.Errorf("%w: %w", ErrStoreRefused, err)
+			}
+			return nil, fmt.Errorf("s3: list %s/%s: %w", bucket, prefix, err)
+		}
+		for _, o := range page.Contents {
+			out = append(out, StoredObject{Key: awsv2.ToString(o.Key), Size: awsv2.ToInt64(o.Size), Modified: awsv2.ToTime(o.LastModified)})
+		}
+	}
+	return out, nil
+}
+
 func internalAdmin(ctx context.Context, cfg *ObjectStoreConfig) (*rustfsBackend, error) {
 	if cfg.S3Endpoint == "" {
 		cfg.S3Endpoint = cfg.AdminURL

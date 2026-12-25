@@ -399,13 +399,14 @@ function DatabaseEngines({ form, onChange, bom, installation, unpriced, canManag
             : <p>The contents of the release this platform runs or installs were not read, so whether it can sell MariaDB is not known.</p>}
           <p>
             With the tick customers can create MariaDB 11.8 databases once an apply has succeeded. It installs an operator, which takes about 256 MiB of memory on
-            each dbaas machine and stays once it is there. Without the tick nobody can create one; the databases that exist, their backups and their restores go on.
+            each dbaas machine and stays once it is there. Without the tick nobody can create one; the databases that exist and their backups go on.
+            Customers cannot restore a MariaDB backup themselves yet.
           </p>
         </div>
         {form.mariadb ? (
           <ul aria-label="What MariaDB needs" className="grid list-disc gap-1 pl-5 text-sm">
             <li>
-              Backups and restores work up to about {room} GiB of data in one database here. They are copied to the system disk of a dbaas machine first,
+              Backups work up to about {room} GiB of data in one database here. They are copied to the system disk of a dbaas machine first,
               which has {dbaas.diskGiB || "?"} GiB in these settings. A database with more keeps running and has no backup.
               {installation?.status.bom ? " A larger disk replaces the dbaas machines one by one, and a database with one instance is away while its machine is replaced." : ""}
             </li>

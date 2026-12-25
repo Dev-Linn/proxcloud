@@ -176,7 +176,11 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 		return err
 	}
 	h.kamajiQueueRelease(context.WithoutCancel(ctx), es.ID, proj.ID, cr.ExternalID)
-	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
+	if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
+		return err
+	}
+	h.dropClusterRegistryTokens(ctx, cr)
+	return nil
 }
 
 // kamajiPruneMachineDeployments runs after the values patch of SET_NODE_GROUPS and of UPGRADE: the MachineDeployments
@@ -555,32 +559,71 @@ func rotateNodeGroupImages(values map[string]any, d kamaji.ClusterDefaults, vers
 	return nil
 }
 
-// applyNodeGroupImages fills each rendered group's EMPTY machineImageId — the SET_NODE_GROUPS
-// leg. A group whose variant is UNCHANGED keeps its previous image (an admin narrowing the
-// matrix must not brick resizes of existing pools); a changed-variant or new group must resolve,
-// else the request is refused — falling back would stamp a variant the pool doesn't actually
-// run, and the values must never lie about what a pool boots.
-func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]string, version string) error {
+// applyNodeGroupImages settles each rendered group's machineImageId — the SET_NODE_GROUPS leg. rendered carries the
+// provider's image of today, or none. A group whose variant is UNCHANGED keeps its image, whatever the operator has made
+// of the version since: the chart names the machine template by its image, so another one replaces the group's workers,
+// and only an upgrade is asked for that. It takes today's image only when that costs no machine that ever came up
+// (kamajiImageCostsNothing). A changed-variant or new group must resolve, else the request is refused — falling back
+// would stamp a variant the pool doesn't actually run, and the values must never lie about what a pool boots.
+func applyNodeGroupImages(rendered []any, prevImage, prevVariant map[string]string, version string, byNode bool, built func() map[string]bool) error {
 	for _, raw := range rendered {
 		g, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		if img, _ := g["machineImageId"].(string); img != "" {
-			continue
-		}
+		img, _ := g["machineImageId"].(string)
 		name, _ := g["name"].(string)
 		variant, _ := g["imageVariant"].(string)
 		if prev := prevImage[name]; prev != "" && variant == prevVariant[name] {
-			g["machineImageId"] = prev
+			if !kamajiImageCostsNothing(prev, img, byNode, built) {
+				g["machineImageId"] = prev
+			}
+			continue
+		}
+		if img != "" {
 			continue
 		}
 		if variant != "" {
-			return httpx.BadRequest(fmt.Sprintf("node group %q: image variant %q is not offered for version %s", name, variant, version))
+			return httpx.BadRequest(fmt.Sprintf("node group %q: image variant %q is not offered for Kubernetes %s by this provider", name, variant, version))
 		}
-		return httpx.BadRequest(fmt.Sprintf("node group %q: no image for version %s — set an imageId or update the provider's version matrix", name, version))
+		return httpx.BadRequest(fmt.Sprintf("node group %q: the provider has no image for Kubernetes %s — ask the operator to add it to the version matrix", name, version))
 	}
 	return nil
+}
+
+// kamajiImageCostsNothing reports whether a group can go from image prev to today's without losing a machine that ever
+// came up. Either today's names every template of prev and more nodes besides. Or a template of prev has made machines and
+// none came up (a wrong line at the upgrade or the create, corrected since), and today's names every template of prev
+// that did work. byNode: the cluster's chart places by node; an older one splits the count over the image's nodes, so
+// other nodes move workers. built is kamajiPlacer.built.
+func kamajiImageCostsNothing(prev, today string, byNode bool, built func() map[string]bool) bool {
+	keep, offered := kamaji.ImageTemplates(prev), kamaji.ImageTemplates(today)
+	if len(keep) == 0 || len(offered) == 0 {
+		return false
+	}
+	named := func() bool {
+		for node, vmid := range keep {
+			if offered[node] != vmid {
+				return false
+			}
+		}
+		return true
+	}
+	if named() {
+		return byNode
+	}
+	if built == nil {
+		return false
+	}
+	cameUp, failed := built(), false
+	for node, vmid := range keep {
+		up, made := cameUp[fmt.Sprintf("%s=%d", node, vmid)]
+		failed = failed || made && !up
+		if !up {
+			delete(keep, node)
+		}
+	}
+	return failed && named() && (byNode || len(keep) == 0)
 }
 
 // digAnyStr reads a nested string out of a free-form map (nil-safe).

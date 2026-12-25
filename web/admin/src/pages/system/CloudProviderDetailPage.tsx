@@ -91,8 +91,12 @@ function useEsSave(id: string, onDone?: () => void) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (v: { path: string; body?: unknown; method?: string }) =>
-      apiFetch(v.path, { method: v.method ?? "PUT", body: v.body }),
-    onSuccess: () => {
+      apiFetch<CloudProvider | undefined>(v.path, { method: v.method ?? "PUT", body: v.body }),
+    onSuccess: (saved) => {
+      // The answer is the stored provider: show it now, not after the next read, which adds what only a read has.
+      if (saved?.id === id) {
+        qc.setQueryData<CloudProvider>(["admin-get", `/admin/service/${id}`], (old) => ({ ...old, ...saved }))
+      }
       qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}`] })
       qc.invalidateQueries({ queryKey: ["es-live", id] })
       toast.success("Saved")
@@ -1123,7 +1127,7 @@ function ServicesTab({ id, provider }: TabProps) {
   const stored: ServicesMap = (provider.config?.services as ServicesMap) ?? {}
   const [edits, setEdits] = useState<ServicesMap | null>(null)
   const services = edits ?? stored
-  const save = useEsSave(id, () => setEdits(null))
+  const save = useEsSave(id)
 
   const regionSet = new Set<string>(Object.keys(provider.config?.regions ?? {}))
   for (const perRegion of Object.values(services)) for (const r of Object.keys(perRegion ?? {})) regionSet.add(r)
@@ -1173,7 +1177,11 @@ function ServicesTab({ id, provider }: TabProps) {
       <div className="flex items-center gap-3">
         <Button
           // PUT /service/{id} merges config.services wholesale → must send the FULL map.
-          onClick={() => edits && save.mutate({ path: `/admin/service/${id}?provisioning=false`, body: { config: { services: edits } } })}
+          // A switch turned while the save runs is a new map: it stays an unsaved change.
+          onClick={() => edits && save.mutate(
+            { path: `/admin/service/${id}?provisioning=false`, body: { config: { services: edits } } },
+            { onSuccess: () => setEdits((now) => (now === edits ? null : now)) },
+          )}
           disabled={!edits || save.isPending}
         >
           {save.isPending ? "Saving…" : "Save services"}

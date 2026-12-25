@@ -851,7 +851,7 @@ from before 2026-11-08. 0.2.5 pins the build of `a87bff35`, the same runtime bui
 and pinned by the platform BOMs of 0.15.0-rc.2 to 0.15.3 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3 and 0.2.4). 0.2.6
 pins the same builds; it changes only the warming deny-all policy (§4.1, the move to 0.2.6) and is pinned by the
 platform BOMs of 0.16.0-rc.1 to 0.16.1 (`upgradeFrom` 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4 and 0.2.5). 0.2.7 pins the same
-runtime and is pinned by the platform BOMs of 0.17.0-rc.1 and 0.17.0.
+runtime and is pinned by the platform BOMs of 0.17.0-rc.1 to 0.17.1.
 
 ### 3.2 Billing
 
@@ -1080,7 +1080,7 @@ alone, and from 0.2.2, 0.2.3 and
 says what the new proxy does). The apply of a BOM that pins it replaces `sandbox-proxy` one replica at a time with the
 drain above: a stream through a replaced replica that is still open about 125 s after its delete is cut once.
 `node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOMs of
-0.17.0-rc.1 and 0.17.0 pin 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
+0.17.0-rc.1 to 0.17.1 pin 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
 (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
 a cluster.
 

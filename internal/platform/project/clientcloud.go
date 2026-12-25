@@ -793,6 +793,9 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 		if note := dcfg.PlacementNote(); note != "" {
 			dto["databasePlacementNote"] = note
 		}
+		if msg := es.DbaasAutoscaleRefusal(); msg != "" {
+			dto["databaseAutoscaleRefusal"] = msg
+		}
 		projectDatabaseBackup(dto, dcfg)
 		// The tunable catalog per engine — the client renders the form from this rather than
 		// carrying its own copy that would drift from the server's allowlist.

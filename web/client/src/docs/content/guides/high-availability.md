@@ -21,7 +21,7 @@ When a cluster's API is away your nodes and workloads keep running. You cannot u
 ## Turn it on
 
 - **Kubernetes cluster:** press **Turn on high availability** on the cluster's page. The control plane gets three replicas. The console shows the price before and after. It cannot be turned off again, and requests to the API can fail for some seconds while it is applied. When the button is missing the page says why.
-- **Database:** press **Scale replicas** on the database's page and choose more instances (not for MariaDB: [restore a backup into a new database](/docs/guides/databases#mariadb) with more). With the usual price plans you pay for each instance. A PostgreSQL or FerretDB database then hands over to another instance in a planned restart. When its page still shows a **Platform** version below 0.6.2 some minutes later, ask your operator to update it. The instance that runs can be replaced once after the new ones are ready, so your application must reconnect. The dialog says when several instances at your location can stop together.
+- **Database:** press **Scale replicas** on the database's page and choose more instances (not for MariaDB: choose the number when you create the database, or [copy your data into a new one](/docs/guides/databases#mariadb) with more). With the usual price plans you pay for each instance. A PostgreSQL or FerretDB database then hands over to another instance in a planned restart. When its page still shows a **Platform** version below 0.6.2 some minutes later, ask your operator to update it. The instance that runs can be replaced once after the new ones are ready, so your application must reconnect. The dialog says when several instances at your location can stop together.
 
 ## What your application should do
 

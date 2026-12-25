@@ -578,7 +578,8 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
   that does not exist, gets one answer, 404 "Server not found", as a volume created on such a server does; so does
   an id that is not a number, also one that reads like a Proxmox lock message (before v0.15.0 that was 409 "busy"). A
   server of the project that cannot be used for another reason keeps its own answer. `serverId` is a JSON string:
-  the id of the server's row, or its VM number written as one (`"113"`). An attach, a volume create and an image
+  the id of the server's row, or its VM number written as one (`"113"`; in a project on several Proxmox providers see
+  "Naming a server" in `docs/api.md`). An attach, a volume create and an image
   made from a server refuse any other type, `null` included, with 400 `serverId must be a string`, and change
   nothing (before v0.15.0 such a value was read as no server named: the attach went to the volume's own server and
   the volume create made a standalone volume). A volume create reads its `type`, `name` and `availabilityZone` as
@@ -620,10 +621,10 @@ active / total / avail. A node outside the storage's `nodes` list is ignored and
 
 ### Server seeds
 
-A server with user-data, instance metadata or a provider `vendorData` gets a NoCloud seed from the
-platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
-drive. PVE's drive cannot carry them: its only input is cicustom snippets, and the API cannot upload a
-snippet.
+A server with a create password, user-data, instance metadata or a provider `vendorData` gets a NoCloud seed
+from the platform (`pve/seed.go`, `project/nocloud_pve.go`). Any other server stays on PVE's own cloud-init
+drive. PVE's drive sets a password but does not allow it over SSH, and it cannot carry the other three: its only
+input for them is cicustom snippets, and the API cannot upload a snippet.
 
 | Vnet | Seed | Why |
 |---|---|---|
@@ -649,7 +650,9 @@ Both carry the same files. `meta-data` holds the instance id, hostname and tenan
 (`cloud-init query ds.meta_data.meta`), so a tenant key can never set `instance-id`, `dsmode` or
 `seedfrom`. `user-data` is the tenant's, passed through. `vendor-data` is the platform's cloud-config
 (a bcrypt hash of the create password, SSH keys) joined with the operator's: a tenant's user-data wins on
-the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP.
+the same key. `network-config` is rendered from `ipconfigN` and is absent for plain DHCP. Its DNS servers are the
+VM's cloud-init `nameserver`, which a clone takes over from its template, in the order set there, else the node's; with
+DHCP on the first NIC always the node's.
 
 - **Token.** Per VM, 256 bits, only its hash is stored (`pveServerSeed`). It is the only credential of
   `GET /api/v1/nocloud/{token}/{meta-data,user-data,vendor-data,network-config}`. Deleting the server or
@@ -695,6 +698,56 @@ the same key. `network-config` is rendered from `ipconfigN` and is absent for pl
   of `ide0`, `ide1`, `ide3`, `sata0` and `scsi30`. A disk is never replaced: with a disk on each of them the answer is 409.
 - **Reachability.** A URL seed needs a route from tenant vnets to `metadata.url` that `blockedCidrs` does
   not cover.
+
+### DNS servers of customer servers
+
+No setting of the provider names them. What a server is given depends on its network:
+
+| Machine | DNS servers it is given |
+|---|---|
+| Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
+| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node; the same on PVE's own cloud-init drive and, from v0.17.1, with a platform seed (above) |
+| A load balancer's appliance | as a server without DHCP |
+
+The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. Kubernetes
+workers, sandbox machines and the smoke-test VM have DNS settings of their own.
+
+**The DNS servers a server is given must be reachable from tenant networks.** The isolation rules drop what tenant
+networks send to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and
+simple zones). So a node there that resolves through a router in its own management network gives customer servers
+without a `nameserver` a DNS server that does not answer them: they reach the internet by address and resolve no name.
+On a VLAN zone the site's router decides whether that DNS server answers, and the check below cannot know: it warns
+either way. The public network needs a way to the DNS servers too: a single load balancer asks from its public address,
+a pair's appliances ask through the tenant network at first boot. An appliance that resolves no name cannot install its
+packages, and the load balancer stays in `BUILD`.
+
+**A loopback DNS server on a node** (`127.0.0.1`, a local cache for example) is no use to a customer server. PVE hands
+on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
+it, names can resolve through that one. Read in the code of qemu-server 9.2.26 (PVE 9.3.1); not tried on a guest.
+
+The connection test warns about this (row `tenant-dns` of `?checks=all`, from v0.18.0; in Platform setup it is an item
+of the step **Network**). It compares addresses only: `ok` does not say that the DNS servers answer. What an operator
+can do today:
+
+- **Change the DNS servers of the nodes** (node, System, DNS) to ones that tenant networks and the public network
+  reach. This changes what the node itself resolves with, so the new ones must know every name the node needs. New
+  servers and load balancers get them. One with a `nameserver` keeps that. The other existing ones do not change at once:
+  - On PVE's own drive a server gets them at its next cold start. PVE builds the drive again there, with a new instance
+    id, so cloud-init runs its first-boot steps again: new SSH host keys, for example. That is read in PVE's
+    source; not tried on a lab.
+  - With a platform seed a server keeps the old ones until its seed is written again: at a rebuild, or when a public
+    address is attached or detached.
+  - On a server with the outbound filter on `deny`, the next provider sync opens port 53 to the new ones and closes it
+    to the old ones, whichever the guest still uses.
+- **Set DNS servers on the OS templates** (the template, Cloud-Init, DNS servers), on each node's copy. New
+  servers and load balancers on a network without DHCP get them, and nothing about the nodes changes. Not tried on a
+  lab.
+  - Existing servers do not get them, also not at a rebuild: a server has the setting on its own Cloud-Init tab.
+  - A server with a platform seed that was made before v0.17.1 has the node's DNS servers in its seed, also when it has a
+    `nameserver`, until the seed is written again. With the outbound filter on `deny`, port 53 is open to its
+    `nameserver` only, so it resolves no name when the two differ.
+  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only. For
+    the same reason it does not warn about a DNS server on a template that tenant networks do not reach.
 
 ### Server power actions
 
@@ -780,6 +833,16 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   rollback task and for the start task, so what held the lock was not found in the code; it has to be read off a
   node (`qm` tasks and `/var/lock/qemu-server/lock-<vmid>.conf` right after a rollback). With Proxmox's own wait the
   delete now waits up to about 30 s and then answers 409 busy as before. Tested against a fake Proxmox API only.
+  On a protected server with replication, Proxmox refuses to delete a snapshot at two moments: until the replication
+  job has run (after protection is turned on, and again after a rollback that removed the replication snapshot;
+  `snapshot '...' needed by replication job '...' - run replication first`), and while the job runs (`Failed to obtain
+  guest migration lock - replication running?`, after a wait of 10 s). The delete answers 409 for both and says that
+  the snapshot cannot be deleted until the next copy is done and that Protection shows its state (before v0.17.1, 502).
+  When the server has no replication job, or one that is being removed, the same refusals answer 409 busy: a migration
+  or a rollback holds the lock too. A protected server that is being moved keeps its job, so a delete then gets the
+  sentence about the next copy as well. The first refusal was seen on a site before the first copy (4 of 4 deletes, and
+  0 of 3 after it). The second, and what a rollback does, are read from Proxmox's source and tested against a fake
+  Proxmox API only.
 - **Console state** (`GET_CONSOLE_STATE` on a SERVER, v0.8.2): `{status, uptime, serialDisplay}` from the VM's
   status and config. `serialDisplay` is true when `vga` is a serial port in the values in effect (`current=1`, so a
   `vga: std` an operator set by hand on a running VM does not count before its next stop and start; the portal
@@ -796,8 +859,13 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   (NFS, CephFS or PBS), and active on at least one node. Backups the console can list still have restore and delete
   actions when creation is unavailable. With no store, `LIST_BACKUPS` answers an empty list and the other three
   actions answer `409`. Creation runs vzdump in snapshot mode, zstd, with the store's retention left out so it
-  cannot remove a tenant's archive. `notes-template` stamps each archive with the project, and every action lists the
-  store and goes on only with an archive carrying this project's stamp, so a volid from elsewhere is 404. At most 7
+  cannot remove a tenant's archive. `notes-template` stamps each archive with the project and the provider
+  (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
+  archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. An archive made
+  before v0.17.1 names no provider and counts as this one's: on a store that two Proxmox clusters share, both list
+  it for their server of that VM number, and deleting either server deletes it. Give each cluster a store, or a
+  Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
+  portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
   back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a

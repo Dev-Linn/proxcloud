@@ -465,6 +465,9 @@ jobs:
       # The model that test/agents plays to real coding agents. The agents themselves need gVisor and run by hand.
       - name: Self-test the scripted model
         run: python3 -m unittest discover -s test/agents -p 'test_*.py' -v
+      # No cluster: what test/mariadb/drill.py removes, which a person runs beside their own work.
+      - name: Self-test the MariaDB drill
+        run: python3 -m unittest discover -s test/mariadb -p 'test_*.py' -v
 
   # Reads every tracked file of the repository, documentation included: always runs (about 10 seconds).
   # It searches with git grep, which the runner has: no package is installed, so no package mirror can fail it.

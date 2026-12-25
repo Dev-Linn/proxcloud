@@ -183,6 +183,13 @@ func parseBytes(v string) (float64, error) {
 	return n * mult, err
 }
 
+// postgresDefaultMaxConnections is PostgreSQL's own default, which a database without a value runs with, not a setting
+// of the product: neither the chart nor CloudNativePG sets another.
+const postgresDefaultMaxConnections = 100
+
+// postgresMaxConnections is the most PostgreSQL accepts (MAX_BACKENDS). It does not start with more.
+const postgresMaxConnections = 262143
+
 // engineParams is the offered set per engine. Curated, not exhaustive: each entry is a setting
 // customers actually ask for AND that the operator will accept. Everything the operator manages
 // itself is deliberately absent — see the file header for what happens otherwise.

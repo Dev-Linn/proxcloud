@@ -261,9 +261,9 @@ func TestMoveCarriesARollUnderALaterBOM(t *testing.T) {
 }
 
 // The same with the files this build carries: an installation on 0.10.0 that stands after the first unit of the
-// replacement toward a kept BOM with this build's Kubernetes pins (0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1 and 0.17.0).
-// Under the development BOM of the branch, which carries nothing, the Retry goes on to the kept one itself, which it can
-// only do while its file is kept; under a release BOM that moves an allow-listed third-party chart against 0.10.0 (the move from 0.10.0 also
+// replacement toward a kept BOM with this build's Kubernetes pins (0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0
+// and 0.17.1). Under the development BOM of the branch, which carries nothing, the Retry goes on to the kept one itself,
+// which it can only do while its file is kept; under a release BOM that moves an allow-listed third-party chart against 0.10.0 (the move from 0.10.0 also
 // replaces machines, so the pair gate refuses those rows) it goes on the same way. A Retry is never refused.
 func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 	cur, err := Current()
@@ -304,8 +304,8 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 			t.Errorf("0.10.0 in a roll toward %s under %s: to %s, carried %v, want carried to this build's", mid.Release, cur.Release, to.Release, up.Carried)
 		}
 	}
-	if cur.Kubernetes.Version == "1.36.8" && seen != 5 {
-		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1 and 0.17.0", seen)
+	if cur.Kubernetes.Version == "1.36.8" && seen != 6 {
+		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0 and 0.17.1", seen)
 	}
 }
 
